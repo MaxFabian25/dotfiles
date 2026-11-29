@@ -120,7 +120,10 @@ function stateKeys(source: string, events: unknown): Set<string> {
   return out;
 }
 
-function pluginHookKeys(pluginIdStr: string, rootDir: string): Set<string> {
+export function pluginHookKeys(
+  pluginIdStr: string,
+  rootDir: string,
+): Set<string> {
   const hooksFile = path.join(rootDir, "hooks", "hooks.json");
   if (!fs.existsSync(hooksFile) || !fs.statSync(hooksFile).isFile()) {
     return new Set();

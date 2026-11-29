@@ -1,25 +1,38 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+  BuildError,
   DeviceRoots,
+  Install,
   LeakScanError,
+  PackageBuilder,
+  SourceCache,
   detectCurrentDevice,
   diffExitCode,
   diffSetup,
   diffToJson,
   errorMessage,
   hashDeviceDescriptor,
+  isInstallManaged,
+  isPlatform,
   isWslHost,
   listActiveClaims,
   loadSetup,
+  nativePlatform,
   parsePushUpdates,
   refuseLinkedAgentHomes,
+  refreshLocks,
   releaseClaim,
   renderDiff,
+  renderRoot,
   resolveRoots,
+  rootOf,
   scanLeaks,
+  setupForPlatform,
+  staleEntries,
   takeClaim,
 } from "@dotfiles/core";
-import type { TargetOs } from "@dotfiles/core";
+import type { Package, TargetOs, Visibility } from "@dotfiles/core";
 import {
   AtomicFs,
   CommandRunner,
@@ -27,7 +40,7 @@ import {
   HostInfo,
   ProcessLock,
 } from "@dotfiles/platform";
-import { Cause, Console, Effect, Layer, Match } from "effect";
+import { Cause, Console, Effect, Layer, Match, Result } from "effect";
 
 const ENGINE_ROOT = path.resolve(import.meta.dir, "../../..");
 
@@ -40,6 +53,7 @@ const detectTargetOs = (platform: NodeJS.Platform): TargetOs =>
 
 interface ParsedFlags {
   readonly values: ReadonlyMap<string, string>;
+  readonly multiValues: ReadonlyMap<string, ReadonlyArray<string>>;
   readonly booleans: ReadonlySet<string>;
   readonly positionals: ReadonlyArray<string>;
 }
@@ -55,6 +69,7 @@ function parseArgs(
       readonly message: string;
     } {
   const values = new Map<string, string>();
+  const multiValues = new Map<string, Array<string>>();
   const booleans = new Set<string>();
   const positionals: Array<string> = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -65,6 +80,9 @@ function parseArgs(
         return { ok: false, message: `Flag ${arg} requires a value` };
       }
       values.set(arg, next);
+      const list = multiValues.get(arg) ?? [];
+      list.push(next);
+      multiValues.set(arg, list);
       i += 1;
     } else if (boolFlags.has(arg)) {
       booleans.add(arg);
@@ -74,7 +92,7 @@ function parseArgs(
       positionals.push(arg);
     }
   }
-  return { ok: true, parsed: { values, booleans, positionals } };
+  return { ok: true, parsed: { values, multiValues, booleans, positionals } };
 }
 
 const BaseRuntimeLayer = Layer.mergeAll(
@@ -339,6 +357,332 @@ const runClaims = Effect.fn("runClaims")(function* (
   );
 });
 
+const BUILD_VALUE_FLAGS = new Set([
+  "--public",
+  "--private",
+  "--output",
+  "--seed",
+  "--platform",
+  "--package",
+]);
+const BUILD_BOOL_FLAGS = new Set(["--unmanaged"]);
+
+function switchOnPackageInstalls(pkg: Package): Package {
+  return {
+    ...pkg,
+    codex:
+      pkg.codex === null
+        ? null
+        : {
+            ...pkg.codex,
+            installs: pkg.codex.installs.map((i) =>
+              Install.$is("EngineInstall")(i)
+                ? Install.EngineInstall({
+                    enabled: true,
+                    keepCurrent: i.keepCurrent,
+                  })
+                : i,
+            ),
+          },
+    claude:
+      pkg.claude === null
+        ? null
+        : {
+            ...pkg.claude,
+            installs: pkg.claude.installs.map((i) =>
+              Install.$is("EngineInstall")(i)
+                ? Install.EngineInstall({
+                    enabled: true,
+                    keepCurrent: i.keepCurrent,
+                  })
+                : Install.$is("AlignedInstall")(i)
+                  ? Install.AlignedInstall({
+                      enabled: true,
+                      agents: i.agents,
+                      keepCurrent: i.keepCurrent,
+                    })
+                  : i,
+            ),
+          },
+  };
+}
+
+const runBuild = Effect.fn("runBuild")(function* (args: ReadonlyArray<string>) {
+  const parsedRes = parseArgs(args, BUILD_VALUE_FLAGS, BUILD_BOOL_FLAGS);
+  if (!parsedRes.ok) {
+    yield* Console.error(`Build stopped: ${parsedRes.message}`);
+    return 2;
+  }
+  const publicArg = parsedRes.parsed.values.get("--public");
+  const privateArg = parsedRes.parsed.values.get("--private");
+  const outputArg = parsedRes.parsed.values.get("--output");
+  if (publicArg === undefined || outputArg === undefined) {
+    yield* Console.error("Build stopped: --public and --output are required");
+    return 2;
+  }
+  const platformRaw = parsedRes.parsed.values.get("--platform");
+  if (platformRaw !== undefined && !isPlatform(platformRaw)) {
+    yield* Console.error(`Build stopped: unknown platform ${platformRaw}`);
+    return 2;
+  }
+  const seeds = (parsedRes.parsed.multiValues.get("--seed") ?? []).map((s) =>
+    path.resolve(s),
+  );
+  const selectedPkgs = new Set(
+    parsedRes.parsed.multiValues.get("--package") ?? [],
+  );
+  const includeUnmanaged = parsedRes.parsed.booleans.has("--unmanaged");
+
+  const runEffect = Effect.gen(function* () {
+    const output = path.resolve(outputArg);
+    const roots = resolveRoots({
+      publicRoot: publicArg,
+      privateRoot: privateArg,
+    });
+    const loaded = yield* loadSetup(roots);
+    const stale = staleEntries(loaded);
+    if (stale.size > 0) {
+      yield* Console.error(
+        `Build stopped: stale locks: ${[...stale].sort().join(", ")}`,
+      );
+      return 2;
+    }
+    const targetPlatform = platformRaw ?? nativePlatform();
+    const setup = setupForPlatform(loaded, targetPlatform);
+    const deviceRoots = DeviceRoots.current({ engine: output });
+    const sources = new SourceCache(
+      path.join(output, ".sync", "sources"),
+      seeds,
+    );
+    const builder = new PackageBuilder(setup, deviceRoots, output, sources);
+
+    const errors: Array<string> = [];
+    let builtCount = 0;
+    let unmanagedCount = 0;
+
+    for (const name of Object.keys(setup.packages).sort()) {
+      const rawPkg = setup.packages[name];
+      if (
+        rawPkg === undefined ||
+        rawPkg.source === null ||
+        (selectedPkgs.size > 0 && !selectedPkgs.has(name))
+      ) {
+        continue;
+      }
+      const managed = [rawPkg.codex, rawPkg.claude].some(
+        (p) => p !== null && p.installs.some((i) => isInstallManaged(i)),
+      );
+      let pkg = rawPkg;
+      if (!managed) {
+        const hasCodexEngine =
+          rawPkg.codex !== null &&
+          rawPkg.codex.installs.some((i) => Install.$is("EngineInstall")(i));
+        if (!includeUnmanaged || !hasCodexEngine) {
+          continue;
+        }
+        pkg = switchOnPackageInstalls(rawPkg);
+      }
+
+      const stepRes = yield* Effect.try({
+        try: () => {
+          const codex = builder.codex(pkg);
+          const claude = builder.claude(pkg, codex);
+          if (!managed) {
+            return { managed: false as const, codex, claude, roleCount: 0 };
+          }
+          builder.checkOverlays(pkg, codex, claude);
+          const roles =
+            pkg.codex !== null && pkg.codex.installs.some((i) => i.enabled)
+              ? builder.roles(pkg, codex)
+              : {};
+          return {
+            managed: true as const,
+            codex,
+            claude,
+            roleCount: Object.keys(roles).length,
+          };
+        },
+        catch: (error) => errorMessage(error),
+      }).pipe(Effect.result);
+
+      if (Result.isFailure(stepRes)) {
+        errors.push(name);
+        yield* Console.log(`FAILED ${name}: ${stepRes.failure}`);
+      } else if (!stepRes.success.managed) {
+        unmanagedCount += 1;
+        yield* Console.log(
+          `built unmanaged ${name} codex: ${stepRes.success.codex.version} ${stepRes.success.codex.digest}`,
+        );
+        for (const id of Object.keys(stepRes.success.claude).sort()) {
+          const tree = stepRes.success.claude[id];
+          if (tree !== undefined) {
+            yield* Console.log(
+              `built unmanaged ${name} ${id}: ${tree.version} ${tree.digest}`,
+            );
+          }
+        }
+      } else {
+        builtCount += 1;
+        yield* Console.log(
+          `verified ${name}: Codex tree, ${String(Object.keys(stepRes.success.claude).length)} Claude tree(s), ${String(stepRes.success.roleCount)} role(s)`,
+        );
+      }
+    }
+
+    const unmanagedPart = includeUnmanaged
+      ? `${String(unmanagedCount)} unmanaged packages built; `
+      : "";
+    yield* Console.log(
+      `${String(builtCount)} packages rebuilt and verified; ${unmanagedPart}${String(errors.length)} failed. No host configuration or installed cache changed.`,
+    );
+    return errors.length > 0 ? 1 : 0;
+  });
+
+  return yield* runEffect.pipe(
+    Effect.provide(BaseRuntimeLayer),
+    Effect.catch((error) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Build stopped: ${errorMessage(error)}`);
+        return 3;
+      }),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Build stopped: ${Cause.pretty(cause)}`);
+        return 3;
+      }),
+    ),
+  );
+});
+
+const LOCK_VALUE_FLAGS = new Set([
+  "--public",
+  "--private",
+  "--output",
+  "--entry",
+  "--seed",
+]);
+const LOCK_BOOL_FLAGS = new Set(["--refresh-owned", "--write"]);
+
+const runLock = Effect.fn("runLock")(function* (args: ReadonlyArray<string>) {
+  const parsedRes = parseArgs(args, LOCK_VALUE_FLAGS, LOCK_BOOL_FLAGS);
+  if (!parsedRes.ok) {
+    yield* Console.error(`Lock stopped: ${parsedRes.message}`);
+    return 2;
+  }
+  const publicArg = parsedRes.parsed.values.get("--public");
+  const privateArg = parsedRes.parsed.values.get("--private");
+  const outputArg = parsedRes.parsed.values.get("--output");
+  const entries = parsedRes.parsed.multiValues.get("--entry") ?? [];
+  if (
+    publicArg === undefined ||
+    outputArg === undefined ||
+    entries.length === 0
+  ) {
+    yield* Console.error(
+      "Lock stopped: --public, --output, and at least one --entry are required",
+    );
+    return 2;
+  }
+  const seeds = (parsedRes.parsed.multiValues.get("--seed") ?? []).map((s) =>
+    path.resolve(s),
+  );
+  const refreshOwned = parsedRes.parsed.booleans.has("--refresh-owned");
+  const writeFiles = parsedRes.parsed.booleans.has("--write");
+
+  const runEffect = Effect.gen(function* () {
+    const output = path.resolve(outputArg);
+    const roots = resolveRoots({
+      publicRoot: publicArg,
+      privateRoot: privateArg,
+    });
+    const setup = yield* loadSetup(roots);
+    const unknown = entries.filter(
+      (name) => !(name in setup.packages) && !(name in setup.loose),
+    );
+    if (unknown.length > 0) {
+      yield* Console.error(
+        `Lock stopped: unknown entries: ${unknown.join(", ")}`,
+      );
+      return 2;
+    }
+    const device = DeviceRoots.current();
+    const buildRoots = DeviceRoots.current({ engine: output });
+    const builder = new PackageBuilder(
+      setup,
+      buildRoots,
+      output,
+      new SourceCache(path.join(output, ".sync", "sources"), seeds),
+    );
+    const refreshed = yield* Effect.try({
+      try: () =>
+        refreshLocks({
+          setup,
+          builder,
+          names: entries,
+          owned: refreshOwned,
+          installedEngine: device.installedEngine() ?? device.engine,
+        }),
+      catch: (error) => new BuildError({ message: errorMessage(error) }),
+    });
+
+    const atomicFs = yield* AtomicFs;
+    const backupDir = path.join(output, ".sync", "lock-backups");
+    const visibilities: ReadonlyArray<Visibility> = ["public", "private"];
+    for (const vis of visibilities) {
+      const root = rootOf(setup.roots, vis);
+      if (root === null) {
+        continue;
+      }
+      const rendered = renderRoot(refreshed, vis, root);
+      for (const [relative, data] of Object.entries(rendered)) {
+        const dest = path.join(root, ...relative.split("/"));
+        const before =
+          fs.existsSync(dest) && fs.statSync(dest).isFile()
+            ? fs.readFileSync(dest)
+            : null;
+        const same =
+          before !== null &&
+          before.byteLength === data.byteLength &&
+          before.every((b, idx) => b === data[idx]);
+        if (same) {
+          continue;
+        }
+        yield* Console.log(`${writeFiles ? "write " : "would write "}${dest}`);
+        if (writeFiles) {
+          const expectedSha256 =
+            before === null
+              ? null
+              : new Bun.CryptoHasher("sha256").update(before).digest("hex");
+          yield* atomicFs.writeIfUnchanged(
+            dest,
+            data,
+            expectedSha256,
+            backupDir,
+          );
+        }
+      }
+    }
+    return 0;
+  });
+
+  return yield* runEffect.pipe(
+    Effect.provide(BaseRuntimeLayer),
+    Effect.catch((error) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Lock stopped: ${errorMessage(error)}`);
+        return 3;
+      }),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Lock stopped: ${Cause.pretty(cause)}`);
+        return 3;
+      }),
+    ),
+  );
+});
+
 export const runCli = Effect.fn("runCli")(function* (
   args: ReadonlyArray<string>,
 ) {
@@ -367,6 +711,12 @@ export const runCli = Effect.fn("runCli")(function* (
   }
   if (command === "claims") {
     return yield* runClaims(rest);
+  }
+  if (command === "build") {
+    return yield* runBuild(rest);
+  }
+  if (command === "lock") {
+    return yield* runLock(rest);
   }
   yield* Console.error(`Unknown dotfiles command: ${command}`);
   return 2;

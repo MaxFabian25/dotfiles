@@ -10,7 +10,8 @@
   "type": "module",
   "exports": {
     ".": "./packages/platform/src/index.ts",
-    "./platform": "./packages/platform/src/index.ts"
+    "./platform": "./packages/platform/src/index.ts",
+    "./core": "./packages/core/src/index.ts"
   },
   "scripts": {
     "prepare": "effect-tsgo patch --typescript --oxlint",

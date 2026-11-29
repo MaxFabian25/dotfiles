@@ -460,7 +460,7 @@ class PortableTest(unittest.TestCase):
             self.assertFalse(any(path.is_symlink() for path in root.rglob('*')))
 
     def test_extract_rejects_links_that_leave_the_archive_or_dangle(self):
-        for link in ['../../outside', 'missing.md']:
+        for link in ['../../outside', 'missing.md', '/etc/hostname']:
             with tempfile.TemporaryDirectory() as directory:
                 with self.assertRaises(ValueError):
                     portable.extract_tar(archive([('pkg', None), ('pkg/x', ('link', link))]), directory)

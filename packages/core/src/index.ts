@@ -13,7 +13,7 @@ export {
   portableSkillName,
   projectClaude,
 } from "./claude-host.ts";
-export { observeCodex, projectCodex } from "./codex-host.ts";
+export { observeCodex, pluginHookKeys, projectCodex } from "./codex-host.ts";
 export {
   ALL_SKILL_ROOTS,
   DescriptionError,
@@ -204,6 +204,140 @@ export type {
 } from "./host-state.ts";
 export { LeakScanError, parsePushUpdates, scanLeaks } from "./leaks.ts";
 export type { LeakScanOptions, PushUpdates } from "./leaks.ts";
+export {
+  CUA_WRAPPER,
+  ConfigurationError,
+  ConfigurationItem,
+  cuaDefaults,
+  desiredConfigurations,
+  fieldPathKey,
+  installedChrome,
+  leafFields,
+  patchFields,
+  readFields,
+} from "./configuration.ts";
+export type {
+  FieldEntry,
+  FieldLookupResult,
+  FieldPath,
+} from "./configuration.ts";
+export {
+  HookEventSchema,
+  HookGroupKindSchema,
+  HookHarnessSchema,
+  HookReconcileError,
+  HookSpecSchema,
+  HookTableSchema,
+  collectOwnedTokens,
+  computeWslHome,
+  decodeHookTable,
+  expandHookTemplate,
+  isValidHooksDocument,
+  mergeHookSettings,
+  reconcileCodexHookTrust,
+  renderAntigravityHooks,
+  renderClaudeHooks,
+  renderCodexHooks,
+  renderOpencodeHookManifest,
+  validateHookTable,
+} from "./hook-reconciler.ts";
+export type {
+  CodexHookTrustEntry,
+  CodexHookTrustReport,
+  HookEvent,
+  HookGroupKind,
+  HookHarness,
+  HookRenderContext,
+  HookSpec,
+  HookTable,
+  RenderedAntigravityHooks,
+  RenderedCommandHook,
+  RenderedHookGroup,
+  RenderedHooksDocument,
+  RenderedOpencodeHookEntry,
+} from "./hook-reconciler.ts";
+export {
+  OverlayError,
+  adaptationFiles,
+  addToolNotes,
+  checkForbiddenText,
+  checkSkillLinks,
+  collectSkillFiles,
+  discoverOverlaySkillPaths,
+  harnessGaps,
+  mergeAdaptation,
+  parseSkillFrontmatter,
+  planOverlays,
+  readOptionalUtf8,
+  relinkSkills,
+  replaceFrontmatterField,
+  replaceOnce,
+  transformPolicyText,
+  transformSkillText,
+} from "./overlay-engine.ts";
+export type {
+  AdaptationSpec,
+  FrontmatterMatch,
+  OverlayAdaptations,
+  OverlayInstall,
+  OverlayRegistry,
+  OverlayWrite,
+  ToolNoteRule,
+} from "./overlay-engine.ts";
+export {
+  ProjectionError,
+  materialiseProjection,
+  planProjection,
+  portableProjectionId,
+} from "./projection-harness.ts";
+export type {
+  ProjectedLooseExport,
+  ProjectedSkillExport,
+  ProjectionKind,
+  ProjectionPlan,
+} from "./projection-harness.ts";
+export {
+  ANTIGRAVITY_EFFORTS,
+  ANTIGRAVITY_MODELS,
+  CLAUDE_ALIASES,
+  EFFORT_ORDER,
+  OPENCODE_CLAUDE_MODELS,
+  OVERRIDE_KEY,
+  PSTACK_HARNESSES,
+  PstackRuntimeError,
+  formatOpencodeModel,
+  parseModelEntries,
+  resolveModelTarget,
+  runCodexAppServerRpc,
+} from "./pstack-runtime.ts";
+export type {
+  CodexRpcRequest,
+  EffortLevel,
+  ModelEntry,
+} from "./pstack-runtime.ts";
+export {
+  BuildError,
+  PackageBuilder,
+  SourceCache,
+  buildClaudeAligned,
+  buildClaudeCollection,
+  buildRecipe,
+  checkSkillDescriptions,
+  composePackage,
+  exportCodexPolicy,
+  packageFiles,
+  readPluginManifest,
+  refreshLocks,
+  resolveChildPath,
+  runGit,
+  snapshotContentHashes,
+} from "./recipe-builder.ts";
+export type {
+  AlignedBuildEntry,
+  BuiltTree,
+  RecipeBuildResult,
+} from "./recipe-builder.ts";
+export { dumpSimpleYaml } from "./yaml-emit.ts";
 export {
   RUNTIME_ORIGIN,
   RUNTIME_PIN_FILE,

@@ -141,7 +141,7 @@ export interface DeviceInfo {
   readonly wsl: boolean;
 }
 
-function discoverWindowsCodexAppCli(): string | undefined {
+export function discoverWindowsCodexAppCli(): string | undefined {
   if (process.platform !== "win32") {
     return undefined;
   }

@@ -476,6 +476,8 @@ def extract_tar(archive, destination):
     def resolve(name, depth=0):
         if depth > 40:
             raise ValueError(f'Symlink loop in archive: {name}')
+        if PurePosixPath(links[name]).is_absolute():
+            raise ValueError(f'Symlink leaves the archive: {name}')
         target = PurePosixPath(name).parent / links[name]
         parts = []
         for part in target.parts:
