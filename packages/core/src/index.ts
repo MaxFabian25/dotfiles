@@ -1,3 +1,17 @@
+export {
+  CLAIM_NAME_PATTERN,
+  ClaimConflictError,
+  type ClaimError,
+  type ClaimRecord,
+  ClaimRecordSchema,
+  ClaimValidationError,
+  listActiveClaims,
+  releaseClaim,
+  takeClaim,
+  type TakeClaimInput,
+} from "./claims.ts";
+export { LeakScanError, type LeakScanOptions, scanLeaks } from "./leaks.ts";
+
 import { encodeCanonicalJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 

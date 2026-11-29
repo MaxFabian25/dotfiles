@@ -53,7 +53,7 @@ const PLANTS: ReadonlyArray<PlantCase> = [
   {
     id: "type-error-in-platform",
     kind: "tsgo",
-    targetFile: "packages/platform/src/index.ts",
+    targetFile: "packages/platform/src/canonical-json.ts",
     find: "return a.length - b.length;",
     replace:
       'const bad: number = "not-a-number";\n  return bad + a.length - b.length;',
