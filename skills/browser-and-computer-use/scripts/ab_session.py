@@ -153,10 +153,31 @@ def stop_daemon(name: str, runtime: pathlib.Path, proc: pathlib.Path = pathlib.P
     return False
 
 
+def socket_dir() -> pathlib.Path:
+    if os.environ.get("AGENT_BROWSER_SOCKET_DIR"):
+        return pathlib.Path(os.environ["AGENT_BROWSER_SOCKET_DIR"])
+    return pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")) / "agent-browser"
+
+
+def wait_until_gone(name: str, runtime: pathlib.Path, timeout: float = 2.0,
+                    proc: pathlib.Path = pathlib.Path("/proc")) -> bool:
+    deadline = time.monotonic() + timeout
+    while daemon_pid(name, runtime, proc) is not None:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def close(name: str, flags: list[str], path: pathlib.Path) -> int:
     result = subprocess.run(["agent-browser", "--session", name, *flags, "close"])
-    runtime = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")) / "agent-browser"
-    if result.returncode == 0 or stop_daemon(name, runtime):
+    runtime = socket_dir()
+    if result.returncode == 0:
+        if not wait_until_gone(name, runtime):
+            stop_daemon(name, runtime)
+        path.unlink()
+        return 0
+    if stop_daemon(name, runtime):
         path.unlink()
         return 0
     return result.returncode
