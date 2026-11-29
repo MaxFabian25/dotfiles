@@ -407,6 +407,10 @@ window.VK = window.VK || {};
     if (hideWhitespace) {
       var inHunkWs = !hasHunkHeader;
       for (var i = 0; i < raw.length; i++) {
+        if (raw[i].startsWith("diff ")) {
+          inHunkWs = false;
+          continue;
+        }
         if (raw[i].startsWith("@@")) {
           inHunkWs = true;
           collapsed.push(raw[i]);
@@ -443,6 +447,12 @@ window.VK = window.VK || {};
     var prevA = false;
 
     collapsed.forEach(function (line) {
+      if (line.startsWith("diff ")) {
+        inHunk = false;
+        prevD = false;
+        prevA = false;
+        return;
+      }
       if (line.startsWith("@@")) {
         inHunk = true;
         var m = line.match(/@@ -(\d+)(?:,\d+)? \+(\d+)/);

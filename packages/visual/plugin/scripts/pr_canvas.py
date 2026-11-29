@@ -297,6 +297,18 @@ def parse_unified_diff_by_file(diff_text: str) -> dict[str, dict[str, Any]]:
             elif line.startswith("rename to "):
                 status = "renamed"
                 current_path = _unquote_git_path(line[len("rename to "):].strip())
+            elif line.startswith("--- ") and status == "removed":
+                raw_old = line[4:].strip()
+                if raw_old.startswith('"a/') and raw_old.endswith('"'):
+                    current_path = _unquote_git_path(raw_old[3:-1], quoted=True)
+                elif raw_old.startswith("a/"):
+                    current_path = raw_old[2:]
+            elif line.startswith("+++ ") and line[4:].strip() != "/dev/null":
+                raw_new = line[4:].strip()
+                if raw_new.startswith('"b/') and raw_new.endswith('"'):
+                    current_path = _unquote_git_path(raw_new[3:-1], quoted=True)
+                elif raw_new.startswith("b/"):
+                    current_path = raw_new[2:]
             elif line.startswith("@@"):
                 in_hunk = True
                 current_lines.append(line)

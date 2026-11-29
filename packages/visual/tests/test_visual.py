@@ -258,6 +258,13 @@ class VisualKitTests(unittest.TestCase):
             "@@ -1 +1 @@\n"
             "-a = 1\n"
             "+a = 2\n"
+            "diff --git a/my b/c.py b/my b/c.py\n"
+            "index 3333333..4444444 100644\n"
+            "--- a/my b/c.py\n"
+            "+++ b/my b/c.py\n"
+            "@@ -1 +1 @@\n"
+            "-z = 1\n"
+            "+z = 2\n"
         )
         parsed = pr_mod.parse_unified_diff_by_file(raw_diff)
         self.assertIn("schema.sql", parsed)
@@ -275,6 +282,7 @@ class VisualKitTests(unittest.TestCase):
         self.assertEqual(parsed["é.py"]["status"], "added")
         self.assertNotIn("new file mode", parsed["é.py"]["patch"])
         self.assertIn('q"x.py', parsed)
+        self.assertIn("my b/c.py", parsed)
 
         # Deleted import lines must not appear as active import edges.
         graph = pr_mod.extract_file_graph([
@@ -465,6 +473,27 @@ if (!elSql.innerHTML.includes('<td class="vk-diff-ln">3</td><td class="vk-diff-l
 if (!elSql.innerHTML.includes('<td class="vk-diff-ln">7</td><td class="vk-diff-ln"></td>')) {
   throw new Error('final deleted SELECT 2 oldLine wrong: ' + elSql.innerHTML);
 }
+
+// Multi-file git diff resets inHunk on second file's `diff ` header.
+const multiDiff = [
+  'diff --git a/a.ts b/a.ts',
+  'index 111..222 100644',
+  '--- a/a.ts',
+  '+++ b/a.ts',
+  '@@ -1 +1 @@',
+  '-const a = 1;',
+  '+const a = 2;',
+  'diff --git a/b.ts b/b.ts',
+  'index 333..444 100644',
+  '--- a/b.ts',
+  '+++ b/b.ts',
+  '@@ -1 +1 @@',
+  '-const b = 1;',
+  '+const b = 2;'
+].join('\\n');
+const elMulti = makeEl(800);
+VK.renderDiff(elMulti, multiDiff, { lang: 'ts', hideImports: false, hideWhitespace: true });
+if (elMulti.innerHTML.includes('index 333..444')) throw new Error('second file git header leaked into diff table');
 
 // 5. Moved 3-line block detection skips trivial braces/blank lines and marks substantive moves + split view.
 const trivialPatch = [
