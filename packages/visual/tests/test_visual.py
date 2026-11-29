@@ -30,7 +30,7 @@ class VisualKitTests(unittest.TestCase):
     def test_tokens_css_has_geist_all_styles_and_linear_spring(self) -> None:
         tokens = (PLUGIN_DIR / "kit" / "tokens.css").read_text(encoding="utf-8")
         self.assertIn("'Geist'", tokens)
-        self.assertIn("'Geist Mono'", tokens)
+        self.assertIn("'Geist Mono', 'GeistMono Nerd Font', 'GeistMono NF'", tokens)
         self.assertIn("'Geist Serif'", tokens)
         self.assertIn('[data-style="nova"]', tokens)
         self.assertIn('[data-style="vega"]', tokens)
