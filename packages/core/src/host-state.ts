@@ -765,6 +765,28 @@ export class DeviceRoots {
   ): Effect.Effect<Digest, HostStateError> {
     return computeTreeDigest(this, rootDir, options);
   }
+
+  treeDigestSync(rootDir: string): Digest {
+    const resolvedRoot = path.resolve(rootDir);
+    const files = collectTreeFiles(resolvedRoot);
+    const digests: Record<string, string> = {};
+    for (const file of files) {
+      const raw = fs.readFileSync(file.fullPath);
+      const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      const isGen = GENERATED.some(
+        ([anchor, pattern]) =>
+          anchor === "tree" && matchesPattern(file.relative, pattern),
+      );
+      const finalBytes = isGen
+        ? this.neutralFileBytes(file.relative, bytes)
+        : bytes;
+      const hasher = new Bun.CryptoHasher("sha256");
+      hasher.update(finalBytes);
+      digests[file.relative] = hasher.digest("hex");
+    }
+    const canonical = Effect.runSync(encodeCanonicalJson(digests));
+    return bytesDigest(escapeJsonNonAscii(canonical));
+  }
 }
 
 export interface FactKey {

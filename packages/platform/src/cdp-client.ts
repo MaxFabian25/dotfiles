@@ -84,9 +84,18 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
         });
       });
 
+    let settled = false;
+    const settleConnect = (effect: Effect.Effect<CdpSession, CdpError>) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resume(effect);
+    };
+
     ws.addEventListener("open", () => {
       opened = true;
-      resume(
+      settleConnect(
         Effect.succeed({
           send: sendCall,
           close: Effect.sync(() => {
@@ -131,7 +140,7 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
 
     ws.addEventListener("error", () => {
       if (!opened) {
-        resume(
+        settleConnect(
           Effect.fail(
             new CdpError({
               method: "connect",
@@ -145,7 +154,18 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
     });
 
     ws.addEventListener("close", () => {
-      failAll("CDP WebSocket closed");
+      if (!opened) {
+        settleConnect(
+          Effect.fail(
+            new CdpError({
+              method: "connect",
+              message: `CDP WebSocket closed before opening (${wsUrl})`,
+            }),
+          ),
+        );
+      } else {
+        failAll("CDP WebSocket closed");
+      }
     });
 
     return Effect.sync(() => {

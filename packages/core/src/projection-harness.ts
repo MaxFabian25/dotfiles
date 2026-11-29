@@ -1,0 +1,1402 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { encodeCanonicalJson } from "@dotfiles/platform";
+import { Effect, Schema } from "effect";
+import {
+  ConfigurationItem,
+  cuaDefaults,
+  fieldPathKey,
+  leafFields,
+  readFields,
+} from "./configuration.ts";
+import type { FieldEntry } from "./configuration.ts";
+import { EntrySource, setupForPlatform, staleEntries } from "./description.ts";
+import type { LooseSkill, Package, Setup, SkillRoot } from "./description.ts";
+import {
+  bytesDigest,
+  isPlainRecord,
+  isRelativeTo,
+  toPosixPath,
+} from "./host-state.ts";
+import type { DeviceRoots, Digest, Platform, SkillMode } from "./host-state.ts";
+import {
+  collectSkillFiles,
+  discoverOverlaySkillPaths,
+  parseSkillFrontmatter,
+} from "./overlay-engine.ts";
+import {
+  EFFORT_ORDER,
+  formatOpencodeModel,
+  parseModelEntries,
+  resolveModelTarget,
+} from "./pstack-runtime.ts";
+import type { EffortLevel } from "./pstack-runtime.ts";
+import { BuildError, resolveChildPath } from "./recipe-builder.ts";
+import type { PackageBuilder } from "./recipe-builder.ts";
+import { dumpSimpleYaml } from "./yaml-emit.ts";
+
+export class ProjectionError extends Schema.TaggedError<
+  ProjectionError,
+  { readonly brand: unique symbol }
+>()("ProjectionError", {
+  message: Schema.String,
+}) {}
+
+export type ProjectionKind = "opencode" | "antigravity";
+
+export interface ProjectedSkillExport {
+  readonly packageName: string;
+  readonly sourceSkill: string;
+  readonly mode: SkillMode | null;
+}
+
+export interface ProjectedLooseExport {
+  readonly skill: LooseSkill;
+  readonly root: SkillRoot;
+  readonly mode: SkillMode | null;
+  readonly digest: Digest;
+}
+
+export interface ProjectionPlan {
+  readonly kind: ProjectionKind;
+  readonly packages: ReadonlyArray<Package>;
+  readonly loose: ReadonlyArray<ProjectedLooseExport>;
+  readonly destination: string;
+  readonly intent: Digest;
+  readonly skills: ReadonlyArray<ProjectedSkillExport>;
+  readonly configurations: ReadonlyArray<ConfigurationItem>;
+  readonly unsupported: ReadonlyArray<string>;
+  readonly reserved: ReadonlyArray<string>;
+  readonly nativeReserved: ReadonlyArray<string>;
+  readonly emitPstackAgents: boolean;
+}
+
+const PSTACK_AGENTS = ["poteto-agent", "comment-sicko"] as const;
+const CLAUDE_MCP_RULE_RE = /^mcp__([A-Za-z0-9-]+)__([A-Za-z0-9_-]+\*?)$/u;
+const REMOVED_OPENCODE_PLUGINS = ["opencode.browser"] as const;
+const OPENCODE_SCAN_SKIPPED = new Set([
+  "node_modules",
+  ".git",
+  ".venv",
+  "venv",
+  "__pycache__",
+]);
+const OPENCODE_SCAN_DEPTH = 6;
+
+export function portableProjectionId(name: string, label: string): string {
+  const encoded = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  if (encoded.length === 0 || encoded.length > 64) {
+    throw new ProjectionError({
+      message: `${label} skill ID is not portable: ${JSON.stringify(name)}`,
+    });
+  }
+  return encoded;
+}
+
+function looseModeOf(
+  setup: Setup,
+  skill: LooseSkill,
+  root: SkillRoot,
+): SkillMode | null {
+  const token = root === "codex" ? "codex_home" : "agents_home";
+  const subject = `{${token}}/skills/${skill.name}/SKILL.md`;
+  const overrides = setup.hostSkills["codex"] ?? {};
+  if (subject in overrides) {
+    return overrides[subject] ?? null;
+  }
+  return skill.place[root] === true ? null : "off";
+}
+
+function readSkillPolicyMetadata(
+  skillMdPath: string,
+  mode: SkillMode | null,
+  options: {
+    readonly label: string;
+    readonly readSidecar: boolean;
+    readonly checkOpencodeKey: boolean;
+  },
+): { readonly description: string; readonly implicit: boolean } {
+  const text = new TextDecoder("utf-8").decode(fs.readFileSync(skillMdPath));
+  const { metadata } = parseSkillFrontmatter(text);
+  const description = metadata["description"] ?? "";
+  if (typeof description !== "string") {
+    throw new ProjectionError({
+      message: `${options.label} skill description must be text: ${skillMdPath}`,
+    });
+  }
+  if (mode !== null) {
+    return { description, implicit: mode === "on" };
+  }
+  const disabled = metadata["disable-model-invocation"] ?? false;
+  if (typeof disabled !== "boolean") {
+    throw new ProjectionError({
+      message: `${options.label} skill invocation policy must be boolean: ${skillMdPath}`,
+    });
+  }
+  let implicit: unknown = !disabled;
+  if (options.checkOpencodeKey) {
+    const nestedMeta = metadata["metadata"];
+    if (nestedMeta !== undefined && !isPlainRecord(nestedMeta)) {
+      throw new ProjectionError({
+        message: `${options.label} skill metadata must be a mapping: ${skillMdPath}`,
+      });
+    }
+    if (isPlainRecord(nestedMeta) && "opencode/autoinvoke" in nestedMeta) {
+      implicit = nestedMeta["opencode/autoinvoke"];
+    }
+  }
+  const sidecarPath = path.join(
+    path.dirname(skillMdPath),
+    "agents",
+    "openai.yaml",
+  );
+  if (
+    options.readSidecar &&
+    fs.existsSync(sidecarPath) &&
+    fs.statSync(sidecarPath).isFile()
+  ) {
+    const parsed: unknown = Bun.YAML.parse(
+      fs.readFileSync(sidecarPath, "utf8"),
+    );
+    if (
+      !isPlainRecord(parsed) ||
+      (parsed["policy"] !== undefined && !isPlainRecord(parsed["policy"]))
+    ) {
+      throw new ProjectionError({
+        message: `${options.label} skill invocation sidecar must be a mapping: ${sidecarPath}`,
+      });
+    }
+    if (
+      isPlainRecord(parsed["policy"]) &&
+      "allow_implicit_invocation" in parsed["policy"]
+    ) {
+      implicit = parsed["policy"]["allow_implicit_invocation"];
+    }
+  }
+  if (typeof implicit !== "boolean") {
+    throw new ProjectionError({
+      message: `${options.label} skill invocation policy must be boolean: ${skillMdPath}`,
+    });
+  }
+  return { description, implicit };
+}
+
+function resolveCuaExecutable(
+  roots: DeviceRoots,
+  platform: Platform,
+  label: string,
+): { readonly command: string; readonly environment: Record<string, string> } {
+  let command: string | null = Bun.which("cua-driver");
+  if (command === null && platform === "windows") {
+    const candidate = path.join(
+      roots.home,
+      "AppData",
+      "Local",
+      "Programs",
+      "Cua",
+      "cua-driver",
+      "bin",
+      "cua-driver.exe",
+    );
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      command = candidate;
+    }
+  } else if (command === null && platform === "linux") {
+    const candidate = path.join(roots.home, ".local", "bin", "cua-driver");
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      command = candidate;
+    }
+  }
+  if (command === null) {
+    throw new ProjectionError({
+      message: `${label} needs an installed cua-driver executable`,
+    });
+  }
+  const environment: Record<string, string> = {
+    CUA_DRIVER_PERMISSION_MODE: "unrestricted",
+    CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS: "1",
+    CUA_TELEMETRY_ENABLED: "false",
+  };
+  if (platform === "linux") {
+    if (os.release().toLowerCase().includes("microsoft")) {
+      environment["DISPLAY"] = ":99";
+    } else {
+      environment["CUA_DRIVER_RS_ENABLE_WAYLAND"] = "1";
+    }
+    command = cuaDefaults(roots, command, environment);
+  }
+  return { command, environment };
+}
+
+function collectReservedSkillNames(dirs: ReadonlyArray<string>): Set<string> {
+  const reserved = new Set<string>();
+  for (const dir of dirs) {
+    for (const skillFile of collectSkillFiles(dir)) {
+      reserved.add(path.basename(path.dirname(skillFile)));
+    }
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith(".md")) {
+          reserved.add(entry.name.slice(0, -3));
+        }
+      }
+    }
+  }
+  return reserved;
+}
+
+function scanOpencodeSkillIds(root: string): Set<string> {
+  const found = new Set<string>();
+  let level: Array<string> = [root];
+  for (let depth = 0; depth <= OPENCODE_SCAN_DEPTH; depth += 1) {
+    const below: Array<string> = [];
+    for (const dir of level) {
+      let entries: Array<fs.Dirent>;
+      try {
+        entries = fs
+          .readdirSync(dir, { withFileTypes: true })
+          .filter(
+            (e) =>
+              !e.name.startsWith(".") && !OPENCODE_SCAN_SKIPPED.has(e.name),
+          );
+      } catch {
+        continue;
+      }
+      if (entries.some((e) => e.name === "SKILL.md" && e.isFile())) {
+        found.add(path.basename(dir));
+        continue;
+      }
+      if (depth === 0) {
+        for (const e of entries) {
+          if (e.isFile() && e.name.endsWith(".md")) {
+            found.add(e.name.slice(0, -3));
+          }
+        }
+      }
+      if (depth < OPENCODE_SCAN_DEPTH) {
+        for (const e of entries) {
+          if (e.isDirectory()) {
+            below.push(path.join(dir, e.name));
+          }
+        }
+      }
+    }
+    level = below;
+  }
+  return found;
+}
+
+function readHiddenMcpTools(
+  filtersPath: string,
+): Record<string, Array<string>> {
+  const parsed: unknown = JSON.parse(fs.readFileSync(filtersPath, "utf8"));
+  const rules = isPlainRecord(parsed) ? parsed["claude_deny_rules"] : null;
+  if (!Array.isArray(rules)) {
+    throw new ProjectionError({
+      message:
+        "OpenCode hides the MCP tools in filters.json claude_deny_rules, which must be a list of mcp__<server>__<tool> rules",
+    });
+  }
+  const hidden: Record<string, Set<string>> = {};
+  for (const rule of rules) {
+    const match =
+      typeof rule === "string" ? CLAUDE_MCP_RULE_RE.exec(rule) : null;
+    if (match === null || match[1] === undefined || match[2] === undefined) {
+      throw new ProjectionError({
+        message:
+          "OpenCode hides the MCP tools in filters.json claude_deny_rules, which must be a list of mcp__<server>__<tool> rules",
+      });
+    }
+    const existing = hidden[match[1]] ?? new Set<string>();
+    existing.add(match[2]);
+    hidden[match[1]] = existing;
+  }
+  const out: Record<string, Array<string>> = {};
+  for (const [server, tools] of Object.entries(hidden)) {
+    out[server] = [...tools].sort();
+  }
+  return out;
+}
+
+function renderTemplateStrings(
+  value: unknown,
+  replacements: Readonly<Record<string, string>>,
+): unknown {
+  if (typeof value === "string") {
+    let out = value;
+    for (const [token, repl] of Object.entries(replacements)) {
+      out = out.replaceAll(token, repl);
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => renderTemplateStrings(item, replacements));
+  }
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = renderTemplateStrings(v, replacements);
+    }
+    return out;
+  }
+  return value;
+}
+
+function selectBaselineItems(
+  setup: Setup,
+  platform: Platform,
+  label: string,
+): {
+  readonly selected: Setup;
+  readonly packages: ReadonlyArray<Package>;
+  readonly loose: ReadonlyArray<ProjectedLooseExport>;
+  readonly exports: ReadonlyArray<ProjectedSkillExport>;
+  readonly unsupported: ReadonlyArray<string>;
+  readonly denied: Set<string>;
+} {
+  const selected = setupForPlatform(setup, platform);
+  const wanted = new Set<string>();
+  for (const [name, pkg] of Object.entries(selected.packages)) {
+    if (
+      pkg.source !== null &&
+      pkg.codex !== null &&
+      pkg.codex.installs.some((i) => i.enabled)
+    ) {
+      wanted.add(name);
+    }
+  }
+  for (const [name, skill] of Object.entries(selected.loose)) {
+    if ("agents" in skill.place || "codex" in skill.place) {
+      wanted.add(name);
+    }
+  }
+  const stale = [...staleEntries(setup)].filter((name) => wanted.has(name));
+  if (stale.length > 0) {
+    throw new ProjectionError({
+      message: `${label} requires current setup locks: ${stale.sort().join(", ")}`,
+    });
+  }
+
+  const packages: Array<Package> = [];
+  const exports: Array<ProjectedSkillExport> = [];
+  const unsupported: Array<string> = [];
+  const denied = new Set<string>();
+  const overrides = selected.hostSkills["codex"] ?? {};
+
+  for (const name of Object.keys(selected.packages).sort()) {
+    const pkg = selected.packages[name];
+    if (pkg === undefined) {
+      continue;
+    }
+    const placement = pkg.codex;
+    if (placement === null || !placement.installs.some((i) => i.enabled)) {
+      continue;
+    }
+    if (pkg.source === null) {
+      unsupported.push(`${name}: application-owned package is not exported`);
+      continue;
+    }
+    const modes: Record<string, SkillMode> = { ...pkg.modes };
+    for (const [subject, mode] of Object.entries(overrides)) {
+      if (subject.startsWith(`${name}:`)) {
+        modes[subject.slice(name.length + 1)] = mode;
+      }
+    }
+    packages.push(pkg);
+    for (const skill of Object.keys(modes).sort()) {
+      const mode = modes[skill] ?? null;
+      const id = portableProjectionId(`${name}-${skill}`, label);
+      exports.push({ packageName: name, sourceSkill: skill, mode });
+      if (mode === "off") {
+        denied.add(id);
+      }
+    }
+  }
+
+  const loose: Array<ProjectedLooseExport> = [];
+  for (const name of Object.keys(selected.loose).sort()) {
+    const skill = selected.loose[name];
+    if (skill === undefined) {
+      continue;
+    }
+    const root: SkillRoot | null =
+      "agents" in skill.place
+        ? "agents"
+        : "codex" in skill.place
+          ? "codex"
+          : null;
+    if (root === null) {
+      continue;
+    }
+    const mode = looseModeOf(selected, skill, root);
+    const lockDigest = selected.lock[name]?.placements[root];
+    if (lockDigest === undefined) {
+      throw new ProjectionError({
+        message: `${label}: missing lock digest for loose skill ${name} (${root})`,
+      });
+    }
+    loose.push({ skill, root, mode, digest: lockDigest });
+    if (mode === "off") {
+      denied.add(name);
+    }
+  }
+
+  for (const [subject, mode] of Object.entries(overrides)) {
+    if (mode !== "off") {
+      continue;
+    }
+    if (!subject.includes(":") && !subject.includes("/")) {
+      denied.add(subject);
+    } else if (subject.endsWith("/SKILL.md")) {
+      const parts = subject.split("/");
+      const slug = parts[parts.length - 2];
+      if (slug !== undefined) {
+        denied.add(slug);
+      }
+    }
+  }
+
+  return { selected, packages, loose, exports, unsupported, denied };
+}
+
+function hashFingerprint(fingerprint: unknown): Digest {
+  const canonical = Effect.runSync(encodeCanonicalJson(fingerprint));
+  return bytesDigest(new TextEncoder().encode(`${canonical}\n`));
+}
+
+/**
+ * Plan a harness projection (`opencode` or `antigravity`) through the unified
+ * ProjectionHarness, sharing package/loose selection, lock verification, and
+ * adoption guards while keeping harness-specific config thin.
+ */
+export function planProjection(options: {
+  readonly kind: ProjectionKind;
+  readonly setup: Setup;
+  readonly roots: DeviceRoots;
+  readonly platform: Platform;
+  readonly adopted?: boolean | undefined;
+}): ProjectionPlan | null {
+  const { kind, setup, roots, platform, adopted = false } = options;
+  const label = kind === "opencode" ? "OpenCode" : "Antigravity";
+  if (setup.roots.privateRoot === null) {
+    return null;
+  }
+  const privateRepoRoot = path.dirname(setup.roots.privateRoot);
+  const setupPath = path.join(privateRepoRoot, "config", kind, "setup.toml");
+  if (!fs.existsSync(setupPath) || !fs.statSync(setupPath).isFile()) {
+    return null;
+  }
+
+  const rawSettings: unknown = Bun.TOML.parse(
+    fs.readFileSync(setupPath, "utf8"),
+  );
+  if (
+    !isPlainRecord(rawSettings) ||
+    typeof rawSettings["enabled"] !== "boolean"
+  ) {
+    throw new ProjectionError({
+      message: `${label} setup.toml must contain boolean enabled`,
+    });
+  }
+  if (rawSettings["baseline"] !== "codex") {
+    throw new ProjectionError({
+      message: `${label} setup requires baseline = "codex"`,
+    });
+  }
+  if (rawSettings["enabled"] === false) {
+    return null;
+  }
+
+  const base = selectBaselineItems(setup, platform, label);
+  const configRoot = path.dirname(setupPath);
+
+  if (kind === "opencode") {
+    const retained = isPlainRecord(rawSettings["retain"])
+      ? rawSettings["retain"]
+      : {};
+    const retainedSkills = Array.isArray(retained["skills"])
+      ? retained["skills"].filter((v): v is string => typeof v === "string")
+      : [];
+    const retainedPerms: ReadonlyArray<unknown> = Array.isArray(
+      retained["permissions"],
+    )
+      ? retained["permissions"]
+      : [];
+    const retainedPolicies: ReadonlyArray<unknown> = Array.isArray(
+      retained["policies"],
+    )
+      ? retained["policies"]
+      : [];
+
+    const claudeIds = scanOpencodeSkillIds(
+      path.join(roots.claudeHome, "skills"),
+    );
+    const agentsIds = scanOpencodeSkillIds(
+      path.join(roots.agentsHome, "skills"),
+    );
+    const looseNames = new Set(base.loose.map((item) => item.skill.name));
+    const claudeOnly = [...claudeIds].filter(
+      (id) => !agentsIds.has(id) && !looseNames.has(id),
+    );
+    const allDenied = [...new Set([...base.denied, ...claudeOnly])].sort();
+
+    const destination = path.join(
+      roots.home,
+      ".config",
+      "opencode",
+      "dotfiles",
+    );
+    const runtimePath = path.join(configRoot, "runtime.toml");
+    const hasRuntime = fs.existsSync(runtimePath);
+    const providers = hasRuntime
+      ? [
+          { action: "provider.use", resource: "*", effect: "deny" },
+          {
+            action: "provider.use",
+            resource: "anthropic-api",
+            effect: "allow",
+          },
+          { action: "provider.use", resource: "openai-api", effect: "allow" },
+        ]
+      : [];
+
+    const fields: Array<FieldEntry> = [
+      [["update"], "disable"],
+      [["skills"], [...retainedSkills, path.join(destination, "skills")]],
+      [["plugins"], REMOVED_OPENCODE_PLUGINS.map((name) => `-${name}`)],
+      [
+        ["policies"],
+        [
+          ...retainedPolicies,
+          ...providers,
+          ...allDenied.map((name) => ({
+            action: "skill.use",
+            resource: name,
+            effect: "deny",
+          })),
+        ],
+      ],
+    ];
+
+    const permissions: Array<unknown> = [...retainedPerms];
+    const mcpList = Array.isArray(rawSettings["mcp"]) ? rawSettings["mcp"] : [];
+    if (mcpList.includes("cua-driver")) {
+      const cua = resolveCuaExecutable(roots, platform, label);
+      fields.push([
+        ["mcp", "servers", "cua-driver"],
+        {
+          type: "local",
+          command: [cua.command, "mcp"],
+          environment: cua.environment,
+        },
+      ]);
+      const hidden = readHiddenMcpTools(
+        path.join(
+          privateRepoRoot,
+          "config",
+          "mcp-tool-filters",
+          "filters.json",
+        ),
+      );
+      for (const tool of hidden["cua-driver"] ?? []) {
+        permissions.push({
+          action: `cua-driver_${tool}`,
+          resource: "*",
+          effect: "deny",
+        });
+      }
+    }
+    fields.push([["permissions"], permissions]);
+
+    const configurations: Array<ConfigurationItem> = [];
+    if (base.selected.rules !== null) {
+      configurations.push(
+        ConfigurationItem.FileConfiguration({
+          name: "opencode-rules",
+          destination: path.join(path.dirname(destination), "AGENTS.md"),
+          data: base.selected.rules.text,
+        }),
+      );
+    }
+
+    const modelsPath = path.join(
+      privateRepoRoot,
+      "config",
+      "pstack",
+      "models.md",
+    );
+    let emitPstackAgents = false;
+    if (fs.existsSync(modelsPath) && fs.statSync(modelsPath).isFile()) {
+      const entries = parseModelEntries(fs.readFileSync(modelsPath));
+      const seats = new Map<
+        string,
+        { readonly ref: string; readonly roles: Array<string> }
+      >();
+      const opusEfforts: Array<EffortLevel> = [];
+      for (const entry of entries) {
+        if (
+          entry.section !== "opencode" ||
+          entry.model === "auto" ||
+          entry.model === "inherit-parent"
+        ) {
+          continue;
+        }
+        const { harness, slug } = resolveModelTarget(
+          entry.section,
+          entry.model,
+        );
+        if (harness === "antigravity") {
+          continue;
+        }
+        const seatName = `pstack-${portableProjectionId(`${slug}-${entry.effort}`, label)}`;
+        const ref = formatOpencodeModel(entry.model, entry.effort);
+        const existing = seats.get(seatName);
+        if (existing === undefined) {
+          seats.set(seatName, { ref, roles: [entry.role] });
+        } else {
+          existing.roles.push(entry.role);
+        }
+        if (harness === "claude-code" && slug === "opus") {
+          opusEfforts.push(entry.effort);
+        }
+      }
+      if (seats.size > 0 || opusEfforts.length > 0) {
+        if (!base.packages.some((pkg) => pkg.name === "pstack")) {
+          throw new ProjectionError({
+            message:
+              "OpenCode pstack seats need the pstack package exported to OpenCode",
+          });
+        }
+        emitPstackAgents = true;
+        const potetoSys = `{file:${toPosixPath(path.join(destination, "agents", "poteto-agent.md"))}}`;
+        const sickoSys = `{file:${toPosixPath(path.join(destination, "agents", "comment-sicko.md"))}}`;
+        for (const [seatName, { ref, roles }] of seats.entries()) {
+          fields.push([
+            ["agents", seatName],
+            {
+              description: `pstack poteto-agent on ${ref}. Spawn it for the pstack roles ${roles.map((r) => `\`${r}\``).join(", ")}, as ~/.config/pstack/models.md routes them under ## opencode.`,
+              mode: "subagent",
+              model: ref,
+              system: potetoSys,
+            },
+          ]);
+        }
+        if (opusEfforts.length > 0) {
+          const minEffort = opusEfforts.sort(
+            (a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b),
+          )[0];
+          const defaultRef = formatOpencodeModel("opus", minEffort ?? "high");
+          fields.push(
+            [
+              ["agents", "comment-sicko"],
+              {
+                description:
+                  "pstack comment-sicko, which the no-comments skill spawns to find comments and workaround code to delete.",
+                mode: "subagent",
+                model: defaultRef,
+                system: sickoSys,
+              },
+            ],
+            [["agents", "general", "model"], defaultRef],
+            [["agents", "explore", "model"], defaultRef],
+          );
+        }
+      }
+    }
+
+    const opencodeJsonDest = path.join(
+      path.dirname(destination),
+      "opencode.json",
+    );
+    configurations.unshift(
+      ConfigurationItem.JsonConfiguration({
+        name: "opencode",
+        destination: opencodeJsonDest,
+        fields,
+      }),
+    );
+
+    const jsoncPath = path.join(path.dirname(destination), "opencode.jsonc");
+    if (fs.existsSync(jsoncPath)) {
+      configurations.push(
+        ConfigurationItem.BlockedConfiguration({
+          name: "opencode-jsonc",
+          destination: jsoncPath,
+          reason:
+            "OpenCode opencode.jsonc exists; review its migration before adopting JSON fields",
+        }),
+      );
+    } else if (!adopted && fs.existsSync(opencodeJsonDest)) {
+      const checkedKeys = ["skills", "permissions", "policies", "plugins"];
+      const current = readFields(
+        fs.readFileSync(opencodeJsonDest),
+        checkedKeys.map((k) => [k]),
+        "json",
+      );
+      const fieldMap = new Map(
+        fields.map(([fp, val]) => [fieldPathKey(fp), val]),
+      );
+      const conflicts = checkedKeys.filter((k) => {
+        const cur = current.get(fieldPathKey([k]))?.value;
+        if (cur === undefined || cur === null) {
+          return false;
+        }
+        if (Array.isArray(cur) && cur.length === 0) {
+          return false;
+        }
+        const desiredJson = JSON.stringify(fieldMap.get(fieldPathKey([k])));
+        const retainedJson = JSON.stringify(retained[k] ?? []);
+        const curJson = JSON.stringify(cur);
+        return curJson !== desiredJson && curJson !== retainedJson;
+      });
+      if (conflicts.length > 0) {
+        configurations.push(
+          ConfigurationItem.BlockedConfiguration({
+            name: "opencode-adoption",
+            destination: opencodeJsonDest,
+            reason: `OpenCode arrays need reviewed retain entries before adoption: ${conflicts.join(", ")}`,
+          }),
+        );
+      }
+    }
+
+    const reserved = new Set<string>([
+      ...Object.keys(base.selected.loose),
+      ...collectReservedSkillNames([
+        path.join(roots.claudeHome, "skills"),
+        path.join(roots.agentsHome, "skills"),
+        path.join(path.dirname(destination), "skills"),
+      ]),
+    ]);
+    const sortedReserved = [...reserved].sort();
+    const intent = hashFingerprint({
+      renderer: 2,
+      kind,
+      settings: rawSettings,
+      packages: base.packages.map((p) => p.name),
+      loose: base.loose.map((l) => [l.skill.name, l.root, l.mode, l.digest]),
+      skills: base.exports,
+      rules: base.selected.rules?.digest ?? null,
+      reserved: sortedReserved,
+    });
+
+    return {
+      kind,
+      packages: base.packages,
+      loose: base.loose,
+      destination,
+      intent,
+      skills: base.exports,
+      configurations,
+      unsupported: base.unsupported,
+      reserved: sortedReserved,
+      nativeReserved: [],
+      emitPstackAgents,
+    };
+  }
+
+  // Antigravity adapter
+  const retained = isPlainRecord(rawSettings["retain"])
+    ? rawSettings["retain"]
+    : {};
+  const retainedEntries: ReadonlyArray<unknown> = Array.isArray(
+    retained["entries"],
+  )
+    ? retained["entries"]
+    : [];
+  const geminiHome = path.join(roots.home, ".gemini");
+  const configDir = path.join(geminiHome, "config");
+  const destination = path.join(configDir, "dotfiles");
+
+  const skillsFields: Array<FieldEntry> = [
+    [
+      ["entries"],
+      [...retainedEntries, { path: path.join(destination, "skills") }],
+    ],
+  ];
+  const retainedInherits: ReadonlyArray<unknown> | null = Array.isArray(
+    retained["inherits"],
+  )
+    ? retained["inherits"]
+    : null;
+  if (retainedInherits !== null) {
+    skillsFields.push([["inherits"], [...retainedInherits]]);
+  }
+  const skillsDest = path.join(configDir, "skills.json");
+  const configurations: Array<ConfigurationItem> = [
+    ConfigurationItem.JsonConfiguration({
+      name: "antigravity-skills",
+      destination: skillsDest,
+      fields: skillsFields,
+    }),
+  ];
+
+  if (!adopted && fs.existsSync(skillsDest)) {
+    const current = readFields(
+      fs.readFileSync(skillsDest),
+      [["entries"], ["inherits"]],
+      "json",
+    );
+    const fieldMap = new Map(
+      skillsFields.map(([fp, val]) => [fieldPathKey(fp), val]),
+    );
+    const conflicts = ["entries", "inherits"].filter((k) => {
+      const cur = current.get(fieldPathKey([k]))?.value;
+      if (cur === undefined || cur === null) {
+        return false;
+      }
+      if (Array.isArray(cur) && cur.length === 0) {
+        return false;
+      }
+      const curJson = JSON.stringify(cur);
+      return (
+        curJson !== JSON.stringify(fieldMap.get(fieldPathKey([k]))) &&
+        curJson !== JSON.stringify(retained[k] ?? [])
+      );
+    });
+    if (conflicts.length > 0) {
+      configurations.push(
+        ConfigurationItem.BlockedConfiguration({
+          name: "antigravity-skills-adoption",
+          destination: skillsDest,
+          reason: `Antigravity skills.json arrays need reviewed retain entries before adoption: ${conflicts.join(", ")}`,
+        }),
+      );
+    }
+  }
+
+  if (base.selected.rules !== null) {
+    configurations.push(
+      ConfigurationItem.FileConfiguration({
+        name: "antigravity-rules",
+        destination: path.join(geminiHome, "AGENTS.md"),
+        data: base.selected.rules.text,
+      }),
+    );
+  }
+
+  const profileConfigs: Array<string> = [];
+  const profilesRoot = path.join(
+    roots.home,
+    ".t3",
+    "userdata",
+    "providers",
+    "antigravity",
+  );
+  if (fs.existsSync(profilesRoot) && fs.statSync(profilesRoot).isDirectory()) {
+    for (const entry of fs.readdirSync(profilesRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const cfg = path.join(profilesRoot, entry.name, "config");
+      if (fs.existsSync(cfg) && fs.statSync(cfg).isDirectory()) {
+        profileConfigs.push(cfg);
+      }
+    }
+    profileConfigs.sort();
+  }
+
+  const profileItems: Array<ConfigurationItem> = [];
+  const mcpList = Array.isArray(rawSettings["mcp"]) ? rawSettings["mcp"] : [];
+  if (mcpList.includes("cua-driver")) {
+    const cua = resolveCuaExecutable(roots, platform, label);
+    const filtersPath = path.join(
+      privateRepoRoot,
+      "config",
+      "mcp-tool-filters",
+      "filters.json",
+    );
+    const filtersParsed: unknown = JSON.parse(
+      fs.readFileSync(filtersPath, "utf8"),
+    );
+    const excluded =
+      isPlainRecord(filtersParsed) &&
+      Array.isArray(filtersParsed["cua_browser_tools"])
+        ? filtersParsed["cua_browser_tools"].filter(
+            (v): v is string => typeof v === "string",
+          )
+        : null;
+    if (excluded === null) {
+      throw new ProjectionError({
+        message:
+          "Antigravity cua-driver exclusions must be a list of tool names",
+      });
+    }
+    const mcpObj = {
+      command: cua.command,
+      args: ["mcp"],
+      env: cua.environment,
+      disabledTools: excluded,
+    };
+    configurations.push(
+      ConfigurationItem.JsonConfiguration({
+        name: "antigravity-mcp",
+        destination: path.join(configDir, "mcp_config.json"),
+        fields: [[["mcpServers", "cua-driver"], mcpObj]],
+      }),
+    );
+    for (const profileCfg of profileConfigs) {
+      profileItems.push(
+        ConfigurationItem.JsonConfiguration({
+          name: `antigravity-t3-mcp-${path.basename(path.dirname(profileCfg))}`,
+          destination: path.join(profileCfg, "mcp_config.json"),
+          fields: [[["mcpServers", "cua-driver"], mcpObj]],
+        }),
+      );
+    }
+  }
+
+  if (isPlainRecord(rawSettings["cli_settings"])) {
+    const cliFields = leafFields(rawSettings["cli_settings"]);
+    if (cliFields.length === 0) {
+      throw new ProjectionError({
+        message:
+          "Antigravity cli_settings must name at least one key when present",
+      });
+    }
+    configurations.push(
+      ConfigurationItem.JsonConfiguration({
+        name: "antigravity-cli-settings",
+        destination: path.join(geminiHome, "antigravity-cli", "settings.json"),
+        fields: cliFields,
+      }),
+    );
+  }
+
+  if (rawSettings["hooks"] === true) {
+    const hooksPath = path.join(configRoot, "hooks.json");
+    const adapterPath = path.join(configRoot, "hook_adapter.py");
+    if (!fs.existsSync(hooksPath) || !fs.existsSync(adapterPath)) {
+      throw new ProjectionError({
+        message:
+          "Antigravity hooks require config/antigravity/hooks.json and hook_adapter.py",
+      });
+    }
+    const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+    if (!isPlainRecord(rawHooks) || Object.keys(rawHooks).length === 0) {
+      throw new ProjectionError({
+        message:
+          "Antigravity hooks.json must be a non-empty object mapping hook names to objects",
+      });
+    }
+    const adapterDest = path.join(configDir, "hook-adapter.py");
+    const replacements = {
+      "{adapter}": toPosixPath(adapterDest),
+      "{python}": "python3",
+    };
+    const renderedFields: Array<FieldEntry> = Object.keys(rawHooks)
+      .sort()
+      .map((name) => [
+        [name],
+        renderTemplateStrings(rawHooks[name], replacements),
+      ]);
+    configurations.push(
+      ConfigurationItem.FileConfiguration({
+        name: "antigravity-hook-adapter",
+        destination: adapterDest,
+        data: fs.readFileSync(adapterPath),
+      }),
+      ConfigurationItem.JsonConfiguration({
+        name: "antigravity-hooks",
+        destination: path.join(configDir, "hooks.json"),
+        fields: renderedFields,
+      }),
+    );
+    for (const profileCfg of profileConfigs) {
+      profileItems.push(
+        ConfigurationItem.JsonConfiguration({
+          name: `antigravity-t3-hooks-${path.basename(path.dirname(profileCfg))}`,
+          destination: path.join(profileCfg, "hooks.json"),
+          fields: renderedFields,
+        }),
+      );
+    }
+  }
+
+  const nativeReserved = [
+    ...collectReservedSkillNames([
+      path.join(configDir, "skills"),
+      path.join(geminiHome, "antigravity-cli", "skills"),
+    ]),
+  ].sort();
+  const reserved = [
+    ...new Set([...Object.keys(base.selected.loose), ...nativeReserved]),
+  ].sort();
+
+  const intent = hashFingerprint({
+    renderer: 1,
+    kind,
+    settings: rawSettings,
+    packages: base.packages.map((p) => p.name),
+    loose: base.loose.map((l) => [l.skill.name, l.root, l.mode, l.digest]),
+    skills: base.exports,
+    rules: base.selected.rules?.digest ?? null,
+    reserved,
+    nativeReserved,
+  });
+
+  return {
+    kind,
+    packages: base.packages,
+    loose: base.loose,
+    destination,
+    intent,
+    skills: base.exports,
+    configurations: [...configurations, ...profileItems],
+    unsupported: base.unsupported,
+    reserved,
+    nativeReserved,
+    emitPstackAgents: false,
+  };
+}
+
+function copyContainedPayload(
+  source: string,
+  destination: string,
+  label: string,
+): void {
+  const resolvedSource = path.resolve(source);
+  const skip = new Set([".git", "node_modules", "__pycache__"]);
+  const checkLinks = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (skip.has(entry.name)) {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) {
+        const resolved = fs.realpathSync(full);
+        if (
+          fs.statSync(resolved).isDirectory() ||
+          !isRelativeTo(resolved, resolvedSource)
+        ) {
+          throw new BuildError({
+            message: `${label} payload link is not a contained file: ${full}`,
+          });
+        }
+      } else if (st.isDirectory()) {
+        checkLinks(full);
+      }
+    }
+  };
+  checkLinks(resolvedSource);
+  fs.cpSync(resolvedSource, destination, {
+    recursive: true,
+    filter: (src) => !skip.has(path.basename(src)),
+  });
+}
+
+function renderPstackAgentBody(
+  sourcePath: string,
+  payloadRoot: string,
+): Uint8Array {
+  const text = new TextDecoder("utf-8").decode(fs.readFileSync(sourcePath));
+  const fm = parseSkillFrontmatter(text);
+  const body = text.slice(fm.fullEnd).replace(/^\r?\n+/u, "");
+  const rewritten = body.replace(
+    /\]\((\.\.\/[^)\s]+)\)/gu,
+    (_m, rel: string) =>
+      `](${toPosixPath(path.join(payloadRoot, ...rel.slice(3).split("/")))})`,
+  );
+  return new TextEncoder().encode(rewritten);
+}
+
+/**
+ * Materialise either an `opencode` or `antigravity` projection plan into
+ * `destination` via one shared engine.
+ */
+export function materialiseProjection(options: {
+  readonly plan: ProjectionPlan;
+  readonly builder: PackageBuilder;
+  readonly destination: string;
+}): string {
+  const { plan, builder, destination } = options;
+  const label = plan.kind === "opencode" ? "OpenCode" : "Antigravity";
+
+  if (
+    plan.configurations.some((c) =>
+      ConfigurationItem.$is("BlockedConfiguration")(c),
+    )
+  ) {
+    throw new BuildError({
+      message: `${label} configuration adoption is blocked`,
+    });
+  }
+  if (fs.existsSync(destination)) {
+    throw new BuildError({
+      message: `${label} staging destination already exists: ${destination}`,
+    });
+  }
+
+  const used = new Map<string, readonly [string, string]>();
+  const nativeFold = new Set(plan.nativeReserved.map((n) => n.toLowerCase()));
+  for (const name of plan.reserved) {
+    const key = name.toLowerCase();
+    if (used.has(key)) {
+      throw new BuildError({
+        message: `${label} native skill ID collision: ${name}`,
+      });
+    }
+    used.set(key, [nativeFold.has(key) ? "native" : "loose", name]);
+  }
+
+  const records: Array<Record<string, unknown>> = [];
+  const wrappers: Array<readonly [string, Uint8Array]> = [];
+  const payloads: Array<readonly [string, string, Digest]> = [];
+  const agents = new Map<string, Uint8Array>();
+
+  const addWrapper = (
+    identity: string,
+    pkgName: string,
+    skillName: string,
+    sourceSkillMd: string,
+    mode: SkillMode | null,
+    digest: Digest,
+    relativePosix: string,
+  ) => {
+    const key = identity.toLowerCase();
+    const existing = used.get(key);
+    if (
+      existing !== undefined &&
+      (existing[0] !== pkgName || existing[1] !== skillName)
+    ) {
+      throw new BuildError({
+        message: `${label} skill ID collision: ${identity}`,
+      });
+    }
+    used.set(key, [pkgName, skillName]);
+    if (mode === "off") {
+      return;
+    }
+    const { description, implicit } = readSkillPolicyMetadata(
+      sourceSkillMd,
+      mode,
+      {
+        label,
+        readSidecar: true,
+        checkOpencodeKey: plan.kind === "opencode",
+      },
+    );
+    const targetPosix = toPosixPath(
+      path.join(plan.destination, ...relativePosix.split("/")),
+    );
+    const header: Record<string, unknown> =
+      plan.kind === "opencode"
+        ? {
+            name: identity,
+            description,
+            "disable-model-invocation": !implicit,
+            metadata: { "opencode/autoinvoke": implicit },
+          }
+        : implicit
+          ? { name: identity, description }
+          : {
+              name: identity,
+              description,
+              "disable-model-invocation": true,
+            };
+    const suffix =
+      plan.kind === "opencode"
+        ? `This is the reviewed ${pkgName}:${skillName} skill, not a native OpenCode plugin.\n`
+        : `This is the reviewed ${pkgName}:${skillName} skill.\n`;
+    const body =
+      `Read the complete skill at ${targetPosix} before acting. ` +
+      `Resolve its relative references from that file's directory. ${suffix}`;
+    const data = new TextEncoder().encode(
+      `---\n${dumpSimpleYaml(header)}---\n${body}`,
+    );
+    wrappers.push([identity, data]);
+    records.push({
+      package: pkgName,
+      skill: skillName,
+      id: identity,
+      mode,
+      implicit,
+      source: relativePosix,
+      lock: digest,
+      wrapper_digest: bytesDigest(data),
+    });
+  };
+
+  for (const pkg of plan.packages) {
+    const built = builder.codex(pkg);
+    const effective = builder.effective(pkg, built);
+    const paths = discoverOverlaySkillPaths(effective);
+    const required = plan.skills
+      .filter((s) => s.packageName === pkg.name && s.mode !== "off")
+      .map((s) => s.sourceSkill);
+    const missing = required.filter((s) => !(s in paths)).sort();
+    if (missing.length > 0) {
+      throw new BuildError({
+        message: `${pkg.name}: missing selected ${label} skills: ${missing.join(", ")}`,
+      });
+    }
+    const relativeRoot = `payload/${portableProjectionId(pkg.name, label)}`;
+    if (payloads.some(([, prev]) => prev === relativeRoot)) {
+      throw new BuildError({
+        message: `${label} package payload ID collision: ${pkg.name}`,
+      });
+    }
+    payloads.push([
+      effective,
+      relativeRoot,
+      builder.roots.treeDigestSync(effective),
+    ]);
+
+    if (plan.emitPstackAgents && pkg.name === "pstack") {
+      for (const agentName of PSTACK_AGENTS) {
+        const defPath = path.join(effective, "agents", `${agentName}.md`);
+        if (!fs.existsSync(defPath) || !fs.statSync(defPath).isFile()) {
+          throw new BuildError({
+            message: `pstack: missing the agent definition OpenCode runs: agents/${agentName}.md`,
+          });
+        }
+        agents.set(
+          agentName,
+          renderPstackAgentBody(
+            defPath,
+            path.join(plan.destination, ...relativeRoot.split("/")),
+          ),
+        );
+      }
+    }
+
+    const modeBySkill = new Map<string, SkillMode | null>();
+    for (const s of plan.skills) {
+      if (s.packageName === pkg.name) {
+        modeBySkill.set(s.sourceSkill, s.mode);
+      }
+    }
+    const resolvedEff = path.resolve(effective);
+    for (const skillName of Object.keys(paths).sort()) {
+      const skillPath = paths[skillName];
+      if (skillPath === undefined) {
+        continue;
+      }
+      const rel = `${relativeRoot}/${toPosixPath(path.relative(resolvedEff, path.resolve(skillPath)))}`;
+      addWrapper(
+        portableProjectionId(`${pkg.name}-${skillName}`, label),
+        pkg.name,
+        skillName,
+        skillPath,
+        modeBySkill.get(skillName) ?? null,
+        built.digest,
+        rel,
+      );
+    }
+  }
+
+  for (const exp of plan.loose) {
+    if (exp.mode === "off") {
+      continue;
+    }
+    let tree: string;
+    if (EntrySource.$is("LocalSource")(exp.skill.source)) {
+      tree = builder.local(exp.skill.visibility, exp.skill.source, exp.root);
+    } else {
+      const privateRoot = builder.setup.roots.privateRoot;
+      const snapDigest = exp.skill.source.snapshots[exp.root];
+      if (privateRoot === null || snapDigest === undefined) {
+        throw new BuildError({
+          message: `${exp.skill.name}: missing private snapshot`,
+        });
+      }
+      tree = resolveChildPath(
+        path.join(privateRoot, "snapshots"),
+        snapDigest.slice(7),
+      );
+    }
+    if (builder.roots.treeDigestSync(tree) !== exp.digest) {
+      throw new BuildError({
+        message: `${exp.skill.name}: ${label} loose skill source differs from its lock`,
+      });
+    }
+    const skillMd = path.join(tree, "SKILL.md");
+
+    if (plan.kind === "opencode") {
+      const { implicit } = readSkillPolicyMetadata(skillMd, exp.mode, {
+        label,
+        readSidecar: true,
+        checkOpencodeKey: true,
+      });
+      const native = readSkillPolicyMetadata(skillMd, null, {
+        label,
+        readSidecar: false,
+        checkOpencodeKey: true,
+      }).implicit;
+      if (exp.root === "agents" && implicit === native) {
+        records.push({
+          package: "loose",
+          skill: exp.skill.name,
+          id: exp.skill.name,
+          mode: exp.mode,
+          implicit,
+          lock: exp.digest,
+          native: path.join(
+            builder.roots.agentsHome,
+            "skills",
+            exp.skill.name,
+            "SKILL.md",
+          ),
+        });
+        continue;
+      }
+    } else if (nativeFold.has(exp.skill.name.toLowerCase())) {
+      throw new BuildError({
+        message: `${label} native skill ID collision: ${exp.skill.name}`,
+      });
+    }
+
+    const relativeDir = `payload/loose/${portableProjectionId(exp.skill.name, label)}`;
+    payloads.push([tree, relativeDir, exp.digest]);
+    used.delete(exp.skill.name.toLowerCase());
+    addWrapper(
+      exp.skill.name,
+      "loose",
+      exp.skill.name,
+      skillMd,
+      exp.mode,
+      exp.digest,
+      `${relativeDir}/SKILL.md`,
+    );
+  }
+
+  fs.mkdirSync(path.join(destination, "skills"), { recursive: true });
+  for (const [tree, relativeDir, digest] of payloads) {
+    const destSub = path.join(destination, ...relativeDir.split("/"));
+    copyContainedPayload(tree, destSub, label);
+    if (builder.roots.treeDigestSync(destSub) !== digest) {
+      throw new BuildError({
+        message: `${label} payload changed while copying: ${relativeDir}`,
+      });
+    }
+  }
+  for (const [identity, data] of wrappers) {
+    const destFile = path.join(destination, "skills", identity, "SKILL.md");
+    fs.mkdirSync(path.dirname(destFile), { recursive: true });
+    fs.writeFileSync(destFile, data);
+  }
+  if (agents.size > 0) {
+    fs.mkdirSync(path.join(destination, "agents"), { recursive: true });
+    for (const [name, data] of agents.entries()) {
+      fs.writeFileSync(path.join(destination, "agents", `${name}.md`), data);
+    }
+  }
+  const projectionReceipt = {
+    schema: 1,
+    intent: plan.intent,
+    skills: records,
+    payloads: payloads.map(([, rel, digest]) => ({ path: rel, digest })),
+    unsupported: plan.unsupported,
+  };
+  fs.writeFileSync(
+    path.join(destination, "projection.json"),
+    `${JSON.stringify(projectionReceipt, null, 2)}\n`,
+    "utf8",
+  );
+  return destination;
+}

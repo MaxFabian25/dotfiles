@@ -15,3 +15,4 @@ export { HostInfo, TargetOs } from "./host-info.ts";
 export type { HostEnvironment } from "./host-info.ts";
 export { LockHeldError, LockIoError, ProcessLock } from "./process-lock.ts";
 export type { ProcessLockError } from "./process-lock.ts";
+export { extractTar, TarExtractError } from "./tar.ts";
