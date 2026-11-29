@@ -5,7 +5,7 @@
   interpolate-size: allow-keywords;
 
   --vk-font-sans: 'Geist', var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, sans-serif);
-  --vk-font-mono: 'Geist Mono', var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  --vk-font-mono: 'Geist Mono', 'GeistMono Nerd Font', 'GeistMono NF', var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   --vk-font-serif: 'Geist Serif', Georgia, serif;
 
   /* Analytical springs from effect-ui-extra/src/motion/spring.ts */
