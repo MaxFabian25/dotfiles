@@ -46,6 +46,24 @@ const SKILL_ROOTS_BY_HOST: Readonly<Record<Host, ReadonlyArray<SkillRoot>>> = {
   claude: ["claude"],
 };
 
+function resolveThroughSymlinks(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  const trailing: Array<string> = [];
+  let cursor = resolved;
+  while (true) {
+    if (fs.existsSync(cursor)) {
+      const real = fs.realpathSync.native(cursor);
+      return trailing.length === 0 ? real : path.join(real, ...trailing);
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return resolved;
+    }
+    trailing.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
 function discoverWorktree(targetPath: string): string | null {
   const resolved = path.resolve(targetPath);
   let existing: string | undefined;
@@ -56,7 +74,7 @@ function discoverWorktree(targetPath: string): string | null {
       if (!stat.isDirectory()) {
         throw new Error(`${cursor} is not a directory`);
       }
-      existing = cursor;
+      existing = fs.realpathSync.native(cursor);
       break;
     }
     const parent = path.dirname(cursor);
@@ -81,8 +99,11 @@ function discoverWorktree(targetPath: string): string | null {
 
   const proc = Bun.spawnSync(
     [...GIT_BASE_ARGS, "-C", existing, "rev-parse", "--show-toplevel"],
-    { stdout: "pipe", stderr: "pipe", env },
+    { stdout: "pipe", stderr: "pipe", env, timeout: 30_000 },
   );
+  if (proc.signalCode !== null && proc.signalCode !== undefined) {
+    throw new Error(`git timed out or exited by signal ${proc.signalCode}`);
+  }
   const stdoutText = new TextDecoder("utf-8").decode(proc.stdout);
   const stderrText = new TextDecoder("utf-8").decode(proc.stderr);
 
@@ -98,7 +119,7 @@ function discoverWorktree(targetPath: string): string | null {
         `git returned an invalid worktree path: ${JSON.stringify(stdoutText)}`,
       );
     }
-    const tree = fs.realpathSync(top);
+    const tree = fs.realpathSync.native(top);
     if (!fs.statSync(tree).isDirectory() || !isRelativeTo(existing, tree)) {
       throw new Error(
         `git returned an invalid worktree path: ${JSON.stringify(stdoutText)}`,
@@ -152,8 +173,8 @@ export function checkPlacement(roots: Roots): ReadonlyArray<string> {
   let publicTree: string | null;
   let privateTree: string | null;
   try {
-    publicPath = path.resolve(roots.publicRoot);
-    privatePath = path.resolve(roots.privateRoot);
+    publicPath = resolveThroughSymlinks(roots.publicRoot);
+    privatePath = resolveThroughSymlinks(roots.privateRoot);
     publicTree = discoverWorktree(roots.publicRoot);
   } catch (error) {
     return [

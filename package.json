@@ -8,6 +8,10 @@
     "packages/devtools"
   ],
   "type": "module",
+  "exports": {
+    ".": "./packages/platform/src/index.ts",
+    "./platform": "./packages/platform/src/index.ts"
+  },
   "scripts": {
     "prepare": "effect-tsgo patch --typescript --oxlint",
     "typecheck": "effect-tsgo tsc --noEmit",

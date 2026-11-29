@@ -10,17 +10,23 @@ import {
   EntrySource,
   FactValue,
   Install,
+  bytesDigest,
   cloneUrl,
   computeIntent,
+  detectCurrentDevice,
   diffExitCode,
   diffSetup,
   diffToJsonObject,
   factKeyId,
+  isRelativeTo,
   namedFor,
+  observeClaude,
+  observeCodex,
   parsePushUpdates,
   portableSkillName,
   projectClaude,
   projectCodex,
+  refuseLinkedAgentHomes,
   renderDiff,
   scanLeaks,
   upstreamVersion,
@@ -410,5 +416,295 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
           expect(hits.some((h) => h.includes("its tag message"))).toBe(true);
         }),
       ),
+    ));
+
+  test("refuseLinkedAgentHomes rejects dangling symlinks, isRelativeTo handles ..foo, treeDigest escapes non-ASCII, and detectCurrentDevice prefers app candidates", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-guards-", (dir) =>
+        Effect.gen(function* () {
+          // N11: ..foo child inside base must be treated as relative
+          expect(isRelativeTo(path.join(dir, "..foo"), dir)).toBe(true);
+          expect(isRelativeTo(path.join(dir, "..", "outside"), dir)).toBe(
+            false,
+          );
+
+          // N1: dangling symlinks fail closed (POSIX)
+          if (process.platform !== "win32") {
+            const danglingCodex = path.join(dir, "dangling-codex");
+            fs.symlinkSync(path.join(dir, "does-not-exist"), danglingCodex);
+            const codexErr = yield* refuseLinkedAgentHomes({
+              CODEX_HOME: danglingCodex,
+            }).pipe(Effect.flip);
+            expect(codexErr.message).toContain("linked shadow profile");
+
+            const claudeDir = path.join(dir, "claude-shadow");
+            fs.mkdirSync(claudeDir, { recursive: true });
+            fs.symlinkSync(
+              path.join(dir, "missing-settings.json"),
+              path.join(claudeDir, "settings.json"),
+            );
+            const claudeErr = yield* refuseLinkedAgentHomes({
+              CLAUDE_CONFIG_DIR: claudeDir,
+            }).pipe(Effect.flip);
+            expect(claudeErr.message).toContain("linked shadow profile");
+          }
+
+          // N3: non-ASCII filename in treeDigest matches Python json.dumps ensure_ascii=True
+          const roots = new DeviceRoots({
+            home: dir,
+            codexHome: path.join(dir, ".codex"),
+            claudeHome: path.join(dir, ".claude"),
+            agentsHome: path.join(dir, ".agents"),
+            engine: path.join(dir, "dotfiles"),
+          });
+          const unicodeTree = path.join(dir, "unicode-tree");
+          fs.mkdirSync(path.join(unicodeTree, "sub"), { recursive: true });
+          const payload = "café content\n";
+          fs.writeFileSync(
+            path.join(unicodeTree, "sub", "caf\u00e9.md"),
+            payload,
+            "utf8",
+          );
+          const actualDigest = yield* roots.treeDigest(unicodeTree);
+          const fileSha = new Bun.CryptoHasher("sha256")
+            .update(payload)
+            .digest("hex");
+          const expectedDigest = bytesDigest(
+            `{"sub/caf\\u00e9.md":"${fileSha}"}`,
+          );
+          expect(actualDigest).toBe(expectedDigest);
+
+          // B2: detectCurrentDevice prefers injected app candidate over PATH
+          const fakeApp = path.join(dir, "fake-codex-app");
+          fs.writeFileSync(fakeApp, "stub", "utf8");
+          const dev = detectCurrentDevice({
+            roots,
+            env: {},
+            codexCandidates: [fakeApp],
+            claudeCandidates: [fakeApp],
+          });
+          expect(dev.hosts.find((h) => h.host === "codex")?.cli).toEqual([
+            fakeApp,
+          ]);
+          expect(dev.hosts.find((h) => h.host === "claude")?.cli).toEqual([
+            fakeApp,
+          ]);
+        }),
+      ),
+    ));
+
+  test("observeCodex and observeClaude parse fake CLI inventory, skills, loose skills, and rules", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-obs-", (dir) =>
+        Effect.gen(function* () {
+          const roots = new DeviceRoots({
+            home: dir,
+            codexHome: path.join(dir, ".codex"),
+            claudeHome: path.join(dir, ".claude"),
+            agentsHome: path.join(dir, ".agents"),
+            engine: path.join(dir, "dotfiles"),
+          });
+          fs.mkdirSync(
+            path.join(
+              roots.codexHome,
+              "plugins",
+              "cache",
+              "personal",
+              "demo",
+              "1.0.0",
+              "skills",
+              "alpha",
+              "agents",
+            ),
+            { recursive: true },
+          );
+          fs.writeFileSync(
+            path.join(
+              roots.codexHome,
+              "plugins",
+              "cache",
+              "personal",
+              "demo",
+              "1.0.0",
+              "skills",
+              "alpha",
+              "SKILL.md",
+            ),
+            "---\nname: alpha\n---\nbody\n",
+            "utf8",
+          );
+          fs.writeFileSync(
+            path.join(
+              roots.codexHome,
+              "plugins",
+              "cache",
+              "personal",
+              "demo",
+              "1.0.0",
+              "skills",
+              "alpha",
+              "agents",
+              "openai.yaml",
+            ),
+            "policy:\n  allow_implicit_invocation: false\n",
+            "utf8",
+          );
+          fs.writeFileSync(
+            path.join(roots.codexHome, "AGENTS.md"),
+            "# rules\n",
+            "utf8",
+          );
+          fs.mkdirSync(path.join(roots.agentsHome, "plugins"), {
+            recursive: true,
+          });
+          fs.writeFileSync(
+            path.join(roots.agentsHome, "plugins", "marketplace.json"),
+            JSON.stringify({
+              name: "personal",
+              plugins: [
+                {
+                  name: "demo",
+                  source: { source: "local", path: "dotfiles/demo" },
+                },
+              ],
+            }),
+            "utf8",
+          );
+
+          const claudePluginDir = path.join(dir, "claude-cache", "demo");
+          fs.mkdirSync(path.join(claudePluginDir, "skills", "beta"), {
+            recursive: true,
+          });
+          fs.writeFileSync(
+            path.join(claudePluginDir, "skills", "beta", "SKILL.md"),
+            "---\nname: beta\ndisable-model-invocation: true\n---\nbody\n",
+            "utf8",
+          );
+          fs.mkdirSync(path.join(roots.claudeHome, "plugins"), {
+            recursive: true,
+          });
+          fs.writeFileSync(
+            path.join(roots.claudeHome, "CLAUDE.md"),
+            "# rules\n",
+            "utf8",
+          );
+          fs.writeFileSync(
+            path.join(roots.claudeHome, "settings.json"),
+            JSON.stringify({
+              enabledPlugins: { "demo@personal-collections": true },
+            }),
+            "utf8",
+          );
+
+          const fakeCodexScript = path.join(dir, "fake-codex.ts");
+          fs.writeFileSync(
+            fakeCodexScript,
+            `const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("codex-cli 1.2.3"); process.exit(0); }
+if (args[0] === "plugin") {
+  console.log(JSON.stringify({
+    installed: [{
+      pluginId: "demo@personal",
+      name: "demo",
+      marketplaceName: "personal",
+      version: "1.0.0",
+      enabled: true,
+      source: { source: "local", path: ${JSON.stringify(path.join(roots.engine, "demo"))} }
+    }],
+    available: []
+  }));
+  process.exit(0);
+}
+process.exit(1);
+`,
+            "utf8",
+          );
+
+          const fakeClaudeScript = path.join(dir, "fake-claude.ts");
+          fs.writeFileSync(
+            fakeClaudeScript,
+            `const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("2.1.0 (Claude Code)"); process.exit(0); }
+if (args[0] === "plugin") {
+  console.log(JSON.stringify({
+    installed: [{
+      id: "demo@personal-collections",
+      version: "1.0.0",
+      installPath: ${JSON.stringify(claudePluginDir)},
+      enabled: true,
+      scope: "user"
+    }],
+    available: []
+  }));
+  process.exit(0);
+}
+process.exit(1);
+`,
+            "utf8",
+          );
+
+          const codexObs = yield* observeCodex(
+            roots,
+            [process.execPath, fakeCodexScript],
+            {
+              trees: new Set(["demo@personal"]),
+              skills: new Set(["demo:alpha"]),
+              everything: false,
+              disables: new Set(),
+            },
+          );
+          expect(codexObs.version).toBe("codex-cli 1.2.3");
+          expect(codexObs.unknown).toEqual([]);
+          expect(
+            codexObs.facts.get(
+              factKeyId({
+                host: "codex",
+                surface: "skill",
+                subject: "demo:alpha",
+              }),
+            )?.value,
+          ).toEqual(FactValue.SkillMode({ mode: "explicit" }));
+          expect(
+            codexObs.facts.has(
+              factKeyId({
+                host: "codex",
+                surface: "tree",
+                subject: "demo@personal",
+              }),
+            ),
+          ).toBe(true);
+
+          const claudeObs = yield* observeClaude(
+            roots,
+            [process.execPath, fakeClaudeScript],
+            {
+              trees: new Set(["demo@personal-collections"]),
+              skills: new Set(["demo@personal-collections:beta"]),
+              everything: false,
+              disables: new Set(),
+            },
+          );
+          expect(claudeObs.version).toBe("2.1.0 (Claude Code)");
+          expect(claudeObs.unknown).toEqual([]);
+          expect(
+            claudeObs.facts.get(
+              factKeyId({
+                host: "claude",
+                surface: "skill",
+                subject: "demo@personal-collections:beta",
+              }),
+            )?.value,
+          ).toEqual(FactValue.SkillMode({ mode: "explicit" }));
+          expect(
+            claudeObs.facts.has(
+              factKeyId({
+                host: "claude",
+                surface: "rules",
+                subject: "CLAUDE.md",
+              }),
+            ),
+          ).toBe(true);
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
     ));
 });

@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import {
   compareCodeUnits,
   errorMessage,
+  escapeJsonNonAscii,
   isPlainRecord,
   parseDigest,
 } from "./host-state.ts";
@@ -199,6 +200,13 @@ export function readRuntimePin(
   };
 }
 
+function formatPinValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => escapeJsonNonAscii(JSON.stringify(item))).join(", ")}]`;
+  }
+  return escapeJsonNonAscii(JSON.stringify(value));
+}
+
 export function renderRuntimePin(pin: RuntimePin): string {
   const entries: ReadonlyArray<readonly [string, unknown]> = [
     ["public", true],
@@ -212,6 +220,6 @@ export function renderRuntimePin(pin: RuntimePin): string {
   ];
   return (
     HEADER +
-    entries.map(([key, val]) => `${key} = ${JSON.stringify(val)}\n`).join("")
+    entries.map(([key, val]) => `${key} = ${formatPinValue(val)}\n`).join("")
   );
 }

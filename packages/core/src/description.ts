@@ -63,6 +63,10 @@ export interface Roots {
   readonly privateRoot: string | null;
 }
 
+function nonEmpty(value: string | undefined): string | undefined {
+  return value !== undefined && value.length > 0 ? value : undefined;
+}
+
 export function resolveRoots(options?: {
   readonly publicRoot?: string | undefined;
   readonly privateRoot?: string | undefined;
@@ -74,11 +78,13 @@ export function resolveRoots(options?: {
   const engineDir =
     options?.engineDir ?? path.resolve(import.meta.dir, "../../..");
   const publicRoot =
-    options?.publicRoot ??
-    env["AGENT_SETUP_PUBLIC"] ??
+    nonEmpty(options?.publicRoot) ??
+    nonEmpty(env["AGENT_SETUP_PUBLIC"]) ??
     path.join(engineDir, "setup");
   let privateRoot: string | null =
-    options?.privateRoot ?? env["AGENT_SETUP_PRIVATE"] ?? null;
+    nonEmpty(options?.privateRoot) ??
+    nonEmpty(env["AGENT_SETUP_PRIVATE"]) ??
+    null;
   const sibling = path.join(
     path.dirname(engineDir),
     "dotfiles-private",

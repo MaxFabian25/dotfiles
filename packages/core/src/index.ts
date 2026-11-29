@@ -157,6 +157,7 @@ export {
   deviceListOf,
   errorCode,
   errorMessage,
+  escapeJsonNonAscii,
   factKeyId,
   factValuesEqual,
   getStringProp,

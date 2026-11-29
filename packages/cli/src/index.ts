@@ -8,6 +8,7 @@ import {
   diffToJson,
   errorMessage,
   hashDeviceDescriptor,
+  isWslHost,
   listActiveClaims,
   loadSetup,
   parsePushUpdates,
@@ -26,7 +27,9 @@ import {
   HostInfo,
   ProcessLock,
 } from "@dotfiles/platform";
-import { Console, Effect, Layer, Match } from "effect";
+import { Cause, Console, Effect, Layer, Match } from "effect";
+
+const ENGINE_ROOT = path.resolve(import.meta.dir, "../../..");
 
 const detectTargetOs = (platform: NodeJS.Platform): TargetOs =>
   Match.value(platform).pipe(
@@ -35,19 +38,43 @@ const detectTargetOs = (platform: NodeJS.Platform): TargetOs =>
     Match.orElse(() => "linux" as const),
   );
 
-function getFlagValue(
-  args: ReadonlyArray<string>,
-  flag: string,
-): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx === -1 || idx + 1 >= args.length) {
-    return undefined;
-  }
-  return args[idx + 1];
+interface ParsedFlags {
+  readonly values: ReadonlyMap<string, string>;
+  readonly booleans: ReadonlySet<string>;
+  readonly positionals: ReadonlyArray<string>;
 }
 
-function hasFlag(args: ReadonlyArray<string>, flag: string): boolean {
-  return args.includes(flag);
+function parseArgs(
+  args: ReadonlyArray<string>,
+  valueFlags: ReadonlySet<string>,
+  boolFlags: ReadonlySet<string>,
+):
+  | { readonly ok: true; readonly parsed: ParsedFlags }
+  | {
+      readonly ok: false;
+      readonly message: string;
+    } {
+  const values = new Map<string, string>();
+  const booleans = new Set<string>();
+  const positionals: Array<string> = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (valueFlags.has(arg)) {
+      const next = args[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        return { ok: false, message: `Flag ${arg} requires a value` };
+      }
+      values.set(arg, next);
+      i += 1;
+    } else if (boolFlags.has(arg)) {
+      booleans.add(arg);
+    } else if (arg.startsWith("-")) {
+      return { ok: false, message: `Unknown option: ${arg}` };
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { ok: true, parsed: { values, booleans, positionals } };
 }
 
 const BaseRuntimeLayer = Layer.mergeAll(
@@ -57,22 +84,35 @@ const BaseRuntimeLayer = Layer.mergeAll(
   ProcessLock.layer,
 );
 
-const runSyncCheck = Effect.fn("runSyncCheck")(function* (
-  args: ReadonlyArray<string>,
-  applyExpectedUnmanaged: boolean,
-) {
-  if (hasFlag(args, "--apply")) {
+const DRIFT_VALUE_FLAGS = new Set(["--public", "--private"]);
+const DRIFT_BOOL_FLAGS = new Set([
+  "--json",
+  "--notes",
+  "--full-audit",
+  "--expected-unmanaged",
+]);
+
+const runDrift = Effect.fn("runDrift")(function* (args: ReadonlyArray<string>) {
+  const parsedRes = parseArgs(args, DRIFT_VALUE_FLAGS, DRIFT_BOOL_FLAGS);
+  if (!parsedRes.ok) {
+    yield* Console.error(`Drift stopped: ${parsedRes.message}`);
+    return 2;
+  }
+  if (parsedRes.parsed.positionals.length > 0) {
     yield* Console.error(
-      "Sync stopped: --apply is not yet enabled in the Wave 1 read-only Effect engine; use --check",
+      `Drift stopped: unexpected arguments: ${parsedRes.parsed.positionals.join(" ")}`,
     );
     return 2;
   }
 
-  const publicArg = getFlagValue(args, "--public");
-  const privateArg = getFlagValue(args, "--private");
-  const jsonOutput = hasFlag(args, "--json");
-  const showNotes = hasFlag(args, "--notes");
-  const fullAudit = hasFlag(args, "--full-audit");
+  const publicArg = parsedRes.parsed.values.get("--public");
+  const privateArg = parsedRes.parsed.values.get("--private");
+  const jsonOutput = parsedRes.parsed.booleans.has("--json");
+  const showNotes = parsedRes.parsed.booleans.has("--notes");
+  const fullAudit = parsedRes.parsed.booleans.has("--full-audit");
+  const applyExpectedUnmanaged = parsedRes.parsed.booleans.has(
+    "--expected-unmanaged",
+  );
 
   const runEffect = Effect.gen(function* () {
     yield* refuseLinkedAgentHomes();
@@ -112,17 +152,49 @@ const runSyncCheck = Effect.fn("runSyncCheck")(function* (
         return 3;
       }),
     ),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Sync stopped: ${Cause.pretty(cause)}`);
+        return 3;
+      }),
+    ),
   );
 });
 
+const LEAKS_VALUE_FLAGS = new Set([
+  "--public",
+  "--private",
+  "--message",
+  "--pre-push",
+]);
+const LEAKS_BOOL_FLAGS = new Set<string>();
+
 const runLeaks = Effect.fn("runLeaks")(function* (args: ReadonlyArray<string>) {
-  const publicArg = getFlagValue(args, "--public") ?? process.cwd();
-  const privateArg = getFlagValue(args, "--private");
-  const messageArg = getFlagValue(args, "--message");
-  const prePushDest = getFlagValue(args, "--pre-push");
+  const parsedRes = parseArgs(args, LEAKS_VALUE_FLAGS, LEAKS_BOOL_FLAGS);
+  if (!parsedRes.ok) {
+    yield* Console.error(`Leak check stopped: ${parsedRes.message}`);
+    return 2;
+  }
+  if (parsedRes.parsed.positionals.length > 0) {
+    yield* Console.error(
+      `Leak check stopped: unexpected arguments: ${parsedRes.parsed.positionals.join(" ")}`,
+    );
+    return 2;
+  }
+
+  const publicArg = parsedRes.parsed.values.get("--public") ?? ENGINE_ROOT;
+  const privateArg = parsedRes.parsed.values.get("--private");
+  const messageArg = parsedRes.parsed.values.get("--message");
+  const prePushDest = parsedRes.parsed.values.get("--pre-push");
   if (privateArg === undefined) {
     yield* Console.error("Leak check stopped: --private <dir> is required");
     return 3;
+  }
+  if (messageArg !== undefined && prePushDest !== undefined) {
+    yield* Console.error(
+      "Leak check stopped: --message and --pre-push are mutually exclusive",
+    );
+    return 2;
   }
 
   const runEffect = Effect.gen(function* () {
@@ -163,46 +235,78 @@ const runLeaks = Effect.fn("runLeaks")(function* (args: ReadonlyArray<string>) {
         return 3;
       }),
     ),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Leak check stopped: ${Cause.pretty(cause)}`);
+        return 3;
+      }),
+    ),
   );
 });
+
+const CLAIMS_VALUE_FLAGS = new Set([
+  "--dir",
+  "--name",
+  "--who",
+  "--hours",
+  "--note",
+]);
+const CLAIMS_BOOL_FLAGS = new Set<string>();
 
 const runClaims = Effect.fn("runClaims")(function* (
   args: ReadonlyArray<string>,
 ) {
   const sub = args[0] ?? "status";
-  const claimsDir =
-    getFlagValue(args, "--dir") ??
-    path.join(DeviceRoots.current().codexHome, "dotfiles", "claims");
+  const parsedRes = parseArgs(
+    args.slice(1),
+    CLAIMS_VALUE_FLAGS,
+    CLAIMS_BOOL_FLAGS,
+  );
+  if (!parsedRes.ok) {
+    yield* Console.error(`Claims failed: ${parsedRes.message}`);
+    return 2;
+  }
+
+  const dirOverride = parsedRes.parsed.values.get("--dir");
+  const nameFlag =
+    parsedRes.parsed.values.get("--name") ?? parsedRes.parsed.positionals[0];
+  const whoFlag = parsedRes.parsed.values.get("--who") ?? "dotfiles-cli";
+  const hoursRaw = parsedRes.parsed.values.get("--hours");
+  const note = parsedRes.parsed.values.get("--note");
 
   const runEffect = Effect.gen(function* () {
+    const hostInfo = yield* HostInfo;
+    const hostEnv = yield* hostInfo.current;
+    const claimsDir = dirOverride ?? path.join(hostEnv.stateDir, "claims");
+
     if (sub === "status") {
       const active = yield* listActiveClaims(claimsDir);
       yield* Console.log(JSON.stringify(active, null, 2));
       return 0;
     }
     if (sub === "take") {
-      const name = getFlagValue(args, "--name") ?? args[1];
-      const who = getFlagValue(args, "--who") ?? "dotfiles-cli";
-      const hoursRaw = getFlagValue(args, "--hours");
-      const note = getFlagValue(args, "--note");
-      const hours =
-        hoursRaw !== undefined ? Number.parseFloat(hoursRaw) : undefined;
-      if (name === undefined) {
+      if (nameFlag === undefined) {
         yield* Console.error("claims take requires a claim name");
         return 2;
       }
-      const record = yield* takeClaim({ claimsDir, name, who, hours, note });
+      const hours =
+        hoursRaw !== undefined ? Number.parseFloat(hoursRaw) : undefined;
+      const record = yield* takeClaim({
+        claimsDir,
+        name: nameFlag,
+        who: whoFlag,
+        hours,
+        note,
+      });
       yield* Console.log(JSON.stringify(record, null, 2));
       return 0;
     }
     if (sub === "release") {
-      const name = getFlagValue(args, "--name") ?? args[1];
-      const who = getFlagValue(args, "--who") ?? "dotfiles-cli";
-      if (name === undefined) {
+      if (nameFlag === undefined) {
         yield* Console.error("claims release requires a claim name");
         return 2;
       }
-      const released = yield* releaseClaim(claimsDir, name, who);
+      const released = yield* releaseClaim(claimsDir, nameFlag, whoFlag);
       yield* Console.log(JSON.stringify({ released }));
       return 0;
     }
@@ -212,9 +316,23 @@ const runClaims = Effect.fn("runClaims")(function* (
 
   return yield* runEffect.pipe(
     Effect.provide(BaseRuntimeLayer),
+    Effect.catchTag("ClaimConflictError", (conflict) =>
+      Effect.gen(function* () {
+        yield* Console.error(
+          `Claim ${conflict.claim} is held by ${conflict.holder.who} until ${conflict.holder.until}`,
+        );
+        return 3;
+      }),
+    ),
     Effect.catch((error) =>
       Effect.gen(function* () {
         yield* Console.error(`Claims failed: ${errorMessage(error)}`);
+        return 1;
+      }),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Claims failed: ${Cause.pretty(cause)}`);
         return 1;
       }),
     ),
@@ -230,16 +348,19 @@ export const runCli = Effect.fn("runCli")(function* (
     const info = yield* hashDeviceDescriptor({
       id: "dotfiles-cli",
       os: detectTargetOs(process.platform),
-      wsl: false,
+      wsl: isWslHost(),
     });
     yield* Console.log(info.canonical);
     return 0;
   }
   if (command === "sync") {
-    return yield* runSyncCheck(rest, true);
+    yield* Console.error(
+      "Sync stopped: `dotfiles sync` is not yet at parity with Python (pending Wave 3 accepted_installations, codex_runtime, and profile_plugins); use `dotfiles drift [--json] [--notes]` for read-only parity checks",
+    );
+    return 2;
   }
   if (command === "drift") {
-    return yield* runSyncCheck(rest, false);
+    return yield* runDrift(rest);
   }
   if (command === "leaks") {
     return yield* runLeaks(rest);
@@ -252,6 +373,11 @@ export const runCli = Effect.fn("runCli")(function* (
 });
 
 if (import.meta.main) {
-  const code = await Effect.runPromise(runCli(process.argv.slice(2)));
-  process.exit(code);
+  try {
+    const code = await Effect.runPromise(runCli(process.argv.slice(2)));
+    process.exit(code);
+  } catch (error) {
+    process.stderr.write(`Stopped: ${errorMessage(error)}\n`);
+    process.exit(3);
+  }
 }

@@ -366,7 +366,18 @@ async function readApprovedHooksRpc(
     } catch {
       // ignore
     }
-    await proc.exited.catch(() => undefined);
+    const exitedAfterTerm = await Promise.race([
+      proc.exited.then(() => true).catch(() => true),
+      Bun.sleep(2000).then(() => false),
+    ]);
+    if (!exitedAfterTerm) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(2000)]);
+    }
   }
 }
 

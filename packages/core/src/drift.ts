@@ -141,9 +141,32 @@ export interface DeviceInfo {
   readonly wsl: boolean;
 }
 
+function discoverWindowsCodexAppCli(): string | undefined {
+  if (process.platform !== "win32") {
+    return undefined;
+  }
+  const command =
+    "$p = Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1; if ($p) { Join-Path $p.InstallLocation 'app/resources/codex.exe' }";
+  try {
+    const proc = Bun.spawnSync(
+      ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+    );
+    if (proc.exitCode !== 0) {
+      return undefined;
+    }
+    const candidate = new TextDecoder("utf-8").decode(proc.stdout).trim();
+    return candidate.length > 0 ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function detectCurrentDevice(options?: {
   readonly roots?: DeviceRoots | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly codexCandidates?: ReadonlyArray<string | undefined> | undefined;
+  readonly claudeCandidates?: ReadonlyArray<string | undefined> | undefined;
 }): DeviceInfo {
   const env = options?.env ?? process.env;
   const roots = options?.roots ?? DeviceRoots.current({ env });
@@ -153,11 +176,16 @@ export function detectCurrentDevice(options?: {
   const hosts: Array<DeviceHost> = [];
   const absent: Array<Host> = [];
 
-  const codexAppCandidate =
-    process.platform === "darwin"
-      ? "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
-      : undefined;
-  const codexBin = locateCli("CODEX_CLI", "codex", [codexAppCandidate], env);
+  const codexDefaultCandidate =
+    env["CODEX_CLI"] !== undefined && env["CODEX_CLI"] !== ""
+      ? undefined
+      : process.platform === "darwin"
+        ? "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+        : process.platform === "win32"
+          ? discoverWindowsCodexAppCli()
+          : undefined;
+  const codexCandidates = options?.codexCandidates ?? [codexDefaultCandidate];
+  const codexBin = locateCli("CODEX_CLI", "codex", codexCandidates, env);
   if (codexBin !== undefined) {
     hosts.push({ host: "codex", cli: [codexBin] });
   } else {
@@ -170,7 +198,11 @@ export function detectCurrentDevice(options?: {
     "bin",
     process.platform === "win32" ? "claude.exe" : "claude",
   );
-  const claudeBin = locateCli("CLAUDE_CLI", "claude", [claudeLocal], env);
+  const claudeCandidates = options?.claudeCandidates ?? [
+    Bun.which("claude") ?? undefined,
+    claudeLocal,
+  ];
+  const claudeBin = locateCli("CLAUDE_CLI", "claude", claudeCandidates, env);
   if (claudeBin !== undefined) {
     hosts.push({ host: "claude", cli: [claudeBin] });
   } else {

@@ -252,13 +252,76 @@ describe("description loader, validator, and renderer", () => {
           // Reject unsorted plugins
           fs.writeFileSync(
             pinPath,
-            rendered.replace('["alpha","beta"]', '["beta","alpha"]'),
+            rendered.replace('["alpha", "beta"]', '["beta", "alpha"]'),
             "utf8",
           );
           const badErrors: Array<string> = [];
           expect(readRuntimePin(pinPath, badErrors)).toBeUndefined();
           expect(
             badErrors.some((e) => e.includes("sorted, distinct plugin names")),
+          ).toBe(true);
+
+          // Committed setup/codex-runtime.toml round-trips byte-for-byte
+          const committedPath = path.join(PUBLIC_SETUP, "codex-runtime.toml");
+          const committedErrors: Array<string> = [];
+          const committedPin = readRuntimePin(committedPath, committedErrors);
+          expect(committedErrors).toEqual([]);
+          expect(committedPin).toBeDefined();
+          if (committedPin !== undefined) {
+            expect(renderRuntimePin(committedPin)).toBe(
+              fs.readFileSync(committedPath, "utf8").replaceAll("\r\n", "\n"),
+            );
+          }
+        }),
+      ),
+    ));
+
+  test("checkPlacement resolves symlinked git worktrees and rejects nested repos", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-git-place-", (dir) =>
+        Effect.gen(function* () {
+          const realBase = path.join(dir, "real");
+          const pubRepo = path.join(realBase, "pub");
+          const privRepo = path.join(realBase, "priv");
+          const pubSetup = path.join(pubRepo, "setup");
+          const privSetup = path.join(privRepo, "setup");
+          fs.mkdirSync(pubSetup, { recursive: true });
+          fs.mkdirSync(privSetup, { recursive: true });
+          writeMinimalPublicRoot(pubSetup);
+
+          for (const repoDir of [pubRepo, privRepo]) {
+            const init = Bun.spawnSync(["git", "init", "-q"], {
+              cwd: repoDir,
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            expect(init.exitCode).toBe(0);
+          }
+
+          const linkBase = path.join(dir, "link");
+          fs.symlinkSync(
+            realBase,
+            linkBase,
+            process.platform === "win32" ? "junction" : "dir",
+          );
+
+          const setup = yield* loadSetup({
+            publicRoot: path.join(linkBase, "pub", "setup"),
+            privateRoot: path.join(linkBase, "priv", "setup"),
+          });
+          expect(Object.keys(setup.packages)).toContain("demo-pkg");
+
+          // A private setup inside the public git worktree is rejected even through a symlink
+          const nestedPriv = path.join(linkBase, "pub", "nested-private");
+          fs.mkdirSync(nestedPriv, { recursive: true });
+          const nestedErr = yield* loadSetup({
+            publicRoot: path.join(linkBase, "pub", "setup"),
+            privateRoot: nestedPriv,
+          }).pipe(Effect.flip);
+          expect(
+            nestedErr.problems.some((p) =>
+              p.includes("may not sit inside the public root"),
+            ),
           ).toBe(true);
         }),
       ),

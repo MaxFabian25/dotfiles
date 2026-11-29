@@ -296,7 +296,15 @@ function expandLeadingTilde(value: string): string {
 
 export function isRelativeTo(candidate: string, base: string): boolean {
   const rel = path.relative(path.resolve(base), path.resolve(candidate));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
+}
+
+function isSymlinkEntry(targetPath: string): boolean {
+  const stat = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  return stat !== undefined && stat.isSymbolicLink();
 }
 
 export function refuseLinkedAgentHomes(
@@ -313,12 +321,10 @@ export function refuseLinkedAgentHomes(
         if (value === undefined || value === "") {
           continue;
         }
-        const root = expandLeadingTilde(value);
+        const root = path.resolve(expandLeadingTilde(value));
         const target = path.join(root, configName);
-        const rootIsLink =
-          fs.existsSync(root) && fs.lstatSync(root).isSymbolicLink();
-        const targetIsLink =
-          fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink();
+        const rootIsLink = isSymlinkEntry(root);
+        const targetIsLink = isSymlinkEntry(target);
         if (rootIsLink || targetIsLink) {
           const linked = targetIsLink ? target : root;
           throw new Error(
@@ -378,7 +384,7 @@ function configuredHome(
     (explicitHome === undefined ||
       path.resolve(explicitHome) === path.resolve(os.homedir()))
   ) {
-    return expandLeadingTilde(value);
+    return path.resolve(expandLeadingTilde(value));
   }
   return undefined;
 }
@@ -431,6 +437,21 @@ function collectTreeFiles(
   };
 
   visit(root, "");
+  return out;
+}
+
+// Temporary Wave 1 shadow-parity helper matching Python's json.dumps(..., ensure_ascii=True)
+// for non-ASCII paths in tree_digest until Wave 3 performs the one-time RFC 8785 re-lock.
+export function escapeJsonNonAscii(jsonText: string): string {
+  let out = "";
+  for (let i = 0; i < jsonText.length; i += 1) {
+    const code = jsonText.charCodeAt(i);
+    if (code >= 0x80) {
+      out += `\\u${code.toString(16).padStart(4, "0")}`;
+    } else {
+      out += jsonText[i] ?? "";
+    }
+  }
   return out;
 }
 
@@ -532,7 +553,7 @@ function computeTreeDigest(
         (error) => new HostStateError({ message: error.message }),
       ),
     );
-    return bytesDigest(canonical);
+    return bytesDigest(escapeJsonNonAscii(canonical));
   });
 }
 
@@ -675,8 +696,12 @@ export class DeviceRoots {
     if (!changed) {
       return data;
     }
-    const serialized = Effect.runSync(encodeCanonicalJson(walked));
-    return new TextEncoder().encode(serialized);
+    try {
+      const serialized = Effect.runSync(encodeCanonicalJson(walked));
+      return new TextEncoder().encode(serialized);
+    } catch {
+      return new TextEncoder().encode(JSON.stringify(walked));
+    }
   }
 
   tokens(targetPath: string): string {
