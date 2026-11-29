@@ -128,6 +128,11 @@ function walkTreeEntries(root: string): ReadonlyArray<{
   return collected;
 }
 
+export interface HashedFileResult {
+  readonly sha256: string;
+  readonly cacheHit: boolean;
+}
+
 export class DigestCache extends Context.Service<
   DigestCache,
   {
@@ -135,6 +140,10 @@ export class DigestCache extends Context.Service<
       root: string,
       options?: SnapshotOptions,
     ) => Effect.Effect<TreeSnapshot, DigestCacheError | CanonicalJsonError>;
+    readonly hashFiles: (
+      paths: ReadonlyArray<string>,
+      options?: SnapshotOptions,
+    ) => Effect.Effect<ReadonlyMap<string, HashedFileResult>, DigestCacheError>;
   }
 >()("@dotfiles/platform/digest-cache/DigestCache") {
   static readonly makeLayer = (dbPath: string) =>
@@ -369,6 +378,122 @@ export class DigestCache extends Context.Service<
                   cacheHits,
                   cacheMisses,
                 } satisfies TreeSnapshot;
+              }),
+            hashFiles: (paths, options) =>
+              Effect.gen(function* () {
+                const fullAudit = options?.full === true;
+                const concurrency = options?.concurrency ?? 16;
+                const snapshotStartNs = yield* Clock.currentTimeNanos;
+                const pendingUpserts: Array<PendingUpsert> = [];
+
+                const pairs = yield* Effect.forEach(
+                  paths,
+                  (rawPath) =>
+                    Effect.gen(function* () {
+                      const fullPath = path.resolve(rawPath);
+                      const stat = yield* Effect.try({
+                        try: () => fs.statSync(fullPath, { bigint: true }),
+                        catch: (error) =>
+                          new DigestCacheError({
+                            targetPath: fullPath,
+                            message:
+                              error instanceof Error
+                                ? error.message
+                                : String(error),
+                          }),
+                      });
+
+                      const sizeStr = stat.size.toString();
+                      const mtimeNsStr = stat.mtimeNs.toString();
+                      const ctimeNsStr = stat.ctimeNs.toString();
+                      const inoStr = stat.ino.toString();
+
+                      if (!fullAudit) {
+                        const cached = yield* Effect.try({
+                          try: () => selectStmt.get(fullPath),
+                          catch: (error) =>
+                            new DigestCacheError({
+                              targetPath: dbPath,
+                              message:
+                                error instanceof Error
+                                  ? error.message
+                                  : String(error),
+                            }),
+                        });
+                        if (
+                          cached !== null &&
+                          cached.size === sizeStr &&
+                          cached.mtime_ns === mtimeNsStr &&
+                          cached.ctime_ns === ctimeNsStr &&
+                          cached.ino === inoStr &&
+                          isCacheEntryFresh(cached, snapshotStartNs)
+                        ) {
+                          return [
+                            rawPath,
+                            {
+                              sha256: cached.sha256,
+                              cacheHit: true,
+                            } satisfies HashedFileResult,
+                          ] as const;
+                        }
+                      }
+
+                      const beforeReadNs = yield* Clock.currentTimeNanos;
+                      const data = yield* Effect.tryPromise({
+                        try: (signal) => fsp.readFile(fullPath, { signal }),
+                        catch: (error) =>
+                          new DigestCacheError({
+                            targetPath: fullPath,
+                            message:
+                              error instanceof Error
+                                ? error.message
+                                : String(error),
+                          }),
+                      });
+                      const digest = sha256Hex(
+                        new Uint8Array(
+                          data.buffer,
+                          data.byteOffset,
+                          data.byteLength,
+                        ),
+                      );
+                      pendingUpserts.push({
+                        fullPath,
+                        size: sizeStr,
+                        mtimeNs: mtimeNsStr,
+                        ctimeNs: ctimeNsStr,
+                        ino: inoStr,
+                        sha256: digest,
+                        cachedAtNs: beforeReadNs.toString(),
+                      });
+                      return [
+                        rawPath,
+                        {
+                          sha256: digest,
+                          cacheHit: false,
+                        } satisfies HashedFileResult,
+                      ] as const;
+                    }),
+                  { concurrency },
+                );
+
+                if (pendingUpserts.length > 0) {
+                  yield* Effect.try({
+                    try: () => {
+                      upsertBatch(pendingUpserts);
+                    },
+                    catch: (error) =>
+                      new DigestCacheError({
+                        targetPath: dbPath,
+                        message:
+                          error instanceof Error
+                            ? error.message
+                            : String(error),
+                      }),
+                  });
+                }
+
+                return new Map<string, HashedFileResult>(pairs);
               }),
           });
         }),

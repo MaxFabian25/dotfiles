@@ -62,6 +62,19 @@ describe("DigestCache (bigint statSync + 2s NTFS racy-git guard)", () => {
               expect(afterEdit.sha256).not.toBe(safePopulate.sha256);
               expect(afterEdit.cacheHits).toBe(1);
               expect(afterEdit.cacheMisses).toBe(1);
+
+              // hashFiles shares the same SQLite cache + 2s guard
+              const hashedWarm = yield* cache.hashFiles([fileA, fileB]);
+              expect(hashedWarm.get(fileA)?.cacheHit).toBe(true);
+              expect(hashedWarm.get(fileB)?.cacheHit).toBe(true);
+              fs.writeFileSync(fileA, "hello-changed-again", "utf8");
+              const hashedAfterEdit = yield* cache.hashFiles([fileA, fileB]);
+              expect(hashedAfterEdit.get(fileA)?.cacheHit).toBe(false);
+              expect(hashedAfterEdit.get(fileB)?.cacheHit).toBe(true);
+              const hashedFull = yield* cache.hashFiles([fileB], {
+                full: true,
+              });
+              expect(hashedFull.get(fileB)?.cacheHit).toBe(false);
             }).pipe(
               Effect.provide(
                 Layer.mergeAll(
