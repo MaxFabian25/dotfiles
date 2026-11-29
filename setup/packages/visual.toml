@@ -3,7 +3,7 @@ note = "Owned visual explanation and PR walkthrough plugin replacing humanlayer/
 
 [source]
 local = "packages/visual/plugin"
-tree = "sha256:a4b9eb512558cba182f2d692769dbff338a8f28a2cf7b3dacaf218831fa3ea7a"
+tree = "sha256:9b6a10dbf90b8bd68bc2e37fdbcfd95fb4261ac3e2dd2d032aabe5a3a5aa77b2"
 
 [skills]
 explicit = ["visual-pr"]
