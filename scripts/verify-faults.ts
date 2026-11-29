@@ -136,84 +136,92 @@ const removeDir = (dir: string) =>
   ).pipe(Effect.ignore);
 
 const main = Effect.gen(function* () {
-  const cleanDir = yield* copyTree();
-  try {
-    const cleanLint = yield* runCmd(
-      [
-        EFFECT_TSGO_BIN,
-        "oxlint",
-        "--type-aware",
-        "packages/platform",
-        "packages/core",
-        "packages/cli",
-        "packages/devtools",
-      ],
-      cleanDir,
-    );
-    if (cleanLint.exitCode !== 0) {
-      yield* Console.error(`CLEAN LINT FAILED:\n${cleanLint.output}`);
-      return 1;
-    }
-    const cleanTsgo = yield* runCmd(
-      [EFFECT_TSGO_BIN, "tsc", "--noEmit"],
-      cleanDir,
-    );
-    if (cleanTsgo.exitCode !== 0) {
-      yield* Console.error(`CLEAN TSGO FAILED:\n${cleanTsgo.output}`);
-      return 1;
-    }
-  } finally {
-    yield* removeDir(cleanDir);
+  const cleanResult = yield* Effect.acquireUseRelease(
+    copyTree(),
+    (cleanDir) =>
+      Effect.gen(function* () {
+        const cleanLint = yield* runCmd(
+          [
+            EFFECT_TSGO_BIN,
+            "oxlint",
+            "--type-aware",
+            "packages/platform",
+            "packages/core",
+            "packages/cli",
+            "packages/devtools",
+          ],
+          cleanDir,
+        );
+        if (cleanLint.exitCode !== 0) {
+          yield* Console.error(`CLEAN LINT FAILED:\n${cleanLint.output}`);
+          return 1;
+        }
+        const cleanTsgo = yield* runCmd(
+          [EFFECT_TSGO_BIN, "tsc", "--noEmit"],
+          cleanDir,
+        );
+        if (cleanTsgo.exitCode !== 0) {
+          yield* Console.error(`CLEAN TSGO FAILED:\n${cleanTsgo.output}`);
+          return 1;
+        }
+        return 0;
+      }),
+    (cleanDir) => removeDir(cleanDir),
+  );
+  if (cleanResult !== 0) {
+    return cleanResult;
   }
 
   let caught = 0;
   const failures: Array<string> = [];
 
   for (const plant of PLANTS) {
-    const dir = yield* copyTree();
-    try {
-      const target = path.join(dir, plant.targetFile);
-      const original = yield* Effect.tryPromise({
-        try: (signal) => fs.readFile(target, { encoding: "utf8", signal }),
-        catch: (error) =>
-          new FaultCheckError({
-            message: error instanceof Error ? error.message : String(error),
-          }),
-      });
-      if (!original.includes(plant.find)) {
-        failures.push(`${plant.id}: NOT APPLIED`);
-        continue;
-      }
-      const mutated = original.replace(plant.find, plant.replace);
-      yield* Effect.tryPromise({
-        try: (signal) =>
-          fs.writeFile(target, mutated, { encoding: "utf8", signal }),
-        catch: (error) =>
-          new FaultCheckError({
-            message: error instanceof Error ? error.message : String(error),
-          }),
-      });
-      const cmd = Match.value(plant.kind).pipe(
-        Match.when("lint", () => [
-          EFFECT_TSGO_BIN,
-          "oxlint",
-          "--type-aware",
-          plant.targetFile,
-        ]),
-        Match.when("tsgo", () => [EFFECT_TSGO_BIN, "tsc", "--noEmit"]),
-        Match.exhaustive,
-      );
-      const res = yield* runCmd(cmd, dir);
-      if (res.exitCode !== 0 && res.output.includes(plant.expected)) {
-        caught += 1;
-      } else {
-        failures.push(
-          `${plant.id}: MISSED (exit=${String(res.exitCode)})\n${res.output.slice(0, 300)}`,
-        );
-      }
-    } finally {
-      yield* removeDir(dir);
-    }
+    yield* Effect.acquireUseRelease(
+      copyTree(),
+      (dir) =>
+        Effect.gen(function* () {
+          const target = path.join(dir, plant.targetFile);
+          const original = yield* Effect.tryPromise({
+            try: (signal) => fs.readFile(target, { encoding: "utf8", signal }),
+            catch: (error) =>
+              new FaultCheckError({
+                message: error instanceof Error ? error.message : String(error),
+              }),
+          });
+          if (!original.includes(plant.find)) {
+            failures.push(`${plant.id}: NOT APPLIED`);
+            return;
+          }
+          const mutated = original.replace(plant.find, plant.replace);
+          yield* Effect.tryPromise({
+            try: (signal) =>
+              fs.writeFile(target, mutated, { encoding: "utf8", signal }),
+            catch: (error) =>
+              new FaultCheckError({
+                message: error instanceof Error ? error.message : String(error),
+              }),
+          });
+          const cmd = Match.value(plant.kind).pipe(
+            Match.when("lint", () => [
+              EFFECT_TSGO_BIN,
+              "oxlint",
+              "--type-aware",
+              plant.targetFile,
+            ]),
+            Match.when("tsgo", () => [EFFECT_TSGO_BIN, "tsc", "--noEmit"]),
+            Match.exhaustive,
+          );
+          const res = yield* runCmd(cmd, dir);
+          if (res.exitCode !== 0 && res.output.includes(plant.expected)) {
+            caught += 1;
+          } else {
+            failures.push(
+              `${plant.id}: MISSED (exit=${String(res.exitCode)})\n${res.output.slice(0, 300)}`,
+            );
+          }
+        }),
+      (dir) => removeDir(dir),
+    );
   }
 
   if (failures.length > 0) {

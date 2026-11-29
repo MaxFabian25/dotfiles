@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Effect, Result } from "effect";
+import { DateTime, Effect, Result } from "effect";
 import { encodeCanonicalJson } from "../src/index.ts";
 
 describe("encodeCanonicalJson", () => {
@@ -28,6 +28,29 @@ describe("encodeCanonicalJson", () => {
         expect(Result.isFailure(res)).toBe(true);
         if (Result.isFailure(res)) {
           expect(res.failure._tag).toBe("CanonicalJsonError");
+        }
+      }),
+    ));
+
+  test("rejects Date, Map, Set, and sparse arrays instead of silently encoding {}", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const sparse: Array<number> = [];
+        sparse[0] = 1;
+        sparse[2] = 3;
+        const invalidInputs: ReadonlyArray<unknown> = [
+          DateTime.toDateUtc(DateTime.makeUnsafe("2026-11-29T00:00:00Z")),
+          new Map([["a", 1]]),
+          new Set(["a"]),
+          sparse,
+          [1, undefined, 3],
+        ];
+        for (const input of invalidInputs) {
+          const res = yield* Effect.result(encodeCanonicalJson(input));
+          expect(Result.isFailure(res)).toBe(true);
+          if (Result.isFailure(res)) {
+            expect(res.failure._tag).toBe("CanonicalJsonError");
+          }
         }
       }),
     ));

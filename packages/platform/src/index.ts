@@ -18,6 +18,11 @@ function compareCodeUnits(a: string, b: string): number {
   return a.length - b.length;
 }
 
+function isPlainObject(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function serializeValue(value: unknown): string {
   if (value === null) {
     return "null";
@@ -37,10 +42,33 @@ function serializeValue(value: unknown): string {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) {
-    const items = value.map((item) => serializeValue(item));
+    const items: Array<string> = [];
+    for (let i = 0; i < value.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, i)) {
+        throw new TypeError(
+          `Sparse array hole at index ${String(i)} cannot be serialized`,
+        );
+      }
+      const elem: unknown = value[i];
+      if (elem === undefined) {
+        throw new TypeError(
+          `Array element undefined at index ${String(i)} cannot be serialized`,
+        );
+      }
+      items.push(serializeValue(elem));
+    }
     return `[${items.join(",")}]`;
   }
   if (Predicate.isObject(value)) {
+    if (!isPlainObject(value)) {
+      const ctorName =
+        typeof value.constructor === "function" && value.constructor.name !== ""
+          ? value.constructor.name
+          : "non-plain object";
+      throw new TypeError(
+        `Non-plain object (${ctorName}) cannot be serialized`,
+      );
+    }
     const entries = Object.entries(value)
       .filter(([, entryValue]) => entryValue !== undefined)
       .sort(([keyA], [keyB]) => compareCodeUnits(keyA, keyB));
