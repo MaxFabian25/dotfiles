@@ -176,15 +176,15 @@ export function detectCurrentDevice(options?: {
   const hosts: Array<DeviceHost> = [];
   const absent: Array<Host> = [];
 
-  const codexDefaultCandidate =
+  const codexCandidates = options?.codexCandidates ?? [
     env["CODEX_CLI"] !== undefined && env["CODEX_CLI"] !== ""
       ? undefined
       : process.platform === "darwin"
         ? "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
         : process.platform === "win32"
           ? discoverWindowsCodexAppCli()
-          : undefined;
-  const codexCandidates = options?.codexCandidates ?? [codexDefaultCandidate];
+          : undefined,
+  ];
   const codexBin = locateCli("CODEX_CLI", "codex", codexCandidates, env);
   if (codexBin !== undefined) {
     hosts.push({ host: "codex", cli: [codexBin] });
