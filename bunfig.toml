@@ -3,3 +3,20 @@ bun = true
 
 [install]
 minimumReleaseAge = 86400
+
+[fmt]
+printWidth = 80
+ignorePatterns = [
+  "dist/**",
+  "packages/prose/**",
+  "packages/visual/**",
+  "skills/**",
+  "tests/**",
+  "config/**",
+  "setup/**",
+  "docs/**",
+  "*.md",
+  ".github/**",
+  ".venv/**",
+  ".sync/**",
+]
