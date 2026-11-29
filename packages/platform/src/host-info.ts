@@ -34,10 +34,7 @@ export class HostInfo extends Context.Service<
           targetOs === "linux" &&
           os.release().toLowerCase().includes("microsoft");
         const homeDir = os.homedir();
-        const stateDir =
-          targetOs === "windows"
-            ? path.join(homeDir, "AppData", "Local", "dotfiles")
-            : path.join(homeDir, ".local", "state", "dotfiles");
+        const stateDir = path.join(homeDir, ".local", "state", "dotfiles");
         return {
           os: targetOs,
           isWsl,

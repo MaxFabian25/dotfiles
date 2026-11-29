@@ -43,6 +43,20 @@ interface CacheRow {
   readonly cached_at_ns: string;
 }
 
+interface PendingUpsert {
+  readonly fullPath: string;
+  readonly size: string;
+  readonly mtimeNs: string;
+  readonly ctimeNs: string;
+  readonly ino: string;
+  readonly sha256: string;
+  readonly cachedAtNs: string;
+}
+
+// Two-second safety margin guards against coarse NTFS/FAT/ext4 timestamp
+// granularity where a rapid same-size rewrite leaves mtime/ctime unchanged.
+const RACY_MARGIN_NS = 2_000_000_000n;
+
 function sha256Hex(bytes: Uint8Array | string): string {
   const hasher = new Bun.CryptoHasher("sha256");
   hasher.update(bytes);
@@ -55,10 +69,12 @@ function toPosixRelative(root: string, target: string): string {
 
 function openCacheDb(dbPath: string): Database {
   if (dbPath !== ":memory:") {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   }
   const db = new Database(dbPath);
+  db.run("PRAGMA busy_timeout = 5000;");
   db.run("PRAGMA journal_mode = WAL;");
+  db.run("PRAGMA synchronous = NORMAL;");
   db.run(`
     CREATE TABLE IF NOT EXISTS file_digests (
       path TEXT PRIMARY KEY,
@@ -71,6 +87,17 @@ function openCacheDb(dbPath: string): Database {
     );
   `);
   return db;
+}
+
+function isCacheEntryFresh(cached: CacheRow, snapshotStartNs: bigint): boolean {
+  const mtimeNs = BigInt(cached.mtime_ns);
+  const ctimeNs = BigInt(cached.ctime_ns);
+  const newestFileNs = mtimeNs >= ctimeNs ? mtimeNs : ctimeNs;
+  const cachedAtNs = BigInt(cached.cached_at_ns);
+  return (
+    newestFileNs + RACY_MARGIN_NS < cachedAtNs &&
+    newestFileNs + RACY_MARGIN_NS < snapshotStartNs
+  );
 }
 
 function walkTreeEntries(root: string): ReadonlyArray<{
@@ -145,6 +172,21 @@ export class DigestCache extends Context.Service<
                sha256 = excluded.sha256,
                cached_at_ns = excluded.cached_at_ns`,
           );
+          const upsertBatch = db.transaction(
+            (rows: ReadonlyArray<PendingUpsert>) => {
+              for (const row of rows) {
+                upsertStmt.run(
+                  row.fullPath,
+                  row.size,
+                  row.mtimeNs,
+                  row.ctimeNs,
+                  row.ino,
+                  row.sha256,
+                  row.cachedAtNs,
+                );
+              }
+            },
+          );
 
           return DigestCache.of({
             snapshotTree: (root, options) =>
@@ -152,6 +194,7 @@ export class DigestCache extends Context.Service<
                 const resolvedRoot = path.resolve(root);
                 const fullAudit = options?.full === true;
                 const concurrency = options?.concurrency ?? 16;
+                const snapshotStartNs = yield* Clock.currentTimeNanos;
 
                 const rawEntries = yield* Effect.try({
                   try: () => walkTreeEntries(resolvedRoot),
@@ -162,6 +205,8 @@ export class DigestCache extends Context.Service<
                         error instanceof Error ? error.message : String(error),
                     }),
                 });
+
+                const pendingUpserts: Array<PendingUpsert> = [];
 
                 const hashedEntries = yield* Effect.forEach(
                   rawEntries,
@@ -211,14 +256,24 @@ export class DigestCache extends Context.Service<
                       const inoStr = stat.ino.toString();
 
                       if (!fullAudit) {
-                        const cached = selectStmt.get(item.fullPath);
+                        const cached = yield* Effect.try({
+                          try: () => selectStmt.get(item.fullPath),
+                          catch: (error) =>
+                            new DigestCacheError({
+                              targetPath: dbPath,
+                              message:
+                                error instanceof Error
+                                  ? error.message
+                                  : String(error),
+                            }),
+                        });
                         if (
                           cached !== null &&
                           cached.size === sizeStr &&
                           cached.mtime_ns === mtimeNsStr &&
                           cached.ctime_ns === ctimeNsStr &&
                           cached.ino === inoStr &&
-                          BigInt(cached.mtime_ns) < BigInt(cached.cached_at_ns)
+                          isCacheEntryFresh(cached, snapshotStartNs)
                         ) {
                           return {
                             relativePath,
@@ -249,15 +304,15 @@ export class DigestCache extends Context.Service<
                           data.byteLength,
                         ),
                       );
-                      upsertStmt.run(
-                        item.fullPath,
-                        sizeStr,
-                        mtimeNsStr,
-                        ctimeNsStr,
-                        inoStr,
-                        digest,
-                        beforeReadNs.toString(),
-                      );
+                      pendingUpserts.push({
+                        fullPath: item.fullPath,
+                        size: sizeStr,
+                        mtimeNs: mtimeNsStr,
+                        ctimeNs: ctimeNsStr,
+                        ino: inoStr,
+                        sha256: digest,
+                        cachedAtNs: beforeReadNs.toString(),
+                      });
                       return {
                         relativePath,
                         kind: "file" as const,
@@ -267,6 +322,22 @@ export class DigestCache extends Context.Service<
                     }),
                   { concurrency },
                 );
+
+                if (pendingUpserts.length > 0) {
+                  yield* Effect.try({
+                    try: () => {
+                      upsertBatch(pendingUpserts);
+                    },
+                    catch: (error) =>
+                      new DigestCacheError({
+                        targetPath: dbPath,
+                        message:
+                          error instanceof Error
+                            ? error.message
+                            : String(error),
+                      }),
+                  });
+                }
 
                 const sorted = [...hashedEntries].sort((a, b) =>
                   a.relativePath < b.relativePath

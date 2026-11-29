@@ -8,7 +8,7 @@ import type {
 } from "@dotfiles/platform";
 import { Clock, Effect, Schema } from "effect";
 
-export const CLAIM_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
+export const CLAIM_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}$/u;
 
 export const ClaimRecordSchema = Schema.Struct({
   who: Schema.NonEmptyString,
@@ -74,8 +74,8 @@ function claimFilePath(claimsDir: string, name: string): string {
   return path.join(claimsDir, `${name}.json`);
 }
 
-function claimLockPath(claimsDir: string, name: string): string {
-  return path.join(claimsDir, `${name}.lock`);
+function claimLockPath(claimsDir: string): string {
+  return path.join(claimsDir, ".lock");
 }
 
 function formatIsoSeconds(epochMs: number): string {
@@ -127,8 +127,7 @@ export const takeClaim = Effect.fn("takeClaim")(function* (
 ) {
   const name = yield* validateClaimName(input.name);
   const hours = yield* validateHours(input.hours ?? 2);
-  const who = input.who.trim();
-  if (who.length === 0) {
+  if (input.who.length === 0) {
     return yield* new ClaimValidationError({
       message: "Claim owner (--who) must be non-empty",
     });
@@ -136,19 +135,23 @@ export const takeClaim = Effect.fn("takeClaim")(function* (
   const lock = yield* ProcessLock;
   const afs = yield* AtomicFs;
   return yield* lock.withLock(
-    claimLockPath(input.claimsDir, name),
+    claimLockPath(input.claimsDir),
     Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
       const existing = yield* readActiveClaim(input.claimsDir, name);
-      if (existing !== null && existing.who !== who) {
+      if (existing !== null && existing.who !== input.who) {
         return yield* new ClaimConflictError({
           claim: name,
           holder: existing,
         });
       }
+      const resolvedNote =
+        input.note !== undefined && input.note.length > 0
+          ? input.note
+          : (existing?.note ?? "");
       const next: ClaimRecord = {
-        who,
-        ...(input.note !== undefined ? { note: input.note } : {}),
+        who: input.who,
+        note: resolvedNote,
         since: existing !== null ? existing.since : formatIsoSeconds(nowMs),
         until: formatIsoSeconds(nowMs + Math.round(hours * 3_600_000)),
       };
@@ -165,15 +168,20 @@ export const takeClaim = Effect.fn("takeClaim")(function* (
 export const releaseClaim = Effect.fn("releaseClaim")(function* (
   claimsDir: string,
   rawName: string,
-  who?: string,
+  who: string,
 ) {
   const name = yield* validateClaimName(rawName);
+  if (who.length === 0) {
+    return yield* new ClaimValidationError({
+      message: "Claim owner (--who) must be non-empty",
+    });
+  }
   const lock = yield* ProcessLock;
   return yield* lock.withLock(
-    claimLockPath(claimsDir, name),
+    claimLockPath(claimsDir),
     Effect.gen(function* () {
       const existing = yield* readActiveClaim(claimsDir, name);
-      if (existing !== null && who !== undefined && existing.who !== who) {
+      if (existing !== null && existing.who !== who) {
         return yield* new ClaimConflictError({
           claim: name,
           holder: existing,

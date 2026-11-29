@@ -52,6 +52,15 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
       "src",
       "process-lock.ts",
     );
+    fs.symlinkSync(
+      path.join(REPO_ROOT, "node_modules"),
+      path.join(dir, "node_modules"),
+    );
+    fs.writeFileSync(
+      path.join(dir, "bunfig.toml"),
+      '[install]\nauto = "disable"\n',
+      "utf8",
+    );
     fs.writeFileSync(
       holderScript,
       [

@@ -125,6 +125,12 @@ export const scanLeaks = Effect.fn("scanLeaks")(function* (
       ),
     );
 
+  if (headCheck.exitCode !== 0 && headCheck.exitCode !== 1) {
+    return yield* new LeakScanError({
+      message: `git rev-parse failed in ${options.publicRoot}: ${headCheck.stderr.trim()}`,
+    });
+  }
+
   if (headCheck.exitCode === 0 && headCheck.stdout.trim().length > 0) {
     const revList = yield* runner
       .run({
@@ -146,6 +152,11 @@ export const scanLeaks = Effect.fn("scanLeaks")(function* (
             }),
         ),
       );
+    if (revList.exitCode !== 0) {
+      return yield* new LeakScanError({
+        message: `git rev-list failed in ${options.publicRoot}: ${revList.stderr.trim()}`,
+      });
+    }
     const commits = revList.stdout
       .split(/\s+/u)
       .filter((entry) => entry.length > 0);
@@ -175,6 +186,11 @@ export const scanLeaks = Effect.fn("scanLeaks")(function* (
               }),
           ),
         );
+      if (commitGrep.exitCode !== 0 && commitGrep.exitCode !== 1) {
+        return yield* new LeakScanError({
+          message: `git grep on commits failed in ${options.publicRoot}: ${commitGrep.stderr.trim()}`,
+        });
+      }
       for (const line of commitGrep.stdout.split(/\r?\n/u)) {
         if (line.length === 0) {
           continue;
@@ -207,6 +223,11 @@ export const scanLeaks = Effect.fn("scanLeaks")(function* (
                 }),
             ),
           );
+        if (msgRes.exitCode !== 0) {
+          return yield* new LeakScanError({
+            message: `git show failed in ${options.publicRoot}: ${msgRes.stderr.trim()}`,
+          });
+        }
         const lowered = msgRes.stdout.toLowerCase();
         if (
           patterns.some((pattern) => lowered.includes(pattern.toLowerCase()))

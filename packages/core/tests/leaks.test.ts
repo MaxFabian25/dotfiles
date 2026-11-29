@@ -87,4 +87,59 @@ describe("scanLeaks", () => {
         }
       }).pipe(Effect.provide(CommandRunner.layer)),
     ));
+
+  test("fails closed with LeakScanError when git grep on commits exits 128", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-leaks-e-"));
+        fs.mkdirSync(path.join(dir, "config", "privacy"), { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, "config", "privacy", "public-denylist.txt"),
+          "secret-token\n",
+          "utf8",
+        );
+        try {
+          const res = yield* Effect.result(
+            scanLeaks({ publicRoot: dir, privateRoot: dir }),
+          );
+          expect(Result.isFailure(res)).toBe(true);
+          if (Result.isFailure(res)) {
+            expect(res.failure._tag).toBe("LeakScanError");
+            expect(res.failure.message).toContain("git grep on commits failed");
+          }
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      }).pipe(
+        Effect.provideService(
+          CommandRunner,
+          CommandRunner.of({
+            run: ({ cmd }) => {
+              if (cmd.includes("rev-parse")) {
+                return Effect.succeed({
+                  exitCode: 0,
+                  stdout: "abcdef1234567890\n",
+                  stderr: "",
+                });
+              }
+              if (cmd.includes("rev-list")) {
+                return Effect.succeed({
+                  exitCode: 0,
+                  stdout: "abcdef1234567890\n",
+                  stderr: "",
+                });
+              }
+              if (cmd.includes("grep") && cmd.includes("abcdef1234567890")) {
+                return Effect.succeed({
+                  exitCode: 128,
+                  stdout: "",
+                  stderr: "fatal: bad object",
+                });
+              }
+              return Effect.succeed({ exitCode: 1, stdout: "", stderr: "" });
+            },
+          }),
+        ),
+      ),
+    ));
 });

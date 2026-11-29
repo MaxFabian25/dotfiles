@@ -63,7 +63,22 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
             resumeCall(Effect.fail(error));
           },
         });
-        ws.send(JSON.stringify({ id, method, params: params ?? {} }));
+        let payload: string;
+        try {
+          payload = JSON.stringify({ id, method, params: params ?? {} });
+          ws.send(payload);
+        } catch (error) {
+          pending.delete(id);
+          resumeCall(
+            Effect.fail(
+              new CdpError({
+                method,
+                message: error instanceof Error ? error.message : String(error),
+              }),
+            ),
+          );
+          return;
+        }
         return Effect.sync(() => {
           pending.delete(id);
         });

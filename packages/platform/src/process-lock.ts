@@ -127,7 +127,8 @@ function getWinKernel32() {
   return cachedWinLib.symbols;
 }
 
-function acquireNativeLock(lockPath: string): NativeLockHandle {
+function acquireNativeLock(rawLockPath: string): NativeLockHandle {
+  const lockPath = path.resolve(rawLockPath);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   if (process.platform === "win32") {
     const k32 = getWinKernel32();

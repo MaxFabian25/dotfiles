@@ -68,8 +68,13 @@ const writeTempAndRename = Effect.fn("writeTempAndRename")(function* (
   yield* Effect.acquireUseRelease(
     Effect.tryPromise({
       try: async (signal) => {
-        await fs.writeFile(tmpPath, bytes, { signal });
-        return tmpPath;
+        try {
+          await fs.writeFile(tmpPath, bytes, { signal });
+          return tmpPath;
+        } catch (error) {
+          await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+          throw error;
+        }
       },
       catch: (error) =>
         new AtomicFsError({

@@ -52,6 +52,7 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
           });
           expect(renewed.since).toBe("2026-11-29T12:00:00Z");
           expect(renewed.until).toBe("2026-11-29T15:00:00Z");
+          expect(renewed.note).toBe("pulling release");
 
           const activeBefore = yield* listActiveClaims(dir);
           expect(activeBefore.length).toBe(1);
