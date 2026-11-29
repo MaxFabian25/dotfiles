@@ -23,7 +23,7 @@ Edit the generated `body.html` to turn raw file cards into a peer walkthrough:
 1. **Summary panel:** insert a short `<section class="vk-panel">` below the generated `<header>` with 2 to 4 plain-English sentences explaining what changed, why, and the main risk.
 2. **Narrative order:** reorder `core` `details.vk-card` blocks by story order (entry point -> core logic -> persistence), keeping `tests` and `mechanical` collapsed.
 3. **Pseudocode and gotchas:** add a concise `.vk-code` pseudocode block and `.vk-callout-warn` above dense diffs, and optionally add a `data-vk-sequence` or `data-vk-fsm` block when the PR alters protocol flow or state transitions.
-4. **Line-anchored comments:** embed `<script id="vk-comments-json" type="application/json">` mapping diff keys to `[{"line": 44, "side": "new", "author": "Review", "text": "..."}]` to pin notes directly below specific diff lines.
+4. **Line-anchored comments:** edit or extend the existing `<script id="vk-comments-json" type="application/json">` block (or add one if absent) mapping diff keys to `[{"line": 44, "side": "new", "author": "Review", "text": "..."}]` to pin notes directly below specific diff lines.
 5. **Review checklist:** tailor the 3 to 5 `.vk-checklist` items to concrete invariants the reviewer should verify.
 
 ## Step 3. Compile, verify, and show
@@ -40,7 +40,7 @@ python3 ../../scripts/build.py \
 python3 ../../scripts/check.py --browser /abs/path/pr-work/pr-walkthrough.html
 ```
 
-Pass `--style vega` for quieter monochrome chrome on dense code, or `--mode standalone` when opening in a desktop browser (which enables the built-in Light/Dark + style bar and side-by-side split diffs).
+Pass `--style vega` for quieter monochrome chrome on dense code, or `--mode standalone` when opening in a desktop browser (which enables the built-in Light/Dark + style bar and a wider 980 px canvas; split diffs work in both modes whenever the container is 600 px or wider).
 
 In T3 Code, verify with `html_preview` (if it times out twice, inspect with headless Chromium screenshots via `agent-browser` at 728 px and 390 px) and display inline with `html_render` using the returned `contentHeight`. Outside T3 Code, open `pr-walkthrough.html` in a browser.
 

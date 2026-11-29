@@ -123,7 +123,9 @@ EXT_TO_LANG = {
     ".zsh": "sh",
 }
 
-DIFF_HEADER_RE = re.compile(r'^diff --git (?:"a/(.+)"|a/(.+?)) (?:"b/(.+)"|b/(.+))$')
+DIFF_HEADER_RE = re.compile(
+    r'^diff --git (?:"a/((?:[^"\\]|\\.)+)"|a/(.+?)) (?:"b/((?:[^"\\]|\\.)+)"|b/(.+))$'
+)
 JS_IMPORT_RE = re.compile(
     r"""(?:import\s+(?:[\s\S]*?\s+from\s+)?|export\s+(?:[\s\S]*?\s+from\s+)?|require\s*\(\s*)["']([^"']+)["']"""
 )
@@ -196,17 +198,55 @@ def classify_file(path: str) -> str:
     return "core"
 
 
+def _unquote_git_path(raw: str, *, quoted: bool = False) -> str:
+    """Decode a git C-quoted path (octal UTF-8 bytes and backslash escapes)."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1]
+        quoted = True
+    if not quoted or "\\" not in s:
+        return s
+    out = bytearray()
+    i = 0
+    simple = {
+        "\\": b"\\",
+        '"': b'"',
+        "a": b"\a",
+        "b": b"\b",
+        "f": b"\f",
+        "n": b"\n",
+        "r": b"\r",
+        "t": b"\t",
+        "v": b"\v",
+    }
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s):
+            nxt = s[i + 1]
+            if i + 3 < len(s) and all(c in "01234567" for c in s[i + 1 : i + 4]):
+                out.append(int(s[i + 1 : i + 4], 8))
+                i += 4
+                continue
+            if nxt in simple:
+                out.extend(simple[nxt])
+                i += 2
+                continue
+        out.extend(s[i].encode("utf-8"))
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
 def parse_unified_diff_by_file(diff_text: str) -> dict[str, dict[str, Any]]:
-    """Parse a multi-file unified diff into per-file patches and +/- counts."""
+    """Parse a multi-file unified diff into per-file hunk-only patches and +/- counts."""
     files: dict[str, dict[str, Any]] = {}
     current_path: str | None = None
     current_lines: list[str] = []
     additions = 0
     deletions = 0
     status = "modified"
+    in_hunk = False
 
     def flush() -> None:
-        nonlocal current_path, current_lines, additions, deletions, status
+        nonlocal current_path, current_lines, additions, deletions, status, in_hunk
         if current_path is not None:
             files[current_path] = {
                 "filename": current_path,
@@ -221,34 +261,52 @@ def parse_unified_diff_by_file(diff_text: str) -> dict[str, dict[str, Any]]:
         additions = 0
         deletions = 0
         status = "modified"
+        in_hunk = False
 
     for line in diff_text.splitlines():
         m = DIFF_HEADER_RE.match(line)
         if m:
             flush()
-            current_path = m.group(3) or m.group(4) or m.group(1) or m.group(2)
-            current_lines = [line]
+            if m.group(3) is not None:
+                current_path = _unquote_git_path(m.group(3), quoted=True)
+            elif m.group(4) is not None:
+                current_path = m.group(4)
+            elif m.group(1) is not None:
+                current_path = _unquote_git_path(m.group(1), quoted=True)
+            else:
+                current_path = m.group(2)
+            in_hunk = False
             continue
 
         if current_path is None:
             # Support single-file diff without leading `diff --git` header.
-            if line.startswith("+++ b/"):
-                current_path = line[6:].strip()
-                current_lines = [line]
+            if line.startswith("+++ "):
+                raw_target = line[4:].strip()
+                if raw_target.startswith('"b/') and raw_target.endswith('"'):
+                    current_path = _unquote_git_path(raw_target[3:-1], quoted=True)
+                elif raw_target.startswith("b/"):
+                    current_path = raw_target[2:]
+                in_hunk = False
             continue
 
-        if line.startswith("new file mode "):
-            status = "added"
-        elif line.startswith("deleted file mode "):
-            status = "removed"
-        elif line.startswith("rename to "):
-            status = "renamed"
-            current_path = line[len("rename to "):].strip()
-        elif line.startswith("+") and not line.startswith("+++ "):
-            additions += 1
-        elif line.startswith("-") and not line.startswith("--- "):
-            deletions += 1
+        if not in_hunk:
+            if line.startswith("new file mode "):
+                status = "added"
+            elif line.startswith("deleted file mode "):
+                status = "removed"
+            elif line.startswith("rename to "):
+                status = "renamed"
+                current_path = _unquote_git_path(line[len("rename to "):].strip())
+            elif line.startswith("@@"):
+                in_hunk = True
+                current_lines.append(line)
+            continue
 
+        # Inside a hunk: classify strictly by leading diff sigil so deleted `-- ` lines are never dropped.
+        if line.startswith("+"):
+            additions += 1
+        elif line.startswith("-"):
+            deletions += 1
         current_lines.append(line)
 
     flush()
@@ -333,9 +391,9 @@ def extract_file_graph(files: list[dict[str, Any]] | dict[str, str]) -> dict[str
             continue
         ext = posixpath.splitext(src.lower())[1]
         for raw_line in patch.splitlines():
-            if raw_line.startswith(("diff ", "--- ", "+++ ", "@@")):
+            if raw_line.startswith(("diff ", "--- ", "+++ ", "@@", "-")):
                 continue
-            line = raw_line[1:] if raw_line[:1] in ("+", "-", " ") else raw_line
+            line = raw_line[1:] if raw_line[:1] in ("+", " ") else raw_line
             specs: list[str] = []
             if ext in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
                 specs.extend(JS_IMPORT_RE.findall(line))
@@ -647,7 +705,7 @@ def fetch_local_branch(base: str, cwd: Path) -> tuple[dict[str, Any], list[dict[
     status_out = _run_cmd(["git", "status", "--short"], cwd=cwd).strip()
     dirty_count = len([ln for ln in status_out.splitlines() if ln.strip()])
 
-    diff_flags = ["git", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color"]
+    diff_flags = ["git", "-c", "core.quotePath=false", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color"]
     proc = subprocess.run(
         [*diff_flags, f"{base}...HEAD"],
         cwd=str(cwd),

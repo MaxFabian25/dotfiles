@@ -332,7 +332,16 @@ window.VK = window.VK || {};
     var values = {};
     spec.controls.forEach(function (c) {
       var min = c.min != null ? Number(c.min) : 0;
-      var rawVal = c.value != null ? c.value : (c.type === "toggle" ? false : min);
+      var rawVal;
+      if (c.value != null) {
+        rawVal = c.value;
+      } else if (c.type === "toggle") {
+        rawVal = false;
+      } else if (c.type === "select" && Array.isArray(c.options) && c.options.length) {
+        rawVal = typeof c.options[0] === "object" ? c.options[0].value : c.options[0];
+      } else {
+        rawVal = min;
+      }
       var initVal = c.type === "toggle" ? Boolean(rawVal) : (c.type === "range" ? Number(rawVal) : rawVal);
       defaults[c.id] = initVal;
       values[c.id] = initVal;

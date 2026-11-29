@@ -78,6 +78,17 @@ class VisualKitTests(unittest.TestCase):
         self.assertNotIn("initDiffRenderer", out)
         self.assertEqual(check_mod.check_static(out), [])
 
+        # A playground with a linked "chart" spec auto-bundles chart.js without an explicit [data-vk-chart].
+        pg_chart = (
+            '<div data-vk-playground><script type="application/json">'
+            '{"controls":[],"chart":{"type":"bar","categories":["A"],"series":[{"name":"S","values":[1]}]}}'
+            "</script></div>"
+        )
+        out_pg_chart = build_mod.compile_html(pg_chart, title="Playground linked chart")
+        self.assertIn("renderPlayground", out_pg_chart)
+        self.assertIn("renderChart", out_pg_chart)
+        self.assertEqual(check_mod.check_static(out_pg_chart), [])
+
     def test_build_rejects_full_html_document_input(self) -> None:
         with self.assertRaises(ValueError):
             build_mod.compile_html("<!doctype html><html><body>hi</body></html>")
@@ -134,6 +145,10 @@ class VisualKitTests(unittest.TestCase):
             '<style>@import url("https://cdn.example.com/a.css");</style>',
             '<style>.x { background: url(https://cdn.example.com/bg.png); }</style>',
             '<img src="https://cdn.example.com/pic.png" alt="pic">',
+            '<img srcset="https://cdn.example.com/pic2x.png 2x" alt="pic">',
+            '<iframe src="https://cdn.example.com/embed"></iframe>',
+            '<div style="background: url(https://cdn.example.com/bg.png)">x</div>',
+            '<svg role="img" aria-label="icon"><use href="https://cdn.example.com/sprite.svg#a"/></svg>',
             '<script src="//cdn.example.com/a.js"></script>',
         ):
             page = (
@@ -144,6 +159,19 @@ class VisualKitTests(unittest.TestCase):
                 any("external" in msg for msg in check_mod.check_static(page)),
                 f"expected external URL check to catch: {snippet}",
             )
+
+        # Prose URLs, code snippets, links, and diff JSON containing CSS @import/url() must NOT false-positive.
+        code_page = build_mod.compile_html(
+            '<section class="vk-panel">'
+            '<pre class="vk-code"><code>const endpoint = new URL("https://api.example.com/v1/items");</code></pre>'
+            '<p><a href="https://github.com/example/repo/pull/1">Open PR</a></p>'
+            '<div data-vk-diff="styles.css"></div>'
+            "</section>",
+            diffs_json=json.dumps({
+                "styles.css": "@@ -1 +1,2 @@\n+@import url(https://fonts.googleapis.com/css2?family=Inter);\n+.hero { background: url(https://cdn.example.com/bg.png); }"
+            }),
+        )
+        self.assertEqual(check_mod.check_static(code_page), [])
 
     def test_check_browser_error_parsers(self) -> None:
         self.assertEqual(check_mod._parse_agent_browser_errors("No page errors\n\nnone\n[]\n"), [])
@@ -196,6 +224,64 @@ class VisualKitTests(unittest.TestCase):
         )
         self.assertNotIn('<img onerror=alert(1)>', body)
         self.assertIn("&quot;&gt;&lt;img onerror=alert(1)&gt;.ts", body)
+
+    def test_pr_canvas_hunk_only_patches_sql_comments_renames_quoted_paths_and_deleted_imports(self) -> None:
+        raw_diff = (
+            "diff --git a/schema.sql b/schema.sql\n"
+            "index 80ab5a4..b996d11 100644\n"
+            "--- a/schema.sql\n"
+            "+++ b/schema.sql\n"
+            "@@ -1,7 +1,4 @@\n"
+            "--- schema v1\n"
+            "--- owner: core\n"
+            " CREATE TABLE t (id int);\n"
+            " SELECT 1;\n"
+            " SELECT 2;\n"
+            " SELECT 3;\n"
+            "-SELECT 2;\n"
+            "diff --git a/old.py b/new.py\n"
+            "similarity index 100%\n"
+            "rename from old.py\n"
+            "rename to new.py\n"
+            'diff --git "a/\\303\\251.py" "b/\\303\\251.py"\n'
+            "new file mode 100644\n"
+            "index 0000000..1111111\n"
+            "--- /dev/null\n"
+            '+++ "b/\\303\\251.py"\n'
+            "@@ -0,0 +1,2 @@\n"
+            "-import obsolete\n"
+            "+x = 1\n"
+            'diff --git "a/q\\"x.py" "b/q\\"x.py"\n'
+            "index 2222222..3333333 100644\n"
+            '--- "a/q\\"x.py"\n'
+            '+++ "b/q\\"x.py"\n'
+            "@@ -1 +1 @@\n"
+            "-a = 1\n"
+            "+a = 2\n"
+        )
+        parsed = pr_mod.parse_unified_diff_by_file(raw_diff)
+        self.assertIn("schema.sql", parsed)
+        sql = parsed["schema.sql"]
+        self.assertEqual(sql["deletions"], 3)
+        self.assertNotIn("index 80ab5a4", sql["patch"])
+        self.assertTrue(sql["patch"].startswith("@@ -1,7 +1,4 @@"))
+        self.assertIn("--- schema v1", sql["patch"])
+
+        self.assertIn("new.py", parsed)
+        self.assertEqual(parsed["new.py"]["status"], "renamed")
+        self.assertEqual(parsed["new.py"]["patch"], "")
+
+        self.assertIn("é.py", parsed)
+        self.assertEqual(parsed["é.py"]["status"], "added")
+        self.assertNotIn("new file mode", parsed["é.py"]["patch"])
+        self.assertIn('q"x.py', parsed)
+
+        # Deleted import lines must not appear as active import edges.
+        graph = pr_mod.extract_file_graph([
+            {"filename": "pkg/a.py", "patch": "@@ -1 +1 @@\n-from .b import old\n+x = 1"},
+            {"filename": "pkg/b.py", "patch": "@@ -1 +1 @@\n+y = 2"},
+        ])
+        self.assertEqual(graph["edges"], [])
 
     def test_pr_canvas_classifies_parses_extracts_graph_and_compiles(self) -> None:
         self.assertEqual(pr_mod.classify_file("src/http/retry.ts"), "core")
@@ -342,17 +428,59 @@ for (const lang of ['html', 'ts', 'py']) {
   if (hi.includes('<img')) throw new Error('raw HTML survived highlightCode for ' + lang + ': ' + hi);
 }
 
-// 3. Large diff (1000 del + 1000 add) stays fast (O(N) shingle index + cap).
-const big = ['@@ -1,1000 +1,1000 @@'];
-for (let i = 0; i < 1000; i++) big.push('-const old_' + i + ' = ' + i + ';');
-for (let i = 0; i < 1000; i++) big.push('+const new_' + i + ' = ' + i + ';');
+// 3. Large diff INSIDE the 1500-line shingle cap (700 del + 700 add = 1400) runs shingle index fast.
+const big = ['@@ -1,700 +1,700 @@'];
+for (let i = 0; i < 700; i++) big.push('-const old_line = 42;');
+for (let i = 0; i < 700; i++) big.push('+const old_line = 42;');
 const elBig = makeEl(800);
 const t0 = Date.now();
 VK.renderDiff(elBig, big.join('\\n'), { lang: 'ts', hideImports: false, hideWhitespace: false });
 const elapsed = Date.now() - t0;
-if (elapsed > 500) throw new Error('large diff too slow: ' + elapsed + 'ms');
+if (elapsed > 500) throw new Error('1400-line shingle diff too slow: ' + elapsed + 'ms');
 
-// 4. Moved 3-line block detection + split view rendering.
+// 4. Raw git headers are skipped while deleted `-- ` SQL comment lines inside hunks are preserved.
+const sqlDiff = [
+  'diff --git a/schema.sql b/schema.sql',
+  'index 80ab5a4..b996d11 100644',
+  '--- a/schema.sql',
+  '+++ b/schema.sql',
+  '@@ -1,7 +1,4 @@',
+  '--- schema v1',
+  '--- owner: core',
+  ' CREATE TABLE t (id int);',
+  ' SELECT 1;',
+  ' SELECT 2;',
+  ' SELECT 3;',
+  '-SELECT 2;'
+].join('\\n');
+const elSql = makeEl(800);
+VK.renderDiff(elSql, sqlDiff, { lang: 'sql', hideImports: false, hideWhitespace: true });
+if (elSql.innerHTML.includes('index 80ab5a4')) throw new Error('git header leaked into diff table');
+if (!elSql.innerHTML.includes('<td class="vk-diff-ln">1</td><td class="vk-diff-ln"></td><td>-<span class="vk-syn-com">-- schema v1</span>')) {
+  throw new Error('deleted SQL comment line 1 missing or wrong line number: ' + elSql.innerHTML);
+}
+if (!elSql.innerHTML.includes('<td class="vk-diff-ln">3</td><td class="vk-diff-ln">1</td>')) {
+  throw new Error('CREATE TABLE oldLine/newLine wrong: ' + elSql.innerHTML);
+}
+if (!elSql.innerHTML.includes('<td class="vk-diff-ln">7</td><td class="vk-diff-ln"></td>')) {
+  throw new Error('final deleted SELECT 2 oldLine wrong: ' + elSql.innerHTML);
+}
+
+// 5. Moved 3-line block detection skips trivial braces/blank lines and marks substantive moves + split view.
+const trivialPatch = [
+  '@@ -1,8 +1,8 @@',
+  '-}',
+  '-',
+  '-}',
+  ' const keep = 1;',
+  '+}',
+  '+',
+  '+}'
+].join('\\n');
+const elTriv = makeEl(800);
+VK.renderDiff(elTriv, trivialPatch, { lang: 'ts', view: 'unified' });
+if (elTriv.innerHTML.includes('vk-diff-moved')) throw new Error('trivial braces should not be marked moved');
+
 const movedPatch = [
   '@@ -1,6 +1,6 @@',
   '-function helperA() {',
@@ -413,13 +541,19 @@ function makePlaygroundEl() {
 }
 
 const pgEl = makePlaygroundEl();
+let lastChangeDetail = null;
+pgEl.dispatchEvent = (ev) => { lastChangeDetail = ev.detail; };
 VK.renderPlayground(pgEl, {
   controls: [
     { id: 'q"x', type: 'range', label: 'Rate', min: 1, max: 10, value: 5 },
-    { id: 'flag', type: 'toggle', label: 'Enable jitter', value: true }
+    { id: 'flag', type: 'toggle', label: 'Enable jitter', value: true },
+    { id: 'tier', type: 'select', label: 'Tier', options: [{ label: 'Pro', value: 'pro' }, { label: 'Free', value: 'free' }] }
   ],
   outputs: [{ id: 'o"y', label: 'Out', expr: 'flag ? 10 : 0' }]
 });
+if (!lastChangeDetail || lastChangeDetail.values.tier !== 'pro') {
+  throw new Error('select without value did not default to first option: ' + JSON.stringify(lastChangeDetail));
+}
 if (!pgEl.innerHTML.includes('data-vk-ctrl-idx="0"')) throw new Error('missing numeric control index');
 const toggleMatch = pgEl.innerHTML.match(/<button[^>]*aria-labelledby="([^"]+)"[^>]*aria-pressed="true"[^>]*>/);
 if (!toggleMatch) throw new Error('toggle button missing aria-labelledby: ' + pgEl.innerHTML);

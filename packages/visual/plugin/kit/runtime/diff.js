@@ -242,6 +242,18 @@ window.VK = window.VK || {};
   }
 
   /* ---------- MOVED-BLOCK DETECTION (O(N) 3-line shingle index) ---------- */
+  function isTrivialCode(s) {
+    return !/[A-Za-z0-9]/.test(s);
+  }
+
+  function hasSubstantiveShingle(arr, idx) {
+    var count = 0;
+    if (!isTrivialCode(arr[idx])) count++;
+    if (!isTrivialCode(arr[idx + 1])) count++;
+    if (!isTrivialCode(arr[idx + 2])) count++;
+    return count >= 2;
+  }
+
   function detectMoves(dels, adds) {
     var TH = 3;
     var md = Object.create(null);
@@ -252,10 +264,11 @@ window.VK = window.VK || {};
     var delNorm = dels.map(function (d) { return normWs(d.code); });
     var addNorm = adds.map(function (a) { return normWs(a.code); });
 
-    /* Index consecutive 3-line add shingles for O(1) lookup */
+    /* Index consecutive 3-line substantive add shingles for O(1) lookup */
     var addIndex = Object.create(null);
     for (var ai = 0; ai <= adds.length - TH; ai++) {
       if (!adds[ai + 1].consecutive || !adds[ai + 2].consecutive) continue;
+      if (!hasSubstantiveShingle(addNorm, ai)) continue;
       var k3 = addNorm[ai] + "\u0000" + addNorm[ai + 1] + "\u0000" + addNorm[ai + 2];
       if (!addIndex[k3]) addIndex[k3] = [];
       if (addIndex[k3].length < 8) addIndex[k3].push(ai);
@@ -263,6 +276,7 @@ window.VK = window.VK || {};
 
     for (var di = 0; di <= dels.length - TH; di++) {
       if (md[di] || !dels[di + 1].consecutive || !dels[di + 2].consecutive) continue;
+      if (!hasSubstantiveShingle(delNorm, di)) continue;
       var dk3 = delNorm[di] + "\u0000" + delNorm[di + 1] + "\u0000" + delNorm[di + 2];
       var candidates = addIndex[dk3];
       if (!candidates) continue;
@@ -386,17 +400,26 @@ window.VK = window.VK || {};
       return;
     }
 
+    var hasHunkHeader = raw.some(function (l) { return l.startsWith("@@"); });
+
     /* Collapse pure whitespace-only del/add pairs BEFORE parsing while preserving exact line counts */
     var collapsed = [];
     if (hideWhitespace) {
+      var inHunkWs = !hasHunkHeader;
       for (var i = 0; i < raw.length; i++) {
-        if (raw[i].startsWith("-") && !raw[i].startsWith("--- ")) {
+        if (raw[i].startsWith("@@")) {
+          inHunkWs = true;
+          collapsed.push(raw[i]);
+          continue;
+        }
+        if (!inHunkWs) continue;
+        if (raw[i].startsWith("-")) {
           var dr = [raw[i]];
           var j = i + 1;
-          while (j < raw.length && raw[j].startsWith("-") && !raw[j].startsWith("--- ")) { dr.push(raw[j]); j++; }
+          while (j < raw.length && raw[j].startsWith("-")) { dr.push(raw[j]); j++; }
           var ar = [];
           var k = j;
-          while (k < raw.length && raw[k].startsWith("+") && !raw[k].startsWith("+++ ")) { ar.push(raw[k]); k++; }
+          while (k < raw.length && raw[k].startsWith("+")) { ar.push(raw[k]); k++; }
           if (dr.length === ar.length && dr.length > 0 && dr.every(function (d, idx) { return isWsOnly(d, ar[idx]); })) {
             ar.forEach(function (a) { collapsed.push(" " + a.slice(1)); });
             i = k - 1;
@@ -409,25 +432,29 @@ window.VK = window.VK || {};
       collapsed = raw;
     }
 
-    /* Parse EVERY line first so oldLine and newLine are always 100% true to the file */
+    /* Parse EVERY hunk line strictly by leading sigil so git headers are skipped and deleted `-- ` lines survive */
     var dels = [];
     var adds = [];
     var parsed = [];
-    var oL = 0;
-    var nL = 0;
+    var inHunk = !hasHunkHeader;
+    var oL = hasHunkHeader ? 0 : 1;
+    var nL = hasHunkHeader ? 0 : 1;
     var prevD = false;
     var prevA = false;
 
     collapsed.forEach(function (line) {
-      if (line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("diff ")) return;
-      if (line.startsWith("\\ No newline")) return;
       if (line.startsWith("@@")) {
+        inHunk = true;
         var m = line.match(/@@ -(\d+)(?:,\d+)? \+(\d+)/);
         if (m) { oL = parseInt(m[1], 10); nL = parseInt(m[2], 10); }
         parsed.push({ type: "hunk", text: line });
         prevD = false;
         prevA = false;
-      } else if (line.startsWith("+")) {
+        return;
+      }
+      if (!inHunk) return;
+      if (line.startsWith("\\ No newline")) return;
+      if (line.startsWith("+")) {
         var isImpA = isImportLine(line);
         var ae = { type: "add", code: line.slice(1), newLine: nL, consecutive: prevA, idx: adds.length, isImport: isImpA };
         adds.push(ae);
@@ -452,6 +479,11 @@ window.VK = window.VK || {};
         prevA = false;
       }
     });
+
+    if (!parsed.length) {
+      el.innerHTML = '<div style="padding:10px 12px;color:var(--vk-fg-muted);font-size:12px;">No diff hunks</div>';
+      return;
+    }
 
     /* Filter imports ONLY after exact line numbers are assigned, preserving commented lines & folding runs */
     var visible = [];

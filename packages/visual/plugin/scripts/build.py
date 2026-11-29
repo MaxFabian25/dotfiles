@@ -53,6 +53,8 @@ def detect_features(body_fragment: str) -> list[str]:
     for marker, feat in AUTO_FEATURE_MARKERS:
         if marker in body_fragment and feat not in found:
             found.append(feat)
+    if "playground" in found and "chart" not in found and '"chart"' in body_fragment:
+        found.append("chart")
     return found
 
 

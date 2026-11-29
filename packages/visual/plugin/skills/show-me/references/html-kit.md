@@ -133,7 +133,7 @@ Supports `bar`, `hbar`, `grouped`, `stacked`, `line`, `area`, `waterfall`, and `
 
 ### 5. Explorable playground and before/after compare (`data-vk-playground`, `data-vk-compare`)
 
-- `data-vk-playground` binds declarative sliders, toggles, selects, and presets to safe arithmetic formula outputs (`.vk-kpis`) and optional linked charts.
+- `data-vk-playground` binds declarative sliders, toggles, selects, and presets to safe arithmetic formula outputs (`.vk-kpis`) and an optional linked `"chart"` spec whose `series[].values` may contain formula strings (`build.py` bundles `chart.js` automatically when `"chart"` is present).
 - `data-vk-compare` renders a side-by-side or toggleable Before/After comparison with automatic signed deltas (`+12`, `−48%`).
 
 ```html

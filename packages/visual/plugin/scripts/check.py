@@ -20,10 +20,24 @@ WIDTHS = (390, 728)
 SCHEMES = ("light", "dark")
 MIN_TEXT_PX = 12.0
 
-EXTERNAL_URL_RE = re.compile(
-    r"""<(?:link|script|img)\b[^>]*(?:href|src)\s*=\s*["'](?:https?:)?//|@import\s+(?:url\()?["'](?:https?:)?//|url\(\s*["']?(?:https?:)?//""",
+CSS_EXTERNAL_URL_RE = re.compile(
+    r"""@import\s+(?:url\s*\()?\s*["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//""",
     re.IGNORECASE,
 )
+EXT_SCHEME_RE = re.compile(r"""^\s*(?:https?:)?//""", re.IGNORECASE)
+EXTERNAL_RESOURCE_ATTRS: dict[str, tuple[str, ...]] = {
+    "link": ("href",),
+    "script": ("src",),
+    "img": ("src", "srcset"),
+    "iframe": ("src",),
+    "video": ("src", "poster"),
+    "audio": ("src",),
+    "source": ("src", "srcset"),
+    "embed": ("src",),
+    "object": ("data",),
+    "use": ("href", "xlink:href"),
+    "image": ("href", "xlink:href"),
+}
 ROOT_BLOCK_RE = re.compile(
     r"""(?:^|[}\s,])(?:html|body)(?:\s*,\s*(?:html|body))*\s*\{([^}]*)\}""",
     re.IGNORECASE | re.DOTALL,
@@ -187,7 +201,7 @@ BROWSER_PROBE = r"""
       const val = node.getAttribute(attr) || '';
       const label = attr + (val ? '=' + val.slice(0, 40) : '');
       if (attr === 'data-vk-workbench') {
-        if (!node.querySelector('.vk-wb-bar')) unhydrated.push(label);
+        if (node.dataset.vkWbReady !== 'true') unhydrated.push(label);
         return;
       }
       if (attr === 'data-vk-stepper') {
@@ -220,6 +234,8 @@ class _TagAuditor(HTMLParser):
         super().__init__()
         self.inaccessible_clicks: list[tuple[int, str]] = []
         self.unlabeled_svgs: list[int] = []
+        self.external_resources: list[tuple[int, str, str]] = []
+        self.inline_styles: list[tuple[int, str]] = []
         self.body_mode: str = "t3"
         self.in_style = False
         self.styles: list[str] = []
@@ -227,18 +243,35 @@ class _TagAuditor(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         t = tag.lower()
+        line = self.getpos()[0]
         if t == "body":
             self.body_mode = attr_map.get("data-mode", "t3") or "t3"
         elif t == "style":
             self.in_style = True
         elif t in ("div", "span") and "onclick" in attr_map:
             if attr_map.get("role") not in ("button", "tab") or "tabindex" not in attr_map:
-                self.inaccessible_clicks.append((self.getpos()[0], t))
+                self.inaccessible_clicks.append((line, t))
         elif t == "svg":
             aria_hidden = attr_map.get("aria-hidden", "").lower() == "true"
             has_img_label = attr_map.get("role") == "img" and bool(attr_map.get("aria-label", "").strip())
             if not aria_hidden and not has_img_label:
-                self.unlabeled_svgs.append(self.getpos()[0])
+                self.unlabeled_svgs.append(line)
+
+        if "style" in attr_map and attr_map["style"]:
+            self.inline_styles.append((line, attr_map["style"]))
+
+        for attr_name in EXTERNAL_RESOURCE_ATTRS.get(t, ()):
+            raw_val = attr_map.get(attr_name, "").strip()
+            if not raw_val:
+                continue
+            if attr_name == "srcset":
+                for candidate in raw_val.split(","):
+                    url_part = candidate.strip().split()[0] if candidate.strip() else ""
+                    if url_part and EXT_SCHEME_RE.match(url_part):
+                        self.external_resources.append((line, t, attr_name))
+                        break
+            elif EXT_SCHEME_RE.match(raw_val):
+                self.external_resources.append((line, t, attr_name))
 
     def handle_endtag(self, tag: str) -> None:
         if tag.lower() == "style":
@@ -258,10 +291,15 @@ def check_static(html_text: str) -> list[str]:
     if "'Geist'" not in css_text and '"Geist"' not in css_text:
         issues.append("missing explicit Geist font declaration in <style>")
 
-    if EXTERNAL_URL_RE.search(html_text):
-        issues.append("external http(s) <link> or <script> breaks self-contained HTML requirement")
-
     stripped_css = CSS_COMMENT_RE.sub("", css_text)
+    for line, tag, attr in auditor.external_resources:
+        issues.append(f"line {line}: <{tag} {attr}=...> loads an external resource; HTML must be self-contained")
+    if CSS_EXTERNAL_URL_RE.search(stripped_css):
+        issues.append("CSS uses external @import or url(...) resource; HTML must be self-contained")
+    for line, style_val in auditor.inline_styles:
+        if CSS_EXTERNAL_URL_RE.search(CSS_COMMENT_RE.sub("", style_val)):
+            issues.append(f"line {line}: inline style loads an external url(...) resource; HTML must be self-contained")
+
     for block_match in ROOT_BLOCK_RE.finditer(stripped_css):
         body = block_match.group(1)
         if VH_OR_FULL_HEIGHT_RE.search(body):
@@ -326,7 +364,11 @@ def check_browser(path: Path) -> list[str]:
         if opened.returncode != 0:
             return [f"agent-browser failed to open {path}: {(opened.stdout + opened.stderr).strip()}"]
         for scheme in SCHEMES:
-            run("set", "media", scheme)
+            media_res = run("set", "media", scheme)
+            if media_res.returncode != 0:
+                issues.append(
+                    f"{scheme}: agent-browser failed to set color scheme: {(media_res.stdout + media_res.stderr).strip()}"
+                )
             for width in WIDTHS:
                 tag = f"{scheme}/{width}px"
                 run("errors", "--clear")
@@ -340,6 +382,8 @@ def check_browser(path: Path) -> list[str]:
                     issues.append(f"{tag}: browser probe returned empty output")
                     continue
                 data = json.loads(json.loads(lines[-1]))
+                if data.get("scheme") != scheme:
+                    issues.append(f"{tag}: expected {scheme} color scheme, got {data.get('scheme')}")
                 if data["scroll"] > data["viewport"]:
                     issues.append(
                         f"{tag}: horizontal overflow (scrollWidth {data['scroll']} > viewport {data['viewport']})"
