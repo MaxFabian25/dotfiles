@@ -1,0 +1,13 @@
+{
+  "name": "@dotfiles/cli",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "dotfiles": "./src/index.ts"
+  },
+  "type": "module",
+  "dependencies": {
+    "@dotfiles/core": "workspace:*",
+    "@dotfiles/platform": "workspace:*"
+  }
+}

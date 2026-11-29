@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/@effect/tsgo/oxlint-schema.json",
+  "extends": [
+    "./node_modules/@effect/tsgo/oxlint-presets/recommended.json",
+    "./node_modules/effect-config/oxlint/base.json"
+  ],
+  "ignorePatterns": [
+    "packages/prose/**",
+    "packages/visual/**",
+    "skills/**",
+    "tests/**",
+    "config/**",
+    "setup/**",
+    ".venv/**",
+    ".sync/**"
+  ]
+}

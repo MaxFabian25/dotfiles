@@ -2,6 +2,16 @@
 !/*.py
 !/pyproject.toml
 !/uv.lock
+!/package.json
+!/bun.lock
+!/bunfig.toml
+!/tsconfig.json
+!/.oxfmtrc.json
+!/.oxlintrc.json
+!/.vscode/
+!/.vscode/settings.json
+!/scripts/
+!/scripts/**
 !/README.md
 !/AGENTS.md
 !/GLOSSARY.md
@@ -24,6 +34,8 @@
 !/packages/**
 !/tests/
 !/tests/**
+.env
+.env.*
 .venv/
 __pycache__/
 *.pyc

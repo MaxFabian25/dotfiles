@@ -1,0 +1,38 @@
+{
+  "name": "agent-dotfiles",
+  "private": true,
+  "workspaces": [
+    "packages/platform",
+    "packages/core",
+    "packages/cli",
+    "packages/devtools"
+  ],
+  "type": "module",
+  "scripts": {
+    "prepare": "effect-tsgo patch --typescript --oxlint",
+    "typecheck": "effect-tsgo tsc --noEmit",
+    "lint": "effect-tsgo oxlint --type-aware",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "doctor": "effect-doctor --strict .",
+    "verify:faults": "bun scripts/verify-faults.ts",
+    "test": "bun --no-env-file test packages/platform packages/core packages/cli packages/devtools",
+    "check": "bun run typecheck && bun run lint",
+    "verify": "bun run check && bun run format:check && bun run doctor && bun run test && bun run verify:faults"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.1.7",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.74.1",
+    "@oxlint/plugins": "1.95.0",
+    "@types/bun": "1.4.5",
+    "effect-config": "github:MaxFabian25/effect-config#eeaa099461afcf00edc148d33c32dcdeb65a597b",
+    "oxfmt": "0.80.0",
+    "oxlint": "1.95.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2"
+  },
+  "packageManager": "bun@1.4.5"
+}
