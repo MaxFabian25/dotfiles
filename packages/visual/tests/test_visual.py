@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -356,9 +357,20 @@ class VisualKitTests(unittest.TestCase):
             rc_check = check_mod.main([str(out)])
             self.assertEqual(rc_check, 0)
 
-    def test_playground_eval_expr_is_safe_and_accurate(self) -> None:
-        if subprocess.run(["node", "--version"], capture_output=True).returncode != 0:
+    def _run_node(self, script: str) -> subprocess.CompletedProcess[str]:
+        node_bin = shutil.which("node")
+        if not node_bin:
             self.skipTest("node not available")
+        return subprocess.run(
+            [node_bin, "-"],
+            input=script,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    def test_playground_eval_expr_is_safe_and_accurate(self) -> None:
         core = (PLUGIN_DIR / "kit" / "runtime" / "core.js").read_text(encoding="utf-8")
         pg = (PLUGIN_DIR / "kit" / "runtime" / "playground.js").read_text(encoding="utf-8")
         script = (
@@ -374,13 +386,11 @@ class VisualKitTests(unittest.TestCase):
             + "const r = VK.evalExpr('constructor', {}); if (typeof r === 'function') throw new Error('prototype leak');\n"
             + "console.log('EVAL_EXPR_OK');\n"
         )
-        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        proc = self._run_node(script)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("EVAL_EXPR_OK", proc.stdout)
 
     def test_diff_runtime_import_folding_comments_escaping_and_speed(self) -> None:
-        if subprocess.run(["node", "--version"], capture_output=True).returncode != 0:
-            self.skipTest("node not available")
         diff_js = (PLUGIN_DIR / "kit" / "runtime" / "diff.js").read_text(encoding="utf-8")
         script = (
             "globalThis.window = globalThis;\n"
@@ -532,13 +542,11 @@ if (elSplit.dataset.vkRenderedView !== 'split' || !elSplit.innerHTML.includes('v
 console.log('DIFF_RUNTIME_OK ' + elapsed + 'ms');
 """
         )
-        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        proc = self._run_node(script)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("DIFF_RUNTIME_OK", proc.stdout)
 
     def test_playground_hostile_id_toggle_aria_and_compare_focus_stability(self) -> None:
-        if subprocess.run(["node", "--version"], capture_output=True).returncode != 0:
-            self.skipTest("node not available")
         core = (PLUGIN_DIR / "kit" / "runtime" / "core.js").read_text(encoding="utf-8")
         pg = (PLUGIN_DIR / "kit" / "runtime" / "playground.js").read_text(encoding="utf-8")
         script = (
@@ -635,7 +643,7 @@ if (overlayBtn.getAttribute('aria-pressed') !== 'true') throw new Error('overlay
 console.log('PLAYGROUND_COMPARE_OK');
 """
         )
-        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        proc = self._run_node(script)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("PLAYGROUND_COMPARE_OK", proc.stdout)
 
