@@ -17,10 +17,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 WIDTHS = (390, 728)
+SCHEMES = ("light", "dark")
 MIN_TEXT_PX = 12.0
 
 EXTERNAL_URL_RE = re.compile(
-    r"""<(?:link|script)\b[^>]*(?:href|src)\s*=\s*["']https?://""",
+    r"""<(?:link|script|img)\b[^>]*(?:href|src)\s*=\s*["'](?:https?:)?//|@import\s+(?:url\()?["'](?:https?:)?//|url\(\s*["']?(?:https?:)?//""",
     re.IGNORECASE,
 )
 ROOT_BLOCK_RE = re.compile(
@@ -38,8 +39,97 @@ BROWSER_PROBE = r"""
 (() => {
   const scroll = document.documentElement.scrollWidth;
   const viewport = document.documentElement.clientWidth;
-  const geist = document.fonts ? document.fonts.check('14px "Geist"') : null;
+
+  function detectFontLoaded(family) {
+    const mc = document.createElement('canvas').getContext('2d');
+    if (!mc) return null;
+    const sample = 'mmmmmmmmmmlli0123456789@#%&WMQ';
+    mc.font = '72px monospace';
+    const baseMono = mc.measureText(sample).width;
+    mc.font = '72px sans-serif';
+    const baseSans = mc.measureText(sample).width;
+    mc.font = '72px "' + family + '", monospace';
+    const testMono = mc.measureText(sample).width;
+    mc.font = '72px "' + family + '", sans-serif';
+    const testSans = mc.measureText(sample).width;
+    return Math.abs(testMono - baseMono) > 0.5 || Math.abs(testSans - baseSans) > 0.5;
+  }
+  const geist = detectFontLoaded('Geist');
+
+  const isDark = (() => {
+    const explicit = document.documentElement.dataset.colorScheme;
+    if (explicit === 'dark') return true;
+    if (explicit === 'light') return false;
+    return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  })();
+  const ground = isDark ? [10, 10, 10] : [252, 252, 252];
+
+  const cvs = document.createElement('canvas');
+  cvs.width = 1;
+  cvs.height = 1;
+  const ctx = cvs.getContext('2d', { willReadFrequently: true });
+
+  function parseColor(str) {
+    if (!str || str === 'transparent' || str === 'none' || str === 'rgba(0, 0, 0, 0)') {
+      return [0, 0, 0, 0];
+    }
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = 'rgba(0,0,0,0)';
+    ctx.fillStyle = str;
+    ctx.fillRect(0, 0, 1, 1);
+    const d = ctx.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2], d[3] / 255];
+  }
+
+  function blendOver(top, bottom) {
+    const a = Math.max(0, Math.min(1, top[3]));
+    return [
+      top[0] * a + bottom[0] * (1 - a),
+      top[1] * a + bottom[1] * (1 - a),
+      top[2] * a + bottom[2] * (1 - a),
+    ];
+  }
+
+  function srgbLin(c) {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  }
+
+  function luminance(rgb) {
+    return 0.2126 * srgbLin(rgb[0]) + 0.7152 * srgbLin(rgb[1]) + 0.0722 * srgbLin(rgb[2]);
+  }
+
+  function contrastRatio(fg, bg) {
+    const l1 = luminance(fg);
+    const l2 = luminance(bg);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function resolveBgAndOpacity(el) {
+    const chain = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      chain.push(cur);
+      cur = cur.parentElement;
+    }
+    chain.reverse();
+    let bg = ground.slice();
+    let effOpacity = 1;
+    for (const node of chain) {
+      const ncs = getComputedStyle(node);
+      const op = parseFloat(ncs.opacity);
+      const nodeOp = isFinite(op) ? Math.max(0, Math.min(1, op)) : 1;
+      const layer = parseColor(ncs.backgroundColor);
+      if (layer[3] > 0) {
+        bg = blendOver([layer[0], layer[1], layer[2], layer[3] * nodeOp], bg);
+      }
+      effOpacity *= nodeOp;
+    }
+    return { bg, effOpacity };
+  }
+
   const runs = [];
+  const contrastFailures = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let n;
   while ((n = walker.nextNode())) {
@@ -56,14 +146,70 @@ BROWSER_PROBE = r"""
       if (m) px *= Math.hypot(m.a, m.b);
     }
     runs.push([Math.round(px * 10) / 10, t.slice(0, 40)]);
+
+    if (!el.closest(':disabled, [aria-disabled="true"]')) {
+      const fgCss = (el instanceof SVGElement && cs.fill && cs.fill !== 'none') ? cs.fill : cs.color;
+      const fgRaw = parseColor(fgCss);
+      const { bg, effOpacity } = resolveBgAndOpacity(el);
+      const fg = blendOver([fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * effOpacity], bg);
+      const ratio = contrastRatio(fg, bg);
+      const weight = parseInt(cs.fontWeight, 10) || (cs.fontWeight === 'bold' ? 700 : 400);
+      const isLarge = px >= 24 || (px >= 18.66 && weight >= 700);
+      const minRatio = isLarge ? 3.0 : 4.5;
+      if (ratio < minRatio - 0.01) {
+        contrastFailures.push({
+          ratio: Math.round(ratio * 100) / 100,
+          minRatio,
+          px: Math.round(px * 10) / 10,
+          text: t.slice(0, 40),
+        });
+      }
+    }
   }
   runs.sort((a, b) => a[0] - b[0]);
+  contrastFailures.sort((a, b) => a.ratio - b.ratio);
+
+  const widgetAttrs = [
+    'data-vk-graph',
+    'data-vk-sequence',
+    'data-vk-fsm',
+    'data-vk-chart',
+    'data-vk-diff',
+    'data-vk-playground',
+    'data-vk-compare',
+    'data-vk-stepper',
+    'data-vk-workbench',
+  ];
+  const unhydrated = [];
+  for (const attr of widgetAttrs) {
+    document.querySelectorAll('[' + attr + ']').forEach((node) => {
+      if (node.closest('[hidden]')) return;
+      const val = node.getAttribute(attr) || '';
+      const label = attr + (val ? '=' + val.slice(0, 40) : '');
+      if (attr === 'data-vk-workbench') {
+        if (!node.querySelector('.vk-wb-bar')) unhydrated.push(label);
+        return;
+      }
+      if (attr === 'data-vk-stepper') {
+        if (!node.querySelector('.vk-tab-indicator')) unhydrated.push(label);
+        return;
+      }
+      const nonScriptChildren = Array.from(node.children).filter((c) => c.tagName !== 'SCRIPT');
+      if (nonScriptChildren.length === 0) {
+        unhydrated.push(label);
+      }
+    });
+  }
+
   return JSON.stringify({
     scroll,
     viewport,
     geist,
+    scheme: isDark ? 'dark' : 'light',
     minPx: runs.length ? runs[0][0] : null,
-    small: runs.filter(x => x[0] < 11.95)
+    small: runs.filter(x => x[0] < 11.95),
+    contrastFailures,
+    unhydrated,
   });
 })()
 """
@@ -135,6 +281,30 @@ def check_static(html_text: str) -> list[str]:
     return issues
 
 
+def _parse_agent_browser_errors(output: str) -> list[str]:
+    found: list[str] = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low in ("no page errors", "no errors", "no console messages", "none", "[]"):
+            continue
+        found.append(line)
+    return found
+
+
+def _parse_agent_browser_console_errors(output: str) -> list[str]:
+    found: list[str] = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if re.match(r"^\[error\]|\berror:", line, re.IGNORECASE):
+            found.append(line)
+    return found
+
+
 def check_browser(path: Path) -> list[str]:
     if shutil.which("agent-browser") is None:
         return ["agent-browser not on PATH; cannot run --browser check"]
@@ -155,25 +325,50 @@ def check_browser(path: Path) -> list[str]:
         opened = run("open", url)
         if opened.returncode != 0:
             return [f"agent-browser failed to open {path}: {(opened.stdout + opened.stderr).strip()}"]
-        for width in WIDTHS:
-            run("set", "viewport", str(width), "900")
-            run("reload")
-            run("wait", "600")
-            res = run("eval", "--stdin", stdin=BROWSER_PROBE)
-            lines = [ln for ln in res.stdout.splitlines() if ln.strip()]
-            if not lines:
-                issues.append(f"{width}px: browser probe returned empty output")
-                continue
-            data = json.loads(json.loads(lines[-1]))
-            if data["scroll"] > data["viewport"]:
-                issues.append(
-                    f"{width}px: horizontal overflow (scrollWidth {data['scroll']} > viewport {data['viewport']})"
-                )
-            if data["geist"] is False:
-                issues.append(f"{width}px: Geist font did not resolve in document.fonts")
-            if data["small"]:
-                sample = ", ".join(f"{px}px '{txt}'" for px, txt in data["small"][:4])
-                issues.append(f"{width}px: {len(data['small'])} text run(s) under {MIN_TEXT_PX:g}px ({sample})")
+        for scheme in SCHEMES:
+            run("set", "media", scheme)
+            for width in WIDTHS:
+                tag = f"{scheme}/{width}px"
+                run("errors", "--clear")
+                run("console", "--clear")
+                run("set", "viewport", str(width), "900")
+                run("reload")
+                run("wait", "600")
+                res = run("eval", "--stdin", stdin=BROWSER_PROBE)
+                lines = [ln for ln in res.stdout.splitlines() if ln.strip()]
+                if not lines:
+                    issues.append(f"{tag}: browser probe returned empty output")
+                    continue
+                data = json.loads(json.loads(lines[-1]))
+                if data["scroll"] > data["viewport"]:
+                    issues.append(
+                        f"{tag}: horizontal overflow (scrollWidth {data['scroll']} > viewport {data['viewport']})"
+                    )
+                if data["geist"] is False:
+                    issues.append(f"{tag}: Geist font did not resolve on canvas metric check")
+                if data["small"]:
+                    sample = ", ".join(f"{px}px '{txt}'" for px, txt in data["small"][:4])
+                    issues.append(f"{tag}: {len(data['small'])} text run(s) under {MIN_TEXT_PX:g}px ({sample})")
+                if data.get("contrastFailures"):
+                    fails = data["contrastFailures"]
+                    sample = ", ".join(
+                        f"{item['ratio']}:1 < {item['minRatio']}:1 '{item['text']}'" for item in fails[:4]
+                    )
+                    issues.append(f"{tag}: {len(fails)} WCAG contrast failure(s) ({sample})")
+                if data.get("unhydrated"):
+                    unh = data["unhydrated"]
+                    issues.append(f"{tag}: {len(unh)} unhydrated widget container(s) ({', '.join(unh[:4])})")
+
+                err_res = run("errors")
+                if err_res.returncode == 0:
+                    page_errs = _parse_agent_browser_errors(err_res.stdout)
+                    if page_errs:
+                        issues.append(f"{tag}: uncaught page error(s): {'; '.join(page_errs[:3])}")
+                con_res = run("console")
+                if con_res.returncode == 0:
+                    con_errs = _parse_agent_browser_console_errors(con_res.stdout)
+                    if con_errs:
+                        issues.append(f"{tag}: JS console error(s): {'; '.join(con_errs[:3])}")
     finally:
         run("close")
     return issues
@@ -182,7 +377,11 @@ def check_browser(path: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check Visual Kit HTML artifacts.")
     parser.add_argument("pages", nargs="+", type=Path, help="HTML file(s) to check.")
-    parser.add_argument("--browser", action="store_true", help="Also verify overflow, font, and SVG text via agent-browser.")
+    parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Also verify overflow, font, SVG text, WCAG contrast, hydration, and JS errors via agent-browser.",
+    )
     args = parser.parse_args(argv)
 
     failed = False

@@ -1,7 +1,7 @@
 {
   "name": "visual",
-  "version": "0.1.0+dotfiles.20261128",
-  "description": "Owned visual explanation and pull-request walkthrough plugin with Geist typography, WCAG-audited OKLCH themes, interactive HTML components, and structural quality checks.",
+  "version": "0.2.0+dotfiles.20261129",
+  "description": "Owned visual comprehension and pull-request workbench plugin with Geist typography, WCAG-audited OKLCH themes, declarative graph/sequence/state-machine/chart/PR-diff engines, and rendered quality gates.",
   "author": {
     "name": "MaxFabian25",
     "url": "https://github.com/MaxFabian25"
@@ -10,6 +10,10 @@
   "keywords": [
     "visual",
     "diagrams",
+    "graphs",
+    "sequence-diagrams",
+    "state-machines",
+    "charts",
     "show-me",
     "pull-request",
     "code-review",
@@ -20,8 +24,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Visual",
-    "shortDescription": "Build interactive diagrams, explainers, and PR walkthroughs",
-    "longDescription": "Explain code, systems, data, and pull requests with concise diagrams, Geist-styled interactive HTML visuals, and clean GitHub PR descriptions.",
+    "shortDescription": "Build interactive graphs, sequence/FSM diagrams, charts, and PR workbenches",
+    "longDescription": "Explain code, architectures, state machines, data, and pull requests with Geist-styled declarative interactive HTML visuals and clean GitHub PR descriptions.",
     "developerName": "MaxFabian25",
     "websiteURL": "https://github.com/MaxFabian25/dotfiles/tree/main/packages/visual",
     "category": "Productivity",

@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Compile a concise HTML body fragment into one self-contained Visual Kit HTML file.
+"""Compile a concise HTML body fragment into one self-contained Visual Kit v2 HTML file.
 
 Usage:
   build.py --input body.html --output out.html --title "Title" [--style nova|vega|maia]
-           [--mode t3|standalone] [--features core,stepper,diagram,diff] [--diffs diffs.json]
+           [--mode t3|standalone] [--features graph,sequence,fsm,chart,diff,stepper,playground]
+           [--diffs diffs.json]
 """
 from __future__ import annotations
 
 import argparse
 import html
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -19,22 +21,50 @@ RUNTIME_DIR = KIT_DIR / "runtime"
 
 STYLES = ("nova", "vega", "maia")
 MODES = ("t3", "standalone")
-FEATURES = ("core", "stepper", "diagram", "diff")
+FEATURES = ("core", "stepper", "diagram", "graph", "sequence", "fsm", "chart", "diff", "playground")
+
+AUTO_FEATURE_MARKERS = (
+    ("data-vk-stepper", "stepper"),
+    ("data-vk-node", "diagram"),
+    ("data-vk-graph", "graph"),
+    ("data-vk-sequence", "sequence"),
+    ("data-vk-fsm", "fsm"),
+    ("data-vk-chart", "chart"),
+    ("data-vk-diff", "diff"),
+    ("data-vk-workbench", "diff"),
+    ("data-vk-playground", "playground"),
+    ("data-vk-compare", "playground"),
+)
 
 
 def _safe_json_for_script(raw_json: str) -> str:
     parsed = json.loads(raw_json)
     dumped = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
-    return dumped.replace("</", "<\\/").replace("<!--", "<\\!--")
+    return (
+        dumped.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def detect_features(body_fragment: str) -> list[str]:
+    found: list[str] = []
+    for marker, feat in AUTO_FEATURE_MARKERS:
+        if marker in body_fragment and feat not in found:
+            found.append(feat)
+    return found
 
 
 def parse_features(spec: str) -> list[str]:
     if not spec.strip():
         return []
     requested = [item.strip() for item in spec.split(",") if item.strip()]
+    if "all" in requested:
+        return list(FEATURES)
     unknown = [item for item in requested if item not in FEATURES]
     if unknown:
-        raise ValueError(f"Unknown feature(s): {', '.join(unknown)}. Allowed: {', '.join(FEATURES)}")
+        raise ValueError(f"Unknown feature(s): {', '.join(unknown)}. Allowed: {', '.join(FEATURES)}, all")
     ordered: list[str] = []
     if requested and "core" not in requested:
         ordered.append("core")
@@ -54,6 +84,7 @@ def compile_html(
     extra_css: str = "",
     extra_js: str = "",
     diffs_json: str | None = None,
+    auto_detect: bool = True,
 ) -> str:
     if style not in STYLES:
         raise ValueError(f"Unknown style '{style}'. Allowed: {', '.join(STYLES)}")
@@ -65,11 +96,17 @@ def compile_html(
             "build.py expects an inner HTML body fragment, not a full <!doctype html> document."
         )
 
-    feat_list = features or []
-    if diffs_json is not None and "diff" not in feat_list:
-        feat_list = [*feat_list, "diff"]
-    if feat_list and "core" not in feat_list:
-        feat_list = ["core", *feat_list]
+    feat_set: list[str] = list(features or [])
+    if auto_detect:
+        for detected in detect_features(body_fragment):
+            if detected not in feat_set:
+                feat_set.append(detected)
+    if diffs_json is not None and "diff" not in feat_set:
+        feat_set.append("diff")
+    if (feat_set or mode == "standalone" or extra_js.strip()) and "core" not in feat_set:
+        feat_set.insert(0, "core")
+
+    feat_list = [f for f in FEATURES if f in feat_set]
 
     tokens_css = (KIT_DIR / "tokens.css").read_text(encoding="utf-8")
     components_css = (KIT_DIR / "components.css").read_text(encoding="utf-8")
@@ -83,7 +120,7 @@ def compile_html(
         js_parts.append(extra_js)
     script_block = ""
     if js_parts:
-        combined_js = "\n".join(js_parts).replace("</script", "<\\/script")
+        combined_js = re.sub(r"</script", "<\\\\/script", "\n".join(js_parts), flags=re.IGNORECASE)
         script_block = f"\n<script>\n{combined_js}\n</script>"
 
     diffs_block = ""
@@ -115,13 +152,18 @@ def compile_html(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Compile a self-contained Visual Kit HTML file.")
+    parser = argparse.ArgumentParser(description="Compile a self-contained Visual Kit v2 HTML file.")
     parser.add_argument("--input", "-i", help="Body HTML fragment file path, or '-' for stdin.")
     parser.add_argument("--output", "-o", default="-", help="Output HTML file path, or '-' for stdout.")
     parser.add_argument("--title", default="Visual", help="Document title.")
     parser.add_argument("--style", default="nova", choices=STYLES, help="Visual preset (default: nova).")
     parser.add_argument("--mode", default="t3", choices=MODES, help="t3 (transparent) or standalone.")
-    parser.add_argument("--features", default="", help=f"Comma-separated JS modules: {', '.join(FEATURES)}.")
+    parser.add_argument(
+        "--features",
+        default="",
+        help=f"Comma-separated JS modules ({', '.join(FEATURES)}, or all). Auto-detected from data-vk-* attributes too.",
+    )
+    parser.add_argument("--no-auto-detect", action="store_true", help="Disable automatic feature detection.")
     parser.add_argument("--extra-css", help="Optional path to extra CSS to inline.")
     parser.add_argument("--extra-js", help="Optional path to extra JS to inline.")
     parser.add_argument("--diffs", help="Optional JSON file mapping diff keys to unified diff strings.")
@@ -150,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         extra_css=extra_css,
         extra_js=extra_js,
         diffs_json=diffs_json,
+        auto_detect=not args.no_auto_detect,
     )
 
     if args.output == "-":
