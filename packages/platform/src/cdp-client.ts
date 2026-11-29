@@ -1,0 +1,163 @@
+import { Context, Effect, Layer, Predicate, Schema } from "effect";
+
+export class CdpError extends Schema.TaggedError<
+  CdpError,
+  { readonly brand: unique symbol }
+>()("CdpError", {
+  method: Schema.String,
+  message: Schema.String,
+}) {}
+
+export interface CdpSession {
+  readonly send: (
+    method: string,
+    params?: Readonly<Record<string, unknown>>,
+  ) => Effect.Effect<unknown, CdpError>;
+  readonly close: Effect.Effect<void>;
+}
+
+interface PendingCall {
+  readonly method: string;
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: CdpError) => void;
+}
+
+const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
+  Effect.callback<CdpSession, CdpError>((resume) => {
+    const ws = new WebSocket(wsUrl);
+    let nextId = 1;
+    let opened = false;
+    const pending = new Map<number, PendingCall>();
+
+    const failAll = (message: string) => {
+      for (const [, entry] of pending) {
+        entry.reject(new CdpError({ method: entry.method, message }));
+      }
+      pending.clear();
+    };
+
+    const sendCall = (
+      method: string,
+      params?: Readonly<Record<string, unknown>>,
+    ): Effect.Effect<unknown, CdpError> =>
+      Effect.callback<unknown, CdpError>((resumeCall) => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          resumeCall(
+            Effect.fail(
+              new CdpError({
+                method,
+                message: `CDP socket is not open (state=${String(ws.readyState)})`,
+              }),
+            ),
+          );
+          return;
+        }
+        const id = nextId;
+        nextId += 1;
+        pending.set(id, {
+          method,
+          resolve: (value) => {
+            resumeCall(Effect.succeed(value));
+          },
+          reject: (error) => {
+            resumeCall(Effect.fail(error));
+          },
+        });
+        ws.send(JSON.stringify({ id, method, params: params ?? {} }));
+        return Effect.sync(() => {
+          pending.delete(id);
+        });
+      });
+
+    ws.addEventListener("open", () => {
+      opened = true;
+      resume(
+        Effect.succeed({
+          send: sendCall,
+          close: Effect.sync(() => {
+            ws.close();
+          }),
+        }),
+      );
+    });
+
+    ws.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") {
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (
+        !Predicate.isObject(parsed) ||
+        !("id" in parsed) ||
+        typeof parsed.id !== "number"
+      ) {
+        return;
+      }
+      const entry = pending.get(parsed.id);
+      if (entry === undefined) {
+        return;
+      }
+      pending.delete(parsed.id);
+      if ("error" in parsed && Predicate.isObject(parsed.error)) {
+        const errMsg =
+          "message" in parsed.error && typeof parsed.error.message === "string"
+            ? parsed.error.message
+            : JSON.stringify(parsed.error);
+        entry.reject(new CdpError({ method: entry.method, message: errMsg }));
+        return;
+      }
+      entry.resolve("result" in parsed ? parsed.result : {});
+    });
+
+    ws.addEventListener("error", () => {
+      if (!opened) {
+        resume(
+          Effect.fail(
+            new CdpError({
+              method: "connect",
+              message: `Failed to connect to ${wsUrl}`,
+            }),
+          ),
+        );
+      } else {
+        failAll("CDP WebSocket error");
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      failAll("CDP WebSocket closed");
+    });
+
+    return Effect.sync(() => {
+      if (!opened) {
+        ws.close();
+      }
+    });
+  });
+
+export class CdpClient extends Context.Service<
+  CdpClient,
+  {
+    readonly withSession: <A, E, R>(
+      wsUrl: string,
+      use: (session: CdpSession) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | CdpError, R>;
+  }
+>()("@dotfiles/platform/cdp-client/CdpClient") {
+  static readonly layer = Layer.succeed(
+    CdpClient,
+    CdpClient.of({
+      withSession: (wsUrl, use) =>
+        Effect.acquireUseRelease(
+          connectWebSocket(wsUrl),
+          use,
+          (session) => session.close,
+        ),
+    }),
+  );
+}
