@@ -1,6 +1,6 @@
-# Visual Kit HTML guide
+# Visual Kit v2 HTML guide
 
-Read this file when generating an interactive HTML visual from `show-me`. All paths below are relative to the plugin root (`../..` from `skills/show-me/`).
+Read this file when generating an interactive HTML visual from `show-me`. Command paths below are relative to this skill's folder (`../../` reaches the plugin root from `skills/show-me/`).
 
 ## Build and check commands
 
@@ -10,91 +10,187 @@ python3 ../../scripts/build.py \
   --output /abs/path/visual.html \
   --title "Short descriptive title" \
   --style nova \
-  --mode t3 \
-  --features stepper,diagram
+  --mode t3
 
-python3 ../../scripts/check.py /abs/path/visual.html
+python3 ../../scripts/check.py --browser /abs/path/visual.html
 ```
 
-- **`--style`**: `nova` (default, cobalt accent + Geist Sans and Mono), `vega` (quiet monochrome zinc, useful for dense code or diffs), or `maia` (warm stone + Geist Serif headings for reading guides).
-- **`--mode`**: `t3` (default, transparent `html`/`body` matching T3 Code `html_render`) or `standalone` (centered 920 px framed page with `light-dark()` OKLCH ground for browser opening).
-- **`--features`**: comma-separated subset of `core`, `stepper`, `diagram`, `diff`. `build.py` tree-shakes unused modules and always includes `core` when any feature is selected.
-- **`--extra-css` / `--extra-js`**: optional files for bespoke interactive controls or SVG charts.
-- **`--browser` on `check.py`**: when `agent-browser` is available and a visual uses custom SVG or dense tables, run `check.py --browser` to confirm zero overflow and rendered text at 12 px or above at 390 px and 728 px.
+- **`--style`**: `nova` (default, cobalt accent + Geist Sans and Mono), `vega` (quiet monochrome zinc for dense code/diffs), or `maia` (warm stone + Geist Serif headings for reading guides).
+- **`--mode`**: `t3` (default, transparent `html`/`body` for `html_render`) or `standalone` (centered 980 px page with a built-in Light/Dark + Nova/Vega/Maia appearance bar).
+- **`--features`**: auto-detected from `data-vk-*` attributes in `body.html`, or pass explicitly (`core,stepper,diagram,graph,sequence,fsm,chart,diff,playground`).
+- **`check.py --browser`**: verifies Geist font resolution, rendered WCAG 2.1 contrast (`>= 4.5:1` text), zero JS errors, hydrated engines, zero horizontal overflow, and rendered text `>= 12 px` at both 390 px and 728 px.
 
-## Visual rules enforced by the kit
+## Declarative engines (write JSON, not raw SVG)
 
-- **Geist typography**: `--vk-font-sans` (`Geist`), `--vk-font-mono` (`Geist Mono` strictly for code, paths, diffs, and tabular figures), and `--vk-font-serif` (`Geist Serif` in `maia`).
-- **T3 `html_render` contract**: keep `html`, `body`, and `.vk-root` transparent with zero outer card, zero `vh`, and zero `height: 100%`.
-- **Clean chrome**: omit eyebrow kickers above headings, left-accent bars on rounded boxes, nested cards inside cards, and entrance animations on initial load.
-- **Accessible controls and graphics**: use `<button>` and `<details>` (never clickable `<div>` or `<span>`), give every chart or diagram `<svg>` `role="img"` and `aria-label`, and give decorative icons `aria-hidden="true"`.
-- **Responsive SVG text**: use `.vk-flow` HTML cards for flow diagrams (stacks vertically under 520 px so labels never shrink below 12 px), and use `window.VK.fitSvg(svg, height, drawFn)` for custom SVG charts so `viewBox` width matches real pixel width at 390 px and 728 px.
+Every declarative block reads JSON from an embedded `<script type="application/json">` inside the container. When hand-writing inline JSON that contains `</script` or `<!--`, escape `<` as `\u003c` so the HTML parser does not close the script tag early (`build.py` escapes `--diffs` JSON automatically).
 
-## Six interactive archetypes
+### 1. Directed architecture graph (`data-vk-graph`)
 
-### 1. Interactive stepper (`--features stepper`)
-
-Prefer a 3 to 5 stage stepper over one crowded all-in-one diagram.
-
-```html
-<section class="vk-panel" data-vk-stepper>
-  <div class="vk-panel-head">
-    <div>
-      <h2 class="vk-title">Request lifecycle</h2>
-      <p class="vk-sub">Use tabs or Left/Right arrow keys to step through each state.</p>
-    </div>
-    <span class="vk-badge vk-badge-ok">3 stages</span>
-  </div>
-  <div class="vk-tabs" role="tablist" aria-label="Stages">
-    <button class="vk-tab" role="tab" aria-selected="true" data-step="s1">1. Validate</button>
-    <button class="vk-tab" role="tab" aria-selected="false" data-step="s2">2. Execute</button>
-    <button class="vk-tab" role="tab" aria-selected="false" data-step="s3">3. Persist</button>
-  </div>
-  <div data-step-panel="s1" class="vk-caption"><span><strong>Validate.</strong> Schema checks run at the boundary.</span></div>
-  <div data-step-panel="s2" class="vk-caption" hidden><span><strong>Execute.</strong> Pure domain logic computes next state.</span></div>
-  <div data-step-panel="s3" class="vk-caption" hidden><span><strong>Persist.</strong> Single SQL transaction commits the update.</span></div>
-</section>
-```
-
-### 2. Clickable responsive flow map (`--features diagram`)
-
-Each `.vk-node` opens the shared native `popover="auto"` inspector with its file path and invariant.
+Automatic layered DAG layout (horizontal desktop, vertical mobile) with smooth Bezier edges, group filter chips, and click-to-trace upstream/downstream blast radius.
 
 ```html
 <section class="vk-panel">
-  <div class="vk-diagram">
-    <div class="vk-flow">
-      <button class="vk-node" data-vk-node data-active="true" data-title="Router" data-desc="Decodes params with Schema." data-path="src/http/router.ts:24">
-        <span class="vk-node-title">Router</span>
-        <span class="vk-node-sub">router.ts:24</span>
-      </button>
-      <div class="vk-flow-arrow" data-active="true" aria-hidden="true">→</div>
-      <button class="vk-node" data-vk-node data-title="Service" data-desc="Runs inside an Effect scope." data-path="src/domain/service.ts:51">
-        <span class="vk-node-title">Service</span>
-        <span class="vk-node-sub">service.ts:51</span>
-      </button>
-    </div>
+  <div class="vk-panel-head">
+    <div><h2 class="vk-title">Request pipeline</h2><p class="vk-sub">Click any node to trace upstream callers and downstream dependents.</p></div>
   </div>
-  <div id="vk-inspector" popover="auto" class="vk-popover">
-    <h4 data-vk-pop-title></h4>
-    <p data-vk-pop-body></p>
-    <code class="vk-code-inline" data-vk-pop-path></code>
+  <div data-vk-graph>
+    <script type="application/json">
+    {
+      "ariaLabel": "Request pipeline architecture",
+      "groups": [{"id": "edge", "label": "Edge"}, {"id": "core", "label": "Core"}],
+      "nodes": [
+        {"id": "api", "label": "HTTP Router", "sub": "router.ts:18", "group": "edge", "desc": "Validates payload with Schema.", "path": "src/http/router.ts:18"},
+        {"id": "svc", "label": "Order Service", "sub": "orders.ts:44", "group": "core", "desc": "Runs idempotent state transition.", "path": "src/domain/orders.ts:44"},
+        {"id": "db", "label": "Postgres", "sub": "sql.ts:12", "group": "core", "tone": "ok", "desc": "Serializable transaction.", "path": "src/db/sql.ts:12"}
+      ],
+      "edges": [
+        {"from": "api", "to": "svc", "label": "decoded cmd"},
+        {"from": "svc", "to": "db", "label": "tx write"}
+      ]
+    }
+    </script>
   </div>
 </section>
 ```
 
-### 3. Explorable playground (`--features core` + `--extra-js`)
+### 2. Scrubbable sequence diagram (`data-vk-sequence`)
 
-Bind `<input type="range">` inside `.vk-controls` and `.vk-field` to `.vk-kpis` readouts and a `VK.fitSvg(...)` chart so the reader can test parameters directly.
+Actors, lifelines, sync/async/return/self/note arrows with Prev/Next/Play/Show-all scrubber and arrow-key stepping.
 
-### 4. Comparison and tradeoff matrix
+```html
+<section class="vk-panel">
+  <div class="vk-panel-head"><div><h2 class="vk-title">Token refresh exchange</h2></div></div>
+  <div data-vk-sequence>
+    <script type="application/json">
+    {
+      "ariaLabel": "Token refresh sequence",
+      "actors": [{"id": "cli", "label": "Client"}, {"id": "api", "label": "API"}, {"id": "auth", "label": "Auth"}],
+      "steps": [
+        {"from": "cli", "to": "api", "label": "GET /items", "kind": "sync", "detail": "Sends expired access token."},
+        {"from": "api", "to": "cli", "label": "401 expired", "kind": "return", "tone": "warn", "detail": "Middleware rejects expired JWT."},
+        {"from": "cli", "to": "auth", "label": "POST /refresh", "kind": "sync", "detail": "Rotates refresh token once."},
+        {"from": "auth", "to": "cli", "label": "new token pair", "kind": "return", "tone": "ok", "detail": "Retries original request."}
+      ]
+    }
+    </script>
+  </div>
+</section>
+```
 
-Use `.vk-table-wrap` and `.vk-table` with `.vk-num` on numeric columns and signed changes (`+12 ms`, `-40%`). Wide tables scroll inside `.vk-table-wrap` without overflowing the page.
+### 3. Live interactive state machine (`data-vk-fsm`)
 
-### 5. Annotated code and collapsible anatomy
+Click legal event buttons to fire transitions live, inspect guards and actions, and step back or reset the trace log.
 
-Use `details.vk-card` with `.vk-code` and `.vk-callout` (`.vk-callout-warn` for reviewer gotchas) to present a plain-English summary above expandable implementation detail.
+```html
+<section class="vk-panel">
+  <div class="vk-panel-head"><div><h2 class="vk-title">Circuit breaker states</h2></div></div>
+  <div data-vk-fsm>
+    <script type="application/json">
+    {
+      "ariaLabel": "Circuit breaker finite state machine",
+      "initial": "closed",
+      "states": [
+        {"id": "closed", "label": "Closed", "tone": "ok", "desc": "Traffic flows normally; counts consecutive 5xx."},
+        {"id": "open", "label": "Open", "tone": "danger", "desc": "Fails fast for 30 s without calling upstream."},
+        {"id": "half", "label": "Half-open", "tone": "warn", "desc": "Allows one probe request to test recovery."}
+      ],
+      "transitions": [
+        {"from": "closed", "to": "open", "event": "5xx_threshold", "guard": "failures >= 5", "action": "start 30s timer"},
+        {"from": "open", "to": "half", "event": "cooldown_elapsed", "action": "arm probe"},
+        {"from": "half", "to": "closed", "event": "probe_200", "action": "reset failures"},
+        {"from": "half", "to": "open", "event": "probe_5xx", "action": "restart 30s timer"}
+      ]
+    }
+    </script>
+  </div>
+</section>
+```
 
-### 6. Data and chart blocks (`--features core` + `--extra-js`)
+### 4. Declarative charts (`data-vk-chart`)
 
-Render responsive inline SVG inside `.vk-chart-box` using `window.VK.fitSvg('#chart', 170, (svg, w, h) => ...)`. Use `--vk-chart-1` through `--vk-chart-6`, keep text at 12 px or above, label key values directly in `tabular-nums`, and add a `.vk-chart-source` line with the measure and source.
+Supports `bar`, `hbar`, `grouped`, `stacked`, `line`, `area`, `waterfall`, and `sparkline` with `VK.fitSvg` responsive 12 px sizing, `--vk-chart-1..6`, live hover/focus readout, and a built-in fold-out accessible data table.
+
+```html
+<section class="vk-panel">
+  <div class="vk-panel-head"><div><h2 class="vk-title">Latency drops 48% after caching</h2></div></div>
+  <div data-vk-chart>
+    <script type="application/json">
+    {
+      "type": "grouped",
+      "ariaLabel": "P95 latency before and after caching in milliseconds",
+      "unit": "ms",
+      "categories": ["Auth", "Search", "Checkout"],
+      "series": [
+        {"name": "Before", "values": [140, 320, 210]},
+        {"name": "After", "values": [72, 165, 112]}
+      ],
+      "source": "Load test, 1,000 requests per route."
+    }
+    </script>
+  </div>
+</section>
+```
+
+### 5. Explorable playground and before/after compare (`data-vk-playground`, `data-vk-compare`)
+
+- `data-vk-playground` binds declarative sliders, toggles, selects, and presets to safe arithmetic formula outputs (`.vk-kpis`) and optional linked charts.
+- `data-vk-compare` renders a side-by-side or toggleable Before/After comparison with automatic signed deltas (`+12`, `−48%`).
+
+```html
+<section class="vk-panel">
+  <div class="vk-panel-head"><div><h2 class="vk-title">Retry backoff estimator</h2></div></div>
+  <div data-vk-playground>
+    <script type="application/json">
+    {
+      "presets": [{"label": "Fast", "values": {"base": 100, "retries": 3, "jitter": true}}],
+      "controls": [
+        {"id": "base", "type": "range", "label": "Base delay", "min": 50, "max": 500, "step": 50, "value": 200, "unit": "ms"},
+        {"id": "retries", "type": "range", "label": "Retries", "min": 1, "max": 5, "step": 1, "value": 3},
+        {"id": "jitter", "type": "toggle", "label": "Full jitter", "value": true}
+      ],
+      "outputs": [
+        {"id": "worst", "label": "Worst-case wait", "expr": "base * (2 ^ retries - 1)", "unit": "ms"},
+        {"id": "avg", "label": "Expected wait", "expr": "jitter ? worst / 2 : worst", "unit": "ms"}
+      ]
+    }
+    </script>
+  </div>
+</section>
+
+<section class="vk-panel">
+  <div class="vk-panel-head"><div><h2 class="vk-title">Before vs. after cache</h2></div></div>
+  <div data-vk-compare>
+    <script type="application/json">
+    {
+      "beforeLabel": "Direct DB",
+      "afterLabel": "Redis cache",
+      "rows": [
+        {"label": "P95 latency", "before": 320, "after": 165, "unit": "ms", "higherIsBetter": false},
+        {"label": "Cache hit rate", "before": 0, "after": 89, "unit": "%", "higherIsBetter": true}
+      ]
+    }
+    </script>
+  </div>
+</section>
+```
+
+### 6. Spring-animated stepper (`data-vk-stepper`)
+
+Use `[data-vk-stepper]` with `.vk-tabs` (`role="tablist"`) and `[data-step-panel]` for guided walkthroughs with a sliding spring pill indicator, `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard nav, and `[data-step-highlight="s1,s2"]` synchronization.
+
+```html
+<section class="vk-panel" data-vk-stepper>
+  <div class="vk-tabs" role="tablist" aria-label="Walkthrough steps">
+    <button type="button" class="vk-tab" role="tab" data-step="s1" aria-selected="true">1. Parse</button>
+    <button type="button" class="vk-tab" role="tab" data-step="s2" aria-selected="false">2. Validate</button>
+  </div>
+  <div data-step-panel="s1"><p>Decode raw input at the boundary.</p></div>
+  <div data-step-panel="s2" hidden><p>Enforce invariants before persisting.</p></div>
+</section>
+```
+
+## Visual rules
+
+- Keep `html`, `body`, and `.vk-root` transparent in `t3` mode (zero `vh`, zero `height: 100%`, zero outer card).
+- Reserve `Geist Mono` for code, file paths, diffs, and tabular figures; omit eyebrow kickers above headings, left-accent bars on rounded boxes, and entrance animations on load.
+- Use `<button>` and `<details>` for all interactive controls.

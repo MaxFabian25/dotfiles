@@ -1,63 +1,50 @@
-# Interactive HTML PR walkthrough
+# Interactive HTML PR workbench
 
-Read this file for `visual-pr`'s default HTML canvas mode. Paths below are relative to the plugin root (`../..` from `skills/visual-pr/`).
+Read this file for `visual-pr`'s default HTML workbench mode. Command paths below are relative to this skill's folder (`../../` reaches the plugin root from `skills/visual-pr/`).
 
-## Structure the walkthrough
+## Step 1. Scaffold deterministically with `pr_canvas.py`
 
-Order the page like a peer walking a reviewer through the PR, never alphabetically by path:
+Never hand-copy giant diffs into JSON. Generate the structured `diffs.json` and starter `body.html` workbench in one command:
 
-1. **Header panel (`.vk-panel`):** PR title, number, base/head branch, author, and compact badges (`+N`, `-N`, `N files`) plus a 2 to 4 sentence plain-English summary of what changed and why.
-2. **Optional architecture or flow map:** include a `.vk-flow` or stepper block when the PR changes control flow, data boundaries, or state transitions.
-3. **Core file cards (`details.vk-card open`):** for each key file, show a concise reviewer annotation or plain-English pseudocode block (`.vk-code`) and any gotcha callout (`.vk-callout-warn`), with the full diff tucked inside a collapsed `details.vk-fold` (`<div data-vk-diff="key"></div>`).
-4. **Mechanical or boilerplate files (`details.vk-card` closed):** group lockfiles, renames, generated files, and repetitive test updates collapsed by default with a one-line note.
-5. **Review checklist (`.vk-panel` with `.vk-checklist`):** 3 to 5 concrete verification questions for the reviewer.
+```bash
+# For an open GitHub PR:
+python3 ../../scripts/pr_canvas.py --pr 123 --repo owner/repo --out-dir /abs/path/pr-work
 
-## Compile, verify, and display
-
-Save a JSON file mapping each `data-vk-diff` key to its unified diff string (or array of diff lines) and write only the inner HTML body fragment:
-
-```html
-<details class="vk-card" open>
-  <summary>
-    <span class="vk-card-title">
-      <svg class="vk-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
-      src/http/retryClient.ts
-    </span>
-    <span class="vk-badges">
-      <span class="vk-badge vk-badge-ok">+18</span>
-      <span class="vk-badge vk-badge-danger">-5</span>
-    </span>
-  </summary>
-  <div class="vk-card-body">
-    <div class="vk-callout vk-callout-warn"><strong>Check signal propagation.</strong> Confirm backoff sleep cancels on abort.</div>
-    <pre class="vk-code">fetchWithRetry(req, signal):
-  fail fast if circuit is open
-  retry 429/5xx with full jitter</pre>
-    <details class="vk-fold">
-      <summary><span>Show diff (imports hidden, moved code detected)</span></summary>
-      <div data-vk-diff="retryClient"></div>
-    </details>
-  </div>
-</details>
+# Or for an unpushed local branch against origin/main:
+python3 ../../scripts/pr_canvas.py --local --base origin/main --cwd /abs/path/repo --out-dir /abs/path/pr-work
 ```
 
-Compile and check with Visual Kit (`--style vega` keeps chrome quiet for dense diffs; `--style nova` highlights flow diagrams):
+`pr_canvas.py` automatically classifies files (`core`, `tests`, `mechanical`), computes `+additions`/`-deletions`, extracts changed-file import edges into a `[data-vk-graph]` dependency map when files reference each other, and writes `diffs.json` plus a starter `body.html` wrapped in `[data-vk-workbench]`.
+
+## Step 2. Add reviewer narrative and inline callouts
+
+Edit the generated `body.html` to turn raw file cards into a peer walkthrough:
+
+1. **Summary panel:** insert a short `<section class="vk-panel">` below the generated `<header>` with 2 to 4 plain-English sentences explaining what changed, why, and the main risk.
+2. **Narrative order:** reorder `core` `details.vk-card` blocks by story order (entry point -> core logic -> persistence), keeping `tests` and `mechanical` collapsed.
+3. **Pseudocode and gotchas:** add a concise `.vk-code` pseudocode block and `.vk-callout-warn` above dense diffs, and optionally add a `data-vk-sequence` or `data-vk-fsm` block when the PR alters protocol flow or state transitions.
+4. **Line-anchored comments:** embed `<script id="vk-comments-json" type="application/json">` mapping diff keys to `[{"line": 44, "side": "new", "author": "Review", "text": "..."}]` to pin notes directly below specific diff lines.
+5. **Review checklist:** tailor the 3 to 5 `.vk-checklist` items to concrete invariants the reviewer should verify.
+
+## Step 3. Compile, verify, and show
 
 ```bash
 python3 ../../scripts/build.py \
-  --input /abs/path/pr-body.html \
-  --diffs /abs/path/pr-diffs.json \
-  --output /abs/path/pr-walkthrough.html \
+  --input /abs/path/pr-work/body.html \
+  --diffs /abs/path/pr-work/diffs.json \
+  --output /abs/path/pr-work/pr-walkthrough.html \
   --title "PR #123 walkthrough" \
   --style nova \
-  --mode t3 \
-  --features diff,stepper,diagram
+  --mode t3
 
-python3 ../../scripts/check.py /abs/path/pr-walkthrough.html
+python3 ../../scripts/check.py --browser /abs/path/pr-work/pr-walkthrough.html
 ```
 
-In T3 Code, verify with `html_preview` and display inline with `html_render` using the returned `contentHeight`. Outside T3 Code, compile with `--mode standalone` and open the HTML file in a browser.
+Pass `--style vega` for quieter monochrome chrome on dense code, or `--mode standalone` when opening in a desktop browser (which enables the built-in Light/Dark + style bar and side-by-side split diffs).
 
-## Diff engine notes
+In T3 Code, verify with `html_preview` (if it times out twice, inspect with headless Chromium screenshots via `agent-browser` at 728 px and 390 px) and display inline with `html_render` using the returned `contentHeight`. Outside T3 Code, open `pr-walkthrough.html` in a browser.
 
-`kit/runtime/diff.js` automatically reads `<script id="vk-diffs-json" type="application/json">`, hides import churn (add `data-show-imports` on a `[data-vk-diff]` container to keep imports visible), collapses whitespace-only rewrites, and highlights moved blocks of 3 or more lines in `.vk-diff-moved`.
+## Workbench capabilities
+
+- **Syntax highlighting:** automatic zero-dependency tokenization for TS/JS, Python, Rust, Go, CSS, HTML, JSON, TOML, SQL, and Bash.
+- **View and noise controls:** live toolbar switches Unified vs Split diff (auto-unified under 600 px), Hide imports, Hide whitespace, category filter chips (`All` / `Core` / `Tests` / `Mechanical`), live filename search, moved-block highlighting, `Reviewed` checkboxes with progress counter in `sessionStorage`, and `j`/`k` keyboard navigation.
