@@ -121,9 +121,9 @@ claude = { version = "1.0.1+explicit.a21a8fdc98c563e8", tree = "sha256:6bff0e682
 intent = "sha256:a790837f0cdd9bd11db9b1424f983eacd31ff011aef97854dff0b40310f708ca"
 
 [visual]
-intent = "sha256:122b7dff320ead1d5d594dbea657c21f82e9ba13a328f95277beaeeb0e6d3c46"
-codex = { version = "0.1.0+dotfiles.20261128", tree = "sha256:97bddcd5b1ddaab57b2de6c7d0e71376cdad4f6a717b2e8c58f26b7676af3e3e" }
-claude = { version = "0.1.0+codex-aligned.77dc426c08c4", tree = "sha256:9bec217a49590b40ec7849d4036d7aad8585d9d042929e1dd54b6fcb0dfea73b" }
+intent = "sha256:4ba55768e43a6243ac47fbe6c5666e7377f3f8f72454e829f0e01b6b7750d74c"
+codex = { version = "0.2.0+dotfiles.20261129", tree = "sha256:fbfad3b6583dd19828a0390bb41a70b93b9d396b60a7606b222f679ad894195b" }
+claude = { version = "0.2.0+codex-aligned.244966cc954f", tree = "sha256:b1e7df6e1c622a3d08a65709ab8874fd0a3869b480a756308209b591f0fa5683" }
 
 [visual-pr]
 intent = "sha256:bc36e3684cb0337c1a1f0527dcea7df32cbe1e5eb4aaef0a2bcabe91e9eda06d"
