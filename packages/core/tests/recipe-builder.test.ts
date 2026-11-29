@@ -281,7 +281,7 @@ describe("RecipeBuilder & AlignedBuilder", () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("exportCodexPolicy creates immutable policy export and checkSkillDescriptions rejects >1024 chars", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-policy-"));

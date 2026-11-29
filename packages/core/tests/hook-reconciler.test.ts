@@ -173,8 +173,9 @@ describe("Declarative HookReconciler", () => {
                 hooks: [{ type: "command", command: "~/bin/audit-log.sh" }],
               },
             ],
-            // Managed hook `lint` moved from PostToolUse to PreToolUse, and
-            // `dropped-hook.py` was removed from the table entirely.
+            // Managed hook `lint` moved from PostToolUse to PreToolUse,
+            // `removed-bundle-hook` was dropped from the table without retiredTokens (N2),
+            // and `dropped-hook.py` was retired explicitly.
             PostToolUse: [
               {
                 hooks: [
@@ -182,6 +183,15 @@ describe("Declarative HookReconciler", () => {
                     type: "command",
                     command:
                       '"/home/tester/.local/lib/agent/runtime/bun" "/home/tester/.local/lib/agent/current/agent.js" hook lint',
+                  },
+                ],
+              },
+              {
+                hooks: [
+                  {
+                    type: "command",
+                    command:
+                      '"/home/tester/.local/lib/agent/runtime/bun" "/home/tester/.local/lib/agent/current/agent.js" hook removed-bundle-hook',
                   },
                 ],
               },

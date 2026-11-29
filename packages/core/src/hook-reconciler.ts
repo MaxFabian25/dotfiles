@@ -401,7 +401,9 @@ function commandMatchesAnyToken(
       for (let i = 0; i <= argv.length - tokenParts.length; i += 1) {
         let allMatch = true;
         for (let j = 0; j < tokenParts.length; j += 1) {
-          if (argv[i + j] !== tokenParts[j]) {
+          const a = (argv[i + j] ?? "").replaceAll("\\", "/");
+          const b = (tokenParts[j] ?? "").replaceAll("\\", "/");
+          if (a !== b) {
             allMatch = false;
             break;
           }
@@ -541,6 +543,9 @@ export function collectOwnedTokens(
 ): Set<string> {
   validateHookTable(table);
   const tokens = new Set<string>();
+  if (ctx.bundlePath !== undefined && ctx.bundlePath.length > 0) {
+    tokens.add(`"${toPosixPath(ctx.bundlePath)}" hook`);
+  }
   for (const hook of selectHooksFor(table, harness, ctx.platform)) {
     tokens.add(resolveHookCommand(hook, harness, ctx));
     tokens.add(`hook ${hook.id}`);

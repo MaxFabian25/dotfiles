@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import {
   isPlainRecord,
   locateCli,
@@ -236,14 +236,17 @@ class AsyncLineReader {
           message: `Codex timed out waiting for ${method}`,
         });
       }
-      const chunk = await Promise.race([
-        this.reader.read(),
-        Bun.sleep(remaining).then((): never => {
-          throw new PstackRuntimeError({
-            message: `Codex timed out waiting for ${method}`,
-          });
-        }),
-      ]);
+      const result = await Effect.runPromise(
+        Effect.promise(() => this.reader.read()).pipe(
+          Effect.timeoutOption(remaining),
+        ),
+      );
+      if (Option.isNone(result)) {
+        throw new PstackRuntimeError({
+          message: `Codex timed out waiting for ${method}`,
+        });
+      }
+      const chunk = result.value;
       if (chunk.done) {
         this.eof = true;
         this.buffer += this.decoder.decode();
@@ -285,11 +288,16 @@ export async function runCodexAppServerRpc(options: {
   const args = buildSpawnCommand(cli, options.overrides ?? [], env);
   const perRequestTimeoutMs = options.timeoutMs ?? 30_000;
 
+  const isWindowsCmd =
+    process.platform === "win32" &&
+    (path.extname(cli).toLowerCase() === ".cmd" ||
+      path.extname(cli).toLowerCase() === ".bat");
   const proc = Bun.spawn(args, {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "ignore",
     env,
+    ...(isWindowsCmd ? { windowsVerbatimArguments: true } : {}),
   });
   const lineReader = new AsyncLineReader(proc.stdout);
   const encoder = new TextEncoder();
@@ -361,10 +369,11 @@ export async function runCodexAppServerRpc(options: {
       // ignore closed pipe
     }
     await lineReader.close();
-    const exited = await Promise.race([
-      proc.exited.then(() => true),
-      Bun.sleep(3_000).then(() => false),
-    ]);
+    const exited = Option.isSome(
+      await Effect.runPromise(
+        Effect.promise(() => proc.exited).pipe(Effect.timeoutOption(3_000)),
+      ),
+    );
     if (!exited) {
       try {
         proc.kill("SIGKILL");
