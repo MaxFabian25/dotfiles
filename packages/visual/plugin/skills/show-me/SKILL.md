@@ -11,7 +11,7 @@ Help the user understand the current topic visually. Pick the smallest view that
 ## Choose the medium
 
 - **Text blocks** for short logic, call order, component trees, shallow file layout, or focused diffs.
-- **Compiled interactive HTML** for architecture graphs, sequence diagrams, interactive state machines, data charts, explorable parameter playgrounds, before/after comparisons, or UI mockups. In T3 Code, Mermaid renders as raw code and `open` shows nothing, so compile declarative Visual Kit HTML and show it via `html_preview` and `html_render`.
+- **Compiled interactive HTML** for architecture graphs, sequence diagrams, interactive state machines, data charts, explorable parameter playgrounds, before/after comparisons, or guided steppers. In T3 Code, Mermaid renders as raw code and `open` shows nothing, so compile a declarative `VisualDocument` JSON spec with `effect-visual` and show it via `html_preview` and `html_render`.
 - **Mermaid** only in Markdown destinations that render it natively (such as GitHub PRs or docs).
 
 ## Concise text views
@@ -24,11 +24,11 @@ Help the user understand the current topic visually. Pick the smallest view that
 
 ## Interactive HTML visuals
 
-When the topic benefits from an interactive diagram, state machine, sequence scrubber, chart, playground, or comparison, read [references/html-kit.md](references/html-kit.md) before writing HTML.
+When the topic benefits from an interactive diagram, state machine, sequence scrubber, chart, playground, comparison, or stepper, read [references/html-kit.md](references/html-kit.md) before writing the spec.
 
-1. Write a concise inner HTML fragment using declarative `data-vk-*` blocks (`graph`, `sequence`, `fsm`, `chart`, `playground`, `compare`, `stepper`) rather than hand-coding SVG strings or CSS boilerplate.
-2. Compile one self-contained HTML file with `python3 ../../scripts/build.py --input body.html --output out.html --title "..."` (auto-detects features from `data-vk-*` attributes; resolve paths relative to this skill's folder; pass `--mode standalone` outside T3 Code).
-3. Verify the output with `python3 ../../scripts/check.py out.html` (add `--browser` for rendered contrast, overflow, and 12 px SVG checks when `agent-browser` is available).
-4. In T3 Code, inspect with `html_preview` (if it times out twice, inspect with headless Chromium screenshots via `agent-browser` at 728 px and 390 px) and show with `html_render` using the returned `contentHeight`. Outside T3 Code, open `out.html` in the browser.
+1. Write a strict `VisualDocument` JSON file (`spec.json`) using typed `blocks` (`Graph`, `Sequence`, `Fsm`, `Chart`, `Playground`, `Compare`, `Stepper`, `Panel`) rather than hand-coding HTML or SVG strings.
+2. Compile one self-contained `@effect/ui` HTML file with `effect-visual compile --input spec.json --output out.html --check` (pass `--mode standalone` outside T3 Code; run `effect-visual schema` for a quick block reference).
+3. Run `effect-visual check --browser out.html` when `agent-browser` is available to verify rendered light/dark WCAG 2.1 contrast, Geist typography, mounted accessibility, zero overflow, and 12 px minimum SVG text at 390 px and 728 px.
+4. In T3 Code, inspect with `html_preview` (if it times out twice, inspect with headless Chromium screenshots via `agent-browser` at 728 px and 390 px) and show with `html_render` using the returned `contentHeight` (capped at 2000 px). Outside T3 Code, open `out.html` in a browser.
 
-Done when the visual answers the question with real labels and data, passes `check.py`, and renders cleanly at both desktop (728 px) and mobile (390 px) widths.
+Done when the visual answers the question with real labels and data, passes `effect-visual check`, and renders cleanly at both desktop (728 px) and mobile (390 px) widths.
