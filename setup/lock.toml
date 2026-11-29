@@ -53,9 +53,9 @@ intent = "sha256:ed9b4e1ffc6e9c36aa9009416a911d273642e54ad35496eb2d504618bf05aa4
 placements = { claude = "sha256:22be6347ed411af38c82124e9147d3fa2f4ebe692f4f41fec34eb85dd04f7a3f" }
 
 [impeccable]
-intent = "sha256:4bfddd3bb51e95d43c558cb091e2d91c74c84808a6e88b01f6de969a7967eb83"
-codex = { version = "4.11.1", tree = "sha256:130d185b8beb7f2152d6572e7ba241d47699cf9f197d474c0441979877ff390e" }
-claude = { version = "4.11.1", tree = "sha256:130d185b8beb7f2152d6572e7ba241d47699cf9f197d474c0441979877ff390e" }
+intent = "sha256:97a73aa457b12d32feccf28d11cda6a743b75f87aa4fa3eb9cf85c8ab643291f"
+codex = { version = "4.12.0", tree = "sha256:de35d25a7d0eb2553bd5d4ba6aff801bbbfa31f7f27b16d2568122a3365f999d" }
+claude = { version = "4.12.0", tree = "sha256:de35d25a7d0eb2553bd5d4ba6aff801bbbfa31f7f27b16d2568122a3365f999d" }
 hooks = 3
 
 [improve]
@@ -107,9 +107,9 @@ codex = { version = "0.3.46+dotfiles.20261127.explicit.30e4797db55bf66a", tree =
 claude = { version = "0.3.46+codex-aligned.d736ba881829", tree = "sha256:adb7de25f85ef490301dcda7a5709cf4de05062bc3be52a2aaf86c705e4b402c" }
 
 [pstack]
-intent = "sha256:b8764fae8452f3660c9e4d4614e03d412437955d1b5bf493fb04c5db5bbeded8"
-codex = { version = "0.15.48+upstream.9e278fe4d4ec.codex3.explicit.8bdb558d7daf5a57", tree = "sha256:77fcbc59ab44ceb53f379f78a4a67b2c9b3c4929b88f3edc0c2c2c3aaef5031b" }
-claude = { version = "0.15.48+codex-aligned.6dfc2416fa93", tree = "sha256:38324a106c825f486662c82000b2edeb14ba2f4afdbe7a893d334b3f006424d1" }
+intent = "sha256:67d9581af9b1ef04ba8476577b3fca502f9feda4aa32fd0ec04d3018c4609cbf"
+codex = { version = "0.15.49+upstream.4d5593ed7f5d.codex3.explicit.ff54cd13fae4b256", tree = "sha256:3a2ed4b74ddd054d8a1902161b19627c87496737ba112a5b0392b3c64f1e4f22" }
+claude = { version = "0.15.49+codex-aligned.1ba4028be9c3", tree = "sha256:276a20358713dd3b1450ecbed71dd0708ff6ba31b530666b60bbcb3c09d2d2e4" }
 roles = { "comment-sicko.toml" = "sha256:48e7d91b0420f7b04a8ea378a4bd01cc2233d6ca5b6569e444fed27490fabf0a", "poteto-agent.toml" = "sha256:7693b7e8153d0e9f33b9b81a4491a0211d98cdf316b36af09eb861a4cd0a5688" }
 
 [show-me]
