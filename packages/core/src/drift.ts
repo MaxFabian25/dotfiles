@@ -537,8 +537,7 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
   device: DeviceInfo,
   options?: {
     readonly observations?:
-      | Readonly<Partial<Record<Host, Observation>>>
-      | undefined;
+      Readonly<Partial<Record<Host, Observation>>> | undefined;
     readonly treeOptions?: TreeHashOptions | undefined;
     readonly applyExpectedUnmanaged?: boolean | undefined;
   },
