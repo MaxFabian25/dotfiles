@@ -2,6 +2,10 @@
 
 The paired private checkout is the sibling `dotfiles-private`, or the `dotfiles-private` worktree you made for the same change.
 
+## TypeScript and Effect 4
+
+Before writing or editing Effect 4 TypeScript in `packages/platform`, `packages/core`, `packages/cli`, `packages/devtools`, or `scripts`, read `node_modules/effect/AGENTS.md`. Run `bun run verify` after changes.
+
 ## Agent skills
 
 ### Issue tracker
