@@ -627,6 +627,7 @@ const runLock = Effect.fn("runLock")(function* (args: ReadonlyArray<string>) {
     });
 
     const atomicFs = yield* AtomicFs;
+    const backupDir = path.join(output, ".sync", "lock-backups");
     const visibilities: ReadonlyArray<Visibility> = ["public", "private"];
     for (const vis of visibilities) {
       const root = rootOf(setup.roots, vis);
@@ -649,7 +650,16 @@ const runLock = Effect.fn("runLock")(function* (args: ReadonlyArray<string>) {
         }
         yield* Console.log(`${writeFiles ? "write " : "would write "}${dest}`);
         if (writeFiles) {
-          yield* atomicFs.writeAtomicBytes(dest, data);
+          const expectedSha256 =
+            before === null
+              ? null
+              : new Bun.CryptoHasher("sha256").update(before).digest("hex");
+          yield* atomicFs.writeIfUnchanged(
+            dest,
+            data,
+            expectedSha256,
+            backupDir,
+          );
         }
       }
     }

@@ -166,10 +166,31 @@ export function extractTar(archive: Uint8Array, destination: string): void {
 
     const rawName = readString(header, 0, 100);
     const mode = readOctal(header, 100, 8);
-    const size = readOctal(header, 124, 12);
+    const headerSize = readOctal(header, 124, 12);
     const typeFlag = String.fromCharCode(header[156] ?? 0);
     const rawLink = readString(header, 157, 100);
     const prefix = readString(header, 345, 155);
+
+    const isMetaRecord =
+      typeFlag === "g" ||
+      typeFlag === "x" ||
+      typeFlag === "L" ||
+      typeFlag === "K";
+    const activePax = isMetaRecord
+      ? null
+      : nextPax !== null
+        ? { ...globalPax, ...nextPax }
+        : globalPax;
+    let size = headerSize;
+    if (activePax !== null && activePax["size"] !== undefined) {
+      const paxSize = Number.parseInt(activePax["size"], 10);
+      if (Number.isNaN(paxSize) || paxSize < 0) {
+        throw new TarExtractError({
+          message: `Invalid PAX size header for ${rawName}: ${activePax["size"]}`,
+        });
+      }
+      size = paxSize;
+    }
 
     const dataStart = offset;
     const dataEnd = offset + size;
@@ -199,7 +220,7 @@ export function extractTar(archive: Uint8Array, destination: string): void {
       continue;
     }
 
-    const pax = nextPax !== null ? { ...globalPax, ...nextPax } : globalPax;
+    const pax = activePax ?? globalPax;
     const combinedName =
       nextLongName ??
       pax["path"] ??
@@ -226,6 +247,10 @@ export function extractTar(archive: Uint8Array, destination: string): void {
       if (process.platform !== "win32" && (mode & 0o111) !== 0) {
         fs.chmodSync(targetPath, (mode & 0o777) | 0o600);
       }
+    } else {
+      throw new TarExtractError({
+        message: `Unsupported tar entry type ${JSON.stringify(typeFlag)} for ${normalized}`,
+      });
     }
   }
 

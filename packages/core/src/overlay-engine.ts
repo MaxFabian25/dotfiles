@@ -184,16 +184,25 @@ function parseYamlRecord(
 }
 
 export function readOptionalUtf8(filePath: string): string | null {
+  let stat: fs.Stats;
   try {
-    if (!fs.statSync(filePath).isFile()) {
+    stat = fs.statSync(filePath);
+  } catch (error) {
+    const code: unknown =
+      typeof error === "object" && error !== null
+        ? Reflect.get(error, "code")
+        : undefined;
+    if (code === "ENOENT" || code === "ENOTDIR") {
       return null;
     }
-    return new TextDecoder("utf-8", { fatal: true }).decode(
-      fs.readFileSync(filePath),
-    );
-  } catch {
+    throw error;
+  }
+  if (!stat.isFile()) {
     return null;
   }
+  return new TextDecoder("utf-8", { fatal: true }).decode(
+    fs.readFileSync(filePath),
+  );
 }
 
 export function parseSkillFrontmatter(text: string): FrontmatterMatch {
@@ -889,19 +898,43 @@ export function planOverlays(
   const writes: Array<OverlayWrite> = [];
 
   for (const { host, identity, root } of installs) {
-    const resolvedRoot = path.resolve(root);
+    const resolvedRoot = fs.existsSync(root)
+      ? fs.realpathSync(root)
+      : path.resolve(root);
     const plugin = identity.split("@")[0] ?? identity;
     const staged = new Map<
       string,
       { readonly before: string | null; after: string | null }
     >();
 
+    const resolveWithSymlinks = (candidate: string): string => {
+      const abs = path.resolve(candidate);
+      if (fs.existsSync(abs)) {
+        return fs.realpathSync(abs);
+      }
+      const trailing: Array<string> = [];
+      let cursor = abs;
+      while (!fs.existsSync(cursor)) {
+        const parent = path.dirname(cursor);
+        if (parent === cursor) {
+          return abs;
+        }
+        trailing.unshift(path.basename(cursor));
+        cursor = parent;
+      }
+      return path.join(fs.realpathSync(cursor), ...trailing);
+    };
+
     const stage = (
       targetPath: string,
       transform: (current: string | null) => string | null,
     ) => {
       const resolved = path.resolve(targetPath);
-      if (!isRelativeTo(resolved, resolvedRoot)) {
+      const realTarget = resolveWithSymlinks(resolved);
+      if (
+        !isRelativeTo(resolved, path.resolve(root)) ||
+        !isRelativeTo(realTarget, resolvedRoot)
+      ) {
         throw new OverlayError({
           message: `Overlay path escapes the plugin: ${resolved}`,
         });

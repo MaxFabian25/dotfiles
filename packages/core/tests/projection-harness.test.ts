@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  ConfigurationError,
   ConfigurationItem,
   DeviceRoots,
   EntrySource,
@@ -204,6 +205,212 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         );
         expect(receipt).toMatchObject({ schema: 1, intent: plan.intent });
       }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("patchFields preserves TOML comments, floats, datetimes, and [[array]] tables (D2)", () => {
+    const sample = [
+      "# Top comment to keep",
+      'model = "old-model" # inline comment',
+      "temperature = 1.0",
+      "started = 2026-11-29T10:00:00Z",
+      "",
+      "[features.multi_agent_v2]",
+      "# keep feature comment",
+      "expose_spawn_agent_model_overrides = false",
+      "",
+      "[[mcp_servers.demo.tools]]",
+      'name = "alpha"',
+      "",
+    ].join("\n");
+    const patched = new TextDecoder().decode(
+      patchFields(
+        new TextEncoder().encode(sample),
+        [
+          [
+            [
+              "features",
+              "multi_agent_v2",
+              "expose_spawn_agent_model_overrides",
+            ],
+            true,
+          ],
+          [["new_section", "enabled"], true],
+        ],
+        "toml",
+      ),
+    );
+    expect(patched).toContain("# Top comment to keep");
+    expect(patched).toContain("# inline comment");
+    expect(patched).toContain("temperature = 1.0");
+    expect(patched).toContain("started = 2026-11-29T10:00:00Z");
+    expect(patched).toContain("[[mcp_servers.demo.tools]]");
+    expect(patched).toContain("expose_spawn_agent_model_overrides = true");
+    expect(patched).toContain("[new_section]\nenabled = true");
+
+    // Multi-line value replacement fails closed instead of corrupting the file
+    const multiline = 'arr = [\n  "a",\n  "b"\n]\n';
+    expect(() =>
+      patchFields(
+        new TextEncoder().encode(multiline),
+        [[["arr"], ["c"]]],
+        "toml",
+      ),
+    ).toThrow(ConfigurationError);
+  });
+
+  test("OpenCode planProjection emits runtime, guards, skill-mentions, tool-filter, model, provider.use deny, and Windows launcher (B2)", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-oc-full-"));
+    try {
+      const pubRepo = path.join(tmp, "dotfiles");
+      const privRepo = path.join(tmp, "dotfiles-private");
+      const ocDir = path.join(privRepo, "config", "opencode");
+      const agyDir = path.join(privRepo, "config", "antigravity");
+      const filterDir = path.join(privRepo, "config", "mcp-tool-filters");
+      fs.mkdirSync(path.join(pubRepo, "setup"), { recursive: true });
+      fs.mkdirSync(path.join(privRepo, "setup"), { recursive: true });
+      fs.mkdirSync(ocDir, { recursive: true });
+      fs.mkdirSync(agyDir, { recursive: true });
+      fs.mkdirSync(filterDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(ocDir, "setup.toml"),
+        'enabled = true\nbaseline = "codex"\nhooks = true\n',
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(ocDir, "runtime.toml"),
+        'vault_reference = "op://Agents/Anthropic/credential"\nmodel = "anthropic-api/claude-opus-5-5#high"\n',
+        "utf8",
+      );
+      fs.writeFileSync(path.join(ocDir, "runtime.py"), "# runtime\n", "utf8");
+      fs.writeFileSync(
+        path.join(ocDir, "credentials.js.in"),
+        "const cmd = __DOTFILES_CREDENTIAL_HELPER__; const m = __DOTFILES_MODEL_ID__;\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(ocDir, "opencode-anthropic.cmd"),
+        "@echo off\r\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(ocDir, "guards.js.in"),
+        "const a = __DOTFILES_HOOK_ADAPTER__; const h = __DOTFILES_PRE_TOOL_HOOKS__;\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(ocDir, "skill-mentions.js"),
+        "// mentions\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(ocDir, "tool-filter.js.in"),
+        "const hidden = __DOTFILES_HIDDEN_TOOLS__;\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agyDir, "hooks.json"),
+        JSON.stringify({
+          cred: {
+            PreToolUse: [
+              {
+                matcher: "*",
+                hooks: [{ command: '{python} -I "{adapter}" credential' }],
+              },
+            ],
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agyDir, "hook_adapter.py"),
+        "# adapter\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(filterDir, "filters.json"),
+        JSON.stringify({ claude_deny_rules: ["mcp__cua-driver__kill_app"] }),
+        "utf8",
+      );
+
+      const roots = DeviceRoots.current({
+        home: path.join(tmp, "home"),
+        engine: path.join(tmp, "engine"),
+      });
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(pubRepo, "setup"),
+          privateRoot: path.join(privRepo, "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+
+      const linuxPlan = planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+        pythonExecutable: "/usr/bin/python3",
+      });
+      expect(linuxPlan).not.toBeNull();
+      const linuxNames = linuxPlan?.configurations.map((c) => c.name) ?? [];
+      expect(linuxNames).toEqual([
+        "opencode",
+        "opencode-runtime",
+        "opencode-credential-reference",
+        "opencode-credentials-plugin",
+        "opencode-hook-adapter",
+        "opencode-guards-plugin",
+        "opencode-skill-mentions-plugin",
+        "opencode-tool-filter-plugin",
+      ]);
+      const ocConfig = linuxPlan?.configurations[0];
+      expect(
+        ocConfig && ConfigurationItem.$is("JsonConfiguration")(ocConfig),
+      ).toBe(true);
+      if (ocConfig && ConfigurationItem.$is("JsonConfiguration")(ocConfig)) {
+        const fieldMap = new Map(
+          ocConfig.fields.map(([fp, val]) => [fieldPathKey(fp), val]),
+        );
+        expect(fieldMap.get(fieldPathKey(["model"]))).toBe(
+          "anthropic-api/claude-opus-5-5#high",
+        );
+        const policies = fieldMap.get(fieldPathKey(["policies"]));
+        expect(Array.isArray(policies)).toBe(true);
+        if (Array.isArray(policies)) {
+          expect(policies).toContainEqual({
+            action: "provider.use",
+            resource: "*",
+            effect: "deny",
+          });
+        }
+      }
+
+      const winPlan = planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: "windows",
+        adopted: true,
+        pythonExecutable: "C:\\Python\\python.exe",
+      });
+      expect(winPlan?.configurations.map((c) => c.name)).toContain(
+        "opencode-launcher",
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

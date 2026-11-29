@@ -96,6 +96,52 @@ describe("extractTar", () => {
       expect(() => extractTar(badLink, path.join(tmp, "out2"))).toThrow(
         TarExtractError,
       );
+
+      // Unsupported type flag (hard link '1') must throw instead of silently skipping
+      const badHardLink = new Uint8Array(1536);
+      badHardLink.set(buildSimpleTarHeader("b.txt", 0, "1", "a.txt"), 0);
+      expect(() => extractTar(badHardLink, path.join(tmp, "out3"))).toThrow(
+        TarExtractError,
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("honors PAX size record when header size is 0", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-tar-pax-"));
+    try {
+      const payload = new TextEncoder().encode("hello pax payload\n");
+      const paxRecordBody = `size=${String(payload.byteLength)}\n`;
+      // PAX length includes digits + space + body
+      let recLen = paxRecordBody.length + 2;
+      while (`${String(recLen)} ${paxRecordBody}`.length !== recLen) {
+        recLen = `${String(recLen)} ${paxRecordBody}`.length;
+      }
+      const paxPayload = new TextEncoder().encode(
+        `${String(recLen)} ${paxRecordBody}`,
+      );
+      const paxPadded = Math.ceil(paxPayload.byteLength / 512) * 512;
+      const filePadded = Math.ceil(payload.byteLength / 512) * 512;
+      const archive = new Uint8Array(512 + paxPadded + 512 + filePadded + 1024);
+      let off = 0;
+      archive.set(
+        buildSimpleTarHeader("PaxHeader/big.bin", paxPayload.byteLength, "x"),
+        off,
+      );
+      off += 512;
+      archive.set(paxPayload, off);
+      off += paxPadded;
+      // Header size intentionally 0 so only PAX size tells us the true length
+      archive.set(buildSimpleTarHeader("big.bin", 0, "0"), off);
+      off += 512;
+      archive.set(payload, off);
+
+      const out = path.join(tmp, "out");
+      extractTar(archive, out);
+      expect(fs.readFileSync(path.join(out, "big.bin"), "utf8")).toBe(
+        "hello pax payload\n",
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

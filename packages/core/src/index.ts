@@ -13,7 +13,7 @@ export {
   portableSkillName,
   projectClaude,
 } from "./claude-host.ts";
-export { observeCodex, projectCodex } from "./codex-host.ts";
+export { observeCodex, pluginHookKeys, projectCodex } from "./codex-host.ts";
 export {
   ALL_SKILL_ROOTS,
   DescriptionError,
@@ -239,6 +239,7 @@ export {
   renderClaudeHooks,
   renderCodexHooks,
   renderOpencodeHookManifest,
+  validateHookTable,
 } from "./hook-reconciler.ts";
 export type {
   CodexHookTrustEntry,

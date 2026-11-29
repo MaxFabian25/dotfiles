@@ -17,6 +17,7 @@ import {
   bytesDigest,
   isPlainRecord,
   isRelativeTo,
+  locateCli,
   toPosixPath,
 } from "./host-state.ts";
 import type { DeviceRoots, Digest, Platform, SkillMode } from "./host-state.ts";
@@ -468,6 +469,189 @@ function hashFingerprint(fingerprint: unknown): Digest {
   return bytesDigest(new TextEncoder().encode(`${canonical}\n`));
 }
 
+const OPENCODE_SETUP_KEYS = new Set([
+  "enabled",
+  "baseline",
+  "mcp",
+  "hooks",
+  "retain",
+]);
+const OPENCODE_RETAIN_KEYS = new Set(["skills", "permissions", "policies"]);
+const OPENCODE_VAULT_RE = /^op:\/\/Agents\/[^/\r\n]+\/[^/\r\n]+$/u;
+const OPENCODE_MODEL_RE =
+  /^anthropic-api\/claude-opus-[a-z0-9.-]+(?:#(?:low|medium|high|xhigh|max))?$/u;
+const OPENCODE_HOOK_CMD_RE = /^\{python\} -I "\{adapter\}" ([a-z-]+)$/u;
+
+function resolvePythonExecutable(
+  setup: Setup,
+  platform: Platform,
+  explicit?: string,
+): string {
+  if (explicit !== undefined && explicit.length > 0) {
+    return explicit;
+  }
+  if (setup.roots.publicRoot !== null) {
+    const publicRepo = path.dirname(setup.roots.publicRoot);
+    const venvPy =
+      platform === "windows"
+        ? path.join(publicRepo, ".venv", "Scripts", "python.exe")
+        : path.join(publicRepo, ".venv", "bin", "python");
+    if (fs.existsSync(venvPy)) {
+      return venvPy;
+    }
+  }
+  return (
+    locateCli(
+      "DOTFILES_PYTHON",
+      platform === "windows" ? "python" : "python3",
+    ) ?? (platform === "windows" ? "python" : "python3")
+  );
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (needle.length === 0) {
+    return 0;
+  }
+  let count = 0;
+  let pos = 0;
+  while (true) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx < 0) {
+      return count;
+    }
+    count += 1;
+    pos = idx + needle.length;
+  }
+}
+
+function buildOpencodeGuards(
+  sourceDir: string,
+  configDir: string,
+  pythonExecutable: string,
+): ReadonlyArray<ConfigurationItem> {
+  const hooksPath = path.join(
+    path.dirname(sourceDir),
+    "antigravity",
+    "hooks.json",
+  );
+  const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+  if (!isPlainRecord(rawHooks)) {
+    throw new ProjectionError({
+      message:
+        "OpenCode hooks need PreToolUse hooks in config/antigravity/hooks.json",
+    });
+  }
+  const preTool: Array<{ readonly mode: string; readonly matcher: string }> =
+    [];
+  for (const spec of Object.values(rawHooks)) {
+    if (!isPlainRecord(spec)) {
+      continue;
+    }
+    const entries = spec["PreToolUse"];
+    if (!Array.isArray(entries)) {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!isPlainRecord(entry) || !Array.isArray(entry["hooks"])) {
+        throw new ProjectionError({
+          message: "OpenCode Antigravity PreToolUse entry has invalid shape",
+        });
+      }
+      const matcher = entry["matcher"];
+      for (const hook of entry["hooks"]) {
+        const command =
+          isPlainRecord(hook) && typeof hook["command"] === "string"
+            ? hook["command"]
+            : "";
+        const modeMatch = OPENCODE_HOOK_CMD_RE.exec(command);
+        if (
+          modeMatch === null ||
+          modeMatch[1] === undefined ||
+          typeof matcher !== "string"
+        ) {
+          throw new ProjectionError({
+            message: `OpenCode cannot run this Antigravity PreToolUse hook: ${JSON.stringify(command)}`,
+          });
+        }
+        preTool.push({ mode: modeMatch[1], matcher });
+      }
+    }
+  }
+  if (preTool.length === 0) {
+    throw new ProjectionError({
+      message:
+        "OpenCode hooks need PreToolUse hooks in config/antigravity/hooks.json",
+    });
+  }
+  const adapterDest = path.join(configDir, "hook-adapter.py");
+  const pluginTemplate = fs.readFileSync(
+    path.join(sourceDir, "guards.js.in"),
+    "utf8",
+  );
+  if (
+    countOccurrences(pluginTemplate, "__DOTFILES_HOOK_ADAPTER__") !== 1 ||
+    countOccurrences(pluginTemplate, "__DOTFILES_PRE_TOOL_HOOKS__") !== 1
+  ) {
+    throw new ProjectionError({
+      message:
+        "OpenCode guards plugin must contain one adapter command and one hook list",
+    });
+  }
+  const adapterCmdJson = JSON.stringify([pythonExecutable, "-I", adapterDest]);
+  const preToolJson = JSON.stringify(preTool);
+  const renderedPlugin = pluginTemplate
+    .replace("__DOTFILES_HOOK_ADAPTER__", adapterCmdJson)
+    .replace("__DOTFILES_PRE_TOOL_HOOKS__", preToolJson);
+  const adapterSource = path.join(
+    path.dirname(sourceDir),
+    "antigravity",
+    "hook_adapter.py",
+  );
+  return [
+    ConfigurationItem.FileConfiguration({
+      name: "opencode-hook-adapter",
+      destination: adapterDest,
+      data: new Uint8Array(fs.readFileSync(adapterSource)),
+    }),
+    ConfigurationItem.FileConfiguration({
+      name: "opencode-guards-plugin",
+      destination: path.join(configDir, "plugins", "guards.js"),
+      data: new TextEncoder().encode(renderedPlugin),
+    }),
+  ];
+}
+
+function buildOpencodeToolFilter(
+  sourceDir: string,
+  configDir: string,
+): ConfigurationItem {
+  const hidden = readHiddenMcpTools(
+    path.join(path.dirname(sourceDir), "mcp-tool-filters", "filters.json"),
+  );
+  const sortedHidden: Record<string, ReadonlyArray<string>> = {};
+  for (const key of Object.keys(hidden).sort()) {
+    sortedHidden[key] = hidden[key] ?? [];
+  }
+  const pluginTemplate = fs.readFileSync(
+    path.join(sourceDir, "tool-filter.js.in"),
+    "utf8",
+  );
+  if (countOccurrences(pluginTemplate, "__DOTFILES_HIDDEN_TOOLS__") !== 1) {
+    throw new ProjectionError({
+      message: "OpenCode tool filter plugin must contain one hidden tool list",
+    });
+  }
+  const rendered = pluginTemplate.replace(
+    "__DOTFILES_HIDDEN_TOOLS__",
+    JSON.stringify(sortedHidden),
+  );
+  return ConfigurationItem.FileConfiguration({
+    name: "opencode-tool-filter-plugin",
+    destination: path.join(configDir, "plugins", "tool-filter.js"),
+    data: new TextEncoder().encode(rendered),
+  });
+}
+
 /**
  * Plan a harness projection (`opencode` or `antigravity`) through the unified
  * ProjectionHarness, sharing package/loose selection, lock verification, and
@@ -479,8 +663,16 @@ export function planProjection(options: {
   readonly roots: DeviceRoots;
   readonly platform: Platform;
   readonly adopted?: boolean | undefined;
+  readonly pythonExecutable?: string | undefined;
 }): ProjectionPlan | null {
-  const { kind, setup, roots, platform, adopted = false } = options;
+  const {
+    kind,
+    setup,
+    roots,
+    platform,
+    adopted = false,
+    pythonExecutable,
+  } = options;
   const label = kind === "opencode" ? "OpenCode" : "Antigravity";
   if (setup.roots.privateRoot === null) {
     return null;
@@ -507,7 +699,46 @@ export function planProjection(options: {
       message: `${label} setup requires baseline = "codex"`,
     });
   }
-  if (rawSettings["enabled"] === false) {
+
+  if (kind === "opencode") {
+    const extraKeys = Object.keys(rawSettings).filter(
+      (k) => !OPENCODE_SETUP_KEYS.has(k),
+    );
+    const rawMcp = rawSettings["mcp"];
+    const validMcp =
+      rawMcp === undefined ||
+      (Array.isArray(rawMcp) &&
+        (rawMcp.length === 0 ||
+          (rawMcp.length === 1 && rawMcp[0] === "cua-driver")));
+    const rawHooks = rawSettings["hooks"];
+    const validHooks = rawHooks === undefined || typeof rawHooks === "boolean";
+    if (extraKeys.length > 0 || !validMcp || !validHooks) {
+      throw new ProjectionError({
+        message:
+          'OpenCode setup needs enabled, baseline = "codex", optional mcp = ["cua-driver"] and optional boolean hooks',
+      });
+    }
+    if (rawSettings["enabled"] === false) {
+      return null;
+    }
+    const rawRetain = rawSettings["retain"] ?? {};
+    if (
+      !isPlainRecord(rawRetain) ||
+      Object.keys(rawRetain).some((k) => !OPENCODE_RETAIN_KEYS.has(k)) ||
+      Object.values(rawRetain).some((v) => !Array.isArray(v)) ||
+      (Array.isArray(rawRetain["skills"]) &&
+        rawRetain["skills"].some((v) => typeof v !== "string")) ||
+      (Array.isArray(rawRetain["permissions"]) &&
+        rawRetain["permissions"].some((v) => !isPlainRecord(v))) ||
+      (Array.isArray(rawRetain["policies"]) &&
+        rawRetain["policies"].some((v) => !isPlainRecord(v)))
+    ) {
+      throw new ProjectionError({
+        message:
+          "OpenCode retain must contain reviewed skills, permissions or policies arrays",
+      });
+    }
+  } else if (rawSettings["enabled"] === false) {
     return null;
   }
 
@@ -550,8 +781,10 @@ export function planProjection(options: {
       "opencode",
       "dotfiles",
     );
+    const opencodeConfigDir = path.dirname(destination);
     const runtimePath = path.join(configRoot, "runtime.toml");
-    const hasRuntime = fs.existsSync(runtimePath);
+    const hasRuntime =
+      fs.existsSync(runtimePath) && fs.statSync(runtimePath).isFile();
     const providers = hasRuntime
       ? [
           { action: "provider.use", resource: "*", effect: "deny" },
@@ -617,9 +850,129 @@ export function planProjection(options: {
       configurations.push(
         ConfigurationItem.FileConfiguration({
           name: "opencode-rules",
-          destination: path.join(path.dirname(destination), "AGENTS.md"),
+          destination: path.join(opencodeConfigDir, "AGENTS.md"),
           data: base.selected.rules.text,
         }),
+      );
+    }
+
+    const pyExec = resolvePythonExecutable(setup, platform, pythonExecutable);
+
+    if (hasRuntime) {
+      const rawRuntime: unknown = Bun.TOML.parse(
+        fs.readFileSync(runtimePath, "utf8"),
+      );
+      const vaultRef = isPlainRecord(rawRuntime)
+        ? rawRuntime["vault_reference"]
+        : undefined;
+      const model = isPlainRecord(rawRuntime) ? rawRuntime["model"] : undefined;
+      if (
+        !isPlainRecord(rawRuntime) ||
+        Object.keys(rawRuntime).length !== 2 ||
+        typeof vaultRef !== "string" ||
+        !OPENCODE_VAULT_RE.test(vaultRef) ||
+        typeof model !== "string" ||
+        !OPENCODE_MODEL_RE.test(model)
+      ) {
+        throw new ProjectionError({
+          message:
+            "OpenCode runtime needs an Agents vault reference and a native anthropic-api Opus model",
+        });
+      }
+      fields.push([["model"], model]);
+      const slug = (model.split("/")[1] ?? "").split("#")[0] ?? "";
+      const helper = JSON.stringify([
+        pyExec,
+        "-I",
+        path.join(opencodeConfigDir, "runtime.py"),
+        "credential",
+      ]);
+      const pluginTemplate = fs.readFileSync(
+        path.join(configRoot, "credentials.js.in"),
+        "utf8",
+      );
+      if (
+        countOccurrences(pluginTemplate, "__DOTFILES_CREDENTIAL_HELPER__") !==
+          1 ||
+        countOccurrences(pluginTemplate, "__DOTFILES_MODEL_ID__") > 1
+      ) {
+        throw new ProjectionError({
+          message:
+            "OpenCode credential plugin must contain one helper command and at most one model slot",
+        });
+      }
+      const renderedPlugin = pluginTemplate
+        .replace("__DOTFILES_CREDENTIAL_HELPER__", helper)
+        .replace("__DOTFILES_MODEL_ID__", JSON.stringify(slug));
+      configurations.push(
+        ConfigurationItem.FileConfiguration({
+          name: "opencode-runtime",
+          destination: path.join(opencodeConfigDir, "runtime.py"),
+          data: new Uint8Array(
+            fs.readFileSync(path.join(configRoot, "runtime.py")),
+          ),
+        }),
+        ConfigurationItem.FileConfiguration({
+          name: "opencode-credential-reference",
+          destination: path.join(opencodeConfigDir, "runtime.toml"),
+          data: new Uint8Array(fs.readFileSync(runtimePath)),
+        }),
+        ConfigurationItem.FileConfiguration({
+          name: "opencode-credentials-plugin",
+          destination: path.join(
+            opencodeConfigDir,
+            "plugins",
+            "credentials.js",
+          ),
+          data: new TextEncoder().encode(renderedPlugin),
+        }),
+      );
+      if (platform === "windows") {
+        configurations.push(
+          ConfigurationItem.FileConfiguration({
+            name: "opencode-launcher",
+            destination: path.join(
+              roots.home,
+              ".local",
+              "bin",
+              "opencode-anthropic.cmd",
+            ),
+            data: new Uint8Array(
+              fs.readFileSync(path.join(configRoot, "opencode-anthropic.cmd")),
+            ),
+          }),
+        );
+      }
+    }
+
+    if (rawSettings["hooks"] === true) {
+      configurations.push(
+        ...buildOpencodeGuards(configRoot, opencodeConfigDir, pyExec),
+      );
+    }
+
+    const mentionsPath = path.join(configRoot, "skill-mentions.js");
+    if (fs.existsSync(mentionsPath) && fs.statSync(mentionsPath).isFile()) {
+      configurations.push(
+        ConfigurationItem.FileConfiguration({
+          name: "opencode-skill-mentions-plugin",
+          destination: path.join(
+            opencodeConfigDir,
+            "plugins",
+            "skill-mentions.js",
+          ),
+          data: new Uint8Array(fs.readFileSync(mentionsPath)),
+        }),
+      );
+    }
+
+    const toolFilterTemplate = path.join(configRoot, "tool-filter.js.in");
+    if (
+      fs.existsSync(toolFilterTemplate) &&
+      fs.statSync(toolFilterTemplate).isFile()
+    ) {
+      configurations.push(
+        buildOpencodeToolFilter(configRoot, opencodeConfigDir),
       );
     }
 
@@ -773,6 +1126,10 @@ export function planProjection(options: {
       ]),
     ]);
     const sortedReserved = [...reserved].sort();
+    const locksFingerprint: Record<string, unknown> = {};
+    for (const pkg of base.packages) {
+      locksFingerprint[pkg.name] = base.selected.lock[pkg.name] ?? null;
+    }
     const intent = hashFingerprint({
       renderer: 2,
       kind,
@@ -780,7 +1137,9 @@ export function planProjection(options: {
       packages: base.packages.map((p) => p.name),
       loose: base.loose.map((l) => [l.skill.name, l.root, l.mode, l.digest]),
       skills: base.exports,
+      locks: locksFingerprint,
       rules: base.selected.rules?.digest ?? null,
+      fields,
       reserved: sortedReserved,
     });
 

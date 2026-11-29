@@ -84,6 +84,7 @@ import type {
   OverlayRegistry,
   OverlayWrite,
 } from "./overlay-engine.ts";
+import { pluginHookKeys } from "./codex-host.ts";
 import { dumpSimpleYaml } from "./yaml-emit.ts";
 
 export class BuildError extends Schema.TaggedError<
@@ -197,33 +198,40 @@ function makeStagingDir(parent: string, prefix: string): string {
   });
 }
 
+function whileHeldSync<T>(op: () => T, attempts = 20, delayMs = 250): T {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return op();
+    } catch (error) {
+      const code: unknown =
+        typeof error === "object" && error !== null
+          ? Reflect.get(error, "code")
+          : undefined;
+      const retryable =
+        process.platform === "win32" &&
+        (code === "EPERM" || code === "EBUSY" || code === "EACCES");
+      if (!retryable || attempt === attempts - 1) {
+        throw error;
+      }
+      Bun.sleepSync(delayMs);
+    }
+  }
+  throw new BuildError({ message: "whileHeldSync exhausted attempts" });
+}
+
+function renameWithRetry(source: string, target: string): void {
+  whileHeldSync(() => {
+    fs.renameSync(source, target);
+  });
+}
+
 function removeTreeForce(target: string): void {
   if (!fs.existsSync(target)) {
     return;
   }
-  // Make read-only git object files writable on Windows before removal.
-  if (process.platform === "win32") {
-    const walk = (dir: string) => {
-      try {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) {
-            walk(full);
-          } else {
-            try {
-              fs.chmodSync(full, 0o666);
-            } catch {
-              // best effort
-            }
-          }
-        }
-      } catch {
-        // best effort
-      }
-    };
-    walk(target);
-  }
-  fs.rmSync(target, { recursive: true, force: true });
+  whileHeldSync(() => {
+    fs.rmSync(target, { recursive: true, force: true });
+  });
 }
 
 function withStagingDir<T>(
@@ -398,7 +406,7 @@ function commitImmutableRelease(stage: string, release: string): void {
     return;
   }
   fs.mkdirSync(path.dirname(release), { recursive: true });
-  fs.renameSync(stage, release);
+  renameWithRetry(stage, release);
 }
 
 export function readPluginManifest(root: string): Record<string, unknown> {
@@ -751,7 +759,7 @@ export function buildRecipe(options: {
             });
           }
           fs.mkdirSync(path.dirname(savedManifest), { recursive: true });
-          fs.renameSync(path.join(stage, "plugin.json"), savedManifest);
+          renameWithRetry(path.join(stage, "plugin.json"), savedManifest);
           preserved["plugin.json"] = toPosixPath(
             path.relative(stage, savedManifest),
           );
@@ -915,7 +923,10 @@ export function buildRecipe(options: {
               message: `Description needs a reviewed Codex adaptation: ${skillFile}`,
             });
           }
-          writeUtf8(skillFile, `---\n${dumpSimpleYaml(meta)}---${body}`);
+          writeUtf8(
+            skillFile,
+            `---\n${dumpSimpleYaml(meta, { width: 1000 })}---${body}`,
+          );
 
           const sidecarPath = path.join(target, "agents", "openai.yaml");
           const parsedSidecar = fs.existsSync(sidecarPath)
@@ -955,7 +966,7 @@ export function buildRecipe(options: {
             pol["allow_implicit_invocation"] = false;
             agentObj["policy"] = pol;
           }
-          writeUtf8(sidecarPath, dumpSimpleYaml(agentObj));
+          writeUtf8(sidecarPath, dumpSimpleYaml(agentObj, { width: 100_000 }));
 
           const adapted = packageFiles(target);
           changes[installedName] = Object.keys(adapted).filter(
@@ -1397,7 +1408,7 @@ export function composePackage(options: {
         });
       }
     } else {
-      fs.renameSync(staged, destination);
+      renameWithRetry(staged, destination);
     }
     return {
       name: pkg.name,
@@ -1548,7 +1559,7 @@ export function exportCodexPolicy(options: {
         });
       }
     } else {
-      fs.renameSync(staged, destination);
+      renameWithRetry(staged, destination);
     }
     return {
       name: pkg.name,
@@ -1665,7 +1676,7 @@ export function buildClaudeCollection(options: {
         (upstreamExplicit || explicit.has(skillName)) &&
         front["disable-model-invocation"] !== true
       ) {
-        header = header.replace(/^disable-model-invocation:.*\n/gmu, "");
+        header = header.replace(/^disable-model-invocation:[^\n]*\n/gmu, "");
         header += "disable-model-invocation: true\n";
         writeUtf8(skillPath, `${prefix}---${header}---${body}`);
         changedHeaders.push(skillName);
@@ -2014,7 +2025,7 @@ export function buildClaudeAligned(options: {
       for (const reloc of relocations) {
         const dst = path.join(stage, ...reloc.destination.split("/"));
         fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.renameSync(path.join(stage, ...reloc.source.split("/")), dst);
+        renameWithRetry(path.join(stage, ...reloc.source.split("/")), dst);
       }
 
       const wanted = new Set(selected);
@@ -2207,7 +2218,7 @@ export function buildClaudeAligned(options: {
         path.join(stage, ".claude-plugin", "codex-alignment.json"),
         receipt,
       );
-      fs.renameSync(stage, target);
+      renameWithRetry(stage, target);
     });
   }
 
@@ -2455,7 +2466,7 @@ export class PackageBuilder {
             fs.cpSync(selected, subCopy, { recursive: true });
             selected = subCopy;
           }
-          fs.renameSync(selected, parent);
+          renameWithRetry(selected, parent);
         });
       }
       tree = parent;
@@ -2633,9 +2644,10 @@ export class PackageBuilder {
     const useWindows = windows ?? process.platform === "win32";
     const windowsReplace =
       placement !== null && useWindows
-        ? placement.replace
-            .filter((r) => r.windowsOnly)
-            .map((r) => [r.path, r.find, r.replace] as const)
+        ? [
+            ...placement.windowsReplace,
+            ...placement.replace.filter((r) => r.windowsOnly),
+          ].map((r) => [r.path, r.find, r.replace] as const)
         : [];
 
     const adaptations: OverlayAdaptations = {
@@ -3003,7 +3015,7 @@ export function refreshLocks(options: {
         ...previous?.trees,
       };
       let roles: Readonly<Record<string, Digest>> = previous?.roles ?? {};
-      const hooks = previous?.hooks ?? 0;
+      let hooks = previous?.hooks ?? 0;
 
       const hasManaged = [currentPkg.codex, currentPkg.claude].some(
         (p) => p !== null && p.installs.some((i) => isInstallManaged(i)),
@@ -3047,6 +3059,9 @@ export function refreshLocks(options: {
             nextRoles[roleName] = bytesDigest(builder.roots.neutralBytes(data));
           }
           roles = nextRoles;
+          if (currentPkg.codex.hooks === "trusted") {
+            hooks = pluginHookKeys(name, built.root).size;
+          }
         }
       }
       locks[name] = {

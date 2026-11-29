@@ -130,7 +130,137 @@ describe("Declarative HookReconciler", () => {
       }),
     ));
 
-  test("reconcileCodexHookTrust automates Codex app-server hooks/list -> hooks.state approval", () => {
+  test("mergeHookSettings preserves unrelated user hooks and strips moved/removed managed hooks across all events (B4)", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const table = yield* decodeHookTable({
+          schema: 1,
+          hooks: [
+            {
+              id: "lint",
+              event: "PreToolUse",
+              group: "advisory",
+              command: '"{runtime}" "{bundle}" hook lint',
+              harnesses: ["claude"],
+            },
+            {
+              id: "guard",
+              event: "PreToolUse",
+              group: "security",
+              command: '"{runtime}" "{bundle}" hook guard',
+              harnesses: ["claude"],
+            },
+          ],
+          retiredTokens: ["dropped-hook.py"],
+        });
+        const ctx = {
+          home: "/home/tester",
+          platform: "linux" as const,
+          runtimePath: "/home/tester/.local/lib/agent/runtime/bun",
+          bundlePath: "/home/tester/.local/lib/agent/current/agent.js",
+        };
+        const wanted = renderClaudeHooks(table, ctx);
+        const existing = {
+          hooks: {
+            PreToolUse: [
+              {
+                hooks: [{ type: "command", command: "npm run lint -- --fix" }],
+              },
+              {
+                hooks: [{ type: "command", command: "~/bin/safeguard.sh" }],
+              },
+              {
+                hooks: [{ type: "command", command: "~/bin/audit-log.sh" }],
+              },
+            ],
+            // Managed hook `lint` moved from PostToolUse to PreToolUse, and
+            // `dropped-hook.py` was removed from the table entirely.
+            PostToolUse: [
+              {
+                hooks: [
+                  {
+                    type: "command",
+                    command:
+                      '"/home/tester/.local/lib/agent/runtime/bun" "/home/tester/.local/lib/agent/current/agent.js" hook lint',
+                  },
+                ],
+              },
+              {
+                hooks: [
+                  {
+                    type: "command",
+                    command: "python3 ~/.claude/bin/dropped-hook.py",
+                  },
+                ],
+              },
+            ],
+          },
+        };
+        const merged = mergeHookSettings({
+          current: existing,
+          wanted,
+          ownedTokens: collectOwnedTokens(table, "claude", ctx),
+          retiredTokens: new Set(table.retiredTokens ?? []),
+        });
+        const hooksRaw = merged["hooks"];
+        expect(typeof hooksRaw === "object" && hooksRaw !== null).toBe(true);
+        const preToolJson = JSON.stringify(
+          typeof hooksRaw === "object" && hooksRaw !== null
+            ? Reflect.get(hooksRaw, "PreToolUse")
+            : undefined,
+        );
+        expect(preToolJson).toContain("npm run lint -- --fix");
+        expect(preToolJson).toContain("~/bin/safeguard.sh");
+        expect(preToolJson).toContain("~/bin/audit-log.sh");
+        // PostToolUse had only moved/retired managed hooks, so it must be gone
+        expect(
+          typeof hooksRaw === "object" && hooksRaw !== null
+            ? Reflect.get(hooksRaw, "PostToolUse")
+            : undefined,
+        ).toBeUndefined();
+
+        // Short (<4 char) and duplicate hook ids fail closed
+        const shortTable = yield* decodeHookTable({
+          schema: 1,
+          hooks: [
+            {
+              id: "ab",
+              event: "PreToolUse",
+              group: "advisory",
+              command: "echo hi",
+              harnesses: ["claude"],
+            },
+          ],
+        });
+        expect(() => renderClaudeHooks(shortTable, ctx)).toThrow(
+          HookReconcileError,
+        );
+        const dupTable = yield* decodeHookTable({
+          schema: 1,
+          hooks: [
+            {
+              id: "same-id",
+              event: "PreToolUse",
+              group: "advisory",
+              command: "echo a",
+              harnesses: ["claude"],
+            },
+            {
+              id: "same-id",
+              event: "PostToolUse",
+              group: "advisory",
+              command: "echo b",
+              harnesses: ["claude"],
+            },
+          ],
+        });
+        expect(() => renderClaudeHooks(dupTable, ctx)).toThrow(
+          HookReconcileError,
+        );
+      }),
+    ));
+
+  test("reconcileCodexHookTrust streams JSON-RPC against an EOF-exiting Codex app-server (B1)", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-codex-trust-"));
     try {
       const codexHome = path.join(tmp, ".codex");
@@ -144,22 +274,32 @@ describe("Declarative HookReconciler", () => {
       const fakeScript = path.join(tmp, "fake-codex.ts");
       const managedCmd = "/home/tester/.local/lib/agent/runtime/bun hook cred";
 
+      // Emulates real codex-cli 0.174 app-server: reads line-by-line and exits
+      // immediately as soon as stdin closes (after answering at most one line
+      // if stdin was already closed, which broke Bun.spawnSync).
       fs.writeFileSync(
         fakeScript,
         `
 import * as fs from "node:fs";
+import * as readline from "node:readline";
 const stateFile = ${JSON.stringify(stateFile)};
 const hooksPath = ${JSON.stringify(hooksPath)};
 const managedCmd = ${JSON.stringify(managedCmd)};
-const input = await Bun.stdin.text();
-for (const line of input.split(/\\r?\\n/)) {
-  if (!line.trim()) continue;
+let stdinClosed = false;
+process.stdin.on("end", () => {
+  stdinClosed = true;
+});
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
-    console.log(JSON.stringify({ id: msg.id, result: { ok: true } }));
+    process.stdout.write(JSON.stringify({ id: msg.id, result: { ok: true } }) + "\\n");
+    if (stdinClosed) process.exit(0);
   } else if (msg.method === "hooks/list") {
+    if (stdinClosed) process.exit(0);
     const trusted = fs.existsSync(stateFile);
-    console.log(JSON.stringify({
+    process.stdout.write(JSON.stringify({
       id: msg.id,
       result: {
         data: [{
@@ -176,12 +316,13 @@ for (const line of input.split(/\\r?\\n/)) {
           }],
         }],
       },
-    }));
+    }) + "\\n");
   } else if (msg.method === "config/value/write") {
+    if (stdinClosed) process.exit(0);
     fs.writeFileSync(stateFile, JSON.stringify(msg.params), "utf8");
-    console.log(JSON.stringify({ id: msg.id, result: { written: true } }));
+    process.stdout.write(JSON.stringify({ id: msg.id, result: { written: true } }) + "\\n");
   }
-}
+});
 `,
         "utf8",
       );
@@ -202,7 +343,7 @@ for (const line of input.split(/\\r?\\n/)) {
       }
 
       // Check-only mode reports untrusted without writing
-      const checkOnly = reconcileCodexHookTrust({
+      const checkOnly = await reconcileCodexHookTrust({
         codexHome,
         cwd: tmp,
         managedCommands: [managedCmd],
@@ -213,7 +354,7 @@ for (const line of input.split(/\\r?\\n/)) {
       expect(fs.existsSync(stateFile)).toBe(false);
 
       // Apply mode writes hooks.state and verifies trusted on second list
-      const applied = reconcileCodexHookTrust({
+      const applied = await reconcileCodexHookTrust({
         codexHome,
         cwd: tmp,
         managedCommands: [managedCmd],
@@ -230,15 +371,19 @@ for (const line of input.split(/\\r?\\n/)) {
       });
 
       // Missing command mismatch fails closed
-      expect(() =>
-        reconcileCodexHookTrust({
+      let threw = false;
+      try {
+        await reconcileCodexHookTrust({
           codexHome,
           cwd: tmp,
           managedCommands: ["different-cmd"],
           apply: false,
           codexCli: fakeCli,
-        }),
-      ).toThrow(HookReconcileError);
+        });
+      } catch (err) {
+        threw = err instanceof HookReconcileError;
+      }
+      expect(threw).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

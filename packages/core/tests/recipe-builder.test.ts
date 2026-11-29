@@ -8,17 +8,21 @@ import {
   BuildError,
   DeviceRoots,
   EntrySource,
+  Install,
+  PackageBuilder,
   Recipe,
   buildClaudeAligned,
   buildClaudeCollection,
   buildRecipe,
   checkSkillDescriptions,
+  dumpSimpleYaml,
   exportCodexPolicy,
   packageFiles,
+  refreshLocks,
   runGit,
   snapshotContentHashes,
 } from "../src/index.ts";
-import type { BuildSource, Package } from "../src/index.ts";
+import type { BuildSource, Package, Setup } from "../src/index.ts";
 
 function initSkillRepo(
   dir: string,
@@ -340,6 +344,193 @@ describe("RecipeBuilder & AlignedBuilder", () => {
         "utf8",
       );
       expect(() => checkSkillDescriptions(longTree)).toThrow(BuildError);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("dumpSimpleYaml matches PyYAML scalar quoting and quotes YAML 1.1/1.2 ambiguous scalars (D1)", () => {
+    const out = dumpSimpleYaml(
+      {
+        plain: "Untangle a whole codebase, don't wait (really).",
+        brackets: "[optional area]",
+        colon: "foo: bar",
+        dotFloat: ".5",
+        plusDotFloat: "+.5",
+        plusInf: "+.inf",
+        underscored: "1_000",
+        sexagesimal: "1:30",
+        binary: "0b101",
+        isoDate: "2026-01-01",
+      },
+      { width: 1000 },
+    );
+    expect(out).toContain(
+      "plain: Untangle a whole codebase, don't wait (really).\n",
+    );
+    expect(out).toContain("brackets: '[optional area]'\n");
+    expect(out).toContain("colon: 'foo: bar'\n");
+    // Every ambiguous scalar must stay a string when round-tripped through Bun.YAML.parse
+    const reparsed: unknown = Bun.YAML.parse(out);
+    expect(typeof reparsed === "object" && reparsed !== null).toBe(true);
+    for (const key of [
+      "dotFloat",
+      "plusDotFloat",
+      "plusInf",
+      "underscored",
+      "sexagesimal",
+      "binary",
+      "isoDate",
+    ]) {
+      expect(
+        typeof reparsed === "object" && reparsed !== null
+          ? typeof Reflect.get(reparsed, key)
+          : "missing",
+      ).toBe("string");
+    }
+  });
+
+  test("PackageBuilder.overlay applies windowsReplace when windows=true (B3) and refreshLocks computes trusted hooks count (B5)", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-b3-b5-"));
+    try {
+      const pubRepo = path.join(tmp, "dotfiles");
+      const localPkgDir = path.join(pubRepo, "packages", "demo");
+      fs.mkdirSync(path.join(pubRepo, "setup"), { recursive: true });
+      fs.mkdirSync(path.join(localPkgDir, ".codex-plugin"), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(localPkgDir, "hooks"), { recursive: true });
+      fs.mkdirSync(path.join(localPkgDir, "scripts"), { recursive: true });
+      fs.mkdirSync(path.join(localPkgDir, "skills", "run"), {
+        recursive: true,
+      });
+
+      fs.writeFileSync(
+        path.join(localPkgDir, ".codex-plugin", "plugin.json"),
+        JSON.stringify({
+          name: "demo",
+          version: "1.0.0",
+          skills: "./skills/",
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(localPkgDir, "skills", "run", "SKILL.md"),
+        "---\nname: run\ndescription: Run demo\n---\nBody\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(localPkgDir, "scripts", "tool.cmd"),
+        "echo DOWNLOAD_NOW\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(localPkgDir, "hooks", "hooks.json"),
+        JSON.stringify({
+          hooks: {
+            PreToolUse: [
+              { hooks: [{ type: "command", command: "echo 1" }] },
+              { hooks: [{ type: "command", command: "echo 2" }] },
+            ],
+            PostToolUse: [{ hooks: [{ type: "command", command: "echo 3" }] }],
+          },
+        }),
+        "utf8",
+      );
+
+      const roots = DeviceRoots.current({
+        home: path.join(tmp, "home"),
+        engine: path.join(tmp, "engine"),
+      });
+      const localDigest = roots.treeDigestSync(localPkgDir);
+      const pkg: Package = {
+        entryKind: "package",
+        name: "demo",
+        visibility: "public",
+        note: "",
+        platforms: new Set(["linux", "macos", "windows"]),
+        source: EntrySource.LocalSource({
+          path: "packages/demo",
+          digest: localDigest,
+          variants: {},
+        }),
+        codex: {
+          installs: [
+            Install.EngineInstall({
+              enabled: true,
+              keepCurrent: false,
+            }),
+          ],
+          hooks: "trusted",
+          roles: null,
+          adaptation: null,
+          replace: [],
+          windowsReplace: [
+            {
+              path: "scripts/tool.cmd",
+              find: "DOWNLOAD_NOW",
+              replace: "OFFLINE_ONLY",
+              windowsOnly: true,
+            },
+          ],
+        },
+        claude: null,
+        modes: {},
+        toolNotes: "exempt",
+        forbid: [],
+      };
+      const setup: Setup = {
+        roots: { publicRoot: path.join(pubRepo, "setup"), privateRoot: null },
+        packages: { demo: pkg },
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {
+          demo: {
+            intent: "sha256:stale",
+            trees: {},
+            roles: {},
+            placements: {},
+            hooks: 1,
+          },
+        },
+      };
+
+      const builder = new PackageBuilder(setup, roots, path.join(tmp, "out"));
+      const built = builder.codex(pkg, false);
+
+      // B3: windows=true must apply windowsReplace; windows=false must not
+      const linuxWrites = builder.overlay(
+        pkg,
+        "codex",
+        "demo@personal",
+        built.root,
+        false,
+      );
+      expect(linuxWrites.length).toBe(0);
+      const winWrites = builder.overlay(
+        pkg,
+        "codex",
+        "demo@personal",
+        built.root,
+        true,
+      );
+      expect(winWrites.length).toBe(1);
+      expect(winWrites[0]?.after).toBe("echo OFFLINE_ONLY\n");
+
+      // B5: refreshLocks must recompute trusted hooks count (3 instead of stale 1)
+      const refreshed = refreshLocks({
+        setup,
+        builder,
+        names: ["demo"],
+      });
+      expect(refreshed.lock["demo"]?.hooks).toBe(3);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

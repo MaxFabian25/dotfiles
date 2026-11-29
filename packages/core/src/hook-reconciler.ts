@@ -152,11 +152,29 @@ export function expandHookTemplate(
   return out;
 }
 
+export function validateHookTable(table: HookTable): void {
+  const seen = new Set<string>();
+  for (const hook of table.hooks) {
+    if (hook.id.length < 4) {
+      throw new HookReconcileError({
+        message: `Hook id must be at least 4 characters: ${JSON.stringify(hook.id)}`,
+      });
+    }
+    if (seen.has(hook.id)) {
+      throw new HookReconcileError({
+        message: `Duplicate hook id in hook table: ${hook.id}`,
+      });
+    }
+    seen.add(hook.id);
+  }
+}
+
 function selectHooksFor(
   table: HookTable,
   harness: HookHarness,
   platform: Platform,
 ): ReadonlyArray<HookSpec> {
+  validateHookTable(table);
   return table.hooks.filter(
     (hook) =>
       hook.harnesses.includes(harness) &&
@@ -297,12 +315,108 @@ export function isValidHooksDocument(document: unknown): boolean {
   return true;
 }
 
+function splitCommandArgv(command: string): Array<string> {
+  const tokens: Array<string> = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i] ?? "";
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else if (quote === '"' && ch === "\\" && i + 1 < command.length) {
+        const next = command[i + 1] ?? "";
+        if (next === '"' || next === "\\") {
+          current += next;
+          i += 1;
+        } else {
+          current += ch;
+        }
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (inToken) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function argMatchesToken(arg: string, token: string): boolean {
+  const normArg = arg.replaceAll("\\", "/");
+  const normTok = token.replaceAll("\\", "/").replace(/^\/+|\/+$/gu, "");
+  if (normTok.length === 0) {
+    return false;
+  }
+  if (normArg === normTok) {
+    return true;
+  }
+  if (
+    normArg.endsWith(`/${normTok}`) ||
+    normArg.startsWith(`${normTok}/`) ||
+    normArg.includes(`/${normTok}/`)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function commandMatchesAnyToken(
   command: string,
   tokens: ReadonlySet<string>,
 ): boolean {
-  for (const token of tokens) {
-    if (token.length > 0 && command.includes(token)) {
+  const trimmedCmd = command.trim();
+  if (trimmedCmd.length === 0) {
+    return false;
+  }
+  const argv = splitCommandArgv(trimmedCmd);
+  for (const rawToken of tokens) {
+    const token = rawToken.trim();
+    if (token.length === 0) {
+      continue;
+    }
+    if (trimmedCmd === token) {
+      return true;
+    }
+    const tokenParts = splitCommandArgv(token);
+    if (tokenParts.length > 1) {
+      for (let i = 0; i <= argv.length - tokenParts.length; i += 1) {
+        let allMatch = true;
+        for (let j = 0; j < tokenParts.length; j += 1) {
+          if (argv[i + j] !== tokenParts[j]) {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch) {
+          return true;
+        }
+      }
+      continue;
+    }
+    const single = tokenParts[0];
+    if (
+      single !== undefined &&
+      argv.some((arg) => argMatchesToken(arg, single))
+    ) {
       return true;
     }
   }
@@ -312,7 +426,8 @@ function commandMatchesAnyToken(
 /**
  * Merge rendered managed hook groups into an existing Claude/Codex settings
  * JSON object without clobbering unmanaged user hook groups.
- * Strips retired hooks and replaces older versions of owned hooks in place.
+ * Strips retired hooks and outdated owned hooks across ALL events, and inserts
+ * wanted managed groups in place.
  */
 export function mergeHookSettings(options: {
   readonly current: Record<string, unknown>;
@@ -338,14 +453,35 @@ export function mergeHookSettings(options: {
   const existingHooks = isPlainRecord(result["hooks"]) ? result["hooks"] : {};
   const nextEvents: Record<string, Array<Record<string, unknown>>> = {};
 
-  // Step 1: Copy all existing events while stripping retired hooks.
+  const wantedJsonByEvent = new Map<string, ReadonlyArray<string>>();
+  for (const [event, wantedGroups] of Object.entries(wanted.hooks)) {
+    wantedJsonByEvent.set(
+      event,
+      wantedGroups.map((g) => JSON.stringify(g)),
+    );
+  }
+
+  // Step 1: Visit EVERY existing event, keeping exact-match wanted groups and
+  // unmanaged user hooks while stripping retired or outdated owned hooks from
+  // all events (including events no longer in wanted.hooks).
+  const keptJsonByEvent = new Map<string, Set<string>>();
   for (const [event, rawGroups] of Object.entries(existingHooks)) {
     if (!Array.isArray(rawGroups)) {
       continue;
     }
+    const wantedJson = wantedJsonByEvent.get(event) ?? [];
     const keptGroups: Array<Record<string, unknown>> = [];
+    const keptJson = new Set<string>();
     for (const rawGroup of rawGroups) {
       if (!isPlainRecord(rawGroup) || !Array.isArray(rawGroup["hooks"])) {
+        continue;
+      }
+      const groupJson = JSON.stringify(rawGroup);
+      if (wantedJson.includes(groupJson)) {
+        if (!keptJson.has(groupJson)) {
+          keptGroups.push(rawGroup);
+          keptJson.add(groupJson);
+        }
         continue;
       }
       const filteredHooks = rawGroup["hooks"].filter((hook) => {
@@ -353,51 +489,31 @@ export function mergeHookSettings(options: {
           return true;
         }
         const cmd = typeof hook["command"] === "string" ? hook["command"] : "";
-        return !commandMatchesAnyToken(cmd, retiredTokens);
+        return (
+          !commandMatchesAnyToken(cmd, retiredTokens) &&
+          !commandMatchesAnyToken(cmd, ownedTokens)
+        );
       });
-      if (filteredHooks.length > 0) {
-        keptGroups.push({ ...rawGroup, hooks: filteredHooks });
+      if (filteredHooks.length === rawGroup["hooks"].length) {
+        keptGroups.push(rawGroup);
+        keptJson.add(groupJson);
+      } else if (filteredHooks.length > 0) {
+        const nextGroup = { ...rawGroup, hooks: filteredHooks };
+        keptGroups.push(nextGroup);
+        keptJson.add(JSON.stringify(nextGroup));
       }
     }
     if (keptGroups.length > 0) {
       nextEvents[event] = keptGroups;
     }
+    keptJsonByEvent.set(event, keptJson);
   }
 
-  // Step 2: Reconcile each wanted event's managed groups.
+  // Step 2: Insert any missing wanted groups for each wanted event.
   for (const [event, wantedGroups] of Object.entries(wanted.hooks)) {
-    const wantedJson = wantedGroups.map((g) => JSON.stringify(g));
-    const currentGroups = nextEvents[event] ?? [];
-    const kept: Array<Record<string, unknown>> = [];
-    const keptJson = new Set<string>();
-
-    for (const group of currentGroups) {
-      const groupJson = JSON.stringify(group);
-      if (wantedJson.includes(groupJson)) {
-        if (!keptJson.has(groupJson)) {
-          kept.push(group);
-          keptJson.add(groupJson);
-        }
-        continue;
-      }
-      const rawHooks = Array.isArray(group["hooks"]) ? group["hooks"] : [];
-      const preserved = rawHooks.filter((hook) => {
-        if (!isPlainRecord(hook)) {
-          return true;
-        }
-        const cmd = typeof hook["command"] === "string" ? hook["command"] : "";
-        return !commandMatchesAnyToken(cmd, ownedTokens);
-      });
-      if (preserved.length === rawHooks.length) {
-        kept.push(group);
-        keptJson.add(groupJson);
-      } else if (preserved.length > 0) {
-        const nextGroup = { ...group, hooks: preserved };
-        kept.push(nextGroup);
-        keptJson.add(JSON.stringify(nextGroup));
-      }
-    }
-
+    const wantedJson = wantedJsonByEvent.get(event) ?? [];
+    const kept = nextEvents[event] ?? [];
+    const keptJson = keptJsonByEvent.get(event) ?? new Set<string>();
     for (let i = 0; i < wantedGroups.length; i += 1) {
       const wJson = wantedJson[i];
       const wGroup = wantedGroups[i];
@@ -409,7 +525,9 @@ export function mergeHookSettings(options: {
         }
       }
     }
-    nextEvents[event] = kept;
+    if (kept.length > 0) {
+      nextEvents[event] = kept;
+    }
   }
 
   result["hooks"] = nextEvents;
@@ -421,10 +539,11 @@ export function collectOwnedTokens(
   harness: HookHarness,
   ctx: HookRenderContext,
 ): Set<string> {
+  validateHookTable(table);
   const tokens = new Set<string>();
   for (const hook of selectHooksFor(table, harness, ctx.platform)) {
     tokens.add(resolveHookCommand(hook, harness, ctx));
-    tokens.add(hook.id);
+    tokens.add(`hook ${hook.id}`);
     for (const tok of hook.ownedTokens ?? []) {
       tokens.add(tok);
     }
@@ -507,19 +626,19 @@ function parseCodexHooksListResponse(
  * the managed hooks in `hooks.json` (replacing `install-codex-hooks.py`'s RPC
  * trust dance).
  */
-export function reconcileCodexHookTrust(options: {
+export async function reconcileCodexHookTrust(options: {
   readonly codexHome: string;
   readonly cwd: string;
   readonly managedCommands: ReadonlyArray<string>;
   readonly apply: boolean;
   readonly codexCli?: string | undefined;
-}): CodexHookTrustReport {
+}): Promise<CodexHookTrustReport> {
   const { codexHome, cwd, managedCommands, apply, codexCli } = options;
   const hooksPath = path.join(codexHome, "hooks.json");
   const configPath = path.join(codexHome, "config.toml");
   const commandSet = new Set(managedCommands);
 
-  const [listResp] = runCodexAppServerRpc({
+  const [listResp] = await runCodexAppServerRpc({
     codexHome,
     codexCli,
     experimentalApi: true,
@@ -560,7 +679,7 @@ export function reconcileCodexHookTrust(options: {
     valueMap[hook.key] = { trusted_hash: hook.currentHash };
   }
 
-  runCodexAppServerRpc({
+  const [, afterResp] = await runCodexAppServerRpc({
     codexHome,
     codexCli,
     experimentalApi: true,
@@ -575,15 +694,8 @@ export function reconcileCodexHookTrust(options: {
           value: valueMap,
         },
       },
+      { method: "hooks/list", params: { cwds: [cwd] } },
     ],
-  });
-
-  const [afterResp] = runCodexAppServerRpc({
-    codexHome,
-    codexCli,
-    experimentalApi: true,
-    clientName: "dotfiles-hook-reconciler",
-    requests: [{ method: "hooks/list", params: { cwds: [cwd] } }],
   });
   const after = parseCodexHooksListResponse(afterResp, hooksPath, commandSet);
   const allTrustedAndEnabled =
