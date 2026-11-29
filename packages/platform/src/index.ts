@@ -7,6 +7,7 @@ export type { CommandRequest, CommandResult } from "./command-runner.ts";
 export { DigestCache, DigestCacheError } from "./digest-cache.ts";
 export type {
   FileDigestEntry,
+  HashedFileResult,
   SnapshotOptions,
   TreeSnapshot,
 } from "./digest-cache.ts";
