@@ -97,6 +97,7 @@ const isUpper = (s) => {
 
 // str.splitlines() line boundaries.
 const splitlines = (s) => {
+  // oxlint-disable-next-line no-control-regex -- Python's splitlines breaks at these control characters
   const lines = s.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u{2028}\u{2029}]/u);
   if (lines.at(-1) === "") lines.pop();
   return lines;
@@ -105,7 +106,8 @@ const splitlines = (s) => {
 const translate = (pattern, ignore) => {
   const word = ignore ? r`(?:(?!\u{345})[\p{L}\p{N}_])` : r`[\p{L}\p{N}_]`;
   const boundary = `(?:(?<=${word})(?!${word})|(?<!${word})(?=${word}))`;
-  const caseless = (ch) => (ignore && (ch === "i" || ch === "I") ? `${ch}\u{131}\u{130}` : ch);
+  const caseless = (ch) =>
+    ignore && (ch === "i" || ch === "I") ? `${ch}\u{131}\u{130}` : ch;
   const escape = (i, inClass) => {
     const ch = pattern[i + 1];
     const hex = (n) => `\\u{${pattern.slice(i + 2, i + 2 + n)}}`;
@@ -116,13 +118,15 @@ const translate = (pattern, ignore) => {
     if (inClass) {
       if (ch === "w") return [r`\p{L}\p{N}_`, 2];
       if (ch === "s") return [SPACE, 2];
-      if ("WSDbB".includes(ch)) throw new Error(`unsupported \\${ch} in a class: ${pattern}`);
+      if ("WSDbB".includes(ch))
+        throw new Error(`unsupported \\${ch} in a class: ${pattern}`);
     } else {
       if (ch === "w") return [word, 2];
       if (ch === "s") return [`[${SPACE}]`, 2];
       if (ch === "S") return [`[^${SPACE}]`, 2];
       if (ch === "b") return [boundary, 2];
-      if ("WDB".includes(ch)) throw new Error(`unsupported \\${ch}: ${pattern}`);
+      if ("WDB".includes(ch))
+        throw new Error(`unsupported \\${ch}: ${pattern}`);
     }
     return [`\\${ch}`, 2];
   };
@@ -153,7 +157,9 @@ const translate = (pattern, ignore) => {
         }
       }
       if (ignore && hasWord) {
-        out += negated ? r`(?:\u{345}|[^` + body + "])" : r`(?:(?!\u{345})[` + body + "])";
+        out += negated
+          ? r`(?:\u{345}|[^` + body + "])"
+          : r`(?:(?!\u{345})[` + body + "])";
       } else {
         out += `[${negated ? "^" : ""}${body}]`;
       }
@@ -195,7 +201,10 @@ class PyRe {
     return this.global.exec(s);
   }
   sub(s, replacement) {
-    return s.replace(this.global, typeof replacement === "function" ? replacement : () => replacement);
+    return s.replace(
+      this.global,
+      typeof replacement === "function" ? replacement : () => replacement,
+    );
   }
   split(s) {
     return s.split(this.global);
@@ -215,15 +224,56 @@ const SERIES = new PyRe(
 // Words that name a state or version of the noun before them, as in "the data,
 // current and target", an appositive pair rather than the end of a series.
 const STATES = new Set([
-  "current", "target", "future", "past", "present", "previous", "planned", "actual",
-  "proposed", "existing", "old", "new", "original", "revised", "expected", "observed",
+  "current",
+  "target",
+  "future",
+  "past",
+  "present",
+  "previous",
+  "planned",
+  "actual",
+  "proposed",
+  "existing",
+  "old",
+  "new",
+  "original",
+  "revised",
+  "expected",
+  "observed",
 ]);
 // A preposition that ends a longer last item and one after the conjunction form a
 // pair that shares its object, as in "a task, written with and without that rule".
 const PREPOSITIONS = new Set([
-  "about", "above", "across", "after", "against", "around", "at", "before", "below",
-  "between", "by", "down", "during", "for", "from", "in", "inside", "into", "of", "off",
-  "on", "out", "outside", "over", "through", "to", "under", "up", "with", "within",
+  "about",
+  "above",
+  "across",
+  "after",
+  "against",
+  "around",
+  "at",
+  "before",
+  "below",
+  "between",
+  "by",
+  "down",
+  "during",
+  "for",
+  "from",
+  "in",
+  "inside",
+  "into",
+  "of",
+  "off",
+  "on",
+  "out",
+  "outside",
+  "over",
+  "through",
+  "to",
+  "under",
+  "up",
+  "with",
+  "within",
   "without",
 ]);
 const CLAUSE_END = r`(?=[,.;:!?)]|$)`;
@@ -231,39 +281,213 @@ const CLAUSE_END = r`(?=[,.;:!?)]|$)`;
 // "SharePoint and OneDrive, and Power BI" or "citations and references,
 // tables and figures, or a stated combination": the matched conjunction joins
 // a paired item inside the outer list rather than ending a list without a comma.
-const LIST_TAIL = new PyRe(r`${ITEM}(?:, [^.;:!?]+)*, (?:and|or|nor) (${WORD})`);
+const LIST_TAIL = new PyRe(
+  r`${ITEM}(?:, [^.;:!?]+)*, (?:and|or|nor) (${WORD})`,
+);
 // Words after ", and" that typically open a new clause rather than the final
 // noun-phrase item of an outer list, as in "apples, pears and plums, and then we left".
 const CLAUSE_STARTERS = new Set([
-  "then", "we", "they", "he", "she", "it", "i", "you", "there", "so", "yet", "still",
-  "also", "now", "when", "if", "because", "although", "though", "while", "where",
-  "unless", "until", "since", "that", "which", "who", "not",
+  "then",
+  "we",
+  "they",
+  "he",
+  "she",
+  "it",
+  "i",
+  "you",
+  "there",
+  "so",
+  "yet",
+  "still",
+  "also",
+  "now",
+  "when",
+  "if",
+  "because",
+  "although",
+  "though",
+  "while",
+  "where",
+  "unless",
+  "until",
+  "since",
+  "that",
+  "which",
+  "who",
+  "not",
 ]);
 const FUNCTION_WORDS = new Set([
-  "who", "which", "that", "where", "when", "whose", "whom", "although", "but", "so",
-  "because", "while", "as", "if", "then", "yet", "though", "unless", "since", "and",
-  "or", "such", "including", "not", "to", "first", "whether", "especially", "like",
-  "for", "from", "with", "without", "in", "on", "at", "by", "under", "about", "after",
-  "before", "per", "than", "via", "into", "of", "the", "a", "an", "this", "these",
-  "those", "it", "we", "they", "you", "he", "she", "our", "their", "its", "his", "her",
-  "each", "every", "all", "both", "either",
+  "who",
+  "which",
+  "that",
+  "where",
+  "when",
+  "whose",
+  "whom",
+  "although",
+  "but",
+  "so",
+  "because",
+  "while",
+  "as",
+  "if",
+  "then",
+  "yet",
+  "though",
+  "unless",
+  "since",
+  "and",
+  "or",
+  "such",
+  "including",
+  "not",
+  "to",
+  "first",
+  "whether",
+  "especially",
+  "like",
+  "for",
+  "from",
+  "with",
+  "without",
+  "in",
+  "on",
+  "at",
+  "by",
+  "under",
+  "about",
+  "after",
+  "before",
+  "per",
+  "than",
+  "via",
+  "into",
+  "of",
+  "the",
+  "a",
+  "an",
+  "this",
+  "these",
+  "those",
+  "it",
+  "we",
+  "they",
+  "you",
+  "he",
+  "she",
+  "our",
+  "their",
+  "its",
+  "his",
+  "her",
+  "each",
+  "every",
+  "all",
+  "both",
+  "either",
 ]);
 const OPENERS = [
-  "however", "then", "also", "first", "second", "finally", "yes", "no", "so", "today",
-  "here", "instead", "otherwise", "still", "meanwhile", "now", "next", "again", "indeed",
-  "thus", "if", "when", "because", "although", "though", "while", "after", "before",
-  "once", "since", "unless", "until", "as", "whether", "where", "in", "on", "at", "for",
-  "by", "with", "from", "under", "over", "during", "without", "to", "of", "for example",
+  "however",
+  "then",
+  "also",
+  "first",
+  "second",
+  "finally",
+  "yes",
+  "no",
+  "so",
+  "today",
+  "here",
+  "instead",
+  "otherwise",
+  "still",
+  "meanwhile",
+  "now",
+  "next",
+  "again",
+  "indeed",
+  "thus",
+  "if",
+  "when",
+  "because",
+  "although",
+  "though",
+  "while",
+  "after",
+  "before",
+  "once",
+  "since",
+  "unless",
+  "until",
+  "as",
+  "whether",
+  "where",
+  "in",
+  "on",
+  "at",
+  "for",
+  "by",
+  "with",
+  "from",
+  "under",
+  "over",
+  "during",
+  "without",
+  "to",
+  "of",
+  "for example",
   "on either",
 ].map((opener) => new PyRe(r`${opener}\b`));
 const BLOCK_TAGS = new Set([
-  "p", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "caption", "dt", "dd",
-  "figcaption", "blockquote", "summary", "title", "div", "section", "article", "main",
-  "header", "footer", "aside", "nav", "ul", "ol", "dl", "table", "tr", "thead", "tbody",
-  "figure", "details", "label", "button", "option",
+  "p",
+  "li",
+  "td",
+  "th",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "caption",
+  "dt",
+  "dd",
+  "figcaption",
+  "blockquote",
+  "summary",
+  "title",
+  "div",
+  "section",
+  "article",
+  "main",
+  "header",
+  "footer",
+  "aside",
+  "nav",
+  "ul",
+  "ol",
+  "dl",
+  "table",
+  "tr",
+  "thead",
+  "tbody",
+  "figure",
+  "details",
+  "label",
+  "button",
+  "option",
 ]);
 const SKIP_TAGS = new Set([
-  "script", "style", "code", "pre", "svg", "template", "noscript", "kbd", "samp", "head",
+  "script",
+  "style",
+  "code",
+  "pre",
+  "svg",
+  "template",
+  "noscript",
+  "kbd",
+  "samp",
+  "head",
 ]);
 const KIND_OF_TAG = {
   td: "cell",
@@ -342,8 +566,7 @@ const US_SPELLING = new PyRe(
   ),
   IGNORE,
 );
-const EMOJI =
-  r`(?:[\U0001f1e6-\U0001f1ff]{2}|[\U0001f300-\U0001faff\u{2600}-\u{266c}\u{2670}-\u{27bf}⭐✅❌])`;
+const EMOJI = r`(?:[\U0001f1e6-\U0001f1ff]{2}|[\U0001f300-\U0001faff\u{2600}-\u{266c}\u{2670}-\u{27bf}⭐✅❌])`;
 const RANGE_PERCENT =
   r`(?<![\w%.,])\d+(?:[.,]\d+)?\s*` +
   r`(?:[–-]\s*\d+(?:[.,]\d+)?\s*%(?!\d)|` +
@@ -356,7 +579,12 @@ const CHECKS = [
     new PyRe(r`(?<!\.)\.\.\.(?!\.)`),
     "use the ellipsis character (…) for an authored ellipsis",
   ),
-  check("house", "and-or", new PyRe(r`\band/or\b`, IGNORE), "write and, or, or 'or both'"),
+  check(
+    "house",
+    "and-or",
+    new PyRe(r`\band/or\b`, IGNORE),
+    "write and, or, or 'or both'",
+  ),
   check(
     "house",
     "etc",
@@ -504,7 +732,10 @@ const CHECKS = [
   check(
     "house",
     "click-on",
-    new PyRe(r`(?<!\ba )(?<!\bA )(?<!\bthe )(?<!\bThe )\bclick(?:s|ed|ing)?\s+on\b`, IGNORE),
+    new PyRe(
+      r`(?<!\ba )(?<!\bA )(?<!\bthe )(?<!\bThe )\bclick(?:s|ed|ing)?\s+on\b`,
+      IGNORE,
+    ),
     "write 'click' directly before its object, without 'on'",
   ),
   check(
@@ -615,7 +846,13 @@ const CHECKS = [
     "omskriv tankestregen med punktum, komma, parentes eller kolon",
     DA,
   ),
-  check("unslop", "danish-emoji", new PyRe(EMOJI), "udtryk tilstanden med ord", DA),
+  check(
+    "unslop",
+    "danish-emoji",
+    new PyRe(EMOJI),
+    "udtryk tilstanden med ord",
+    DA,
+  ),
   check(
     "unslop",
     "em-dash",
@@ -627,12 +864,42 @@ const CHECKS = [
     "vocabulary",
     new PyRe(
       words(
-        "delve", "delves", "delving", "crucial", "pivotal", "utili[sz]e", "utili[sz]es",
-        "utili[sz]ed", "utili[sz]ing", "facilitates?", "facilitated", "foster", "fosters",
-        "fostering", "enhances?", "enhanced", "showcases?", "showcased", "showcasing",
-        "to underscore", "underscores", "underscored", "underscoring", "tapestry",
-        "testament", "garner", "garnered", "additionally", "numerous", "intricate",
-        "vibrant", "seamless", "seamlessly", "robust", "groundbreaking", "nestled",
+        "delve",
+        "delves",
+        "delving",
+        "crucial",
+        "pivotal",
+        "utili[sz]e",
+        "utili[sz]es",
+        "utili[sz]ed",
+        "utili[sz]ing",
+        "facilitates?",
+        "facilitated",
+        "foster",
+        "fosters",
+        "fostering",
+        "enhances?",
+        "enhanced",
+        "showcases?",
+        "showcased",
+        "showcasing",
+        "to underscore",
+        "underscores",
+        "underscored",
+        "underscoring",
+        "tapestry",
+        "testament",
+        "garner",
+        "garnered",
+        "additionally",
+        "numerous",
+        "intricate",
+        "vibrant",
+        "seamless",
+        "seamlessly",
+        "robust",
+        "groundbreaking",
+        "nestled",
       ),
       IGNORE,
     ),
@@ -652,14 +919,18 @@ const CHECKS = [
   check(
     "unslop",
     "fancy-is",
-    new PyRe(words("serves as", "serve as", "stands as", "boasts", "acts as a"), IGNORE),
+    new PyRe(
+      words("serves as", "serve as", "stands as", "boasts", "acts as a"),
+      IGNORE,
+    ),
     "say 'is' or 'has'",
   ),
   check(
     "unslop",
     "not-just",
     new PyRe(
-      r`\bnot (?:just|only|merely) [^.;]{1,80}?\bbut\b|\bit'?s not [^.;]{1,50}, ` + r`it'?s\b`,
+      r`\bnot (?:just|only|merely) [^.;]{1,80}?\bbut\b|\bit'?s not [^.;]{1,50}, ` +
+        r`it'?s\b`,
       IGNORE,
     ),
     "state the point directly",
@@ -687,7 +958,10 @@ const CHECKS = [
   check(
     "unslop",
     "hedge-stack",
-    new PyRe(r`\b(?:could|might|may|can) (?:potentially|possibly|perhaps|conceivably)\b`, IGNORE),
+    new PyRe(
+      r`\b(?:could|might|may|can) (?:potentially|possibly|perhaps|conceivably)\b`,
+      IGNORE,
+    ),
     "hedge once",
   ),
   check(
@@ -704,7 +978,8 @@ const CHECKS = [
     "unslop",
     "generic-ending",
     new PyRe(
-      r`\bthe future looks bright\b|\bonly time will tell\b|` + r`\bexciting times ahead\b`,
+      r`\bthe future looks bright\b|\bonly time will tell\b|` +
+        r`\bexciting times ahead\b`,
       IGNORE,
     ),
     "end on a specific fact or plan",
@@ -712,7 +987,9 @@ const CHECKS = [
   check(
     "unslop",
     "mid-sentence-colon",
-    new PyRe(r`(?:^|[.!?] )(?:${WORD} ){4,}${WORD}: [a-z]${WORD}(?: ${WORD}){4,}`),
+    new PyRe(
+      r`(?:^|[.!?] )(?:${WORD} ){4,}${WORD}: [a-z]${WORD}(?: ${WORD}){4,}`,
+    ),
     "check whether a full stop fits better, or capitalise after the colon if a complete sentence follows",
     { kinds: ["para", "item"] },
   ),
@@ -737,13 +1014,40 @@ const PASSIVE = check(
 // scanner uses (start tags, end tags, data) and their line numbers.
 
 const INVALID_CHARREFS = {
-  0x00: "\u{fffd}", 0x0d: "\r", 0x80: "\u{20ac}", 0x81: "\x81", 0x82: "\u{201a}",
-  0x83: "\u{192}", 0x84: "\u{201e}", 0x85: "\u{2026}", 0x86: "\u{2020}", 0x87: "\u{2021}",
-  0x88: "\u{2c6}", 0x89: "\u{2030}", 0x8a: "\u{160}", 0x8b: "\u{2039}", 0x8c: "\u{152}",
-  0x8d: "\x8d", 0x8e: "\u{17d}", 0x8f: "\x8f", 0x90: "\x90", 0x91: "\u{2018}",
-  0x92: "\u{2019}", 0x93: "\u{201c}", 0x94: "\u{201d}", 0x95: "\u{2022}", 0x96: "\u{2013}",
-  0x97: "\u{2014}", 0x98: "\u{2dc}", 0x99: "\u{2122}", 0x9a: "\u{161}", 0x9b: "\u{203a}",
-  0x9c: "\u{153}", 0x9d: "\x9d", 0x9e: "\u{17e}", 0x9f: "\u{178}",
+  0x00: "\u{fffd}",
+  0x0d: "\r",
+  0x80: "\u{20ac}",
+  0x81: "\x81",
+  0x82: "\u{201a}",
+  0x83: "\u{192}",
+  0x84: "\u{201e}",
+  0x85: "\u{2026}",
+  0x86: "\u{2020}",
+  0x87: "\u{2021}",
+  0x88: "\u{2c6}",
+  0x89: "\u{2030}",
+  0x8a: "\u{160}",
+  0x8b: "\u{2039}",
+  0x8c: "\u{152}",
+  0x8d: "\x8d",
+  0x8e: "\u{17d}",
+  0x8f: "\x8f",
+  0x90: "\x90",
+  0x91: "\u{2018}",
+  0x92: "\u{2019}",
+  0x93: "\u{201c}",
+  0x94: "\u{201d}",
+  0x95: "\u{2022}",
+  0x96: "\u{2013}",
+  0x97: "\u{2014}",
+  0x98: "\u{2dc}",
+  0x99: "\u{2122}",
+  0x9a: "\u{161}",
+  0x9b: "\u{203a}",
+  0x9c: "\u{153}",
+  0x9d: "\x9d",
+  0x9e: "\u{17e}",
+  0x9f: "\u{178}",
 };
 const isInvalidCodepoint = (n) =>
   (n >= 0x1 && n <= 0x8) ||
@@ -757,7 +1061,10 @@ const CHARREF = /&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)/gu;
 const replaceCharref = (_match, s) => {
   if (s[0] === "#") {
     const hex = s[1] === "x" || s[1] === "X";
-    const num = parseInt(s.slice(hex ? 2 : 1).replace(/;+$/, ""), hex ? 16 : 10);
+    const num = parseInt(
+      s.slice(hex ? 2 : 1).replace(/;+$/, ""),
+      hex ? 16 : 10,
+    );
     if (Object.hasOwn(INVALID_CHARREFS, num)) return INVALID_CHARREFS[num];
     if ((num >= 0xd800 && num <= 0xdfff) || num > 0x10ffff) return "\u{fffd}";
     if (isInvalidCodepoint(num)) return "";
@@ -768,13 +1075,15 @@ const replaceCharref = (_match, s) => {
   const chars = [...s];
   for (let x = chars.length - 1; x > 1; x -= 1) {
     const name = chars.slice(0, x).join("");
-    if (Object.hasOwn(HTML5_ENTITIES, name)) return HTML5_ENTITIES[name] + chars.slice(x).join("");
+    if (Object.hasOwn(HTML5_ENTITIES, name))
+      return HTML5_ENTITIES[name] + chars.slice(x).join("");
   }
   return `&${s}`;
 };
 
 /** html.unescape(): decode numeric and named character references. */
-export const unescape = (s) => (s.includes("&") ? s.replace(CHARREF, replaceCharref) : s);
+export const unescape = (s) =>
+  s.includes("&") ? s.replace(CHARREF, replaceCharref) : s;
 
 const STARTTAGOPEN = /<[a-zA-Z]/y;
 const ENDTAGOPEN = /<\/[a-zA-Z]/y;
@@ -786,7 +1095,14 @@ const ATTRFIND =
 const LOCATETAGEND =
   /[a-zA-Z][^\t\n\r\f />]*[\t\n\r\f /]*(?:(?<=['"\t\n\r\f /])[^\t\n\r\f />][^\t\n\r\f /=>]*(?:[\t\n\r\f ]*=[\t\n\r\f ]*(?:'[^']*'|"[^"]*"|(?!['"])[^>\t\n\r\f ]*))?[\t\n\r\f /]*)*>?/uy;
 const CHARREF_END = /[\t\n\r\f ;]/;
-const CDATA_CONTENT_ELEMENTS = new Set(["script", "style", "xmp", "iframe", "noembed", "noframes"]);
+const CDATA_CONTENT_ELEMENTS = new Set([
+  "script",
+  "style",
+  "xmp",
+  "iframe",
+  "noembed",
+  "noframes",
+]);
 const RCDATA_CONTENT_ELEMENTS = new Set(["textarea", "title"]);
 
 const stickyMatch = (re, s, pos) => {
@@ -803,7 +1119,11 @@ const tokenizeHtml = (source, handler) => {
   let escapable = true;
 
   const updatepos = (i, j) => {
-    for (let k = rawdata.indexOf("\n", i); k !== -1 && k < j; k = rawdata.indexOf("\n", k + 1)) {
+    for (
+      let k = rawdata.indexOf("\n", i);
+      k !== -1 && k < j;
+      k = rawdata.indexOf("\n", k + 1)
+    ) {
       lineno += 1;
     }
     return j;
@@ -811,8 +1131,13 @@ const tokenizeHtml = (source, handler) => {
   const setCdataMode = (elem, isEscapable) => {
     cdataElem = elem;
     escapable = isEscapable;
-    const letters = [...elem].map((ch) => `[${ch.toLowerCase()}${ch.toUpperCase()}]`).join("");
-    interesting = elem === "plaintext" ? null : new RegExp(`</${letters}(?=[\\t\\n\\r\\f />])`, "g");
+    const letters = [...elem]
+      .map((ch) => `[${ch.toLowerCase()}${ch.toUpperCase()}]`)
+      .join("");
+    interesting =
+      elem === "plaintext"
+        ? null
+        : new RegExp(`</${letters}(?=[\\t\\n\\r\\f />])`, "g");
   };
   const clearCdataMode = () => {
     cdataElem = null;
@@ -868,7 +1193,8 @@ const tokenizeHtml = (source, handler) => {
       handler.endtag(tag, lineno);
     } else {
       handler.starttag(tag, lineno);
-      if (CDATA_CONTENT_ELEMENTS.has(tag) || tag === "plaintext") setCdataMode(tag, false);
+      if (CDATA_CONTENT_ELEMENTS.has(tag) || tag === "plaintext")
+        setCdataMode(tag, false);
       else if (RCDATA_CONTENT_ELEMENTS.has(tag)) setCdataMode(tag, true);
     }
     return endpos;
@@ -881,7 +1207,10 @@ const tokenizeHtml = (source, handler) => {
     const located = stickyMatch(LOCATETAGEND, rawdata, i + 2);
     const j = located.index + located[0].length;
     if (rawdata[j - 1] !== ">") return -1;
-    handler.endtag(stickyMatch(TAGFIND, rawdata, i + 2)[1].toLowerCase(), lineno);
+    handler.endtag(
+      stickyMatch(TAGFIND, rawdata, i + 2)[1].toLowerCase(),
+      lineno,
+    );
     clearCdataMode();
     return j;
   };
@@ -892,7 +1221,10 @@ const tokenizeHtml = (source, handler) => {
       if (index === 0) return -1;
       const low = s.charCodeAt(index - 1);
       const high = index >= 2 ? s.charCodeAt(index - 2) : 0;
-      index -= low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? 2 : 1;
+      index -=
+        low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff
+          ? 2
+          : 1;
     }
     return index;
   };
@@ -907,7 +1239,8 @@ const tokenizeHtml = (source, handler) => {
         if (j < 0) {
           // A character reference may be cut in half at the end of the buffer.
           const last = rawdata.lastIndexOf("&");
-          const amppos = last >= Math.max(i, codePointsBack(rawdata, 34)) ? last : -1;
+          const amppos =
+            last >= Math.max(i, codePointsBack(rawdata, 34)) ? last : -1;
           if (amppos >= 0 && !CHARREF_END.test(rawdata.slice(amppos))) break;
           j = n;
         }
@@ -942,7 +1275,11 @@ const tokenizeHtml = (source, handler) => {
         // At the end of the input an unclosed construct is dropped, or reported
         // as a comment, declaration or processing instruction; only a bare "</"
         // becomes data.
-        if (!stickyMatch(STARTTAGOPEN, rawdata, i) && rawdata.startsWith("</", i) && i + 2 === n) {
+        if (
+          !stickyMatch(STARTTAGOPEN, rawdata, i) &&
+          rawdata.startsWith("</", i) &&
+          i + 2 === n
+        ) {
           handler.data("</", lineno);
         }
         k = n;
@@ -972,14 +1309,16 @@ const htmlBlocks = (source) => {
   let startLine = 1;
   const flush = () => {
     const text = strip(buffer.join("").replace(SPACE_RUNS, " "));
-    if (text) blocks.push({ text, kind: kinds.at(-1) ?? "para", line: startLine });
+    if (text)
+      blocks.push({ text, kind: kinds.at(-1) ?? "para", line: startLine });
     buffer = [];
   };
   tokenizeHtml(source, {
     starttag(tag, line) {
       if (SKIP_TAGS.has(tag)) {
         skip += 1;
-        if ((tag === "code" || tag === "kbd" || tag === "samp") && skip === 1) buffer.push(" code ");
+        if ((tag === "code" || tag === "kbd" || tag === "samp") && skip === 1)
+          buffer.push(" code ");
         return;
       }
       if (tag === "br") buffer.push(" ");
@@ -1041,7 +1380,9 @@ const CELL_SPLIT = new PyRe(r`(?<!\\)\|`);
 const RULE_CELL = new PyRe(r`:?-{2,}:?`);
 const LIST_ITEM = new PyRe(r`\s*(?:[-*+]|\d+[.)])\s`);
 const LIST_MARKER = new PyRe(r`^\s*(?:[-*+]|\d+[.)])\s+`);
-const DANISH_DATE_LINE = new PyRe(r`\s*${DAY}\.\s+(?:${MONTHS_DA_UPPER}|${MONTHS_DA_LOWER})\b`);
+const DANISH_DATE_LINE = new PyRe(
+  r`\s*${DAY}\.\s+(?:${MONTHS_DA_UPPER}|${MONTHS_DA_LOWER})\b`,
+);
 
 const stripEmphasis = (text) => {
   text = STRONG_STARS.sub(text, group1);
@@ -1052,7 +1393,10 @@ const stripEmphasis = (text) => {
 
 const unmatchedBacktick = (block) => {
   const cleaned = INLINE_CODE.sub(block.text, "code");
-  return [...UNMATCHED_BACKTICK.finditer(cleaned)].map((m) => [cpIndex(cleaned, m.index), m[0]]);
+  return [...UNMATCHED_BACKTICK.finditer(cleaned)].map((m) => [
+    cpIndex(cleaned, m.index),
+    m[0],
+  ]);
 };
 
 const cleanInline = (text) => {
@@ -1106,7 +1450,8 @@ const textBlocks = (source) => {
       if (row.endsWith("|") && !row.endsWith("\\|")) row = row.slice(0, -1);
       for (const rawCell of CELL_SPLIT.split(row)) {
         const cell = cleanInline(strip(rawCell.replaceAll("\\|", "|")));
-        if (cell && !RULE_CELL.fullmatch(cell)) blocks.push({ text: cell, kind: "cell", line: number });
+        if (cell && !RULE_CELL.fullmatch(cell))
+          blocks.push({ text: cell, kind: "cell", line: number });
       }
       continue;
     }
@@ -1139,13 +1484,24 @@ const serialComma = (block) => {
   for (const match of SERIES.finditer(block.text)) {
     const [, first, middle, last, after] = match;
     const later = [...middle.split(", ").filter(Boolean), last];
-    if (later.some((item) => FUNCTION_WORDS.has(lower(split(item)[0])))) continue;
-    const sentence = SENTENCE_BREAK.split(block.text.slice(0, match.index)).at(-1);
+    if (later.some((item) => FUNCTION_WORDS.has(lower(split(item)[0]))))
+      continue;
+    const sentence = SENTENCE_BREAK.split(block.text.slice(0, match.index)).at(
+      -1,
+    );
     const opening = lower(lstripChars(sentence + first, "(“\"'"));
-    if (!sentence.includes(",") && OPENERS.some((opener) => opener.match(opening))) continue;
+    if (
+      !sentence.includes(",") &&
+      OPENERS.some((opener) => opener.match(opening))
+    )
+      continue;
     const lastWords = split(last);
     const end = lastWords.at(-1);
-    if (lastWords.length > 1 && PREPOSITIONS.has(lower(end)) && PREPOSITIONS.has(lower(after))) {
+    if (
+      lastWords.length > 1 &&
+      PREPOSITIONS.has(lower(end)) &&
+      PREPOSITIONS.has(lower(after))
+    ) {
       continue;
     }
     const rest = block.text.slice(match.index + match[0].length);
@@ -1172,10 +1528,45 @@ const RANGE_UNIT = new PyRe(
 );
 const PREVIOUS_WORD = new PyRe(r`([A-Za-z]+)\.?$`);
 const IDENTIFIER_NOUNS = new Set([
-  "batch", "case", "channel", "chapter", "class", "example", "figure", "flask", "group",
-  "id", "item", "level", "line", "model", "no", "node", "number", "option", "part",
-  "phase", "pin", "plate", "port", "row", "sample", "section", "slot", "stage", "step",
-  "table", "test", "tier", "trial", "tube", "type", "unit", "version", "vial", "well",
+  "batch",
+  "case",
+  "channel",
+  "chapter",
+  "class",
+  "example",
+  "figure",
+  "flask",
+  "group",
+  "id",
+  "item",
+  "level",
+  "line",
+  "model",
+  "no",
+  "node",
+  "number",
+  "option",
+  "part",
+  "phase",
+  "pin",
+  "plate",
+  "port",
+  "row",
+  "sample",
+  "section",
+  "slot",
+  "stage",
+  "step",
+  "table",
+  "test",
+  "tier",
+  "trial",
+  "tube",
+  "type",
+  "unit",
+  "version",
+  "vial",
+  "well",
 ]);
 
 const rangeUnit = (block) => {
@@ -1203,14 +1594,25 @@ export const snippet = (text, start, match) => {
   const chars = [...text];
   const left = Math.max(0, start - 30);
   const right = Math.min(chars.length, start + cpLength(match) + 30);
-  return (left ? "…" : "") + chars.slice(left, right).join("") + (right < chars.length ? "…" : "");
+  return (
+    (left ? "…" : "") +
+    chars.slice(left, right).join("") +
+    (right < chars.length ? "…" : "")
+  );
 };
 
 /** Return the findings in BLOCKS, in the order the Python scanner reports them. */
-export const scan = (blocks, groups, passive, serial, { lang = "en", usEnglish = false } = {}) => {
+export const scan = (
+  blocks,
+  groups,
+  passive,
+  serial,
+  { lang = "en", usEnglish = false } = {},
+) => {
   const findings = [];
   const checks = CHECKS.filter(
-    (c) => groups.has(c.group) && c.langs.has(lang) && !(usEnglish && c.skipIfUs),
+    (c) =>
+      groups.has(c.group) && c.langs.has(lang) && !(usEnglish && c.skipIfUs),
   );
   if (passive && lang === "en" && groups.has("unslop")) checks.push(PASSIVE);
   const add = (block, group, name, message, start, match) => {
@@ -1227,12 +1629,26 @@ export const scan = (blocks, groups, passive, serial, { lang = "en", usEnglish =
     for (const c of checks) {
       if (!c.kinds.has(block.kind)) continue;
       for (const match of c.pattern.finditer(block.text)) {
-        add(block, c.group, c.name, c.message, cpIndex(block.text, match.index), match[0]);
+        add(
+          block,
+          c.group,
+          c.name,
+          c.message,
+          cpIndex(block.text, match.index),
+          match[0],
+        );
       }
     }
     if (groups.has("house")) {
       for (const [start, text] of unmatchedBacktick(block)) {
-        add(block, "house", "unmatched-backtick", "close or escape the unmatched backtick", start, text);
+        add(
+          block,
+          "house",
+          "unmatched-backtick",
+          "close or escape the unmatched backtick",
+          start,
+          text,
+        );
       }
     }
     if (lang === "en" && groups.has("house")) {
@@ -1247,12 +1663,29 @@ export const scan = (blocks, groups, passive, serial, { lang = "en", usEnglish =
         );
       }
     }
-    if (lang === "en" && serial && groups.has("house") && ["para", "item", "cell", "caption"].includes(block.kind)) {
+    if (
+      lang === "en" &&
+      serial &&
+      groups.has("house") &&
+      ["para", "item", "cell", "caption"].includes(block.kind)
+    ) {
       for (const [start, text] of serialComma(block)) {
-        add(block, "house", "serial-comma", "check for a missing serial comma before the last item", start, text);
+        add(
+          block,
+          "house",
+          "serial-comma",
+          "check for a missing serial comma before the last item",
+          start,
+          text,
+        );
       }
     }
-    if (lang === "en" && groups.has("unslop") && block.kind === "heading" && titleCase(block)) {
+    if (
+      lang === "en" &&
+      groups.has("unslop") &&
+      block.kind === "heading" &&
+      titleCase(block)
+    ) {
       add(block, "unslop", "title-case", "use sentence case", 0, block.text);
     }
   }
@@ -1303,7 +1736,9 @@ const readSource = (path) => {
   try {
     bytes = readFileSync(path);
   } catch (error) {
-    throw new ReadError(`${path}: ${error.code === "ENOENT" ? "No such file or directory" : error.message}`);
+    throw new ReadError(
+      `${path}: ${error.code === "ENOENT" ? "No such file or directory" : error.message}`,
+    );
   }
   // Python's text mode turns "\r\n" and "\r" into "\n".
   return decode(bytes, path).replace(/\r\n?/g, "\n");
@@ -1340,6 +1775,7 @@ const parseToml = (text) => {
   const skipSpace = () => {
     while (text[pos] === " " || text[pos] === "\t") pos += 1;
   };
+  // oxlint-disable-next-line no-control-regex -- TOML forbids these control characters in strings
   const isControl = (ch) => /[\x00-\x08\x0a-\x1f\x7f]/.test(ch);
   const newline = () => {
     if (peek("\n")) pos += 1;
@@ -1351,24 +1787,37 @@ const parseToml = (text) => {
     if (!peek("#")) return;
     pos += 1;
     while (pos < text.length && text[pos] !== "\n" && !peek("\r\n")) {
-      if (isControl(text[pos])) fail(`Found invalid character ${JSON.stringify(text[pos])}`);
+      if (isControl(text[pos]))
+        fail(`Found invalid character ${JSON.stringify(text[pos])}`);
       pos += 1;
     }
   };
   const escapeSequence = () => {
     const ch = text[pos + 1];
-    const simple = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
+    const simple = {
+      b: "\b",
+      t: "\t",
+      n: "\n",
+      f: "\f",
+      r: "\r",
+      '"': '"',
+      "\\": "\\",
+    };
     if (Object.hasOwn(simple, ch)) {
       pos += 2;
       return simple[ch];
     }
     if (ch === "u" || ch === "U") {
       const digits = text.slice(pos + 2, pos + 2 + (ch === "u" ? 4 : 8));
-      if (!/^[0-9A-Fa-f]+$/.test(digits) || digits.length !== (ch === "u" ? 4 : 8)) {
+      if (
+        !/^[0-9A-Fa-f]+$/.test(digits) ||
+        digits.length !== (ch === "u" ? 4 : 8)
+      ) {
         fail("Invalid hex value");
       }
       const code = parseInt(digits, 16);
-      if ((code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) fail("Escaped character is not a Unicode scalar value");
+      if ((code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff)
+        fail("Escaped character is not a Unicode scalar value");
       pos += 2 + digits.length;
       return String.fromCodePoint(code);
     }
@@ -1412,7 +1861,8 @@ const parseToml = (text) => {
         }
         value += escapeSequence();
       } else {
-        if (isControl(ch)) fail(`Found invalid character ${JSON.stringify(ch)}`);
+        if (isControl(ch))
+          fail(`Found invalid character ${JSON.stringify(ch)}`);
         value += ch;
         pos += 1;
       }
@@ -1432,7 +1882,10 @@ const parseToml = (text) => {
       if (peek(quote.repeat(3))) return string(quote, true);
       if (peek(quote)) return string(quote, false);
     }
-    for (const [word, result] of [["true", true], ["false", false]]) {
+    for (const [word, result] of [
+      ["true", true],
+      ["false", false],
+    ]) {
       if (peek(word)) {
         pos += word.length;
         return result;
@@ -1442,7 +1895,12 @@ const parseToml = (text) => {
   };
   while (pos < text.length) {
     skipSpace();
-    if (pos < text.length && !peek("#") && text[pos] !== "\n" && !peek("\r\n")) {
+    if (
+      pos < text.length &&
+      !peek("#") &&
+      text[pos] !== "\n" &&
+      !peek("\r\n")
+    ) {
       if (peek("[")) fail("Tables are not valid here");
       const name = key();
       skipSpace();
@@ -1456,7 +1914,8 @@ const parseToml = (text) => {
       skipSpace();
     }
     comment();
-    if (pos < text.length && !newline()) fail("Expected newline or end of document after a statement");
+    if (pos < text.length && !newline())
+      fail("Expected newline or end of document after a statement");
   }
   return data;
 };
@@ -1466,7 +1925,9 @@ const loadConfig = (configPath) => {
   try {
     raw = readFileSync(configPath);
   } catch (error) {
-    throw new ConfigError(`${configPath}: could not read config: ${error.message}`);
+    throw new ConfigError(
+      `${configPath}: could not read config: ${error.message}`,
+    );
   }
   let data;
   try {
@@ -1479,14 +1940,17 @@ const loadConfig = (configPath) => {
   const unknown = Object.keys(data)
     .filter((key) => !CONFIG_KEYS.has(key))
     .sort();
-  if (unknown.length) throw new ConfigError(`${configPath}: unknown keys: ${unknown.join(", ")}`);
+  if (unknown.length)
+    throw new ConfigError(`${configPath}: unknown keys: ${unknown.join(", ")}`);
   for (const key of ["serial_comma", "us_english"]) {
     if (key in data && typeof data[key] !== "boolean") {
       throw new ConfigError(`${configPath}: ${key} must be a boolean`);
     }
   }
   if ("lang" in data && !VALID_LANGS.includes(data.lang)) {
-    throw new ConfigError(`${configPath}: lang must be one of ${VALID_LANGS.join(", ")}`);
+    throw new ConfigError(
+      `${configPath}: lang must be one of ${VALID_LANGS.join(", ")}`,
+    );
   }
   return data;
 };
@@ -1531,8 +1995,12 @@ const resolveSettings = (path, cliSerial, cliUsEnglish, cliLang, cache) => {
     if (!cache.has(configPath)) cache.set(configPath, loadConfig(configPath));
     config = cache.get(configPath);
   }
-  const serial = cliSerial ?? (config.serial_comma === undefined ? true : config.serial_comma);
-  const usEnglish = cliUsEnglish ?? (config.us_english === undefined ? false : config.us_english);
+  const serial =
+    cliSerial ??
+    (config.serial_comma === undefined ? true : config.serial_comma);
+  const usEnglish =
+    cliUsEnglish ??
+    (config.us_english === undefined ? false : config.us_english);
   const lang = cliLang ?? config.lang ?? "en";
   return [serial, usEnglish, lang];
 };
@@ -1563,9 +2031,14 @@ const lookupOption = (arg) => {
   const name = arg.startsWith("--") && eq !== -1 ? arg.slice(0, eq) : arg;
   const explicit = name === arg ? null : arg.slice(eq + 1);
   if (Object.hasOwn(OPTIONS, name)) return [name, explicit];
-  const matches = name.length > 2 && name.startsWith("--") ? Object.keys(OPTIONS).filter((o) => o.startsWith(name)) : [];
+  const matches =
+    name.length > 2 && name.startsWith("--")
+      ? Object.keys(OPTIONS).filter((o) => o.startsWith(name))
+      : [];
   if (matches.length > 1) {
-    throw new UsageError(`ambiguous option: ${name} could match ${matches.join(", ")}`);
+    throw new UsageError(
+      `ambiguous option: ${name} could match ${matches.join(", ")}`,
+    );
   }
   if (matches.length === 1) return [matches[0], explicit];
   if (NEGATIVE_NUMBER.test(arg) || arg.includes(" ")) return null;
@@ -1573,7 +2046,15 @@ const lookupOption = (arg) => {
 };
 
 const parseArgs = (argv) => {
-  const args = { files: null, only: null, lang: null, passive: false, usEnglish: null, serialComma: null, json: false };
+  const args = {
+    files: null,
+    only: null,
+    lang: null,
+    passive: false,
+    usEnglish: null,
+    serialComma: null,
+    json: false,
+  };
   const extras = [];
   const seen = {};
   let index = 0;
@@ -1624,18 +2105,25 @@ const parseArgs = (argv) => {
       args[spec.dest] = value;
       continue;
     }
-    if (explicit !== null) throw new UsageError(`argument ${name}: ignored explicit argument '${explicit}'`);
+    if (explicit !== null)
+      throw new UsageError(
+        `argument ${name}: ignored explicit argument '${explicit}'`,
+      );
     if (spec.group) {
       const other = seen[spec.group];
       if (other !== undefined && other !== name) {
-        throw new UsageError(`argument ${name}: not allowed with argument ${other}`);
+        throw new UsageError(
+          `argument ${name}: not allowed with argument ${other}`,
+        );
       }
       seen[spec.group] = name;
     }
     args[spec.dest] = spec.value;
   }
-  if (args.files === null) throw new UsageError("the following arguments are required: files");
-  if (extras.length) throw new UsageError(`unrecognized arguments: ${extras.join(" ")}`);
+  if (args.files === null)
+    throw new UsageError("the following arguments are required: files");
+  if (extras.length)
+    throw new UsageError(`unrecognized arguments: ${extras.join(" ")}`);
   return args;
 };
 
@@ -1692,20 +2180,32 @@ export const main = (argv) => {
     let usEnglish;
     let lang;
     try {
-      [serial, usEnglish, lang] = resolveSettings(path, args.serialComma, args.usEnglish, args.lang, cache);
+      [serial, usEnglish, lang] = resolveSettings(
+        path,
+        args.serialComma,
+        args.usEnglish,
+        args.lang,
+        cache,
+      );
     } catch (error) {
-      if (error instanceof ConfigError) return finish(2, `error: ${error.message}`);
-      if (error instanceof ReadError) return finish(1, `error: ${error.message}`);
+      if (error instanceof ConfigError)
+        return finish(2, `error: ${error.message}`);
+      if (error instanceof ReadError)
+        return finish(1, `error: ${error.message}`);
       throw error;
     }
     let blocks;
     try {
       blocks = readBlocks(path);
     } catch (error) {
-      if (error instanceof ReadError) return finish(1, `error: ${error.message}`);
+      if (error instanceof ReadError)
+        return finish(1, `error: ${error.message}`);
       throw error;
     }
-    for (const finding of scan(blocks, groups, args.passive, serial, { lang, usEnglish })) {
+    for (const finding of scan(blocks, groups, args.passive, serial, {
+      lang,
+      usEnglish,
+    })) {
       total += 1;
       if (args.json) {
         out.push(`${pythonJson({ file: path, ...finding })}\n`);
@@ -1717,13 +2217,19 @@ export const main = (argv) => {
       }
     }
   }
-  return finish(total ? 1 : 0, args.json ? "" : `${total} finding${total !== 1 ? "s" : ""}`);
+  return finish(
+    total ? 1 : 0,
+    args.json ? "" : `${total} finding${total !== 1 ? "s" : ""}`,
+  );
 };
 
 const invokedDirectly = () => {
   if (!process.argv[1]) return false;
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
+    );
   } catch {
     return basename(process.argv[1]) === PROG;
   }

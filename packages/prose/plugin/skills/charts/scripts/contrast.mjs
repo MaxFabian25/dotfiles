@@ -33,13 +33,15 @@ const NAMED = {
   transparent: [0, 0, 0, 0],
 };
 const FUNCTION = /^(rgba?|hsla?|oklch)\((.*)\)$/;
-const SPACE = "\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const SPACE =
+  "\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const FLOAT =
   /^[+-]?(?:(?:\d(?:_?\d)*)?\.\d(?:_?\d)*(?:[eE][+-]?\d(?:_?\d)*)?|\d(?:_?\d)*\.?(?:[eE][+-]?\d(?:_?\d)*)?|inf(?:inity)?|nan)$/i;
 
 export class ColourError extends Error {}
 
-const strip = (text) => text.replace(new RegExp(`^[${SPACE}]+|[${SPACE}]+$`, "gu"), "");
+const strip = (text) =>
+  text.replace(new RegExp(`^[${SPACE}]+|[${SPACE}]+$`, "gu"), "");
 
 /** Python's float(): decimal, exponent, underscores, inf and nan, nothing else. */
 const toFloat = (token) => {
@@ -49,7 +51,7 @@ const toFloat = (token) => {
   }
   const lower = text.toLowerCase().replace(/^\+/, "");
   if (/^-?inf/.test(lower)) return lower.startsWith("-") ? -Infinity : Infinity;
-  if (/nan$/.test(lower)) return NaN;
+  if (lower.endsWith("nan")) return NaN;
   return Number(text.replace(/_/g, ""));
 };
 
@@ -106,7 +108,9 @@ const hueChannel = (m1, m2, turn) => {
 const hlsToRgb = (hue, light, saturation) => {
   if (saturation === 0) return [light, light, light];
   const m2 =
-    light <= 0.5 ? light * (1 + saturation) : light + saturation - light * saturation;
+    light <= 0.5
+      ? light * (1 + saturation)
+      : light + saturation - light * saturation;
   const m1 = 2 * light - m2;
   return [
     hueChannel(m1, m2, hue + 1 / 3),
@@ -141,7 +145,8 @@ export const parseColour = (text) => {
   if (!match) throw new ColourError(`unrecognised colour: ${text}`);
   const [, kind, body] = match;
   const [parts, alphaToken] = splitArguments(body);
-  if (parts.length !== 3) throw new ColourError(`expected three channels: ${text}`);
+  if (parts.length !== 3)
+    throw new ColourError(`expected three channels: ${text}`);
   const alpha = alphaToken ? parseAlpha(alphaToken) : 1;
   let rgb;
   if (kind.startsWith("rgb")) {
@@ -161,7 +166,8 @@ export const parseColour = (text) => {
     const chroma = parts[1].endsWith("%")
       ? toFloat(parts[1].slice(0, -1)) * 0.004
       : toFloat(parts[1]);
-    const hue = parts[2] === "none" ? 0 : toFloat(withoutSuffix(parts[2], "deg"));
+    const hue =
+      parts[2] === "none" ? 0 : toFloat(withoutSuffix(parts[2], "deg"));
     rgb = oklchToSrgb(lightness, chroma, hue);
   }
   return [...rgb.map(clamp), clamp(alpha)];
@@ -182,7 +188,9 @@ export const contrast = (fg, bg, page = "white") => {
   const pageRgb = over(parseColour(page), [1, 1, 1]);
   const bgRgb = over(parseColour(bg), pageRgb);
   const fgRgb = over(parseColour(fg), bgRgb);
-  const [high, low] = [luminance(fgRgb), luminance(bgRgb)].sort((x, y) => y - x);
+  const [high, low] = [luminance(fgRgb), luminance(bgRgb)].sort(
+    (x, y) => y - x,
+  );
   return (high + 0.05) / (low + 0.05);
 };
 
@@ -190,11 +198,13 @@ export const truncate = (ratio) => (Math.floor(ratio * 100) / 100).toFixed(2);
 
 /** A number as Python's format(value, "g") writes it. */
 export const formatG = (value) => {
-  if (!Number.isFinite(value)) return Number.isNaN(value) ? "nan" : value > 0 ? "inf" : "-inf";
+  if (!Number.isFinite(value))
+    return Number.isNaN(value) ? "nan" : value > 0 ? "inf" : "-inf";
   if (value === 0) return Object.is(value, -0) ? "-0" : "0";
   const [mantissa, exponentText] = value.toExponential(5).split("e");
   const exponent = Number(exponentText);
-  const trim = (digits) => (digits.includes(".") ? digits.replace(/\.?0+$/, "") : digits);
+  const trim = (digits) =>
+    digits.includes(".") ? digits.replace(/\.?0+$/, "") : digits;
   if (exponent >= -4 && exponent < 6) return trim(value.toFixed(5 - exponent));
   const sign = exponent < 0 ? "-" : "+";
   return `${trim(mantissa)}e${sign}${String(Math.abs(exponent)).padStart(2, "0")}`;
@@ -209,13 +219,24 @@ const pythonFloat = (value) => {
 class UsageError extends Error {}
 
 const parseArgs = (argv) => {
-  const options = { bg: null, page: "white", minimum: null, json: false, colours: [] };
+  const options = {
+    bg: null,
+    page: "white",
+    minimum: null,
+    json: false,
+    colours: [],
+  };
   const valued = { "--bg": "bg", "--page": "page", "--min": "minimum" };
   const flags = ["--bg", "--page", "--min", "--json", "--help"];
   let onlyPositional = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (onlyPositional || !arg.startsWith("-") || arg === "-" || /^-\d|^-\.\d/.test(arg)) {
+    if (
+      onlyPositional ||
+      !arg.startsWith("-") ||
+      arg === "-" ||
+      /^-\d|^-\.\d/.test(arg)
+    ) {
       options.colours.push(arg);
       continue;
     }
@@ -224,9 +245,15 @@ const parseArgs = (argv) => {
       continue;
     }
     if (arg === "-h") return { help: true };
-    const [name, inline] = arg.includes("=") ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg, null];
+    const [name, inline] = arg.includes("=")
+      ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]
+      : [arg, null];
     const matches = flags.filter((flag) => flag.startsWith(name));
-    const flag = flags.includes(name) ? name : matches.length === 1 ? matches[0] : null;
+    const flag = flags.includes(name)
+      ? name
+      : matches.length === 1
+        ? matches[0]
+        : null;
     if (!name.startsWith("--") || flag === null) {
       throw new UsageError(
         matches.length > 1
@@ -236,7 +263,10 @@ const parseArgs = (argv) => {
     }
     if (flag === "--help") return { help: true };
     if (flag === "--json") {
-      if (inline !== null) throw new UsageError(`argument --json: ignored explicit argument '${inline}'`);
+      if (inline !== null)
+        throw new UsageError(
+          `argument --json: ignored explicit argument '${inline}'`,
+        );
       options.json = true;
       continue;
     }
@@ -244,7 +274,10 @@ const parseArgs = (argv) => {
     if (value === null) {
       i += 1;
       value = argv[i];
-      if (value === undefined || (value.startsWith("-") && !/^-\d|^-\.\d/.test(value))) {
+      if (
+        value === undefined ||
+        (value.startsWith("-") && !/^-\d|^-\.\d/.test(value))
+      ) {
         throw new UsageError(`argument ${flag}: expected one argument`);
       }
     }
@@ -278,7 +311,9 @@ export const main = (argv) => {
     throw error;
   }
   if (args.help) {
-    process.stdout.write(`${USAGE}\n\nMeasure WCAG contrast between colours.\n`);
+    process.stdout.write(
+      `${USAGE}\n\nMeasure WCAG contrast between colours.\n`,
+    );
     return 0;
   }
   let pairs;
@@ -332,7 +367,10 @@ export const main = (argv) => {
 const invokedDirectly = () => {
   if (!process.argv[1]) return false;
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
+    );
   } catch {
     return basename(process.argv[1]) === PROG;
   }

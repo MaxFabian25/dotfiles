@@ -74,7 +74,12 @@ export class PageError extends Error {}
 export const which = (name) => {
   const windows = process.platform === "win32";
   const extensions = windows
-    ? ["", ...(process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)]
+    ? [
+        "",
+        ...(process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+          .split(";")
+          .filter(Boolean),
+      ]
     : [""];
   for (const folder of (process.env.PATH || "").split(delimiter)) {
     if (!folder) continue;
@@ -82,7 +87,8 @@ export const which = (name) => {
       const candidate = join(folder, name + extension);
       try {
         const stats = statSync(candidate);
-        if (stats.isFile() && (windows || (stats.mode & 0o111) !== 0)) return candidate;
+        if (stats.isFile() && (windows || (stats.mode & 0o111) !== 0))
+          return candidate;
       } catch {
         // Not in this folder.
       }
@@ -99,9 +105,16 @@ export const which = (name) => {
  */
 const commandLine = (tool, args) => {
   const extension = extname(tool).toLowerCase();
-  if (process.platform === "win32" && (extension === ".cmd" || extension === ".bat")) {
+  if (
+    process.platform === "win32" &&
+    (extension === ".cmd" || extension === ".bat")
+  ) {
     const quoted = [tool, ...args].map((arg) => `"${arg.replace(/"/g, '""')}"`);
-    return [process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${quoted.join(" ")}"`], true];
+    return [
+      process.env.ComSpec || "cmd.exe",
+      ["/d", "/s", "/c", `"${quoted.join(" ")}"`],
+      true,
+    ];
   }
   return [tool, [...args], false];
 };
@@ -119,11 +132,15 @@ export class Browser {
   /**
    * Run one agent-browser command in this session.
    * @param {ReadonlyArray<string>} args
-   * @param {string | undefined} [stdin]
+   * @param {string} [stdin]
    * @returns {{ status: number, stdout: string, stderr: string }}
    */
   run(args, stdin) {
-    const [command, argv, verbatim] = commandLine(this.tool, ["--session", this.session, ...args]);
+    const [command, argv, verbatim] = commandLine(this.tool, [
+      "--session",
+      this.session,
+      ...args,
+    ]);
     const result = spawnSync(command, argv, {
       input: stdin ?? "",
       encoding: "utf8",
@@ -132,9 +149,15 @@ export class Browser {
       maxBuffer: 64 * 1024 * 1024,
     });
     if (result.error) {
-      throw new PageError(`agent-browser ${args[0] ?? ""} failed: ${result.error.message}`);
+      throw new PageError(
+        `agent-browser ${args[0] ?? ""} failed: ${result.error.message}`,
+      );
     }
-    return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+    return {
+      status: result.status ?? 1,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+    };
   }
 
   /**
@@ -155,7 +178,8 @@ export class Browser {
   open(url) {
     const out = this.run(["open", url]);
     if (out.status) {
-      const reason = (out.stdout + out.stderr).trim().split(/\r\n|\r|\n/)[0] || "no reason";
+      const reason =
+        (out.stdout + out.stderr).trim().split(/\r\n|\r|\n/)[0] || "no reason";
       throw new PageError(`${url}: agent-browser could not open it: ${reason}`);
     }
   }
@@ -177,11 +201,15 @@ export class Browser {
    * @returns {unknown}
    */
   json(script) {
-    const lines = this.run(["eval", "--stdin"], script).stdout.trim().split(/\r\n|\r|\n/).filter(Boolean);
+    const lines = this.run(["eval", "--stdin"], script)
+      .stdout.trim()
+      .split(/\r\n|\r|\n/)
+      .filter(Boolean);
     const last = lines.at(-1);
     if (last === undefined) return null;
     const inner = JSON.parse(last);
-    if (typeof inner !== "string") throw new SyntaxError("agent-browser eval did not return a string");
+    if (typeof inner !== "string")
+      throw new SyntaxError("agent-browser eval did not return a string");
     return JSON.parse(inner);
   }
 
@@ -226,11 +254,15 @@ export function* atEachWidth(browser, url) {
     /** @type {Width} */
     let result;
     try {
-      const measured = /** @type {Record<string, unknown> | null} */ (browser.json(MEASURE)) ?? {};
-      if (!("scroll" in measured) || !("viewport" in measured)) throw new SyntaxError("missing");
+      const measured =
+        /** @type {Record<string, unknown> | null} */ (browser.json(MEASURE)) ??
+        {};
+      if (!("scroll" in measured) || !("viewport" in measured))
+        throw new SyntaxError("missing");
       const scroll = Math.trunc(Number(measured.scroll));
       const viewport = Math.trunc(Number(measured.viewport));
-      if (!Number.isFinite(scroll) || !Number.isFinite(viewport)) throw new SyntaxError("not a number");
+      if (!Number.isFinite(scroll) || !Number.isFinite(viewport))
+        throw new SyntaxError("not a number");
       result = { width, scroll, viewport, fits: scroll <= viewport };
     } catch (error) {
       if (error instanceof PageError) throw error;
@@ -258,7 +290,12 @@ export const textSizes = (browser, url) => {
     if (error instanceof PageError) throw error;
     sizes = null;
   }
-  if (sizes === null || typeof sizes !== "object" || Array.isArray(sizes) || !("small" in sizes)) {
+  if (
+    sizes === null ||
+    typeof sizes !== "object" ||
+    Array.isArray(sizes) ||
+    !("small" in sizes)
+  ) {
     throw new PageError(`${url}: agent-browser could not measure its text`);
   }
   return /** @type {TextSizes} */ (sizes);
@@ -269,7 +306,8 @@ const formatG = (value) => {
   if (value === 0) return "0";
   const [mantissa, exponentText] = value.toExponential(5).split("e");
   const exponent = Number(exponentText);
-  const trim = (digits) => (digits.includes(".") ? digits.replace(/\.?0+$/, "") : digits);
+  const trim = (digits) =>
+    digits.includes(".") ? digits.replace(/\.?0+$/, "") : digits;
   if (exponent >= -4 && exponent < 6) return trim(value.toFixed(5 - exponent));
   return `${trim(mantissa)}e${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
 };
@@ -286,20 +324,28 @@ export const main = (argv) => {
   for (const arg of argv) {
     if (!onlyPositional && arg === "--") {
       onlyPositional = true;
-    } else if (!onlyPositional && (arg === "-h" || (arg.startsWith("--") && "--help".startsWith(arg) && arg.length > 2))) {
+    } else if (
+      !onlyPositional &&
+      (arg === "-h" ||
+        (arg.startsWith("--") && "--help".startsWith(arg) && arg.length > 2))
+    ) {
       process.stdout.write(
         `${USAGE}\n\nCheck that web pages fit 390 px and 1366 px wide viewports, with no text under 12 px.\n`,
       );
       return 0;
     } else if (!onlyPositional && arg.startsWith("-") && arg !== "-") {
-      process.stderr.write(`${USAGE}\n${PROG}: error: unrecognized arguments: ${arg}\n`);
+      process.stderr.write(
+        `${USAGE}\n${PROG}: error: unrecognized arguments: ${arg}\n`,
+      );
       return 2;
     } else {
       pages.push(arg);
     }
   }
   if (pages.length === 0) {
-    process.stderr.write(`${USAGE}\n${PROG}: error: the following arguments are required: PAGE\n`);
+    process.stderr.write(
+      `${USAGE}\n${PROG}: error: the following arguments are required: PAGE\n`,
+    );
     return 2;
   }
   if (which(TOOL) === null) {
@@ -320,7 +366,10 @@ export const main = (argv) => {
           verdict = `OVERFLOWS the ${result.viewport} px viewport by ${result.scroll - result.viewport} px`;
         }
         const sizes = textSizes(browser, url);
-        let text = sizes.min === null ? "no text measured" : `smallest text ${formatG(sizes.min)} px`;
+        let text =
+          sizes.min === null
+            ? "no text measured"
+            : `smallest text ${formatG(sizes.min)} px`;
         if (sizes.small.length) {
           failed = true;
           text += `, ${sizes.small.length} of ${sizes.n} text runs UNDER ${SMALL} px`;
@@ -352,7 +401,10 @@ export const main = (argv) => {
 const invokedDirectly = () => {
   if (!process.argv[1]) return false;
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
+    );
   } catch {
     return basename(process.argv[1]) === PROG;
   }
