@@ -211,12 +211,12 @@ export const parse = (
       ? flags.filter((flag) => flag.startsWith(name))
       : [];
   };
-  /** An option rather than a value: a known flag, else "-x" but not "-", "-1", "-.5" or text with a space. */
+  /** An option rather than a value: a known flag, else "-x" but not "-", "-1", "-.5" (in any script's digits, as Python's \d) or text with a space. */
   const isOption = (word: string): boolean =>
     word.startsWith("-") &&
     word !== "-" &&
     (matchesOf(word).length > 0 ||
-      (!/^-\.?\d/.test(word) && !word.includes(" ")));
+      (!/^-\.?\p{Nd}/u.test(word) && !word.includes(" ")));
 
   const words: Array<string> = [];
   // Unknown options are reported at the end, as argparse did, so a later --help still prints help.
@@ -241,6 +241,11 @@ export const parse = (
     }
     const [flag] = matches;
     if (HELP_FLAGS.has(flag ?? "")) {
+      if (inline !== undefined) {
+        return fail(
+          `argument -h/--help: ignored explicit argument ${strRepr(inline)}`,
+        );
+      }
       return Effect.fail(
         new ArgParseExit({ code: 0, stdout: helpOf(spec), stderr: "" }),
       );

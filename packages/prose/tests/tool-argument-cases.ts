@@ -26,21 +26,41 @@ const HEAD = ["r1", "2"];
 
 export const ARGUMENT_CASES: Record<string, ReadonlyArray<ArgumentCase>> = {
   // A word that starts with "-" is a value when it is "-", looks like a
-  // negative number, or holds a space; any other one is an option.
+  // negative number in any script's decimal digits, or holds a space; any
+  // other one is an option.
   "words that start with a dash": [
-    ...["-", "-1", "-1.5", "-.5", "-1x", "-a b", "- x", "--a b"].flatMap(
-      (word) => [
-        {
-          argv: [...HEAD, "a", "--work", word],
-          expected: { runs: ["a"], work: word },
-        },
-        {
-          argv: [...HEAD, "--work", word, "a"],
-          expected: { runs: ["a"], work: word },
-        },
-        { argv: [...HEAD, word], expected: { runs: [word] } },
-      ],
-    ),
+    ...[
+      "-",
+      "-1",
+      "-1.5",
+      "-.5",
+      "-1x",
+      "-a b",
+      "- x",
+      "--a b",
+      "-٣",
+      "-.٥",
+      "-١.٥",
+    ].flatMap((word) => [
+      {
+        argv: [...HEAD, "a", "--work", word],
+        expected: { runs: ["a"], work: word },
+      },
+      {
+        argv: [...HEAD, "--work", word, "a"],
+        expected: { runs: ["a"], work: word },
+      },
+      { argv: [...HEAD, word], expected: { runs: [word] } },
+    ]),
+    { argv: ["r1", "-٣", "a"], expected: { seed: -3n, runs: ["a"] } },
+    {
+      argv: [...HEAD, "a", "--help=x"],
+      expected: "argument -h/--help: ignored explicit argument 'x'",
+    },
+    {
+      argv: [...HEAD, "a", "-h=x"],
+      expected: "argument -h/--help: ignored explicit argument 'x'",
+    },
     {
       argv: [...HEAD, "a", "--work", "-x"],
       expected: "argument --work: expected one argument",
