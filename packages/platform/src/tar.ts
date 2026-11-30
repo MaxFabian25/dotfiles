@@ -140,6 +140,13 @@ function resolveSymlinkTarget(
     : resolved;
 }
 
+// tarfile.data_filter's mode for a regular file: no high bits and no group or other write, no execute bits
+// unless the owner's, and owner read and write; extractall then sets it whatever the umask.
+function dataFilterMode(mode: number): number {
+  const kept = mode & 0o755;
+  return ((kept & 0o100) === 0 ? kept & ~0o111 : kept) | 0o600;
+}
+
 /**
  * Extract a POSIX ustar/PAX/GNU tar archive into `destination`, materialising
  * in-archive symlinks as regular file or directory copies (matching Python
@@ -244,8 +251,8 @@ export function extractTar(archive: Uint8Array, destination: string): void {
     } else if (typeFlag === "0" || typeFlag === "\0") {
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
       fs.writeFileSync(targetPath, payload);
-      if (process.platform !== "win32" && (mode & 0o111) !== 0) {
-        fs.chmodSync(targetPath, (mode & 0o777) | 0o600);
+      if (process.platform !== "win32") {
+        fs.chmodSync(targetPath, dataFilterMode(mode));
       }
     } else {
       throw new TarExtractError({
@@ -277,7 +284,8 @@ export function extractTar(archive: Uint8Array, destination: string): void {
     const stat = fs.lstatSync(sourcePath);
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     if (stat.isFile()) {
-      fs.copyFileSync(sourcePath, targetPath);
+      // shutil.copyfile: the bytes only, so a new copy takes the process umask's mode, not its target's.
+      fs.writeFileSync(targetPath, fs.readFileSync(sourcePath));
     } else if (stat.isDirectory()) {
       fs.cpSync(sourcePath, targetPath, { recursive: true });
     } else {

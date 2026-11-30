@@ -79,6 +79,50 @@ describe("extractTar", () => {
     }
   });
 
+  // git archive writes 0664 and 0775 under its default tar.umask; tarfile's data filter clears group write
+  // whatever the umask, and shutil.copyfile gives a link's copy the umask's mode.
+  test.skipIf(process.platform === "win32")(
+    "gives files the modes Python's data filter gives, under any umask",
+    () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-tar-mode-"));
+      const umask = process.umask(0o002);
+      try {
+        const repo = path.join(tmp, "repo");
+        const out = path.join(tmp, "out");
+        fs.mkdirSync(repo, { recursive: true });
+        const git = (args: ReadonlyArray<string>) => {
+          const res = Bun.spawnSync(["git", "-C", repo, ...args], {
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          if (res.exitCode !== 0) {
+            throw new Error(new TextDecoder().decode(res.stderr));
+          }
+          return res.stdout;
+        };
+        git(["init", "-q"]);
+        git(["config", "user.email", "test@example.com"]);
+        git(["config", "user.name", "Test"]);
+        fs.writeFileSync(path.join(repo, "plain.md"), "plain\n");
+        fs.writeFileSync(path.join(repo, "run.sh"), "#!/bin/sh\n", {
+          mode: 0o755,
+        });
+        fs.symlinkSync("run.sh", path.join(repo, "linked.sh"));
+        git(["add", "-A"]);
+        git(["commit", "-q", "-m", "init"]);
+        extractTar(git(["archive", "HEAD"]), out);
+        const mode = (name: string) =>
+          fs.statSync(path.join(out, name)).mode & 0o777;
+        expect([mode("plain.md"), mode("run.sh"), mode("linked.sh")]).toEqual([
+          0o644, 0o755, 0o664,
+        ]);
+      } finally {
+        process.umask(umask);
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("rejects escaping symlink and traversal paths", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-tar-bad-"));
     try {
