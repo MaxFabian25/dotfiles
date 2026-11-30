@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
@@ -57,6 +57,28 @@ describe("Files", () => {
     ]);
   });
 
+  test.skipIf(process.platform === "win32")(
+    "the receipt writes a path's DEL and non-ASCII characters as \\u escapes, as Python's json.dumps does",
+    async () => {
+      const dir = root();
+      const odd = path.join(dir, "a\u007fb-é.json");
+      fs.writeFileSync(odd, "before\n");
+      await Effect.runPromise(
+        new Files(path.join(dir, "backup")).write(
+          odd,
+          bytes("after\n"),
+          bytes("before\n"),
+        ),
+      );
+      const receipt = fs.readFileSync(
+        path.join(dir, "backup", "files.json"),
+        "utf8",
+      );
+      expect(receipt).toContain("a\\u007fb-\\u00e9.json");
+      expect(receipt).not.toContain("\u007f");
+    },
+  );
+
   test("a file that changed since it was read is left as it is", async () => {
     const dir = root();
     const settings = path.join(dir, "settings.json");
@@ -75,6 +97,76 @@ describe("Files", () => {
     );
     expect(fs.readFileSync(settings, "utf8")).toBe("edited elsewhere\n");
   });
+
+  test("a file another program writes while the new bytes are staged is left with that program's bytes", async () => {
+    const dir = root();
+    const settings = path.join(dir, "settings.json");
+    fs.writeFileSync(settings, "as read\n");
+    // The other program writes once the backup is made, the last step before the new bytes are staged and swapped in.
+    class Racing extends Files {
+      override remember(target: string) {
+        return super
+          .remember(target)
+          .pipe(
+            Effect.tap(() =>
+              Effect.sync(() => fs.writeFileSync(target, "edited elsewhere\n")),
+            ),
+          );
+      }
+    }
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        new Racing(path.join(dir, "backup")).write(
+          settings,
+          bytes("ours\n"),
+          bytes("as read\n"),
+        ),
+      ),
+    );
+    expect(Result.isFailure(outcome) && outcome.failure.message).toBe(
+      `Changed during sync: ${settings}`,
+    );
+    expect(fs.readFileSync(settings, "utf8")).toBe("edited elsewhere\n");
+    expect(
+      fs.readdirSync(dir).filter((name) => name.startsWith(".sync-")),
+    ).toEqual([]);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "the staged copy of a file is never readable under a wider mode than the file's own",
+    async () => {
+      const dir = root();
+      const secret = path.join(dir, "secret.json");
+      const made = path.join(dir, "made.json");
+      fs.writeFileSync(secret, "one\n");
+      fs.chmodSync(secret, 0o600);
+      const staged: Array<readonly [string, number]> = [];
+      const write = fs.writeFileSync;
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(
+        (...args: Parameters<typeof fs.writeFileSync>) => {
+          write(...args);
+          const [file] = args;
+          if (
+            typeof file === "string" &&
+            path.basename(file).startsWith(".sync-")
+          ) {
+            staged.push([path.basename(file), fs.statSync(file).mode & 0o777]);
+          }
+        },
+      );
+      try {
+        const files = new Files(path.join(dir, "backup"));
+        await Effect.runPromise(
+          files.write(secret, bytes("two\n"), bytes("one\n")),
+        );
+        await Effect.runPromise(files.write(made, bytes("new\n"), null));
+      } finally {
+        spy.mockRestore();
+      }
+      expect(staged.map(([, mode]) => mode)).toEqual([0o600, 0o600]);
+      expect(fs.statSync(secret).mode & 0o777).toBe(0o600);
+    },
+  );
 
   test.skipIf(process.platform === "win32")(
     "a write through a link replaces the target and keeps the link and its mode",
@@ -100,6 +192,42 @@ describe("Files", () => {
       ).toEqual([]);
     },
   );
+});
+
+describe("backup stamps", () => {
+  test("a process's first stamp carries its real microseconds, as Python's datetime.now() gives them", () => {
+    const portable = path.resolve(import.meta.dir, "../src/portable.ts");
+    const stamps = [0, 1, 2, 3, 4].map(() => {
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          "-e",
+          `const { Effect } = require("effect"); const p = require(${JSON.stringify(portable)}); console.log(p.utcStamp(Effect.runSync(p.wallClockNanos)), Date.now());`,
+        ],
+        { cwd: path.resolve(import.meta.dir, "../../.."), stdout: "pipe" },
+      );
+      const [stamp = "", millis = "0"] = child.stdout
+        .toString()
+        .trim()
+        .split(" ");
+      return [stamp, Number(millis)] as const;
+    });
+    for (const [stamp, millis] of stamps) {
+      expect(stamp).toMatch(/^\d{8}T\d{12}Z$/u);
+      const at = Date.UTC(
+        Number(stamp.slice(0, 4)),
+        Number(stamp.slice(4, 6)) - 1,
+        Number(stamp.slice(6, 8)),
+        Number(stamp.slice(9, 11)),
+        Number(stamp.slice(11, 13)),
+        Number(stamp.slice(13, 15)),
+        Number(stamp.slice(15, 18)),
+      );
+      expect(Math.abs(millis - at)).toBeLessThan(1000);
+    }
+    // Each ends in 000 one time in a thousand; all five together, as the millisecond clock gave them, never.
+    expect(stamps.every(([stamp]) => stamp.endsWith("000Z"))).toBe(false);
+  });
 });
 
 describe("installTools", () => {

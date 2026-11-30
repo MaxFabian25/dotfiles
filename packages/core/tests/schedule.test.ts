@@ -62,6 +62,8 @@ describe("the Windows schedule", () => {
     expect(
       windowsCommandLine(["a b", 'say "hi"', "", "tail\\", "end\\ x", 'q\\"']),
     ).toBe('"a b" "say \\"hi\\"" "" tail\\ "end\\ x" q\\\\\\"');
+    // A tab splits an argument as a space does, so it is quoted as well.
+    expect(windowsCommandLine(["C:\\my\trepo", "x"])).toBe('"C:\\my\trepo" x');
   });
 });
 

@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { runTree } from "@dotfiles/platform";
+import type { TreeOutput } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { bytesDigest } from "./host-state.ts";
 import { osErrorText } from "./portable.ts";
@@ -17,6 +18,8 @@ const INSTALL_TIMEOUT_SECONDS = 900;
 export interface MiseInstallOptions {
   /** The command that runs mise, which install appends its arguments to. Null when mise is not on PATH. */
   readonly mise?: ReadonlyArray<string> | null | undefined;
+  /** Where mise's own report goes: this process's stdout, or with --json its stderr. */
+  readonly stdout?: TreeOutput | undefined;
 }
 
 function digestOf(file: string): string {
@@ -72,7 +75,7 @@ export const installTools = Effect.fn("installTools")(function* (
   const result = yield* runTree({
     cmd: [...mise, "--cd", home, "install", "--yes"],
     timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
-    stdout: "inherit",
+    stdout: options?.stdout ?? "inherit",
     stderr: "inherit",
   }).pipe(
     Effect.catchTags({

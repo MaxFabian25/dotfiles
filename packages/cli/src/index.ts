@@ -61,7 +61,17 @@ import {
   HostInfo,
   ProcessLock,
 } from "@dotfiles/platform";
-import { Cause, Console, Effect, Layer, Match, Result, Schema } from "effect";
+import {
+  Cause,
+  Console,
+  Effect,
+  Exit,
+  Layer,
+  Match,
+  Result,
+  Runtime,
+  Schema,
+} from "effect";
 
 // A sync that refuses to plan: its message follows "Sync stopped:".
 class SyncRefused extends Schema.TaggedError<
@@ -1187,11 +1197,18 @@ export const runCli = Effect.fn("runCli")(function* (
 });
 
 if (import.meta.main) {
-  try {
-    const code = await Effect.runPromise(runCli(process.argv.slice(2)));
-    process.exit(code);
-  } catch (error) {
-    process.stderr.write(`Stopped: ${errorMessage(error)}\n`);
+  const exit = await Effect.runPromiseExit(runCli(process.argv.slice(2)));
+  if (Exit.isSuccess(exit)) {
+    process.exit(exit.value);
+  }
+  // A signal that stopped a child on this run's behalf ends the run as an interruption whose code is 128 plus the
+  // signal's number, once the run's finalizers have given back its lock and removed its records.
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    Runtime.defaultTeardown(exit, (code) => process.exit(code));
+  } else {
+    process.stderr.write(
+      `Stopped: ${errorMessage(Cause.squash(exit.cause))}\n`,
+    );
     process.exit(3);
   }
 }

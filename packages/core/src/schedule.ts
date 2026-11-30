@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { runTree } from "@dotfiles/platform";
 import { Clock, Effect, Schema } from "effect";
 import { DeviceRoots } from "./host-state.ts";
-import { stateFolder, osErrorText } from "./portable.ts";
+import { stateFolder, osErrorText, wallClockNanos } from "./portable.ts";
 import { clean, endingOf, SyncStep } from "./pull.ts";
 import type { Say, StepRecord } from "./pull.ts";
 import { Files, backupDirectory, contents } from "./sync-files.ts";
@@ -363,7 +363,7 @@ export const schedule = (options: ScheduleOptions) =>
       const writer = new Files(
         backupDirectory(
           DeviceRoots.current({ home: options.home, env: options.env }),
-          yield* Clock.currentTimeNanos,
+          yield* wallClockNanos,
         ),
       );
       yield* Effect.try({

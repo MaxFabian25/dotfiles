@@ -84,6 +84,28 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
     }
   });
 
+  test("a negative number is a flag's value, and --wait reads digits with underscores, as argparse and float() do", () => {
+    const pair = new Pair();
+    try {
+      commit(pair.public, "sync.py", recordingSync(0));
+      // A root named -1 is no checkout, so that pull stops at its clean check, after the parse took the value.
+      const negative = ending(["--root", "-1", "--wait", "0"], pair.home);
+      expect(negative.status).toBe("stopped");
+      expect(negative.steps.map((step) => step.step)).toEqual(["lock"]);
+      const underscored = ending(
+        ["--root", pair.public, "--private", pair.private, "--wait", "1_000"],
+        pair.home,
+      );
+      expect(underscored.status).not.toBe("usage-error");
+      expect(underscored.steps.map((step) => step.step).slice(0, 2)).toEqual([
+        "lock",
+        "clean",
+      ]);
+    } finally {
+      pair.dispose();
+    }
+  });
+
   test("--flag=value and a unique prefix of a flag are the flag", () => {
     const pair = new Pair();
     try {
@@ -155,6 +177,60 @@ describe("dotfiles pull end to end", () => {
       pair.dispose();
     }
   });
+
+  test.skipIf(process.platform === "win32" || Bun.which("uv") === null)(
+    "a SIGTERM during the sync stops it, exits 143 and leaves no holder note and no record folder behind",
+    async () => {
+      const pair = new Pair();
+      try {
+        const started = path.join(pair.root, "sync-started");
+        commit(
+          pair.public,
+          "sync.py",
+          `import pathlib, time\npathlib.Path(${JSON.stringify(started)}).write_text("1")\ntime.sleep(60)\n`,
+        );
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            CLI,
+            "pull",
+            "--root",
+            pair.public,
+            "--private",
+            pair.private,
+            "--wait",
+            "0",
+          ],
+          {
+            env: { ...ENV, HOME: pair.home, USERPROFILE: pair.home },
+            stdout: "ignore",
+            stderr: "pipe",
+          },
+        );
+        const deadline = Date.now() + 30_000;
+        while (!fs.existsSync(started) && Date.now() < deadline) {
+          await Bun.sleep(50);
+        }
+        expect(fs.existsSync(started)).toBe(true);
+        expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(
+          true,
+        );
+        child.kill("SIGTERM");
+        expect(await child.exited).toBe(143);
+        expect(await new Response(child.stderr).text()).not.toContain(
+          "Dotfiles pull stopped",
+        );
+        expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(
+          false,
+        );
+        expect(fs.readdirSync(path.join(pair.state, "sync-endings"))).toEqual(
+          [],
+        );
+      } finally {
+        pair.dispose();
+      }
+    },
+  );
 
   test("schedule without --install names the files it would install", async () => {
     const pair = new Pair();
