@@ -12,6 +12,7 @@ import {
   fieldPathKey,
   formatOpencodeModel,
   installedChrome,
+  isPlainRecord,
   materialiseProjection,
   parseModelEntries,
   patchFields,
@@ -400,6 +401,37 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         }
       }
 
+      // The plugins embed Python's json.dumps output: ", " and ": " separators.
+      const configDir = path.join(tmp, "home", ".config", "opencode");
+      const rendered = (plan: typeof linuxPlan, name: string) => {
+        const item = plan?.configurations.find((c) => c.name === name);
+        return item !== undefined &&
+          ConfigurationItem.$is("FileConfiguration")(item)
+          ? new TextDecoder().decode(item.data)
+          : null;
+      };
+      expect(rendered(linuxPlan, "opencode-credentials-plugin")).toBe(
+        `const cmd = ["/usr/bin/python3", "-I", ${JSON.stringify(path.join(configDir, "runtime.py"))}, "credential"]; const m = "claude-opus-5-5";\n`,
+      );
+      expect(rendered(linuxPlan, "opencode-guards-plugin")).toBe(
+        `const a = ["/usr/bin/python3", "-I", ${JSON.stringify(path.join(configDir, "hook-adapter.py"))}]; const h = [{"mode": "credential", "matcher": "*"}];\n`,
+      );
+      expect(rendered(linuxPlan, "opencode-tool-filter-plugin")).toBe(
+        'const hidden = {"cua-driver": ["kill_app"]};\n',
+      );
+      // A `$` in the interpreter path stays literal, as in Python's str.replace.
+      const dollarPlan = planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+        pythonExecutable: "/opt/$&/python3",
+      });
+      expect(rendered(dollarPlan, "opencode-guards-plugin")).toStartWith(
+        'const a = ["/opt/$&/python3", "-I", ',
+      );
+
       const winPlan = planProjection({
         kind: "opencode",
         setup,
@@ -415,4 +447,152 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  // Receipts the Python engine wrote hold antigravity.plan's intent. The digests below are what
+  // antigravity.plan returned for this fixture, so a live receipt keeps reading as unchanged. The intent
+  // holds Windows paths on Windows, so Python's digests there are others.
+  const [zetaFirst, alphaFirst] =
+    process.platform === "win32"
+      ? [
+          "sha256:47a386b122311e788f1a16a686a8081e900d392a7a685aec46744ae861cf447e",
+          "sha256:45ea352a60281cf8e6eeb7a20d6f09000a170578625c6344560246a2c8237794",
+        ]
+      : [
+          "sha256:8c6c334fd1b0562481a94de18cdb15b547d2dc575c2cfd5cca5b24b0ad2a487b",
+          "sha256:3c86f1a76931c4762541d3d3cfaf77e51f11ab7b6650ded5c0cfa4e4060bb183",
+        ];
+  test("Antigravity intent equals the Python engine's for the same setup, field order included", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-agy-intent-"));
+    try {
+      const configDir = path.join(tmp, "priv", "config", "antigravity");
+      fs.mkdirSync(configDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, "priv", "setup"));
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(tmp, "pub", "setup"),
+          privateRoot: path.join(tmp, "priv", "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+      const roots = DeviceRoots.current({
+        home: "/nonexistent-golden-home",
+        engine: path.join(tmp, "engine"),
+      });
+      const intentFor = (cliSettings: string) => {
+        fs.writeFileSync(
+          path.join(configDir, "setup.toml"),
+          `enabled = true\nbaseline = "codex"\n\n[cli_settings]\n${cliSettings}`,
+          "utf8",
+        );
+        return planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        })?.intent;
+      };
+      expect(intentFor("zeta = 1\nalpha = true\n")).toBe(zetaFirst);
+      expect(intentFor("alpha = true\nzeta = 1\n")).toBe(alphaFirst);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // Python's shutil.which spells the extension as PATHEXT does, and the receipts on Windows devices hold
+  // that spelling, so the plan must too.
+  test.skipIf(process.platform !== "win32")(
+    "the planned cua-driver command keeps the PATHEXT spelling on Windows",
+    () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-cua-which-"));
+      const saved = Object.entries(process.env).filter(([key]) =>
+        /^(PATH|PATHEXT)$/iu.test(key),
+      );
+      try {
+        const bin = path.join(tmp, "bin");
+        fs.mkdirSync(bin, { recursive: true });
+        fs.writeFileSync(path.join(bin, "cua-driver.exe"), "");
+        const config = path.join(tmp, "priv", "config");
+        fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+        fs.mkdirSync(path.join(config, "mcp-tool-filters"), {
+          recursive: true,
+        });
+        fs.writeFileSync(
+          path.join(config, "mcp-tool-filters", "filters.json"),
+          JSON.stringify({ claude_deny_rules: [], cua_browser_tools: [] }),
+        );
+        for (const kind of ["opencode", "antigravity"]) {
+          fs.mkdirSync(path.join(config, kind), { recursive: true });
+          fs.writeFileSync(
+            path.join(config, kind, "setup.toml"),
+            `enabled = true\nbaseline = "codex"\nmcp = ["cua-driver"]\nhooks = false\n`,
+          );
+        }
+        const setup: Setup = {
+          roots: {
+            publicRoot: path.join(tmp, "pub", "setup"),
+            privateRoot: path.join(tmp, "priv", "setup"),
+          },
+          packages: {},
+          repos: {},
+          loose: {},
+          hostSkills: { codex: {}, claude: {} },
+          rules: null,
+          runtime: null,
+          noteRules: [],
+          publicRepositories: new Set(),
+          expectedUnmanaged: {},
+          accountHomes: {},
+          lock: {},
+        };
+        for (const [key] of saved) {
+          delete process.env[key];
+        }
+        process.env["PATH"] = bin;
+        process.env["PATHEXT"] = ".EXE";
+        const roots = DeviceRoots.current({
+          home: path.join(tmp, "home"),
+          engine: path.join(tmp, "engine"),
+        });
+        const commands = (["opencode", "antigravity"] as const).map((kind) => {
+          const plan = planProjection({
+            kind,
+            setup,
+            roots,
+            platform: "windows",
+            adopted: true,
+          });
+          const fields = plan?.configurations.flatMap((item) =>
+            "fields" in item ? item.fields : [],
+          );
+          const server = fields?.find(
+            ([key]) => key.at(-1) === "cua-driver",
+          )?.[1];
+          return isPlainRecord(server) ? server["command"] : undefined;
+        });
+        const expected = path.join(bin, "cua-driver.EXE");
+        expect(commands).toEqual([[expected, "mcp"], expected]);
+      } finally {
+        for (const key of Object.keys(process.env)) {
+          if (/^(PATH|PATHEXT)$/iu.test(key)) {
+            delete process.env[key];
+          }
+        }
+        for (const [key, value] of saved) {
+          process.env[key] = value;
+        }
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 });

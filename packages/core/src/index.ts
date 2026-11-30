@@ -8,12 +8,51 @@ export {
   takeClaim,
 } from "./claims.ts";
 export type { ClaimError, ClaimRecord, TakeClaimInput } from "./claims.ts";
+export { AcceptedInstallations } from "./accepted-installations.ts";
+export type {
+  AcceptedInstallationsOptions,
+  AcceptedRecord,
+  Artifact,
+  ArtifactKind,
+  InspectResult,
+  PendingRecord,
+  Receipt,
+  RuntimeValidator,
+} from "./accepted-installations.ts";
+export { RUNTIME_KEY, inspectCodexRuntime } from "./codex-runtime.ts";
+export { planExitCode, planSummary, planSync } from "./device-sync.ts";
+export type { Plan, PlanOptions } from "./device-sync.ts";
+export {
+  ABSENT,
+  ConcurrentEditError,
+  bindings,
+  claudeCacheImage,
+  image,
+  same,
+  samePath,
+} from "./installed-image.ts";
+export type { Binding, Image } from "./installed-image.ts";
+export { inspectProfilePlugins, profiles } from "./profile-plugins.ts";
+export type {
+  ApprovedHooks,
+  Mirror,
+  ProfileInspection,
+} from "./profile-plugins.ts";
+export {
+  RuntimeValidationError,
+  validateRuntime,
+} from "./runtime-validation.ts";
 export {
   observeClaude,
   portableSkillName,
   projectClaude,
 } from "./claude-host.ts";
-export { observeCodex, pluginHookKeys, projectCodex } from "./codex-host.ts";
+export {
+  observeCodex,
+  pluginHookKeys,
+  projectCodex,
+  readApprovedHooks,
+} from "./codex-host.ts";
 export {
   ALL_SKILL_ROOTS,
   DescriptionError,
@@ -98,6 +137,7 @@ export {
   diffToJsonObject,
   driftDifferences,
   editedOwned,
+  expectedUnmanaged,
   renderDiff,
   verdictOf,
 } from "./drift.ts";

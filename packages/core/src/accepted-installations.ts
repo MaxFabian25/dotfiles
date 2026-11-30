@@ -1,0 +1,1438 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { Effect, Option, Schema } from "effect";
+import { ConfigurationItem, desiredConfigurations } from "./configuration.ts";
+import type { FieldPath } from "./configuration.ts";
+import {
+  EntrySource,
+  Install,
+  entryVisibility,
+  packagePlacement,
+  pluginId,
+  rootOf,
+} from "./description.ts";
+import type { LooseSkill, Setup, SkillRoot } from "./description.ts";
+import type {
+  DeviceInfo,
+  Difference,
+  DifferenceKind,
+  EntryRef,
+} from "./drift.ts";
+import { projectClaude } from "./claude-host.ts";
+import { projectCodex } from "./codex-host.ts";
+import {
+  Detail,
+  ENGINE_MARKETPLACE,
+  FactValue,
+  Pin,
+  bytesDigest,
+  errorMessage,
+  factKeyId,
+  isPlainRecord,
+  namedFor,
+  pinsEqual,
+} from "./host-state.ts";
+import type { DeviceRoots, FactKey, Host, Observation } from "./host-state.ts";
+import {
+  ABSENT,
+  ConcurrentEditError,
+  bindings,
+  claudeCacheImage,
+  compareFieldPaths,
+  contents,
+  desiredFieldsImage,
+  encoded,
+  exists,
+  image,
+  imageDigest,
+  isDirectory,
+  isFile,
+  isLinked,
+  isMissing,
+  physical,
+  pythonErrorText,
+  readFieldsImage,
+  same,
+  samePath,
+  treeEntries,
+} from "./installed-image.ts";
+import type { FieldSyntax, Image } from "./installed-image.ts";
+import { planProjection } from "./projection-harness.ts";
+import type { ProjectionPlan } from "./projection-harness.ts";
+import {
+  canonicalLock,
+  canonicalNoteRules,
+  canonicalPackage,
+} from "./python-canonical.ts";
+import { PackageBuilder } from "./recipe-builder.ts";
+import type { RuntimeValidationError } from "./runtime-validation.ts";
+
+const RENDERER = 1;
+// The work folder an engine stages a replacement in beside the version folder it replaces.
+const WORK_FOLDER = /^\.sync-(.+)-[0-9a-f]{32}$/u;
+
+export type ArtifactKind =
+  | "plugin"
+  | "directory"
+  | "role"
+  | "loose"
+  | "file"
+  | "fields"
+  | "opencode"
+  | "antigravity";
+
+// One thing a sync installs and keeps a receipt for: a plugin's cache folder, an aligned build, a
+// Codex role, a loose skill, the rules file, a projection or a configuration.
+export interface Artifact {
+  readonly identity: string;
+  readonly key: FactKey | null;
+  readonly entry: EntryRef | null;
+  readonly destination: string;
+  readonly current: string;
+  readonly aliases: ReadonlyArray<string>;
+  readonly intent: string;
+  readonly kind: ArtifactKind;
+  readonly expected: FactValue | null;
+  readonly data: Uint8Array | null;
+  readonly fields: ReadonlyArray<readonly [FieldPath, unknown]> | null;
+  readonly syntax: FieldSyntax;
+  // Codex or Claude has still to install the plugin with its own command.
+  readonly native: boolean;
+  readonly provenance: unknown;
+  // Claude: the catalog folder Claude Code runs the plugin from, not its cache.
+  readonly loaded: string | null;
+}
+
+function isClaudeCache(artifact: Artifact): boolean {
+  return artifact.kind === "plugin" && artifact.key?.host === "claude";
+}
+
+// A Codex plugin of the engine's personal catalog, whose entry names the source Codex installs it from.
+function isCatalogued(artifact: Artifact): boolean {
+  return (
+    artifact.kind === "plugin" &&
+    artifact.key?.host === "codex" &&
+    artifact.key.subject.endsWith(`@${ENGINE_MARKETPLACE.codex}`)
+  );
+}
+
+const ImageJson = Schema.Unknown;
+
+const AcceptedRecordSchema = Schema.Struct({
+  path: Schema.String,
+  image: ImageJson,
+  intent: Schema.String,
+  bindings: Schema.Array(Schema.Unknown),
+  provenance: Schema.optional(Schema.Unknown),
+  delivery: Schema.optional(Schema.String),
+  backup: Schema.optional(Schema.String),
+  backup_image: Schema.optional(ImageJson),
+  source: Schema.optional(
+    Schema.NullOr(Schema.Struct({ path: Schema.String, image: ImageJson })),
+  ),
+  legacy: Schema.optional(Schema.Unknown),
+});
+export type AcceptedRecord = typeof AcceptedRecordSchema.Type;
+
+// The in-place replacement an apply records before it moves anything, so the next sync can finish or
+// take it over. Windows refusing a move leaves one behind.
+const PendingSchema = Schema.Struct({
+  target: AcceptedRecordSchema,
+  before: ImageJson,
+  before_path: Schema.String,
+  bindings: Schema.Array(Schema.Unknown),
+  destination_before: ImageJson,
+  staged: Schema.String,
+  displaced: Schema.String,
+  swap_before: ImageJson,
+  pristine: Schema.optional(ImageJson),
+});
+export type PendingRecord = typeof PendingSchema.Type;
+
+const ReceiptSchema = Schema.Struct({
+  schema: Schema.Literal(1),
+  identity: Schema.String,
+  accepted: Schema.NullOr(AcceptedRecordSchema),
+  pending: Schema.optional(Schema.NullOr(PendingSchema)),
+});
+export interface Receipt {
+  readonly accepted: AcceptedRecord | null;
+  readonly pending: PendingRecord | null;
+}
+
+const RawReceipt = Schema.Struct({
+  schema: Schema.Unknown,
+  identity: Schema.Unknown,
+  accepted: Schema.optional(Schema.Unknown),
+  pending: Schema.optional(Schema.Unknown),
+});
+
+class ReadError extends Schema.TaggedError<
+  ReadError,
+  { readonly brand: unique symbol }
+>()("ReadError", { message: Schema.String }) {}
+
+// Where a replacement stopped: swapped in, its old tree moved aside, not started, or with its tree gone.
+type Stop = "swapped" | "aside" | "unstarted" | "lost";
+
+interface Assessment {
+  readonly kind: DifferenceKind | null;
+  readonly detail: string;
+}
+
+const NONE: Assessment = { kind: null, detail: "" };
+
+function assessed(kind: DifferenceKind, detail: string): Assessment {
+  return { kind, detail };
+}
+
+// A recorded image read back from a receipt is stored JSON, compared only with same().
+type Read = (target: string) => unknown;
+
+export interface AcceptedInstallationsOptions {
+  readonly configurations?: boolean | undefined;
+  // The Python interpreter the projections' plugins run their helpers with.
+  readonly pythonExecutable?: string | undefined;
+}
+
+// The receipts of what this device accepted, and the plan's questions about each artifact. Only reads.
+// The apply side (prepare, rehearse, apply) builds on artifacts(), receipt() and assess().
+export class AcceptedInstallations {
+  readonly setup: Setup;
+  readonly device: DeviceInfo;
+  readonly roots: DeviceRoots;
+  readonly directory: string;
+  readonly configurations: ReadonlyArray<ConfigurationItem>;
+  readonly opencode: ProjectionPlan | null;
+  readonly antigravity: ProjectionPlan | null;
+
+  // setup is already projected for the device's platform.
+  constructor(
+    setup: Setup,
+    device: DeviceInfo,
+    options?: AcceptedInstallationsOptions,
+  ) {
+    this.setup = setup;
+    this.device = device;
+    this.roots = device.roots;
+    this.directory = path.join(this.roots.codexHome, "dotfiles", "accepted");
+    const configured = options?.configurations ?? true;
+    let configurations: Array<ConfigurationItem> = [];
+    this.opencode = null;
+    this.antigravity = null;
+    if (configured) {
+      configurations = [
+        ...desiredConfigurations({
+          publicRoot: path.dirname(setup.roots.publicRoot),
+          privateRoot:
+            setup.roots.privateRoot === null
+              ? null
+              : path.dirname(setup.roots.privateRoot),
+          roots: this.roots,
+          platform: device.platform,
+        }),
+      ];
+      this.opencode = planProjection({
+        kind: "opencode",
+        setup,
+        roots: this.roots,
+        platform: device.platform,
+        adopted: isFile(this.receiptPath("configuration:opencode")),
+        pythonExecutable: options?.pythonExecutable,
+      });
+      if (this.opencode !== null) {
+        configurations.push(...this.opencode.configurations);
+      }
+      this.antigravity = planProjection({
+        kind: "antigravity",
+        setup,
+        roots: this.roots,
+        platform: device.platform,
+        adopted: isFile(this.receiptPath("configuration:antigravity-skills")),
+        pythonExecutable: options?.pythonExecutable,
+      });
+      if (this.antigravity !== null) {
+        configurations.push(...this.antigravity.configurations);
+      }
+    }
+    this.configurations = configurations;
+  }
+
+  receiptPath(identity: string): string {
+    return path.join(
+      this.directory,
+      `${new Bun.CryptoHasher("sha256").update(identity).digest("hex")}.json`,
+    );
+  }
+
+  // A plugin's accepted record, or null when it has none or a replacement is pending.
+  accepted(identity: string): AcceptedRecord | null {
+    const receipt = this.readReceipt(identity, []);
+    return receipt !== null && receipt.pending === null
+      ? receipt.accepted
+      : null;
+  }
+
+  private readReceipt(
+    identity: string,
+    aliases: ReadonlyArray<string>,
+  ): Receipt | null {
+    const file = this.receiptPath(identity);
+    if (!exists(file)) {
+      if (identity.startsWith("rules:")) {
+        this.refuseRetargetedRules(aliases);
+      }
+      return null;
+    }
+    const value = parseJson(fs.readFileSync(file, "utf8"), file);
+    // oxlint-disable-next-line anti-slop/require-excess-property-error -- receipts keep fields this plan does not read, such as a migrated aligned build's legacy record
+    const raw = Schema.decodeUnknownOption(RawReceipt, {
+      onExcessProperty: "ignore",
+    })(value);
+    if (
+      Option.isNone(raw) ||
+      raw.value.schema !== 1 ||
+      raw.value.identity !== identity
+    ) {
+      throw new ReadError({
+        message: `Unsupported accepted installation receipt: ${file}`,
+      });
+    }
+    const accepted = raw.value.accepted ?? null;
+    const pending = raw.value.pending ?? null;
+    if (
+      (accepted !== null && !isPlainRecord(accepted)) ||
+      (pending !== null && !isPlainRecord(pending))
+    ) {
+      throw new ReadError({
+        message: `Malformed accepted installation receipt: ${file}`,
+      });
+    }
+    if (!truthy(accepted) && !truthy(pending)) {
+      throw new ReadError({
+        message: `Empty accepted installation receipt: ${file}`,
+      });
+    }
+    // oxlint-disable-next-line anti-slop/require-excess-property-error -- as above, for the records inside
+    const decoded = Schema.decodeUnknownOption(ReceiptSchema, {
+      onExcessProperty: "ignore",
+    })({
+      ...raw.value,
+      accepted: truthy(accepted) ? accepted : null,
+      pending: truthy(pending) ? pending : null,
+    });
+    if (Option.isNone(decoded)) {
+      throw new ReadError({ message: `Malformed accepted image: ${file}` });
+    }
+    const receipt: Receipt = {
+      accepted: decoded.value.accepted,
+      pending: decoded.value.pending ?? null,
+    };
+    for (const record of [receipt.accepted, receipt.pending?.target ?? null]) {
+      if (record !== null && !same(record.bindings, rebind(record.bindings))) {
+        throw new ConcurrentEditError({
+          message: `Accepted path binding changed: ${identity}`,
+        });
+      }
+    }
+    return receipt;
+  }
+
+  // A rules artifact without a receipt of its own may still be named by another rules receipt, through a
+  // shared link; a retargeted link there is someone else's edit.
+  private refuseRetargetedRules(aliases: ReadonlyArray<string>): void {
+    if (!fs.existsSync(this.directory)) {
+      return;
+    }
+    const names = new Set(aliases);
+    for (const name of fs.readdirSync(this.directory).sort()) {
+      if (!name.endsWith(".json")) {
+        continue;
+      }
+      const file = path.join(this.directory, name);
+      const record = parseJson(fs.readFileSync(file, "utf8"), file);
+      if (!isPlainRecord(record)) {
+        continue;
+      }
+      const identity = record["identity"];
+      if (typeof identity !== "string" || !identity.startsWith("rules:")) {
+        continue;
+      }
+      const pending = record["pending"];
+      const accepted =
+        record["accepted"] ??
+        (isPlainRecord(pending) ? pending["target"] : undefined) ??
+        {};
+      const recorded = isPlainRecord(accepted)
+        ? accepted["bindings"]
+        : undefined;
+      for (const binding of Array.isArray(recorded) ? recorded : []) {
+        const bound = isPlainRecord(binding) ? binding["path"] : undefined;
+        if (
+          typeof bound === "string" &&
+          names.has(bound) &&
+          !same(binding, bindings([bound])[0])
+        ) {
+          throw new ConcurrentEditError({
+            message: `Shared rules link was retargeted: ${bound}`,
+          });
+        }
+      }
+    }
+  }
+
+  receipt(artifact: Artifact): Receipt | null {
+    return this.readReceipt(artifact.identity, artifact.aliases);
+  }
+
+  artifacts(
+    observations: Readonly<Partial<Record<Host, Observation>>>,
+  ): ReadonlyArray<Artifact> {
+    const units: Array<Artifact> = [];
+    const rules = new Map<string, Artifact>();
+    const devicePaths = {
+      home: this.roots.home,
+      codex_home: this.roots.codexHome,
+      claude_home: this.roots.claudeHome,
+      agents_home: this.roots.agentsHome,
+      engine: this.roots.engine,
+    };
+    for (const state of this.device.hosts) {
+      const facts =
+        state.host === "codex"
+          ? projectCodex(this.setup)
+          : projectClaude(this.setup);
+      const observation = observations[state.host];
+      for (const fact of facts.values()) {
+        const key = fact.key;
+        const entry: EntryRef | null =
+          fact.entry !== null &&
+          (fact.entry in this.setup.packages || fact.entry in this.setup.loose)
+            ? {
+                name: fact.entry,
+                visibility: entryVisibility(this.setup, fact.entry),
+              }
+            : null;
+        if (key.surface === "tree") {
+          units.push(
+            this.pluginArtifact(
+              key,
+              fact.entry ?? "",
+              entry,
+              fact.value,
+              facts,
+              observation,
+              devicePaths,
+            ),
+          );
+        } else if (key.surface === "agent" || key.surface === "loose_skill") {
+          const target =
+            key.surface === "agent"
+              ? path.join(this.roots.codexHome, "agents", key.subject)
+              : this.expand(key.subject);
+          const digest = digestOf(fact.value);
+          const intent =
+            key.surface === "agent"
+              ? bytesDigest(
+                  encoded({ digest, paths: devicePaths, renderer: RENDERER }),
+                )
+              : digest;
+          units.push(
+            this.artifact({
+              identity: `${key.host}:${key.surface.toUpperCase()}:${key.subject}`,
+              key,
+              entry,
+              destination: target,
+              current: target,
+              aliases: [target],
+              intent,
+              kind: key.surface === "agent" ? "role" : "loose",
+              expected: fact.value,
+            }),
+          );
+        } else if (key.surface === "rules" && this.setup.rules !== null) {
+          const alias =
+            key.host === "codex"
+              ? path.join(this.roots.codexHome, "AGENTS.md")
+              : path.join(this.roots.claudeHome, "CLAUDE.md");
+          const target = physical(physical(alias));
+          const previous = rules.get(target);
+          rules.set(
+            target,
+            previous !== undefined
+              ? { ...previous, aliases: [...previous.aliases, alias] }
+              : this.artifact({
+                  identity: `rules:${target}`,
+                  key,
+                  entry,
+                  destination: target,
+                  current: target,
+                  aliases: [alias],
+                  intent: this.setup.rules.digest,
+                  kind: "file",
+                  expected: fact.value,
+                  data: this.setup.rules.text,
+                }),
+          );
+        }
+      }
+    }
+    units.push(...rules.values());
+    for (const [identity, plan, kind] of [
+      ["opencode:projection", this.opencode, "opencode"],
+      ["antigravity:projection", this.antigravity, "antigravity"],
+    ] as const) {
+      if (plan !== null) {
+        units.push(
+          this.artifact({
+            identity,
+            destination: plan.destination,
+            current: plan.destination,
+            aliases: [plan.destination],
+            intent: plan.intent,
+            kind,
+          }),
+        );
+      }
+    }
+    for (const config of this.configurations) {
+      if (ConfigurationItem.$is("BlockedConfiguration")(config)) {
+        continue;
+      }
+      const data = ConfigurationItem.$is("FileConfiguration")(config)
+        ? config.data
+        : null;
+      const fields = ConfigurationItem.$is("FileConfiguration")(config)
+        ? null
+        : config.fields;
+      const syntax: FieldSyntax = ConfigurationItem.$is("NpmrcConfiguration")(
+        config,
+      )
+        ? "npmrc"
+        : ConfigurationItem.$is("JsonConfiguration")(config)
+          ? "json"
+          : "toml";
+      const fingerprint =
+        data ??
+        encoded(
+          [...(fields ?? [])]
+            .sort(([a], [b]) => compareFieldPaths(a, b))
+            .map(([fieldPath, value]) => [[...fieldPath], value]),
+        );
+      units.push(
+        this.artifact({
+          identity: `configuration:${config.name}`,
+          destination: config.destination,
+          current: config.destination,
+          aliases: [config.destination],
+          intent: bytesDigest(fingerprint),
+          kind: fields !== null ? "fields" : "file",
+          data,
+          fields,
+          syntax,
+        }),
+      );
+    }
+    return units;
+  }
+
+  private artifact(
+    fields: Partial<Artifact> &
+      Pick<
+        Artifact,
+        "identity" | "destination" | "current" | "aliases" | "intent" | "kind"
+      >,
+  ): Artifact {
+    return {
+      key: null,
+      entry: null,
+      expected: null,
+      data: null,
+      fields: null,
+      syntax: "toml",
+      native: false,
+      provenance: null,
+      loaded: null,
+      ...fields,
+    };
+  }
+
+  private pluginArtifact(
+    key: FactKey,
+    entryName: string,
+    entry: EntryRef | null,
+    expected: FactValue,
+    facts: ReadonlyMap<string, { readonly value: FactValue }>,
+    observation: Observation | undefined,
+    devicePaths: Readonly<Record<string, string>>,
+  ): Artifact {
+    const pluginKey: FactKey = {
+      host: key.host,
+      surface: "plugin",
+      subject: key.subject,
+    };
+    const detail = observation?.details.get(factKeyId(pluginKey));
+    const install =
+      detail !== undefined && Detail.$is("InstallDetail")(detail)
+        ? detail
+        : null;
+    const lock = this.setup.lock[entryName];
+    const version = lock?.trees[key.host]?.version;
+    const pkg = this.setup.packages[entryName];
+    if (lock === undefined || version === undefined || pkg === undefined) {
+      throw new ReadError({ message: `'${entryName}'` });
+    }
+    const at = key.subject.indexOf("@");
+    const name = key.subject.slice(0, at);
+    const marketplace = key.subject.slice(at + 1);
+    const home =
+      key.host === "codex" ? this.roots.codexHome : this.roots.claudeHome;
+    const cacheVersion =
+      key.host === "claude" ? version.replaceAll("+", "-") : version;
+    let destination = path.join(
+      home,
+      "plugins",
+      "cache",
+      marketplace,
+      name,
+      cacheVersion,
+    );
+    let current = install !== null ? install.root : destination;
+    const placement = packagePlacement(pkg, key.host);
+    const chosen = placement?.installs.find(
+      (i) => pluginId(pkg.name, i, key.host) === key.subject,
+    );
+    const directory =
+      chosen !== undefined && Install.$is("AlignedInstall")(chosen);
+    if (directory) {
+      destination = path.join(
+        this.roots.claudeHome,
+        "marketplaces",
+        marketplace,
+        "plugins",
+        name,
+        version,
+      );
+      current =
+        install !== null && install.loaded !== null
+          ? install.loaded
+          : destination;
+    }
+    const installed = observation?.facts.get(factKeyId(pluginKey));
+    let pin: Pin | null =
+      installed !== undefined && FactValue.$is("PluginValue")(installed.value)
+        ? installed.value.pin
+        : null;
+    const work = WORK_FOLDER.exec(path.basename(current));
+    if (key.host === "codex" && work !== null) {
+      const folder = work[1] ?? "";
+      current = path.join(path.dirname(current), folder);
+      pin =
+        pin !== null && Pin.$is("Released")(pin)
+          ? Pin.Released({ version: folder })
+          : pin;
+    }
+    const desired = facts.get(factKeyId(pluginKey))?.value;
+    const desiredPin =
+      desired !== undefined && FactValue.$is("PluginValue")(desired)
+        ? desired.pin
+        : Pin.Unpinned();
+    const needsNative =
+      installed === undefined ||
+      (!Pin.$is("Unpinned")(desiredPin) &&
+        (pin === null || !pinsEqual(pin, desiredPin)));
+    const fingerprint: Record<string, unknown> = {
+      lock: canonicalLock(lock),
+      package: canonicalPackage(pkg),
+      notes: canonicalNoteRules(this.setup.noteRules),
+      renderer: RENDERER,
+      host: key.host,
+      paths: devicePaths,
+    };
+    if (pkg.source !== null && EntrySource.$is("RepoSource")(pkg.source)) {
+      const repository = this.setup.repos[pkg.source.repo];
+      if (repository === undefined) {
+        throw new ReadError({ message: `'${pkg.source.repo}'` });
+      }
+      fingerprint["repository"] = {
+        url: repository.url,
+        commit: repository.commit,
+        selection:
+          pkg.source.path !== null
+            ? { path: pkg.source.path }
+            : { marketplace_plugin: pkg.name },
+      };
+    }
+    return this.artifact({
+      identity: `plugin:${key.host}:${key.subject}`,
+      key,
+      entry,
+      destination,
+      current,
+      aliases: [destination],
+      intent: bytesDigest(encoded(fingerprint)),
+      kind: directory ? "directory" : "plugin",
+      expected,
+      native: needsNative && !directory,
+      provenance: fingerprint,
+      loaded: install?.loaded ?? null,
+    });
+  }
+
+  read(artifact: Artifact, target?: string): Image {
+    const where = target ?? artifact.current;
+    if (isClaudeCache(artifact)) {
+      return claudeCacheImage(where);
+    }
+    return image(
+      where,
+      artifact.fields?.map(([fieldPath]) => fieldPath) ?? null,
+      artifact.syntax,
+    );
+  }
+
+  // Whether what is installed still is what the receipt accepted. A release that adds or drops a
+  // managed key changes the field set, so every key either side names is read: the receipt's keys must
+  // still hold their accepted values and a newly managed key must still be absent.
+  private unchanged(
+    artifact: Artifact,
+    actual: unknown,
+    accepted: unknown,
+  ): boolean {
+    if (same(actual, accepted)) {
+      return true;
+    }
+    if (
+      artifact.fields === null ||
+      !isPlainRecord(accepted) ||
+      typeof accepted["kind"] !== "string" ||
+      !accepted["kind"].endsWith("-fields")
+    ) {
+      return false;
+    }
+    const recordedFields = Array.isArray(accepted["fields"])
+      ? accepted["fields"]
+      : [];
+    const recorded = new Map<string, unknown>();
+    const paths: Array<FieldPath> = [];
+    for (const field of recordedFields) {
+      if (isPlainRecord(field) && Array.isArray(field["path"])) {
+        const fieldPath = field["path"].map(String);
+        recorded.set(fieldPath.join("\0"), field);
+        paths.push(fieldPath);
+      }
+    }
+    paths.push(...artifact.fields.map(([fieldPath]) => fieldPath));
+    const current = readFieldsImage(artifact.current, paths, artifact.syntax);
+    return (
+      current.kind === accepted["kind"] &&
+      "fields" in current &&
+      current.fields.every((field) =>
+        same(
+          field,
+          recorded.get(field.path.join("\0")) ?? {
+            path: field.path,
+            present: false,
+          },
+        ),
+      )
+    );
+  }
+
+  private readAsRecorded(
+    artifact: Artifact,
+    pending: PendingRecord,
+    target: string,
+  ): Image {
+    if (artifact.fields === null) {
+      return this.read(artifact, target);
+    }
+    const recorded = treeFields(pending.target.image);
+    return readFieldsImage(target, recorded, artifact.syntax);
+  }
+
+  private knownPending(artifact: Artifact, pending: PendingRecord): Image {
+    let actual = this.readAsRecorded(artifact, pending, pending.target.path);
+    let displacedKnown = false;
+    if (truthy(pending.displaced) && same(actual, ABSENT)) {
+      if (
+        exists(pending.displaced) &&
+        same(
+          this.readAsRecorded(artifact, pending, pending.displaced),
+          pending.swap_before,
+        )
+      ) {
+        displacedKnown = true;
+        actual = ABSENT;
+      }
+    }
+    if (
+      !displacedKnown &&
+      !same(actual, pending.target.image) &&
+      !same(actual, pending.before)
+    ) {
+      throw new ConcurrentEditError({
+        message: `Unknown partial installation preserved: ${artifact.identity}`,
+      });
+    }
+    return actual;
+  }
+
+  private stopped(artifact: Artifact, pending: PendingRecord): Stop | null {
+    const target = pending.target.path;
+    const displaced = pending.displaced;
+    const actual = this.readAsRecorded(artifact, pending, target);
+    if (same(actual, pending.target.image)) {
+      return "swapped";
+    }
+    const vacant = same(actual, ABSENT);
+    if (exists(displaced) || isLinked(displaced)) {
+      if (
+        vacant &&
+        ownWork(target, displaced) &&
+        same(
+          this.readAsRecorded(artifact, pending, displaced),
+          pending.swap_before,
+        )
+      ) {
+        return "aside";
+      }
+      return null;
+    }
+    if (same(actual, pending.destination_before)) {
+      return "unstarted";
+    }
+    return vacant ? "lost" : null;
+  }
+
+  private takenOver(
+    artifact: Artifact,
+    receipt: Receipt,
+    pending: PendingRecord,
+    state: Stop,
+  ): {
+    readonly accepted: AcceptedRecord | null;
+    readonly read: Read;
+    readonly verified: ReadonlyArray<readonly [string, unknown]>;
+  } {
+    const target = pending.target.path;
+    const verified: Array<readonly [string, unknown]> = [
+      [pending.before_path, pending.before],
+    ];
+    if (state === "aside" || state === "unstarted") {
+      verified.push([target, pending.destination_before]);
+    }
+    const accepted = state === "swapped" ? pending.target : receipt.accepted;
+    const read: Read = (where) =>
+      state === "aside" && samePath(where, target)
+        ? pending.swap_before
+        : this.read(artifact, where);
+    return { accepted, read, verified };
+  }
+
+  private baseline(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+    read: Read,
+    verified: ReadonlyArray<readonly [string, unknown]>,
+  ): unknown {
+    const actual = read(artifact.current);
+    if (
+      isMissing(actual) ||
+      (accepted !== null &&
+        samePath(accepted.path, artifact.current) &&
+        this.unchanged(artifact, actual, accepted.image)) ||
+      verified.some(
+        ([place, held]) =>
+          samePath(place, artifact.current) && same(actual, held),
+      ) ||
+      // A folder named for the image it holds is one the engine wrote and nobody edited, also when the
+      // sync that wrote it stopped before its receipt.
+      namedFor(path.basename(artifact.current), imageDigest(actual))
+    ) {
+      return actual;
+    }
+    throw new ConcurrentEditError({
+      message: `Unverified existing content preserved: ${artifact.identity}; an independently pinned baseline is required`,
+    });
+  }
+
+  // What a replacement starts from, or ConcurrentEditError where prepare refuses to replace it. It
+  // starts from the installed content when that is already the release, or else from a verified
+  // baseline.
+  private before(
+    artifact: Artifact,
+    target: Image | null,
+    accepted: AcceptedRecord | null,
+    read: Read,
+    verified: ReadonlyArray<readonly [string, unknown]>,
+  ): unknown {
+    const atTarget = read(artifact.destination);
+    const start =
+      target !== null && same(atTarget, target)
+        ? read(artifact.current)
+        : this.baseline(artifact, accepted, read, verified);
+    if (
+      Object.keys(treeEntries(atTarget)).some((entry) =>
+        entry
+          .split("/")
+          .some((part) => part === ".git" || part === "node_modules"),
+      )
+    ) {
+      throw new ConcurrentEditError({
+        message: `Unowned tree content preserved: ${artifact.destination}`,
+      });
+    }
+    return start;
+  }
+
+  // The image prepare installs for artifacts whose release needs no build: files, fields and loose
+  // skills. Null for the others.
+  desired(artifact: Artifact): Image | null {
+    if (artifact.kind === "file" || artifact.kind === "fields") {
+      return this.target(artifact, null, artifact.data);
+    }
+    if (artifact.kind === "loose") {
+      return this.target(artifact, this.looseSource(artifact), null);
+    }
+    return null;
+  }
+
+  looseSource(artifact: Artifact): string {
+    const skill: LooseSkill | undefined =
+      artifact.entry !== null
+        ? this.setup.loose[artifact.entry.name]
+        : undefined;
+    if (skill === undefined) {
+      throw new ReadError({ message: `'${artifact.entry?.name ?? ""}'` });
+    }
+    const rootName = (["codex", "claude", "agents"] as const).find((root) =>
+      samePath(
+        path.join(this.skillRoot(root), skill.name),
+        artifact.destination,
+      ),
+    );
+    if (rootName === undefined) {
+      throw new ReadError({
+        message: `no skill root holds ${artifact.destination}`,
+      });
+    }
+    let source: string;
+    if (EntrySource.$is("LocalSource")(skill.source)) {
+      source = new PackageBuilder(
+        this.setup,
+        this.roots,
+        this.roots.engine,
+      ).local(skill.visibility, skill.source, rootName);
+    } else {
+      const privateRoot = rootOf(this.setup.roots, "private");
+      if (privateRoot === null) {
+        throw new ReadError({
+          message: `${skill.name}: its snapshot requires the private repository`,
+        });
+      }
+      const snapshot = skill.source.snapshots[rootName];
+      if (snapshot === undefined) {
+        throw new ReadError({
+          message: `<SkillRoot.${rootName.toUpperCase()}: '${rootName}'>`,
+        });
+      }
+      source = path.join(
+        privateRoot,
+        "snapshots",
+        snapshot.replace(/^sha256:/u, ""),
+      );
+    }
+    if (this.roots.treeDigestSync(source) !== digestOf(artifact.expected)) {
+      throw new ReadError({
+        message: `${skill.name}: source bytes do not match the locked loose skill`,
+      });
+    }
+    return source;
+  }
+
+  private skillRoot(root: SkillRoot): string {
+    const homes: Readonly<Record<SkillRoot, string>> = {
+      codex: this.roots.codexHome,
+      claude: this.roots.claudeHome,
+      agents: this.roots.agentsHome,
+    };
+    return path.join(homes[root], "skills");
+  }
+
+  target(
+    artifact: Artifact,
+    source: string | null,
+    data: Uint8Array | null,
+  ): Image {
+    if (artifact.fields !== null) {
+      return desiredFieldsImage(artifact.fields, artifact.syntax);
+    }
+    if (source === null) {
+      return { kind: "file", sha256: bytesDigest(data ?? new Uint8Array()) };
+    }
+    const target = image(source);
+    const entries = Object.keys(treeEntries(target));
+    if (
+      isClaudeCache(artifact) &&
+      entries.some((entry) => entry === ".in_use" || entry === ".orphaned_at")
+    ) {
+      throw new ReadError({
+        message: `Claude runtime metadata is not source content: ${artifact.identity}`,
+      });
+    }
+    if (
+      entries.some((entry) =>
+        entry
+          .split("/")
+          .some((part) => part === ".git" || part === "node_modules"),
+      )
+    ) {
+      throw new ReadError({
+        message: `Excluded source content is not ownership evidence: ${artifact.identity}`,
+      });
+    }
+    return target;
+  }
+
+  // The source the personal catalog names for a plugin, or null.
+  private catalogSource(artifact: Artifact): string | null {
+    const data = contents(
+      path.join(this.roots.agentsHome, "plugins", "marketplace.json"),
+    );
+    const parsed: unknown =
+      data !== null
+        ? parseJson(new TextDecoder().decode(data), "marketplace.json")
+        : {};
+    const plugins =
+      isPlainRecord(parsed) && Array.isArray(parsed["plugins"])
+        ? parsed["plugins"]
+        : [];
+    const name = (artifact.key?.subject ?? "").split("@")[0];
+    const listed: unknown =
+      plugins.find(
+        (plugin) => isPlainRecord(plugin) && plugin["name"] === name,
+      ) ?? {};
+    const source = isPlainRecord(listed) ? listed["source"] : undefined;
+    if (
+      !isPlainRecord(source) ||
+      source["source"] !== "local" ||
+      typeof source["path"] !== "string"
+    ) {
+      return null;
+    }
+    return path.join(path.dirname(this.roots.agentsHome), source["path"]);
+  }
+
+  // An in-step Codex personal plugin in a folder the engine named needs the catalog to name the source
+  // staged for that folder, which carries the folder's name as its version.
+  private catalogStep(
+    artifact: Artifact,
+    accepted: AcceptedRecord,
+  ): Assessment {
+    if (
+      !isCatalogued(artifact) ||
+      samePath(accepted.path, artifact.destination)
+    ) {
+      return NONE;
+    }
+    const source = accepted.source ?? null;
+    const named = this.catalogSource(artifact);
+    if (source === null || named === null || !samePath(named, source.path)) {
+      return assessed(
+        "changed",
+        "Point the personal catalog at the adapted build, with its folder's name as its version",
+      );
+    }
+    const actual = image(source.path);
+    if (isMissing(actual)) {
+      return assessed(
+        "changed",
+        "Stage the adapted build the personal catalog names again",
+      );
+    }
+    if (!same(actual, source.image)) {
+      return assessed(
+        "local-edit",
+        `The adapted build the personal catalog names was edited: ${source.path}`,
+      );
+    }
+    return NONE;
+  }
+
+  private step(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+  ): Assessment {
+    const actual = this.read(artifact);
+    if (accepted !== null) {
+      if (!samePath(accepted.path, artifact.current)) {
+        return assessed(
+          "changed",
+          "Verify the installation at its new location",
+        );
+      }
+      if (!this.unchanged(artifact, actual, accepted.image)) {
+        if (isMissing(actual)) {
+          return assessed("missing", "Recreate an absent managed artifact");
+        }
+        if (accepted.intent !== artifact.intent) {
+          return assessed(
+            "changed",
+            "Verify exact desired content before replacing a stale receipt",
+          );
+        }
+        if (same(actual, accepted.source?.image ?? null)) {
+          return assessed(
+            "changed",
+            "Write the accepted image again in place of the copy Codex made of its catalog source",
+          );
+        }
+        return assessed(
+          "local-edit",
+          "Installed bytes differ from the accepted image",
+        );
+      }
+      if (
+        accepted.intent === artifact.intent &&
+        same(accepted.bindings, bindings(artifact.aliases))
+      ) {
+        // That folder is the built release itself, so it holds the locked tree, while the cache holds
+        // the accepted image of the release with its install overlay.
+        if (
+          artifact.loaded !== null &&
+          this.roots.treeDigestSync(artifact.loaded) !==
+            digestOf(artifact.expected)
+        ) {
+          return assessed(
+            "local-edit",
+            `The folder Claude Code runs it from, ${this.roots.tokens(artifact.loaded)}, differs from its locked release`,
+          );
+        }
+        return this.catalogStep(artifact, accepted);
+      }
+      return assessed("changed", "Prepare the reviewed desired image");
+    }
+    if (isMissing(actual)) {
+      return assessed("missing", "Create an absent managed artifact");
+    }
+    return assessed(
+      "changed",
+      "Verify pinned desired bytes before receipt-only adoption; mismatches are refused",
+    );
+  }
+
+  // Throws ConcurrentEditError where the aligned build's earlier accepted content was edited.
+  private directoryEvidence(receipt: Receipt | null): void {
+    const accepted = receipt?.accepted ?? null;
+    if (accepted === null) {
+      return;
+    }
+    const actual =
+      accepted.delivery === "directory"
+        ? image(accepted.path)
+        : claudeCacheImage(accepted.path);
+    if (!isMissing(actual) && !same(actual, accepted.image)) {
+      throw new ConcurrentEditError({
+        message: `Previously accepted aligned content was edited: ${accepted.path}`,
+      });
+    }
+  }
+
+  // What the plan reports for one artifact: null when it is in step.
+  assess(artifact: Artifact): Assessment {
+    const receipt = this.receipt(artifact);
+    const pending = receipt?.pending ?? null;
+    if (
+      pending !== null &&
+      (artifact.kind === "plugin" || artifact.kind === "directory")
+    ) {
+      // Only an engine that swapped plugin folders in place wrote these; no device held one on
+      // 2026-11-30, and this engine does not recover them.
+      throw new ReadError({
+        message:
+          "its receipt records an in-place plugin replacement that an earlier engine left unfinished, which this engine does not recover; finish it with that engine's pull",
+      });
+    }
+    if (artifact.kind === "directory") {
+      this.directoryEvidence(receipt);
+      const accepted = receipt?.accepted ?? null;
+      const actual = this.read(artifact);
+      if (accepted !== null && !isMissing(actual)) {
+        if (
+          !same(actual, accepted.image) &&
+          this.roots.treeDigestSync(artifact.current) !==
+            digestOf(artifact.expected)
+        ) {
+          throw new ConcurrentEditError({
+            message: `Loaded aligned build differs from its accepted image: ${artifact.identity}`,
+          });
+        }
+        if (
+          accepted.delivery === "directory" &&
+          accepted.path === artifact.destination &&
+          samePath(artifact.current, artifact.destination) &&
+          accepted.intent === artifact.intent &&
+          same(actual, accepted.image)
+        ) {
+          return NONE;
+        }
+      }
+      return assessed(
+        "changed",
+        "Verify and accept the catalog-selected aligned build",
+      );
+    }
+    if (pending !== null && receipt !== null) {
+      const state = this.stopped(artifact, pending);
+      if (pending.target.intent === artifact.intent && state !== "lost") {
+        this.knownPending(artifact, pending);
+        return assessed("changed", "Finish a verified pending replacement");
+      }
+      if (state === null) {
+        throw new ConcurrentEditError({
+          message: `Unknown partial installation preserved: ${artifact.identity}`,
+        });
+      }
+      const over = this.takenOver(artifact, receipt, pending, state);
+      this.before(
+        artifact,
+        this.desired(artifact),
+        over.accepted,
+        over.read,
+        over.verified,
+      );
+      return assessed(
+        "changed",
+        "Take over a stopped replacement for the newer release",
+      );
+    }
+    const accepted = receipt?.accepted ?? null;
+    const outcome = this.step(artifact, accepted);
+    if (outcome.kind === "changed") {
+      const target = this.desired(artifact);
+      if (target !== null) {
+        // prepare replaces only content it can account for, so the check asks prepare's question
+        // wherever it has the release's image without a build.
+        this.before(
+          artifact,
+          target,
+          accepted,
+          (where) => this.read(artifact, where),
+          [],
+        );
+      }
+    }
+    return outcome;
+  }
+
+  expand(value: string): string {
+    const tokens = [
+      ["home", this.roots.home],
+      ["codex_home", this.roots.codexHome],
+      ["claude_home", this.roots.claudeHome],
+      ["agents_home", this.roots.agentsHome],
+      ["engine", this.roots.engine],
+    ] as const;
+    for (const [token, base] of tokens) {
+      const prefix = `{${token}}`;
+      if (value === prefix || value.startsWith(`${prefix}/`)) {
+        const relative = value.slice(prefix.length).replace(/^\/+/u, "");
+        const parts = relative
+          .split("/")
+          .filter((part) => part !== "" && part !== ".");
+        if (
+          parts.includes("..") ||
+          relative.includes("\\") ||
+          relative.includes(":")
+        ) {
+          break;
+        }
+        return path.join(base, ...parts);
+      }
+    }
+    throw new ReadError({
+      message: `Not a managed device-relative path: ${value}`,
+    });
+  }
+
+  // The plan's rows for everything this device accepted: one per artifact that is not in step, one per
+  // configuration this device cannot satisfy, and one when the runtime configuration does not validate.
+  inspect(
+    observations: Readonly<Partial<Record<Host, Observation>>>,
+    validate: RuntimeValidator,
+  ): Effect.Effect<InspectResult> {
+    const { artifacts, differences } = this.assessAll(observations);
+    const configurations = this.configurations;
+    const roots = this.roots;
+    if (
+      configurations.length === 0 ||
+      differences.some((difference) => difference.key === null)
+    ) {
+      return Effect.succeed({ artifacts, differences });
+    }
+    return validate(configurations, roots).pipe(
+      Effect.as({ artifacts, differences }),
+      Effect.catch((error) =>
+        Effect.succeed({
+          artifacts,
+          differences: [
+            ...differences,
+            ownedDifference(
+              "incomplete",
+              null,
+              null,
+              null,
+              `Runtime configuration validation failed: ${errorMessage(error)}`,
+            ),
+          ],
+        }),
+      ),
+    );
+  }
+
+  private assessAll(
+    observations: Readonly<Partial<Record<Host, Observation>>>,
+  ): InspectResult {
+    const artifacts = this.artifacts(observations);
+    const differences: Array<Difference> = [];
+    for (const artifact of artifacts) {
+      let outcome: Assessment;
+      try {
+        outcome = this.assess(artifact);
+      } catch (error) {
+        outcome =
+          error instanceof ConcurrentEditError
+            ? assessed("local-edit", error.message)
+            : assessed("incomplete", pythonErrorText(error));
+      }
+      if (outcome.kind !== null) {
+        differences.push(
+          ownedDifference(
+            outcome.kind,
+            artifact.key,
+            artifact.expected,
+            artifact.entry,
+            `${artifact.identity}: ${outcome.detail}`,
+          ),
+        );
+      }
+    }
+    for (const config of this.configurations) {
+      if (ConfigurationItem.$is("BlockedConfiguration")(config)) {
+        differences.push(
+          ownedDifference(
+            "incomplete",
+            null,
+            null,
+            null,
+            `configuration:${config.name}: ${config.reason}`,
+          ),
+        );
+      }
+    }
+    return { artifacts, differences };
+  }
+}
+
+export type RuntimeValidator = (
+  configurations: ReadonlyArray<ConfigurationItem>,
+  roots: DeviceRoots,
+) => Effect.Effect<void, RuntimeValidationError>;
+
+export interface InspectResult {
+  readonly artifacts: ReadonlyArray<Artifact>;
+  readonly differences: ReadonlyArray<Difference>;
+}
+
+function ownedDifference(
+  kind: DifferenceKind,
+  key: FactKey | null,
+  expected: FactValue | null,
+  entry: EntryRef | null,
+  detail: string,
+): Difference {
+  return {
+    kind,
+    key,
+    expected,
+    observed: null,
+    entry,
+    follows: null,
+    host: null,
+    detail,
+    cause: null,
+  };
+}
+
+// Whether held is the staged tree or the tree moved aside in one of destination's own work folders.
+function ownWork(destination: string, held: string): boolean {
+  const work = path.dirname(held);
+  const prefix = `.sync-${path.basename(destination)}-`;
+  const name = path.basename(work);
+  return (
+    samePath(path.dirname(work), path.dirname(destination)) &&
+    name.startsWith(prefix) &&
+    /^[0-9a-f]{32}$/u.test(name.slice(prefix.length)) &&
+    (path.basename(held) === "staged" || path.basename(held) === "displaced") &&
+    !isLinked(work) &&
+    isDirectory(work)
+  );
+}
+
+function rebind(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {
+  return bindings(
+    recorded.map((binding) => {
+      const bound = isPlainRecord(binding) ? binding["path"] : undefined;
+      if (typeof bound !== "string") {
+        throw new ReadError({ message: "'path'" });
+      }
+      return bound;
+    }),
+  );
+}
+
+function treeFields(value: unknown): ReadonlyArray<FieldPath> {
+  const fields =
+    isPlainRecord(value) && Array.isArray(value["fields"])
+      ? value["fields"]
+      : [];
+  return fields.flatMap((field: unknown) =>
+    isPlainRecord(field) && Array.isArray(field["path"])
+      ? [field["path"].map(String)]
+      : [],
+  );
+}
+
+function truthy(value: unknown): boolean {
+  if (
+    value === null ||
+    value === undefined ||
+    value === false ||
+    value === ""
+  ) {
+    return false;
+  }
+  if (isPlainRecord(value)) {
+    return Object.keys(value).length > 0;
+  }
+  return true;
+}
+
+function digestOf(value: FactValue | null): string {
+  if (
+    value !== null &&
+    (FactValue.$is("TreeValue")(value) || FactValue.$is("FileValue")(value))
+  ) {
+    return value.digest;
+  }
+  return "";
+}
+
+function parseJson(text: string, where: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new ReadError({ message: `${where}: ${errorMessage(error)}` });
+  }
+}

@@ -20,9 +20,13 @@ import {
   loadSetup,
   nativePlatform,
   parsePushUpdates,
+  planExitCode,
+  planSummary,
+  planSync,
   refuseLinkedAgentHomes,
   refreshLocks,
   releaseClaim,
+  samePath,
   renderDiff,
   renderRoot,
   resolveRoots,
@@ -40,7 +44,15 @@ import {
   HostInfo,
   ProcessLock,
 } from "@dotfiles/platform";
-import { Cause, Console, Effect, Layer, Match, Result } from "effect";
+import { Cause, Console, Effect, Layer, Match, Result, Schema } from "effect";
+
+// A sync that refuses to plan: its message follows "Sync stopped:".
+class SyncRefused extends Schema.TaggedError<
+  SyncRefused,
+  { readonly brand: unique symbol }
+>()("SyncRefused", {
+  message: Schema.String,
+}) {}
 
 const ENGINE_ROOT = path.resolve(import.meta.dir, "../../..");
 
@@ -175,6 +187,119 @@ const runDrift = Effect.fn("runDrift")(function* (args: ReadonlyArray<string>) {
         yield* Console.error(`Sync stopped: ${Cause.pretty(cause)}`);
         return 3;
       }),
+    ),
+  );
+});
+
+const SYNC_VALUE_FLAGS = new Set(["--public", "--private", "--ending"]);
+const SYNC_BOOL_FLAGS = new Set([
+  "--apply",
+  "--check",
+  "--candidate",
+  "--json",
+  "--notes",
+]);
+
+// Synchronize this device from the pinned public and private descriptions. Only the check is ported:
+// it reports the plan and installs nothing.
+const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
+  const parsedRes = parseArgs(args, SYNC_VALUE_FLAGS, SYNC_BOOL_FLAGS);
+  if (!parsedRes.ok) {
+    yield* Console.error(`Sync stopped: ${parsedRes.message}`);
+    return 2;
+  }
+  const { values, booleans, positionals } = parsedRes.parsed;
+  if (positionals.length > 0) {
+    yield* Console.error(
+      `Sync stopped: unexpected arguments: ${positionals.join(" ")}`,
+    );
+    return 2;
+  }
+  const modes = ["--apply", "--check", "--candidate"].filter((flag) =>
+    booleans.has(flag),
+  );
+  if (modes.length > 1) {
+    yield* Console.error(
+      `Sync stopped: ${modes.join(" and ")} cannot be combined`,
+    );
+    return 2;
+  }
+  const jsonOutput = booleans.has("--json");
+  const showNotes = booleans.has("--notes");
+  const ending = values.get("--ending");
+
+  const runEffect = Effect.gen(function* () {
+    const refused = modes.find((flag) => flag !== "--check");
+    if (refused !== undefined) {
+      return yield* new SyncRefused({
+        message: `${refused} is not ported yet; run sync.py ${refused} from the engine checkout`,
+      });
+    }
+    yield* refuseLinkedAgentHomes();
+    const roots = resolveRoots({
+      publicRoot: values.get("--public"),
+      privateRoot: values.get("--private"),
+    });
+    const setup = yield* loadSetup(roots);
+    // The engine is the checkout whose setup this sync reads, as for drift.
+    const engineDir = path.dirname(path.resolve(roots.publicRoot));
+    const deviceRoots = DeviceRoots.current({ engine: engineDir });
+    const installed = deviceRoots.installedEngine();
+    if (installed !== undefined && !samePath(installed, engineDir)) {
+      return yield* new SyncRefused({
+        message: `this device installs from the checkout at ${installed}, whose plugin builds this engine at ${engineDir} cannot see; run sync.py or pull.py from that checkout`,
+      });
+    }
+    const device = detectCurrentDevice({ roots: deviceRoots });
+    const hostInfo = yield* HostInfo;
+    const hostEnv = yield* hostInfo.current;
+    const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");
+    const plan = yield* Effect.gen(function* () {
+      const cache = yield* DigestCache;
+      return yield* planSync(setup, device, { treeOptions: { cache } });
+    }).pipe(Effect.provide(DigestCache.makeLayer(cacheDbPath)));
+    if (jsonOutput) {
+      yield* Console.log(diffToJson(plan.result));
+    } else {
+      yield* Console.log(
+        renderDiff(plan.result, { notes: showNotes }).replace(/\n$/u, ""),
+      );
+      yield* Console.log(planSummary(plan));
+    }
+    return planExitCode(plan);
+  });
+
+  const status = yield* runEffect.pipe(
+    Effect.provide(BaseRuntimeLayer),
+    Effect.catch((error) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Sync stopped: ${errorMessage(error)}`);
+        return 3;
+      }),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Sync stopped: ${Cause.pretty(cause)}`);
+        return 3;
+      }),
+    ),
+  );
+  if (ending === undefined) {
+    return status;
+  }
+  // How a sync tells the pull that started it how it ended: its status, then exit 0.
+  return yield* Effect.try({
+    try: () => {
+      fs.writeFileSync(ending, `{"status": ${String(status)}}`);
+      return 0;
+    },
+    catch: errorMessage,
+  }).pipe(
+    Effect.catch((message) =>
+      Effect.as(
+        Console.error(`Sync stopped: cannot record how it ended: ${message}`),
+        3,
+      ),
     ),
   );
 });
@@ -698,10 +823,7 @@ export const runCli = Effect.fn("runCli")(function* (
     return 0;
   }
   if (command === "sync") {
-    yield* Console.error(
-      "Sync stopped: `dotfiles sync` is not yet at parity with Python (pending Wave 3 accepted_installations, codex_runtime, and profile_plugins); use `dotfiles drift [--json] [--notes]` for read-only parity checks",
-    );
-    return 2;
+    return yield* runSync(rest);
   }
   if (command === "drift") {
     return yield* runDrift(rest);
