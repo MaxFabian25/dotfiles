@@ -4,7 +4,12 @@ import * as path from "node:path";
 import { Effect, Schema } from "effect";
 import { escapeJsonNonAscii } from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
-import { errorCodeOf, osErrorText, utcStamp } from "./portable.ts";
+import {
+  errorCodeOf,
+  osErrorText,
+  textModeLines,
+  utcStamp,
+} from "./portable.ts";
 import { PyObject, dumpsPyJson, isPyObject, parsePyJson } from "./py-json.ts";
 import { editToml } from "./toml-edit.ts";
 import type { TomlDocument } from "./toml-edit.ts";
@@ -145,7 +150,9 @@ export class Files {
     const where = path.join(this.backup, "files.json");
     fs.writeFileSync(
       where,
-      `${escapeJsonNonAscii(JSON.stringify(receipt, null, 2))}\n`,
+      textModeLines(
+        `${escapeJsonNonAscii(JSON.stringify(receipt, null, 2))}\n`,
+      ),
       "utf8",
     );
     fs.chmodSync(where, 0o600);

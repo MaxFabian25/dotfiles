@@ -26,7 +26,33 @@ interface SystemErrorFields {
   readonly path?: unknown;
   readonly dest?: unknown;
   readonly message?: unknown;
+  readonly syscall?: unknown;
 }
+
+/** The calls Python makes through the Windows API, whose OSError there reads `[WinError N] <message>`; open, read and
+ * write go through its C runtime and keep `[Errno N]`. */
+const WINDOWS_API_CALLS = new Set([
+  "rename",
+  "unlink",
+  "rmdir",
+  "mkdir",
+  "scandir",
+  "stat",
+  "lstat",
+]);
+
+/** The Windows error behind each libuv code, with FormatMessage's text as Python trims it. libuv maps both
+ * ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND to ENOENT; the first is the one a missing file gives. */
+const WINDOWS_ERRORS: Readonly<Record<string, readonly [number, string]>> = {
+  EACCES: [5, "Access is denied"],
+  EBUSY: [
+    32,
+    "The process cannot access the file because it is being used by another process",
+  ],
+  EEXIST: [183, "Cannot create a file when that file already exists"],
+  ENOENT: [2, "The system cannot find the file specified"],
+  ENOTEMPTY: [145, "The directory is not empty"],
+};
 
 function fields(error: unknown): SystemErrorFields {
   return typeof error === "object" && error !== null ? error : {};
@@ -71,19 +97,33 @@ export function strerror(error: unknown): string {
 
 /** The error as str(OSError) gives it in Python: `[Errno 13] Permission denied: '/path'`, the path as repr writes it. */
 export function osErrorText(error: unknown): string {
-  const { errno, path: where, dest } = fields(error);
+  const { errno, path: where, dest, syscall } = fields(error);
   const code = pythonCode(error);
   if (typeof errno !== "number" || STRERROR[code] === undefined) {
     return strerror(error);
   }
-  const number =
-    process.platform === "win32" ? WINDOWS_ERRNO[code] : Math.abs(errno);
   const quoted = (value: string) => `'${value.replaceAll("\\", "\\\\")}'`;
   const named =
     typeof where === "string"
       ? `: ${quoted(where)}${typeof dest === "string" ? ` -> ${quoted(dest)}` : ""}`
       : "";
+  const windows = WINDOWS_ERRORS[code];
+  if (
+    process.platform === "win32" &&
+    typeof syscall === "string" &&
+    WINDOWS_API_CALLS.has(syscall) &&
+    windows !== undefined
+  ) {
+    return `[WinError ${String(windows[0])}] ${windows[1]}${named}`;
+  }
+  const number =
+    process.platform === "win32" ? WINDOWS_ERRNO[code] : Math.abs(errno);
   return `[Errno ${String(number)}] ${strerror(error)}${named}`;
+}
+
+/** Text as Python's write_text writes it: on Windows each line end becomes CRLF. */
+export function textModeLines(text: string): string {
+  return process.platform === "win32" ? text.replaceAll("\n", "\r\n") : text;
 }
 
 /** What Python's portable.exclusive_lock raises while another run holds the lock: flock's EWOULDBLOCK, or on Windows

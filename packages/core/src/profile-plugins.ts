@@ -42,6 +42,7 @@ import {
   HELD_RETRIES,
   errorCodeOf,
   stagingFolder,
+  textModeLines,
   whileHeld,
 } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
@@ -658,7 +659,7 @@ export function applyMirrors(
         );
         fs.writeFileSync(
           path.join(backup, "moved.json"),
-          `${dumpsPyJson(pyOf(names), { indent: 2 })}\n`,
+          textModeLines(`${dumpsPyJson(pyOf(names), { indent: 2 })}\n`),
         );
       };
       try {
