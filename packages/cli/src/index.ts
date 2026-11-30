@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
   BuildError,
@@ -35,8 +36,21 @@ import {
   setupForPlatform,
   staleEntries,
   takeClaim,
+  endingOf,
+  LOCK_WAIT_SECONDS,
+  pull,
+  schedule,
+  SyncStep,
+  userName,
 } from "@dotfiles/core";
-import type { Package, TargetOs, Visibility } from "@dotfiles/core";
+import type {
+  Ending,
+  Package,
+  Say,
+  Status,
+  TargetOs,
+  Visibility,
+} from "@dotfiles/core";
 import {
   AtomicFs,
   CommandRunner,
@@ -808,8 +822,134 @@ const runLock = Effect.fn("runLock")(function* (args: ReadonlyArray<string>) {
   );
 });
 
+function resolved(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+function sayFor(json: boolean): Say {
+  return {
+    out: (line) => (json ? Console.error(line) : Console.log(line)),
+    err: (line) => Console.error(line),
+  };
+}
+
+const finish = Effect.fn("finish")(function* (ending: Ending, json: boolean) {
+  if (json) {
+    yield* Console.log(JSON.stringify(ending, null, 2));
+  }
+  return ending.exitCode;
+});
+
+const stopped = Effect.fn("stopped")(function* (
+  command: Ending["command"],
+  json: boolean,
+  status: Status,
+  reason: string,
+) {
+  yield* Console.error(`Dotfiles ${command} stopped: ${reason}`);
+  return yield* finish(endingOf(command, status, [], reason), json);
+});
+
+const NO_APPLY =
+  "--apply waits for this engine's sync apply (D3b); until then `uv run --locked python pull.py --apply` applies";
+
+const PULL_VALUE_FLAGS = new Set(["--root", "--private", "--wait"]);
+const PULL_BOOL_FLAGS = new Set(["--update", "--apply", "--notes", "--json"]);
+
+const runPull = Effect.fn("runPull")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const json = args.includes("--json");
+  const parsedRes = parseArgs(args, PULL_VALUE_FLAGS, PULL_BOOL_FLAGS);
+  if (!parsedRes.ok) {
+    return yield* stopped("pull", json, 2, parsedRes.message);
+  }
+  const { values, booleans, positionals } = parsedRes.parsed;
+  if (positionals.length > 0) {
+    return yield* stopped(
+      "pull",
+      json,
+      2,
+      `unexpected arguments: ${positionals.join(" ")}`,
+    );
+  }
+  const wait = Number(values.get("--wait") ?? String(LOCK_WAIT_SECONDS));
+  if (!(wait >= 0 && wait < Number.POSITIVE_INFINITY)) {
+    return yield* stopped(
+      "pull",
+      json,
+      2,
+      "--wait: give a number of seconds, zero or more",
+    );
+  }
+  // D3b deletes the next line, once SyncStep can apply through this engine.
+  if (booleans.has("--apply")) return yield* stopped("pull", json, 2, NO_APPLY);
+  const privateArg = values.get("--private");
+  const ending = yield* pull({
+    root: resolved(values.get("--root") ?? ENGINE_ROOT),
+    privateRoot: privateArg === undefined ? null : resolved(privateArg),
+    update: booleans.has("--update"),
+    apply: booleans.has("--apply"),
+    notes: booleans.has("--notes"),
+    waitSeconds: wait,
+    home: os.homedir(),
+    platform: process.platform,
+    env,
+    command: process.argv.join(" "),
+    say: sayFor(json),
+    syncStdout: json ? 2 : "inherit",
+  }).pipe(Effect.provide(Layer.mergeAll(ProcessLock.layer, SyncStep.python)));
+  return yield* finish(ending, json);
+});
+
+const SCHEDULE_VALUE_FLAGS = new Set(["--root", "--private"]);
+const SCHEDULE_BOOL_FLAGS = new Set(["--install", "--json"]);
+
+const runSchedule = Effect.fn("runSchedule")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const json = args.includes("--json");
+  const parsedRes = parseArgs(args, SCHEDULE_VALUE_FLAGS, SCHEDULE_BOOL_FLAGS);
+  if (!parsedRes.ok) {
+    return yield* stopped("schedule", json, 2, parsedRes.message);
+  }
+  const { values, booleans, positionals } = parsedRes.parsed;
+  const privateArg = values.get("--private");
+  if (positionals.length > 0 || privateArg === undefined) {
+    return yield* stopped(
+      "schedule",
+      json,
+      2,
+      privateArg === undefined
+        ? "--private <dir> is required"
+        : `unexpected arguments: ${positionals.join(" ")}`,
+    );
+  }
+  const ending = yield* schedule({
+    root: resolved(values.get("--root") ?? ENGINE_ROOT),
+    privateRoot: resolved(privateArg),
+    install: booleans.has("--install"),
+    home: os.homedir(),
+    platform: process.platform,
+    env,
+    uv: Bun.which("uv"),
+    user: userName(env),
+    uid: process.getuid?.() ?? 0,
+    say: sayFor(json),
+    syncStdout: json ? 2 : "inherit",
+  }).pipe(Effect.provide(SyncStep.python));
+  return yield* finish(ending, json);
+});
+
 export const runCli = Effect.fn("runCli")(function* (
   args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ) {
   const command = args[0] ?? "version";
   const rest = args.slice(1);
@@ -839,6 +979,12 @@ export const runCli = Effect.fn("runCli")(function* (
   }
   if (command === "lock") {
     return yield* runLock(rest);
+  }
+  if (command === "pull") {
+    return yield* runPull(rest, env);
+  }
+  if (command === "schedule") {
+    return yield* runSchedule(rest, env);
   }
   yield* Console.error(`Unknown dotfiles command: ${command}`);
   return 2;

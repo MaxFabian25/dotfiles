@@ -1,0 +1,97 @@
+import * as os from "node:os";
+import * as path from "node:path";
+
+/** The words Python's OSError.strerror gives for the errors a pull meets, so a message names a failure as the Python
+ * engine named it. */
+const STRERROR: Readonly<Record<string, string>> = {
+  EACCES: "Permission denied",
+  EBUSY: "Device or resource busy",
+  EEXIST: "File exists",
+  EISDIR: "Is a directory",
+  ELOOP: "Too many levels of symbolic links",
+  ENOENT: "No such file or directory",
+  ENOSPC: "No space left on device",
+  ENOTDIR: "Not a directory",
+  ENOTEMPTY: "Directory not empty",
+  EPERM: "Operation not permitted",
+  EROFS: "Read-only file system",
+};
+
+interface SystemErrorFields {
+  readonly code?: unknown;
+  readonly errno?: unknown;
+  readonly path?: unknown;
+  readonly message?: unknown;
+}
+
+function fields(error: unknown): SystemErrorFields {
+  return typeof error === "object" && error !== null ? error : {};
+}
+
+/** The error's code, such as "ENOENT", or "". */
+export function errorCodeOf(error: unknown): string {
+  const code = fields(error).code;
+  return typeof code === "string" ? code : "";
+}
+
+/** What Python's OSError.strerror says for this error, such as "Permission denied". */
+export function strerror(error: unknown): string {
+  const known = STRERROR[errorCodeOf(error)];
+  if (known !== undefined) {
+    return known;
+  }
+  const message = fields(error).message;
+  return typeof message === "string" ? message : String(error);
+}
+
+/** The error as str(OSError) gives it in Python: `[Errno 13] Permission denied: '/path'`. */
+export function osErrorText(error: unknown): string {
+  const { errno, path: where } = fields(error);
+  if (typeof errno !== "number" || STRERROR[errorCodeOf(error)] === undefined) {
+    return strerror(error);
+  }
+  const named = typeof where === "string" ? `: '${where}'` : "";
+  return `[Errno ${String(Math.abs(errno))}] ${strerror(error)}${named}`;
+}
+
+/** The folder that holds the pull's lock, receipt and records, as mise_tools.state_folder gives it. */
+export function stateFolder(home: string): string {
+  return path.join(home, ".local", "state", "dotfiles");
+}
+
+/** `~/relative` for a path under home, else the path itself. */
+export function homeRelative(home: string, target: string): string {
+  const relative = path.relative(home, target);
+  return relative !== "" &&
+    !relative.startsWith("..") &&
+    !path.isAbsolute(relative)
+    ? `~/${relative.split(path.sep).join("/")}`
+    : target;
+}
+
+/** A UTC stamp as Python's strftime('%Y%m%dT%H%M%S%fZ') writes one, with the microseconds the clock gives. */
+export function utcStamp(epochMs: number): string {
+  const iso = new Date(epochMs).toISOString();
+  const digits = iso.replace(/[-:]/gu, "");
+  return `${digits.slice(0, 15)}${digits.slice(16, 19)}000Z`;
+}
+
+/** The user name as Python's getpass.getuser() reads it. */
+export function userName(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  for (const variable of ["LOGNAME", "USER", "LNAME", "USERNAME"]) {
+    const value = env[variable];
+    if (value !== undefined && value !== "") {
+      return value;
+    }
+  }
+  return os.userInfo().username;
+}
+
+/** Bytes as Python's bytes.decode('utf-8') reads them: invalid UTF-8 throws, and a byte order mark stays a character. */
+export function utf8(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    bytes,
+  );
+}

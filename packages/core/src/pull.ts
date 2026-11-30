@@ -1,0 +1,794 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { ProcessLock, runTree } from "@dotfiles/platform";
+import type { TreeOutput } from "@dotfiles/platform";
+import { Cause, Clock, Context, Effect, Layer, Option, Schema } from "effect";
+import { reconcileMcpServers, mcpLines } from "./cua-mcp.ts";
+import { deliverHomeFiles, deliveryLines } from "./home-files.ts";
+import type { Delivery } from "./home-files.ts";
+import {
+  DeviceRoots,
+  GIT_BASE_ARGS,
+  isPlainRecord,
+  nativeCliEnvironment,
+  refuseLinkedAgentHomes,
+} from "./host-state.ts";
+import { installTools } from "./mise-tools.ts";
+import type { MiseInstallError } from "./mise-tools.ts";
+import { machineStarted, sweepOldBuilds } from "./old-builds.ts";
+import { osErrorText, stateFolder, utf8 } from "./portable.ts";
+import { Files, contents } from "./sync-files.ts";
+import { deliverWindowsHooks } from "./windows-hooks.ts";
+
+const GIT_TIMEOUT_SECONDS = 180;
+/** Seconds a pull waits for another pull on this machine, whether a person, an agent or the schedule started it. A
+ * release's own pull passes 0, because finish has waited. */
+export const LOCK_WAIT_SECONDS = 300;
+const LOCK_POLL_MS = 2000;
+const MAIN = "refs/remotes/origin/main";
+const LEFTOVER_AGE_MS = 86_400_000;
+const LOOK = "its own output above, if any, says why";
+
+export class PullError extends Schema.TaggedError<
+  PullError,
+  { readonly brand: unique symbol }
+>()("PullError", {
+  message: Schema.String,
+}) {}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The ending: what a pull or a schedule install tells the program that started it, as an exit status and, with
+// --json, as one JSON document on stdout. It replaces sync_ending.py's record file between pull.py and sync.py.
+
+/** 0 in step, 1 managed changes remain, 2 blocked, 3 stopped or incomplete. */
+export const Status = Schema.Literals([0, 1, 2, 3]);
+export type Status = typeof Status.Type;
+
+const STATUS_NAMES = [
+  "in-step",
+  "changes-remain",
+  "blocked",
+  "stopped",
+] as const;
+const SYNC_OUTCOMES = ["done", "changes", "failed", "failed"] as const;
+export const StatusName = Schema.Literals(STATUS_NAMES);
+export type StatusName = typeof StatusName.Type;
+
+export const StepRecord = Schema.Struct({
+  step: Schema.String,
+  outcome: Schema.Literals(["done", "changes", "left", "failed", "skipped"]),
+  detail: Schema.optional(Schema.String),
+});
+export type StepRecord = typeof StepRecord.Type;
+
+export const Ending = Schema.Struct({
+  command: Schema.Literals(["pull", "schedule"]),
+  status: StatusName,
+  exitCode: Status,
+  steps: Schema.Array(StepRecord),
+  stop: Schema.NullOr(Schema.String),
+});
+export type Ending = typeof Ending.Type;
+
+export function endingOf(
+  command: Ending["command"],
+  status: Status,
+  steps: ReadonlyArray<StepRecord>,
+  stop: string | null,
+): Ending {
+  return {
+    command,
+    status: STATUS_NAMES[status],
+    exitCode: status,
+    steps,
+    stop,
+  };
+}
+
+/** Where a run's own lines go: out for what it did or would do, err for what it left or why it stopped. With --json,
+ * both go to stderr so that stdout holds only the ending. */
+export interface Say {
+  readonly out: (line: string) => Effect.Effect<void>;
+  readonly err: (line: string) => Effect.Effect<void>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The sync step, which D3a and D3b move into this engine. Until then the default runs the checkout's own sync.py.
+
+export interface SyncRequest {
+  readonly root: string;
+  readonly privateRoot: string | null;
+  readonly state: string;
+  readonly apply: boolean;
+  readonly notes: boolean;
+  readonly timeoutSeconds: number;
+  /** Where the sync's own report goes. */
+  readonly stdout: TreeOutput;
+}
+
+export class SyncStepError extends Schema.TaggedError<
+  SyncStepError,
+  { readonly brand: unique symbol }
+>()("SyncStepError", {
+  message: Schema.String,
+}) {}
+
+export class SyncStep extends Context.Service<
+  SyncStep,
+  {
+    /** The status the sync ended with, or a stop when it did not end by giving one. */
+    readonly run: (
+      request: SyncRequest,
+    ) => Effect.Effect<Status, SyncStepError>;
+  }
+>()("@dotfiles/core/pull/SyncStep") {
+  /** The Python sync.py of the release, through uv. A sync that crashes exits 1, as one that leaves managed changes
+   * does, so the sync writes its status to a file made for that one run under the state folder as its last act and
+   * exits 0. Only that pair counts: a traceback, a kill or a record that cannot be read is a stop. */
+  static readonly python = SyncStep.pythonWith(null);
+
+  /** The Python sync run by interpreter, the program and leading arguments that run a Python file, or with null by
+   * the release's own locked environment through uv. */
+  static pythonWith(interpreter: ReadonlyArray<string> | null) {
+    return Layer.succeed(
+      SyncStep,
+      SyncStep.of({ run: (request) => runPythonSync(request, interpreter) }),
+    );
+  }
+}
+
+function parseStatus(text: string): Status {
+  const data: unknown = JSON.parse(text);
+  const status = isPlainRecord(data) ? data["status"] : undefined;
+  if (status !== 0 && status !== 1 && status !== 2 && status !== 3) {
+    throw new Error(`'${text}' holds no status from 0 to 3`);
+  }
+  return status;
+}
+
+function removeLeftovers(records: string, now: number): void {
+  let names: Array<string> = [];
+  try {
+    names = fs.readdirSync(records).filter((name) => name.startsWith("sync-"));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      const folder = path.join(records, name);
+      if (now - fs.statSync(folder).mtimeMs > LEFTOVER_AGE_MS) {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    } catch {
+      // A folder another run removed, or one that Windows still holds, costs this sync nothing.
+    }
+  }
+}
+
+const runPythonSync = Effect.fn("runPythonSync")(function* (
+  request: SyncRequest,
+  interpreter: ReadonlyArray<string> | null,
+) {
+  const uv = Bun.which("uv");
+  const python =
+    interpreter ??
+    (uv === null
+      ? null
+      : [
+          uv,
+          "run",
+          "--quiet",
+          "--locked",
+          "--project",
+          request.root,
+          "python",
+        ]);
+  if (python === null) {
+    return yield* new SyncStepError({
+      message: "uv is not on PATH to run sync.py",
+    });
+  }
+  // The record folder sits under the state folder, not in the temp folder, which programs other than this one clean.
+  const records = path.join(request.state, "sync-endings");
+  const now = yield* Clock.currentTimeMillis;
+  const folder = yield* Effect.try({
+    try: () => {
+      fs.mkdirSync(records, { recursive: true });
+      removeLeftovers(records, now);
+      return fs.mkdtempSync(path.join(records, "sync-"));
+    },
+    catch: (error) => new SyncStepError({ message: osErrorText(error) }),
+  });
+  const ending = path.join(folder, "ending.json");
+  const command = [
+    ...python,
+    path.join(request.root, "sync.py"),
+    "--public",
+    path.join(request.root, "setup"),
+    request.apply ? "--apply" : "--check",
+    ...(request.privateRoot === null
+      ? []
+      : ["--private", path.join(request.privateRoot, "setup")]),
+    ...(request.notes ? ["--notes"] : []),
+    "--ending",
+    ending,
+  ];
+  return yield* Effect.gen(function* () {
+    const result = yield* runTree({
+      cmd: command,
+      cwd: request.root,
+      timeoutSeconds: request.timeoutSeconds,
+      stdout: request.stdout,
+      stderr: "inherit",
+      stopWithCaller: true,
+    }).pipe(
+      Effect.catchTags({
+        TreeTimeoutError: () =>
+          new SyncStepError({
+            message: `sync.py did not finish within ${String(request.timeoutSeconds)} seconds`,
+          }),
+        TreeSpawnError: (error) =>
+          new SyncStepError({
+            message: `sync.py did not start: ${error.message}`,
+          }),
+      }),
+    );
+    const code = result.exitCode;
+    const status = yield* Effect.try({
+      try: () => {
+        if (!fs.existsSync(ending)) {
+          return null;
+        }
+        return parseStatus(utf8(new Uint8Array(fs.readFileSync(ending))));
+      },
+      catch: (error) =>
+        new SyncStepError({
+          message: `sync.py exited ${String(code)}, and its record of how it ended cannot be read: ${osErrorText(error)}; ${LOOK}`,
+        }),
+    });
+    if (status === null) {
+      const crash = code === 0 ? "" : ", as after a crash or a kill";
+      return yield* new SyncStepError({
+        message: `sync.py exited ${String(code)} without recording how it ended${crash}; ${LOOK}`,
+      });
+    }
+    if (code !== 0) {
+      return yield* new SyncStepError({
+        message: `sync.py recorded status ${String(status)} and then exited ${String(code)}; ${LOOK}`,
+      });
+    }
+    return status;
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        // A folder that Windows will not yet let go of must not turn a sync that ended well into a stop.
+        try {
+          fs.rmSync(folder, { recursive: true, force: true });
+        } catch {
+          // The next sync removes it once it is a day old.
+        }
+      }),
+    ),
+  );
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Git: the two checkouts a pull installs from.
+
+function text(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8")
+    .decode(bytes)
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n")
+    .trim();
+}
+
+export interface GitOptions {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** The program and leading arguments git runs as, in place of git with the engine's line-ending settings. */
+  readonly git?: ReadonlyArray<string> | undefined;
+  readonly timeoutSeconds?: number | undefined;
+}
+
+/** git -C root args, as the engine runs it, with its stdout as text. A failure names the checkout and git's words. */
+export const git = Effect.fn("git")(function* (
+  root: string,
+  args: ReadonlyArray<string>,
+  options: GitOptions,
+) {
+  const name = path.basename(root);
+  const verb = args[0] ?? "";
+  const limit = options.timeoutSeconds ?? GIT_TIMEOUT_SECONDS;
+  const result = yield* runTree({
+    cmd: [...(options.git ?? GIT_BASE_ARGS), "-C", root, ...args],
+    env: nativeCliEnvironment(options.env),
+    timeoutSeconds: limit,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        new PullError({
+          message: `${name}: git ${verb} did not finish within ${String(limit)} seconds`,
+        }),
+      TreeSpawnError: (error) =>
+        new PullError({
+          message: `${name}: git ${verb} failed: ${error.message}`,
+        }),
+    }),
+  );
+  if (result.exitCode !== 0) {
+    return yield* new PullError({
+      message: `${name}: git ${verb} failed: ${text(result.stderr)}`,
+    });
+  }
+  return yield* Effect.try({
+    try: () =>
+      utf8(result.stdout)
+        .replaceAll("\r\n", "\n")
+        .replaceAll("\r", "\n")
+        .trim(),
+    catch: () =>
+      new PullError({
+        message: `${name}: git ${verb} output is not valid UTF-8`,
+      }),
+  });
+});
+
+/** Fetch origin, a second time when the first try fails. Fetches in two worktrees of one repository that both find
+ * origin/main moved collide on that ref, and the loser exits 1 with "cannot lock ref"; the ref then stands where the
+ * winner put it, so the second try has nothing left to change. A fetch that ran out of time is not tried again. */
+export const fetchOrigin = (root: string, options: GitOptions) =>
+  git(root, ["fetch", "--prune", "origin"], options).pipe(
+    Effect.catchIf(
+      (error) => !error.message.includes("did not finish within"),
+      () => git(root, ["fetch", "--prune", "origin"], options),
+    ),
+  );
+
+function checkouts(
+  root: string,
+  privateRoot: string | null,
+): ReadonlyArray<string> {
+  return privateRoot === null ? [root] : [root, privateRoot];
+}
+
+/** Fast-forward both checkouts to origin/main. The private checkout is fetched first: a change's public half is merged
+ * before its private half, so the public main fetched afterwards holds what the private main fetched before it needs.
+ * Each checkout must be clean and on main, and what is installed is origin/main itself, not the branch's upstream. */
+export const update = Effect.fn("update")(function* (
+  root: string,
+  privateRoot: string | null,
+  options: GitOptions & { readonly fetch?: typeof fetchOrigin | undefined },
+) {
+  const roots = checkouts(root, privateRoot);
+  const heads = new Map<string, string>();
+  for (const tree of roots) {
+    if (
+      (yield* git(
+        tree,
+        ["status", "--porcelain", "--untracked-files=normal"],
+        options,
+      )) !== ""
+    ) {
+      return yield* new PullError({
+        message: `${tree}: local changes; pull left all checkouts untouched`,
+      });
+    }
+    const branch = yield* git(tree, ["branch", "--show-current"], options);
+    if (branch !== "main") {
+      return yield* new PullError({
+        message: `${tree}: is on ${branch === "" ? "no branch" : branch}, and a pull installs main; run \`git switch main\` there; pull left all checkouts untouched`,
+      });
+    }
+    heads.set(tree, yield* git(tree, ["rev-parse", "HEAD"], options));
+  }
+  for (const tree of [...roots].reverse()) {
+    yield* (options.fetch ?? fetchOrigin)(tree, options);
+  }
+  const selected = new Map<string, string>();
+  for (const tree of roots) {
+    selected.set(tree, yield* git(tree, ["rev-parse", MAIN], options));
+  }
+  for (const tree of roots) {
+    const ancestor = yield* git(
+      tree,
+      [
+        "merge-base",
+        "--is-ancestor",
+        heads.get(tree) ?? "",
+        selected.get(tree) ?? "",
+      ],
+      { ...options, timeoutSeconds: 30 },
+    ).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!ancestor) {
+      return yield* new PullError({
+        message: `${tree}: selected release would discard local commits; no checkout was advanced`,
+      });
+    }
+  }
+  for (const tree of roots) {
+    const head = yield* git(tree, ["rev-parse", "HEAD"], options);
+    const dirty = yield* git(
+      tree,
+      ["status", "--porcelain", "--untracked-files=normal"],
+      options,
+    );
+    if (head !== heads.get(tree) || dirty !== "") {
+      return yield* new PullError({
+        message: `${tree}: changed during pull; no device files changed`,
+      });
+    }
+    yield* git(tree, ["merge", "--ff-only", selected.get(tree) ?? ""], options);
+  }
+});
+
+export const clean = Effect.fn("clean")(function* (
+  root: string,
+  privateRoot: string | null,
+  options: GitOptions,
+) {
+  for (const tree of checkouts(root, privateRoot)) {
+    if (
+      (yield* git(
+        tree,
+        ["status", "--porcelain", "--untracked-files=normal"],
+        options,
+      )) !== ""
+    ) {
+      return yield* new PullError({
+        message: `${tree}: local changes; a release pull requires clean checkouts`,
+      });
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The machine's pull lock.
+
+/** Run body holding the machine's pull lock, after waiting up to patience seconds for the pull that holds it, or stop
+ * naming that pull. Without the wait, a pull started while another runs stopped with the operating system's "Resource
+ * temporarily unavailable", which names neither the lock nor its holder. */
+export const withPullLock = <A, E, R>(
+  lockPath: string,
+  patienceSeconds: number,
+  options: {
+    readonly command: string;
+    readonly pollMs?: number | undefined;
+    readonly say: Say;
+  },
+  body: Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const lock = yield* ProcessLock;
+    const deadline = (yield* Clock.currentTimeMillis) + patienceSeconds * 1000;
+    let shown: string | null = null;
+    for (;;) {
+      const held = yield* lock
+        .withLock(lockPath, Effect.asSome(body), {
+          record: { command: options.command },
+        })
+        .pipe(
+          Effect.catchTag("LockHeldError", () =>
+            Effect.succeed(Option.none<A>()),
+          ),
+        );
+      if (Option.isSome(held)) {
+        return held.value;
+      }
+      const holder = yield* lock.holder(lockPath);
+      const who =
+        holder === null
+          ? `the run that holds ${lockPath}`
+          : `PID ${String(holder.pid)} since ${holder.since.slice(11, 16)}: ${holder.command.slice(0, 160)}`;
+      if ((yield* Clock.currentTimeMillis) >= deadline) {
+        return yield* new PullError({
+          message: `another pull still runs on this machine after ${String(patienceSeconds)} seconds (${who}); pull again once it has ended`,
+        });
+      }
+      if (who !== shown) {
+        yield* options.say.err(`Waiting for another pull: ${who}`);
+        shown = who;
+      }
+      yield* Effect.sleep(options.pollMs ?? LOCK_POLL_MS);
+    }
+  });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The pull.
+
+export interface PullOptions {
+  readonly root: string;
+  readonly privateRoot: string | null;
+  readonly update: boolean;
+  readonly apply: boolean;
+  readonly notes: boolean;
+  readonly waitSeconds: number;
+  readonly home: string;
+  readonly platform: NodeJS.Platform;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** The command line the lock's holder note names. */
+  readonly command: string;
+  readonly say: Say;
+  /** Where the sync's own report goes: this process's stdout, or with --json its stderr. */
+  readonly syncStdout: TreeOutput;
+  readonly git?: ReadonlyArray<string> | undefined;
+  readonly installTools?:
+    | ((home: string, state: string) => Effect.Effect<void, MiseInstallError>)
+    | undefined;
+  readonly machineStarted?: (() => number | null) | undefined;
+  readonly lockPollMs?: number | undefined;
+  readonly mcpLockPauseMs?: number | undefined;
+}
+
+function isoUtcMicros(epochMs: number): string {
+  return `${new Date(epochMs).toISOString().slice(0, 23)}000+00:00`;
+}
+
+const deliverHome = Effect.fn("deliverHome")(function* (
+  options: PullOptions,
+  state: string,
+) {
+  const privateRoot = options.privateRoot;
+  if (
+    privateRoot === null ||
+    (options.platform !== "linux" && options.platform !== "win32")
+  ) {
+    return null;
+  }
+  const delivery: Delivery | string = yield* (
+    options.platform === "win32"
+      ? deliverWindowsHooks(privateRoot, options.home, state, {
+          apply: options.apply,
+        })
+      : deliverHomeFiles(privateRoot, options.home, state, {
+          apply: options.apply,
+        })
+  ).pipe(Effect.catch((error) => Effect.succeed(error.message)));
+  if (typeof delivery === "string") {
+    yield* options.say.err(`Home files not delivered: ${delivery}`);
+    return { outcome: "failed", detail: delivery, left: true } as const;
+  }
+  for (const line of deliveryLines(delivery, options.apply)) {
+    yield* (
+      line.startsWith("Home file left") ? options.say.err : options.say.out
+    )(line);
+  }
+  const left =
+    delivery.left.length > 0 || (!options.apply && delivery.written.length > 0);
+  return {
+    outcome:
+      delivery.left.length > 0
+        ? "left"
+        : delivery.written.length > 0
+          ? "changes"
+          : "done",
+    detail: `${String(delivery.written.length)} written, ${String(delivery.left.length)} left`,
+    left,
+  } as const;
+});
+
+const pointMcpServers = Effect.fn("pointMcpServers")(function* (
+  options: PullOptions,
+  state: string,
+) {
+  const privateRoot = options.privateRoot;
+  if (privateRoot === null || options.platform !== "linux") {
+    return null;
+  }
+  const outcome = yield* reconcileMcpServers(privateRoot, options.home, state, {
+    apply: options.apply,
+    env: options.env,
+    lockPauseMs: options.mcpLockPauseMs,
+  }).pipe(Effect.catch((error) => Effect.succeed(error.message)));
+  if (typeof outcome === "string") {
+    yield* options.say.err(`MCP servers not pointed: ${outcome}`);
+    return { outcome: "failed", detail: outcome, left: true } as const;
+  }
+  if (outcome === null) {
+    return null;
+  }
+  for (const line of mcpLines(outcome, options.apply)) {
+    yield* (
+      line.startsWith("MCP server left") ? options.say.err : options.say.out
+    )(line);
+  }
+  return {
+    outcome:
+      outcome.left.length > 0
+        ? "left"
+        : outcome.changed.length > 0
+          ? "changes"
+          : "done",
+    detail: `${String(outcome.changed.length)} changed, ${String(outcome.left.length)} left`,
+    left:
+      outcome.left.length > 0 || (!options.apply && outcome.changed.length > 0),
+  } as const;
+});
+
+/** Pull reviewed dotfiles releases and reconcile this device, in pull.py's order: the lock, the update, the clean
+ * check, the tools before an applying sync, the sync, the home files and MCP servers after a sync that nothing blocked,
+ * and after an applied sync the receipt, the tools and the sweep of old plugin builds. Never fails: a stop is an
+ * ending with status 3 that names its reason. */
+export const pull = (options: PullOptions) =>
+  Effect.gen(function* () {
+    const steps: Array<StepRecord> = [];
+    const record = (
+      step: string,
+      outcome: StepRecord["outcome"],
+      detail?: string,
+    ) =>
+      steps.push(
+        detail === undefined ? { step, outcome } : { step, outcome, detail },
+      );
+    const gitOptions: GitOptions = { env: options.env, git: options.git };
+    const install =
+      options.installTools ??
+      ((home: string, state: string) => installTools(home, state));
+    const state = stateFolder(options.home);
+    const run = Effect.gen(function* () {
+      yield* refuseLinkedAgentHomes(options.env).pipe(
+        Effect.mapError((error) => new PullError({ message: error.message })),
+      );
+      return yield* withPullLock(
+        path.join(state, "pull.lock"),
+        options.waitSeconds,
+        {
+          command: options.command,
+          pollMs: options.lockPollMs,
+          say: options.say,
+        },
+        Effect.gen(function* () {
+          record("lock", "done");
+          if (options.update) {
+            yield* update(options.root, options.privateRoot, gitOptions);
+            record("update", "done");
+          }
+          yield* clean(options.root, options.privateRoot, gitOptions);
+          record("clean", "done");
+          if (options.apply) {
+            // A sync that wrote the mise config and stopped before its tools installed leaves Codex's launcher asking
+            // mise for a Node that is not there, and every later sync then stops while reading Codex.
+            const before = yield* install(options.home, state).pipe(
+              Effect.as(null),
+              Effect.catch((error) => Effect.succeed(error.message)),
+            );
+            if (before !== null) {
+              yield* options.say.err(
+                `Dotfiles pull: the tools the mise config pins did not install before the sync: ${before}`,
+              );
+            }
+            record(
+              "tools-before-sync",
+              before === null ? "done" : "failed",
+              before ?? undefined,
+            );
+          }
+          const sync = yield* SyncStep;
+          // Windows gets an hour: there the first open of each of the sync's 15,400 files waits on Defender's scan.
+          const status = yield* sync.run({
+            root: options.root,
+            privateRoot: options.privateRoot,
+            state,
+            apply: options.apply,
+            notes: options.notes,
+            timeoutSeconds: options.platform === "win32" ? 3600 : 1200,
+            stdout: options.syncStdout,
+          });
+          record("sync", SYNC_OUTCOMES[status], STATUS_NAMES[status]);
+          let left = false;
+          if (status === 0 || status === 1) {
+            // Before the tools, so that a failed install holds back no home file.
+            const home = yield* deliverHome(options, state);
+            if (home !== null) {
+              record("home-files", home.outcome, home.detail);
+              left = home.left;
+            }
+            // After the home files, which bring the wrapper it points the servers at.
+            const servers = yield* pointMcpServers(options, state);
+            if (servers !== null) {
+              record("mcp-servers", servers.outcome, servers.detail);
+              left = servers.left || left;
+            }
+          }
+          if (status === 1 && options.apply) {
+            yield* options.say.err(
+              "Dotfiles pull: managed changes remain after applying, listed above under drift; the pair is not recorded as applied, and the next pull retries them",
+            );
+            yield* install(options.home, state);
+            record("tools-after-sync", "done");
+          }
+          if (status === 0 && options.apply) {
+            yield* writeReceipt(options, state, gitOptions);
+            record("receipt", "done");
+            yield* install(options.home, state);
+            record("tools-after-sync", "done");
+            const roots = DeviceRoots.current({
+              home: options.home,
+              env: options.env,
+            });
+            const swept = yield* sweepOldBuilds(
+              roots.claudeHome,
+              path.join(state, "builds-out-of-use.json"),
+              (yield* Clock.currentTimeMillis) / 1000,
+              (options.machineStarted ?? machineStarted)(),
+            );
+            for (const [build, reason] of swept.left) {
+              yield* options.say.err(
+                `Old plugin build left in place: ${build}: ${reason}`,
+              );
+            }
+            for (const build of swept.removed) {
+              yield* options.say.err(
+                `Dotfiles pull: removed the old plugin build ${build}`,
+              );
+            }
+            record(
+              "old-builds",
+              "done",
+              `${String(swept.removed.length)} removed`,
+            );
+          }
+          // 1 from a pair that is applied and recorded says that a home file or an MCP server still differs from it.
+          const exit: Status = status === 0 && left ? 1 : status;
+          return endingOf("pull", exit, steps, null);
+        }),
+      );
+    });
+    return yield* run.pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          yield* options.say.err(`Dotfiles pull stopped: ${error.message}`);
+          return endingOf("pull", 3, steps, error.message);
+        }),
+      ),
+      Effect.catchDefect((defect) =>
+        Effect.gen(function* () {
+          const reason = `dotfiles pull crashed with ${Cause.pretty(Cause.die(defect))}`;
+          yield* options.say.err(`Dotfiles pull stopped: ${reason}`);
+          return endingOf("pull", 3, steps, reason);
+        }),
+      ),
+    );
+  });
+
+const writeReceipt = Effect.fn("writeReceipt")(function* (
+  options: PullOptions,
+  state: string,
+  gitOptions: GitOptions,
+) {
+  const receipt = path.join(state, "last-applied.json");
+  const commits = {
+    public: yield* git(options.root, ["rev-parse", "HEAD"], gitOptions),
+    private:
+      options.privateRoot === null
+        ? null
+        : yield* git(options.privateRoot, ["rev-parse", "HEAD"], gitOptions),
+  };
+  const before = yield* contents(receipt);
+  const previous = yield* Effect.try({
+    try: (): unknown => (before === null ? {} : JSON.parse(utf8(before))),
+    catch: (error) =>
+      new PullError({ message: `${receipt}: ${osErrorText(error)}` }),
+  });
+  if (!isPlainRecord(previous)) {
+    return yield* new PullError({
+      message: `${receipt}: holds no table of commits`,
+    });
+  }
+  if (
+    previous["public"] === commits.public &&
+    previous["private"] === commits.private
+  ) {
+    return;
+  }
+  const at = isoUtcMicros(yield* Clock.currentTimeMillis);
+  yield* new Files(path.join(state, "receipt-backups")).write(
+    receipt,
+    new TextEncoder().encode(
+      `${JSON.stringify({ at, ...commits }, null, 2)}\n`,
+    ),
+    before,
+  );
+});

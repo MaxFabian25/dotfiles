@@ -1,7 +1,7 @@
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 
 export class LockHeldError extends Schema.TaggedError<
   LockHeldError,
@@ -84,6 +84,22 @@ let cachedWinLib: {
       overlapped: ReturnType<typeof ptr>,
     ) => boolean;
     readonly CloseHandle: (handle: bigint) => boolean;
+    readonly OpenProcess: (
+      desiredAccess: number,
+      inheritHandle: number,
+      processId: number,
+    ) => bigint;
+    readonly GetExitCodeProcess: (
+      handle: bigint,
+      exitCode: ReturnType<typeof ptr>,
+    ) => boolean;
+    readonly GetProcessTimes: (
+      handle: bigint,
+      creation: ReturnType<typeof ptr>,
+      exit: ReturnType<typeof ptr>,
+      kernel: ReturnType<typeof ptr>,
+      user: ReturnType<typeof ptr>,
+    ) => boolean;
   };
 } | null = null;
 
@@ -121,6 +137,18 @@ function getWinKernel32() {
     },
     CloseHandle: {
       args: [FFIType.i64],
+      returns: FFIType.bool,
+    },
+    OpenProcess: {
+      args: [FFIType.u32, FFIType.i32, FFIType.u32],
+      returns: FFIType.i64,
+    },
+    GetExitCodeProcess: {
+      args: [FFIType.i64, FFIType.ptr],
+      returns: FFIType.bool,
+    },
+    GetProcessTimes: {
+      args: [FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
       returns: FFIType.bool,
     },
   });
@@ -196,34 +224,219 @@ function acquireNativeLock(rawLockPath: string): NativeLockHandle {
   };
 }
 
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const STILL_ACTIVE = 259;
+
+/** The creation time Windows gives a running process, in 100-nanosecond steps, or null once it has ended or cannot
+ * be opened. A process of this user can always be opened, so a failure there means the process is gone. */
+function windowsStart(pid: number): string | null {
+  const k32 = getWinKernel32();
+  const handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+  if (handle === 0n) {
+    return null;
+  }
+  try {
+    const code = new Uint32Array(1);
+    const times = [0, 1, 2, 3].map(() => new Uint32Array(2));
+    const [creation, exit, kernel, user] = times.map((time) => ptr(time));
+    if (
+      creation === undefined ||
+      exit === undefined ||
+      kernel === undefined ||
+      user === undefined ||
+      !k32.GetExitCodeProcess(handle, ptr(code)) ||
+      !k32.GetProcessTimes(handle, creation, exit, kernel, user)
+    ) {
+      return null;
+    }
+    if (code[0] !== STILL_ACTIVE) {
+      return null;
+    }
+    const [low = 0, high = 0] = times[0] ?? [];
+    return ((BigInt(high) << 32n) | BigInt(low)).toString();
+  } finally {
+    k32.CloseHandle(handle);
+  }
+}
+
+function linuxStart(pid: number): string | null {
+  try {
+    const stat = fs.readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+    const fields = stat
+      .slice(stat.lastIndexOf(")") + 1)
+      .trim()
+      .split(/\s+/u);
+    return fields[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** This process's start time as Python's portable.process_start gives it: field 22 of /proc/self/stat on Linux, the
+ * creation time on Windows, null elsewhere. A holder note from either engine names its writer the same way. */
+export function processStart(): string | null {
+  return process.platform === "win32"
+    ? windowsStart(process.pid)
+    : linuxStart(process.pid);
+}
+
+let procShowsHostCache: boolean | null = null;
+
+/** Whether /proc lists this machine's processes. A sandbox with its own PID namespace mounts a /proc whose PID 1 is
+ * its own launcher, and that /proc hides every process outside it. */
+function procShowsHost(): boolean {
+  if (procShowsHostCache === null) {
+    try {
+      const init = fs.readFileSync("/proc/1/cmdline").toString("utf8");
+      const name = path.posix.basename(init.split("\0")[0] ?? "");
+      procShowsHostCache = name === "init" || name === "systemd";
+    } catch {
+      procShowsHostCache = false;
+    }
+  }
+  return procShowsHostCache;
+}
+
+/** Whether the process with this PID still runs and, where the start time can be read, is the one that started at
+ * start. Where this cannot tell, as on macOS, it counts as running, as Python's portable.process_running does. */
+export function processRunning(pid: number, start: string | null): boolean {
+  const known = start !== null && /^\d+$/u.test(start);
+  if (process.platform === "win32") {
+    const started = windowsStart(pid);
+    return started !== null && (!known || started === start);
+  }
+  if (process.platform === "linux" && !procShowsHost()) {
+    return true;
+  }
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return !(
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "ESRCH"
+    );
+  }
+  if (!known || process.platform !== "linux") {
+    return true;
+  }
+  const started = linuxStart(pid);
+  return started === null || started === start;
+}
+
+const LockHolderSchema = Schema.Struct({
+  pid: Schema.Int,
+  procStart: Schema.NullOr(Schema.String),
+  command: Schema.String,
+  since: Schema.String,
+});
+
+/** The run a recording lock names in the note beside the lock: Python's exclusive_lock(record=True) and this
+ * module's withLock(..., { record }) write the same note, so either engine names the other. */
+export type LockHolder = typeof LockHolderSchema.Type;
+
+const decodeLockHolder = Schema.decodeUnknownOption(LockHolderSchema, {
+  onExcessProperty: "error",
+});
+
+function holderNote(lockPath: string): string {
+  return `${path.resolve(lockPath)}.holder`;
+}
+
+function localIsoSeconds(epochMs: number): string {
+  const at = new Date(epochMs);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const offset = -at.getTimezoneOffset();
+  const sign = offset < 0 ? "-" : "+";
+  const minutes = Math.abs(offset);
+  return `${String(at.getFullYear())}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}${sign}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
+
+/** What a recording lock writes about its holder: the command that runs, which the note keeps to 300 characters. */
+export interface LockRecord {
+  readonly command: string;
+}
+
+function lockHolder(lockPath: string): LockHolder | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(holderNote(lockPath), "utf8"));
+  } catch {
+    return null;
+  }
+  const holder = Option.getOrNull(decodeLockHolder(raw));
+  return holder !== null && processRunning(holder.pid, holder.procStart)
+    ? holder
+    : null;
+}
+
 export class ProcessLock extends Context.Service<
   ProcessLock,
   {
     readonly withLock: <A, E, R>(
       lockPath: string,
       body: Effect.Effect<A, E, R>,
+      options?: { readonly record?: LockRecord | undefined },
     ) => Effect.Effect<A, E | ProcessLockError, R>;
+    /** The live run a recording lock names for lockPath, or null. */
+    readonly holder: (lockPath: string) => Effect.Effect<LockHolder | null>;
   }
 >()("@dotfiles/platform/process-lock/ProcessLock") {
   static readonly layer = Layer.succeed(
     ProcessLock,
     ProcessLock.of({
-      withLock: (lockPath, body) =>
+      withLock: (lockPath, body, options) =>
         Effect.acquireUseRelease(
-          Effect.try({
-            try: () => acquireNativeLock(lockPath),
-            catch: (error): ProcessLockError => {
-              if (
-                error instanceof LockHeldError ||
-                error instanceof LockIoError
-              ) {
-                return error;
-              }
-              return new LockIoError({
-                lockPath,
-                message: error instanceof Error ? error.message : String(error),
-              });
-            },
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            return yield* Effect.try({
+              try: () => {
+                const handle = acquireNativeLock(lockPath);
+                const record = options?.record;
+                if (record === undefined) {
+                  return handle;
+                }
+                const note = holderNote(lockPath);
+                try {
+                  fs.writeFileSync(
+                    note,
+                    JSON.stringify({
+                      pid: process.pid,
+                      procStart: processStart(),
+                      command: record.command.slice(0, 300),
+                      since: localIsoSeconds(now),
+                    }),
+                    "utf8",
+                  );
+                } catch (error) {
+                  handle.release();
+                  throw error;
+                }
+                return {
+                  release: () => {
+                    try {
+                      fs.rmSync(note, { force: true });
+                    } finally {
+                      handle.release();
+                    }
+                  },
+                } satisfies NativeLockHandle;
+              },
+              catch: (error): ProcessLockError => {
+                if (
+                  error instanceof LockHeldError ||
+                  error instanceof LockIoError
+                ) {
+                  return error;
+                }
+                return new LockIoError({
+                  lockPath,
+                  message:
+                    error instanceof Error ? error.message : String(error),
+                });
+              },
+            });
           }),
           () => body,
           (handle) =>
@@ -231,6 +444,7 @@ export class ProcessLock extends Context.Service<
               handle.release();
             }),
         ),
+      holder: (lockPath) => Effect.sync(() => lockHolder(lockPath)),
     }),
   );
 }

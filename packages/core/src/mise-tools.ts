@@ -1,0 +1,101 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { runTree } from "@dotfiles/platform";
+import { Effect, Schema } from "effect";
+import { bytesDigest } from "./host-state.ts";
+import { osErrorText } from "./portable.ts";
+
+export class MiseInstallError extends Schema.TaggedError<
+  MiseInstallError,
+  { readonly brand: unique symbol }
+>()("MiseInstallError", {
+  message: Schema.String,
+}) {}
+
+const INSTALL_TIMEOUT_SECONDS = 900;
+
+export interface MiseInstallOptions {
+  /** The command that runs mise, which install appends its arguments to. Null when mise is not on PATH. */
+  readonly mise?: ReadonlyArray<string> | null | undefined;
+}
+
+function digestOf(file: string): string {
+  return bytesDigest(new Uint8Array(fs.readFileSync(file))).replace(
+    /^sha256:/u,
+    "",
+  );
+}
+
+/** Install the tool versions the home mise config pins, once per config contents and again after a failed install.
+ * A release writes tool versions and the npm PATH entry into the mise config, and Codex runs through launchers that
+ * ask mise for the pinned Node, so each pin has to be installed before the next Codex command. */
+export const installTools = Effect.fn("installTools")(function* (
+  home: string,
+  state: string,
+  options?: MiseInstallOptions,
+) {
+  const config = path.join(home, ".config", "mise", "config.toml");
+  const record = path.join(state, "mise-installed.sha256");
+  const digest = yield* Effect.try({
+    try: () =>
+      fs.statSync(config, { throwIfNoEntry: false })?.isFile() === true
+        ? digestOf(config)
+        : null,
+    catch: (error) => new MiseInstallError({ message: osErrorText(error) }),
+  });
+  if (digest === null) {
+    return;
+  }
+  const installed = yield* Effect.try({
+    try: () =>
+      fs.statSync(record, { throwIfNoEntry: false })?.isFile() === true
+        ? fs.readFileSync(record, "utf8").trim()
+        : null,
+    catch: (error) => new MiseInstallError({ message: osErrorText(error) }),
+  });
+  if (installed === digest) {
+    return;
+  }
+  const found = Bun.which("mise");
+  const mise =
+    options?.mise === undefined
+      ? found === null
+        ? null
+        : [found]
+      : options.mise;
+  if (mise === null) {
+    return yield* new MiseInstallError({
+      message: `${config} pins tools, but mise is not on PATH to install them`,
+    });
+  }
+  // mise also reads version files in the folder it runs in, so it runs in the home folder, not the pull's checkout.
+  const result = yield* runTree({
+    cmd: [...mise, "--cd", home, "install", "--yes"],
+    timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
+    stdout: "inherit",
+    stderr: "inherit",
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        new MiseInstallError({
+          message: `mise install did not finish within ${String(INSTALL_TIMEOUT_SECONDS)} seconds; the next pull retries it`,
+        }),
+      TreeSpawnError: (error) =>
+        new MiseInstallError({
+          message: `mise install did not start: ${error.message}`,
+        }),
+    }),
+  );
+  if (result.exitCode !== 0) {
+    return yield* new MiseInstallError({
+      message: `mise install exited ${String(result.exitCode)}; the next pull retries it`,
+    });
+  }
+  yield* Effect.try({
+    try: () => {
+      fs.mkdirSync(state, { recursive: true });
+      fs.writeFileSync(record, `${digest}\n`, "utf8");
+    },
+    catch: (error) => new MiseInstallError({ message: osErrorText(error) }),
+  });
+});
