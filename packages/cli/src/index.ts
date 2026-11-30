@@ -236,8 +236,6 @@ const SYNC_BOOL_FLAGS = new Set([
   "--notes",
 ]);
 
-// Synchronize this device from the pinned public and private descriptions. Only the check is ported:
-// it reports the plan and installs nothing.
 const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
   const parsedRes = parseArgs(args, SYNC_VALUE_FLAGS, SYNC_BOOL_FLAGS);
   if (!parsedRes.ok) {
