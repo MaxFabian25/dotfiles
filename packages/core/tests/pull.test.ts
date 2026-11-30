@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ProcessLock } from "@dotfiles/platform";
+import { LockHeldError, ProcessLock } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
 import {
   clean,
@@ -16,6 +16,7 @@ import {
 import type { SyncRequest } from "../src/index.ts";
 import {
   commit,
+  dig,
   ENV,
   fakeSync,
   gitIn,
@@ -143,6 +144,80 @@ describe("update", () => {
     const second = commit(p.publicOrigin, "content", "second");
     await run(update(p.public, p.private, { env: ENV }));
     expect(p.head(p.public)).toBe(second);
+  });
+
+  test("local commits that origin/main does not hold stop the update, though a fast-forward would call itself up to date", async () => {
+    const p = pair();
+    const local = commit(p.public, "content", "an unreviewed local commit");
+    const outcome = await run(update(p.public, p.private, { env: ENV }));
+    expect(failure(outcome)).toBe(
+      `${p.public}: selected release would discard local commits; no checkout was advanced`,
+    );
+    expect(p.head(p.public)).toBe(local);
+  });
+
+  test("a checkout that changes after it was checked and before its merge is not advanced", async () => {
+    const p = pair();
+    const second = commit(p.publicOrigin, "content", "second");
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(p.head(p.public)).toBe(second);
+    for (const [change, head] of [
+      // A file that appears in the checkout.
+      [() => fs.writeFileSync(path.join(p.public, "new-work"), "mine"), second],
+      // HEAD moved back to a commit the release holds, which the ancestry check alone would let through.
+      [() => gitIn(p.public, "reset", "-q", "--hard", p.initial), p.initial],
+    ] as const) {
+      commit(p.publicOrigin, "content", `next ${head}`);
+      let changed = false;
+      const fetch: typeof fetchOrigin = (root, options) =>
+        fetchOrigin(root, options).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (!changed) {
+                changed = true;
+                change();
+              }
+            }),
+          ),
+        );
+      const outcome = await run(
+        update(p.public, p.private, { env: ENV, fetch }),
+      );
+      expect(failure(outcome)).toBe(
+        `${p.public}: changed during pull; no device files changed`,
+      );
+      expect(p.head(p.public)).toBe(head);
+      fs.rmSync(path.join(p.public, "new-work"), { force: true });
+      gitIn(p.public, "reset", "-q", "--hard", second);
+    }
+  });
+
+  test("an ancestry check that runs out of time stops with the command and its limit, not as local commits", async () => {
+    const p = pair();
+    commit(p.publicOrigin, "content", "second");
+    // git as the engine runs it, except that merge-base hangs.
+    const hangingMergeBase = fakeGit(
+      [
+        `const args = process.argv.slice(process.argv.indexOf("-C"));`,
+        `if (args.includes("merge-base")) { setTimeout(() => {}, 60000); }`,
+        `else { const run = Bun.spawnSync(["git", ...args], { stdout: "inherit", stderr: "inherit" }); process.exit(run.exitCode); }`,
+      ].join("\n"),
+    );
+    const outcome = await run(
+      update(p.public, p.private, {
+        env: ENV,
+        git: hangingMergeBase,
+        timeoutSeconds: 5,
+      }),
+    );
+    const stop = failure(outcome);
+    const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
+    expect(stop).toStartWith(`Command '[${repr(bun)}, '-e', `);
+    expect(stop).toContain(
+      `, '-C', ${repr(p.public)}, 'merge-base', '--is-ancestor', `,
+    );
+    expect(stop).toEndWith("]' timed out after 5 seconds");
+    expect(p.head(p.public)).toBe(p.initial);
   });
 
   test("a checkout on another branch or on none stops the pull before any fetch", async () => {
@@ -388,6 +463,31 @@ describe("the pull lock", () => {
     }
   });
 
+  test("a lock a step inside the pull finds held fails that step, and the pull neither waits nor runs again", async () => {
+    const root = tempRoot();
+    const heard = listener();
+    let runs = 0;
+    const inner = new LockHeldError({
+      lockPath: path.join(root, "other.lock"),
+      message: "Another process holds other.lock",
+    });
+    const outcome = await run(
+      withPullLock(
+        path.join(root, "pull.lock"),
+        5,
+        { command: "t", pollMs: 20, say: heard.say },
+        Effect.suspend(() => {
+          runs += 1;
+          return Effect.fail(inner);
+        }),
+      ),
+    );
+    expect(outcome).toEqual(Result.fail(inner));
+    expect([runs, heard.err]).toEqual([1, []]);
+    expect(fs.existsSync(path.join(root, "pull.lock.holder"))).toBe(false);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   test("a free lock is taken without a word", async () => {
     const root = tempRoot();
     const heard = listener();
@@ -439,6 +539,10 @@ describe("pull", () => {
       private: p.head(p.private),
     });
     expect(Object.keys(receipt ?? {})).toEqual(["at", "public", "private"]);
+    // As datetime.now(timezone.utc).isoformat() writes it, to the microsecond.
+    expect(dig(receipt, "at")).toMatch(
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?\+00:00$/u,
+    );
     const before = [fs.readFileSync(p.receipt), fs.statSync(p.receipt).mtimeMs];
     expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
     expect([
@@ -446,6 +550,55 @@ describe("pull", () => {
       fs.statSync(p.receipt).mtimeMs,
     ]).toEqual(before);
   });
+
+  test("a release whose private commit alone moved is recorded with that commit", async () => {
+    const p = pair();
+    expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
+    const privateCommit = commit(p.privateOrigin, "note", "private half");
+    expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
+    expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+      public: p.initial,
+      private: privateCommit,
+    });
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "mise's own report goes where the sync's goes, so that with --json stdout holds only the ending",
+    async () => {
+      const p = pair();
+      const bin = path.join(p.root, "bin");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, "mise"),
+        "#!/bin/sh\necho mise reports to stdout\n",
+      );
+      fs.chmodSync(path.join(bin, "mise"), 0o755);
+      const config = path.join(p.home, ".config/mise/config.toml");
+      fs.mkdirSync(path.dirname(config), { recursive: true });
+      fs.writeFileSync(config, '[tools]\nnpm = "12.2.0"\n');
+      const fixtures = path.resolve(import.meta.dir, "pull-fixtures.ts");
+      const child = Bun.spawnSync(
+        [
+          bun,
+          "-e",
+          [
+            `const fx = require(${JSON.stringify(fixtures)});`,
+            `const p = Object.assign(Object.create(fx.Pair.prototype), ${JSON.stringify(p)});`,
+            `fx.runPull(p, { apply: true, installTools: undefined, syncStdout: 2 }).then((ending) => process.stderr.write("ending " + ending.exitCode));`,
+          ].join("\n"),
+        ],
+        {
+          cwd: path.resolve(import.meta.dir, "../../.."),
+          env: { ...ENV, PATH: `${bin}${path.delimiter}${ENV["PATH"] ?? ""}` },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(child.stderr.toString()).toContain("mise reports to stdout");
+      expect(child.stderr.toString()).toContain("ending 0");
+      expect(child.stdout.toString()).toBe("");
+    },
+  );
 
   test("tools install before every applying sync and after one that nothing blocked", async () => {
     const p = pair();
@@ -797,6 +950,59 @@ describe.skipIf(PYTHON === null)("the Python sync step", () => {
     expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  test.skipIf(Bun.which("uv") === null)(
+    "the default step's time limit names the release's own Python, as pull.py's sys.executable, with repr's quotes and escapes",
+    async () => {
+      // A ' in the path makes repr quote with ", and a soft hyphen is a character repr escapes.
+      const softHyphen = String.fromCodePoint(0xad);
+      const root = tempRoot(`dotfiles-pull-it's-${softHyphen}-`);
+      fs.writeFileSync(
+        path.join(root, "sync.py"),
+        "import time\ntime.sleep(60)\n",
+      );
+      const outcome = await Effect.runPromise(
+        Effect.result(
+          Effect.gen(function* () {
+            const step = yield* SyncStep;
+            return yield* step.run({
+              root,
+              privateRoot: null,
+              state: path.join(root, "state"),
+              apply: false,
+              notes: false,
+              timeoutSeconds: 5,
+              stdout: "inherit",
+            });
+          }).pipe(Effect.provide(SyncStep.python)),
+        ),
+      );
+      const repr = (text: string) => {
+        const escaped = text
+          .replaceAll("\\", "\\\\")
+          .replaceAll(softHyphen, "\\xad");
+        return text.includes("'") ? `"${escaped}"` : `'${escaped}'`;
+      };
+      const python =
+        process.platform === "win32"
+          ? path.join(root, ".venv", "Scripts", "python.exe")
+          : path.join(root, ".venv", "bin", "python");
+      const head = [
+        python,
+        path.join(root, "sync.py"),
+        "--public",
+        path.join(root, "setup"),
+        "--check",
+        "--ending",
+      ]
+        .map(repr)
+        .join(", ");
+      const stop = failure(outcome);
+      expect(stop).toStartWith(`Command '[${head}, "`);
+      expect(stop).toEndWith(`ending.json"]' timed out after 5 seconds`);
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  );
 
   test("the record's folder goes whether the sync ended well or not, and so does one left over a day ago", async () => {
     const root = tempRoot();

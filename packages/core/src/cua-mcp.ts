@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Clock, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { CUA_WRAPPER } from "./configuration.ts";
 import { DeviceRoots, isPlainRecord } from "./host-state.ts";
 import {
@@ -10,6 +10,7 @@ import {
   osErrorText,
   utcStamp,
   utf8,
+  wallClockNanos,
 } from "./portable.ts";
 import { Files, contents, isFile } from "./sync-files.ts";
 import { sameJsonValue } from "./windows-hooks.ts";
@@ -106,15 +107,16 @@ interface Server {
 /** The server in one of the two shapes this moves it between, or null: the driver itself, a command whose file is
  * named cua-driver with the one argument mcp, and the wrapper with that command in CUA_DRIVER_BIN. */
 function shapeOf(server: unknown, wrapper: string): Server | null {
+  // As Python's dict.get(key, default) reads them, a key that holds null is there, so it is no default.
   if (
     !isPlainRecord(server) ||
     !sameJsonValue(server["args"], ["mcp"]) ||
-    (server["type"] ?? "stdio") !== "stdio"
+    ("type" in server ? server["type"] : "stdio") !== "stdio"
   ) {
     return null;
   }
   const command = server["command"];
-  const env = server["env"] ?? {};
+  const env = "env" in server ? server["env"] : {};
   if (typeof command !== "string" || !isPlainRecord(env)) {
     return null;
   }
@@ -217,7 +219,8 @@ function sameKindOfString(original: string, value: string): string {
 /** config.toml with the server's command line and its CUA_DRIVER_BIN line changed and every other line as it was, or
  * null where the layout is not the plain one, such as dotted keys or an inline env table. The bytes are tomlkit's,
  * which Python's cua_mcp writes: a new line ends in \n, a new key takes the spaces that indent its table's header, a
- * new env table follows the server's last sub-table, after a blank line unless one is there, with none after it. */
+ * new env table follows the server's last sub-table, after a blank line unless one is there, with none after it, and
+ * takes the spaces that indent the server's header. */
 function editCodexToml(
   text: string,
   server: Server,
@@ -280,9 +283,7 @@ function editCodexToml(
     if (before !== undefined && !before.endsWith("\n")) {
       edited[at - 1] = `${before}\n`;
     }
-    const lead = /^\s*/u.exec(lines[envTable[0] - 1] ?? "")?.[0] ?? "";
-    const indent = /^[^ ]*( +)/u.exec(lead)?.[1] ?? "";
-    edited.splice(at, 0, `${indent}${binLine}`);
+    edited.splice(at, 0, `${headerIndent(lines[envTable[0] - 1])}${binLine}`);
     return edited.join("");
   }
   // The server's sub-tables, such as [mcp_servers.cua-driver.tools.click], that follow it; tomlkit adds the env table
@@ -304,13 +305,21 @@ function editCodexToml(
     return null;
   }
   const inner = headerOf(lines[ownStart - 1] ?? "")?.inner ?? "";
+  const indent = headerIndent(lines[ownStart - 1]);
   edited.splice(
     end,
     0,
-    `${isBlank(lines[end - 1]) ? "" : "\n"}[${inner}.env]\n`,
-    binLine,
+    `${isBlank(lines[end - 1]) ? "" : "\n"}${indent}[${inner}.env]\n`,
+    `${indent}${binLine}`,
   );
   return edited.join("");
+}
+
+/** The spaces tomlkit indents a table's new header and keys with: the run of spaces in the indent of the header they
+ * belong under, where a tab alone gives none. */
+function headerIndent(header: string | undefined): string {
+  const lead = /^\s*/u.exec(header ?? "")?.[0] ?? "";
+  return /^[^ ]*( +)/u.exec(lead)?.[1] ?? "";
 }
 
 /** The file with its server pointed as wanted, or null when it needs no change. Fails with ServerLeft for a server
@@ -511,11 +520,7 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
   }
   const wrapper = path.join(home, ...CUA_WRAPPER.split("/"));
   const files = new Files(
-    path.join(
-      state,
-      "mcp-server-backups",
-      utcStamp(yield* Clock.currentTimeNanos),
-    ),
+    path.join(state, "mcp-server-backups", utcStamp(yield* wallClockNanos)),
   );
   const changed: Array<string> = [];
   const left: Array<readonly [string, string]> = [];

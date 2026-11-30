@@ -813,6 +813,10 @@ describe("Windows hooks", () => {
       ["0001-example.py", "files.json"],
       ["0001-settings.json", "files.json"],
     ]);
+    // Each folder is named by its UTC stamp to the microsecond, as strftime('%Y%m%dT%H%M%S%fZ') names it.
+    for (const stamp of fs.readdirSync(backups)) {
+      expect(stamp).toMatch(/^\d{8}T\d{12}Z$/u);
+    }
   });
 
   test("a manifest's other keys are ignored", async () => {

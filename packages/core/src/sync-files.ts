@@ -177,9 +177,11 @@ export class Files {
           `.sync-${crypto.randomBytes(6).toString("hex")}`,
         );
         try {
-          fs.writeFileSync(temporary, data);
-          const mode = fs.statSync(resolved, { throwIfNoEntry: false })?.mode;
-          fs.chmodSync(temporary, mode === undefined ? 0o600 : mode & 0o777);
+          // Created with its final mode, so that bytes meant for a 0600 file are never readable under a wider one.
+          const found = fs.statSync(resolved, { throwIfNoEntry: false })?.mode;
+          const mode = found === undefined ? 0o600 : found & 0o777;
+          fs.writeFileSync(temporary, data, { mode, flag: "wx" });
+          fs.chmodSync(temporary, mode);
           if (!sameBytes(readIfFile(resolved), before)) {
             return false;
           }

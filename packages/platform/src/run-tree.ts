@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
-import { Effect, Option, Schema } from "effect";
+import { Cause, Context, Effect, Option, Runtime, Schema } from "effect";
 
 export class TreeTimeoutError extends Schema.TaggedError<
   TreeTimeoutError,
@@ -29,9 +29,11 @@ export interface TreeRequest {
   readonly timeoutSeconds?: number | undefined;
   readonly stdout?: TreeOutput | undefined;
   readonly stderr?: TreeOutput | undefined;
-  /** Stop the command, and what it started, when this process gets SIGINT, SIGTERM or SIGHUP, and then end this
-   * process with 128 plus the signal's number. A signal this process ignores, as under nohup, stays ignored. Without
-   * this the command runs on to its own end, which a git merge needs so that it leaves no index.lock behind. */
+  /** Stop the command, and what it started, when this process gets SIGINT, SIGTERM or SIGHUP, and then interrupt the
+   * caller with Runtime.InterruptExitCode set to 128 plus the signal's number, so that its finalizers run, such as a
+   * lock's release, before an entry point that ends with Runtime.defaultTeardown exits with that code. A signal this
+   * process ignores, as under nohup, stays ignored. Without this the command runs on to its own end, which a git merge
+   * needs so that it leaves no index.lock behind. */
   readonly stopWithCaller?: boolean | undefined;
 }
 
@@ -114,6 +116,10 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
       }),
   });
   const listeners: Array<readonly [string, () => void]> = [];
+  // The signal that stopped the command on the caller's behalf, which the command's own end then does not report.
+  const caller: { signal: number | null } = { signal: null };
+  const { promise: callerStopped, resolve: stopForCaller } =
+    Promise.withResolvers<void>();
   if (request.stopWithCaller === true) {
     const ignored = ignoredSignals();
     for (const [name, number] of STOP_SIGNALS) {
@@ -124,8 +130,9 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
         continue;
       }
       const listener = () => {
+        caller.signal = number;
         stopTree(spawned.pid);
-        process.exit(128 + number);
+        stopForCaller();
       };
       process.on(name, listener);
       listeners.push([name, listener]);
@@ -136,11 +143,21 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
       signal.addEventListener("abort", () => stopTree(spawned.pid), {
         once: true,
       });
-      const [exited, stdout, stderr] = await Promise.all([
+      const ended = Promise.all([
         spawned.exited,
         bytesOf(spawned.stdout),
         bytesOf(spawned.stderr),
       ]);
+      // After the caller's stop, as Python's run_tree waits, at most 5 seconds for the command to end, since a process
+      // that left its session can hold its output open.
+      const stoppedEarly = callerStopped.then(() =>
+        Promise.race([spawned.exited, Bun.sleep(5000)]).then(() => null),
+      );
+      const outcome = await Promise.race([ended, stoppedEarly]);
+      if (outcome === null) {
+        return null;
+      }
+      const [exited, stdout, stderr] = outcome;
       const ender = spawned.signalCode;
       const exitCode =
         ender === null
@@ -180,6 +197,14 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
       catch: () => undefined,
     }).pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
     return yield* new TreeTimeoutError({ command, seconds: seconds ?? 0 });
+  }
+  if (caller.signal !== null || outcome.value === null) {
+    return yield* Effect.failCause(
+      Cause.annotate(
+        Cause.interrupt(),
+        Context.make(Runtime.InterruptExitCode, 128 + (caller.signal ?? 0)),
+      ),
+    );
   }
   return outcome.value;
 });

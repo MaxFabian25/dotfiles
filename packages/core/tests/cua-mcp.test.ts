@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -310,6 +317,9 @@ describe.skipIf(process.platform === "win32")(
           args: ["mcp"],
           env: { CUA_DRIVER_BIN: "/opt/cua-driver" },
         },
+        // A key that holds null is there, as Python's dict.get reads it, so it is neither the default nor a table.
+        "a null type": { type: null, command: s.driver, args: ["mcp"] },
+        "a null env": { command: s.driver, args: ["mcp"], env: null },
       };
       for (const server of Object.values(shapes)) {
         const text = `${JSON.stringify({ mcpServers: { "cua-driver": server } }, null, 2)}\n`;
@@ -362,6 +372,40 @@ describe.skipIf(process.platform === "win32")(
         "MCP server pointed at cua-driver-defaults: cua-driver in ~/.claude.json",
       );
       expect(fs.existsSync(lock)).toBe(false);
+    });
+
+    test("a lock Claude Code takes back between the pull's read and its write leaves the file to the next pull", async () => {
+      const s = new Servers();
+      const lock = `${s.claude}.lock`;
+      const read = fs.readFileSync;
+      let takenBack = false;
+      // Claude Code gives its lock up and takes it again while the pull holds the file's bytes, which only a read of
+      // the file under the pull's own lock can show.
+      const takeBack = (...args: Parameters<typeof fs.readFileSync>) => {
+        if (!takenBack && args[0] === s.claude && fs.existsSync(lock)) {
+          takenBack = true;
+          fs.rmdirSync(lock);
+          fs.mkdirSync(lock);
+          fs.utimesSync(lock, 1_000, 1_000);
+        }
+        return read(...args);
+      };
+      // SAFETY: takeBack passes every argument to readFileSync itself, so it returns what each overload returns.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one typed arrow cannot implement readFileSync's overloads
+      const hook = takeBack as typeof fs.readFileSync;
+      const spy = spyOn(fs, "readFileSync").mockImplementation(hook);
+      try {
+        const [status, , err] = await s.pull();
+        expect(takenBack).toBe(true);
+        expect(status).toBe(1);
+        expect(err).toBe(
+          "MCP server left as it is: cua-driver in ~/.claude.json: Claude Code took its lock back before the write, so the next pull tries again\n",
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(s.files()[0]).toBe(s.originals[0]);
+      expect(s.commands()[1]).toBe(s.wrapper);
     });
 
     test("a linked .claude.json is locked beside the link and stays a link", async () => {
@@ -506,6 +550,21 @@ describe("the Codex config writer", () => {
       "an indented env table",
       `[mcp_servers.cua-driver]\n  command = "${D}"\n  args = ["mcp"]\n\n  [mcp_servers.cua-driver.env]\n  DISPLAY = ":0"\n`,
       `[mcp_servers.cua-driver]\n  command = "W"\n  args = ["mcp"]\n\n  [mcp_servers.cua-driver.env]\n  DISPLAY = ":0"\n  CUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "an env table and no final newline",
+      `[mcp_servers.cua-driver]\ncommand = "${D}"\nargs = ["mcp"]\n\n[mcp_servers.cua-driver.env]\nDISPLAY = ":0"`,
+      `[mcp_servers.cua-driver]\ncommand = "W"\nargs = ["mcp"]\n\n[mcp_servers.cua-driver.env]\nDISPLAY = ":0"\nCUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "a server header indented with spaces and no env table",
+      `  [mcp_servers.cua-driver]\ncommand = "${D}"\nargs = ["mcp"]\n`,
+      `  [mcp_servers.cua-driver]\ncommand = "W"\nargs = ["mcp"]\n\n  [mcp_servers.cua-driver.env]\n  CUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "a server header indented with a tab and no env table",
+      `\t[mcp_servers.cua-driver]\ncommand = "${D}"\nargs = ["mcp"]\n`,
+      `\t[mcp_servers.cua-driver]\ncommand = "W"\nargs = ["mcp"]\n\n[mcp_servers.cua-driver.env]\nCUA_DRIVER_BIN = "${D}"\n`,
     ],
     [
       "Windows line endings and an env table",

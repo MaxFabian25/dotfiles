@@ -83,7 +83,7 @@ describe("runTree", () => {
   }, 60_000);
 
   test.skipIf(process.platform === "win32")(
-    "a caller that is hung up on or killed stops the command with what it started, unless it ignores the signal",
+    "a caller that is hung up on or killed stops the command with what it started, runs its finalizers and exits 128 plus the signal, unless it ignores the signal",
     async () => {
       const entry = path.resolve(import.meta.dir, "../src/run-tree.ts");
       for (const [signal, code, nohup] of [
@@ -93,10 +93,13 @@ describe("runTree", () => {
       ] as const) {
         const dir = tempDir();
         const marker = path.join(dir, "grandchild");
+        const finalized = path.join(dir, "finalized");
         const caller = [
-          `const { Effect } = require("effect");`,
+          `const { Effect, Runtime } = require("effect");`,
           `const { runTree } = require(${JSON.stringify(entry)});`,
-          `Effect.runPromise(runTree({ cmd: ["sh", "-c", 'sleep 60 & echo $! > "${marker}.part"; mv "${marker}.part" "${marker}"; wait'], stopWithCaller: true }));`,
+          `const run = runTree({ cmd: ["sh", "-c", 'sleep 60 & echo $! > "${marker}.part"; mv "${marker}.part" "${marker}"; wait'], stopWithCaller: true });`,
+          `const finalizer = Effect.sync(() => require("node:fs").writeFileSync(${JSON.stringify(finalized)}, "1"));`,
+          `Effect.runPromiseExit(run.pipe(Effect.ensuring(finalizer))).then((exit) => Runtime.defaultTeardown(exit, (code) => process.exit(code)));`,
         ].join("\n");
         const child = Bun.spawn(
           [...(nohup ? ["nohup"] : []), bun, "-e", caller],
@@ -121,6 +124,7 @@ describe("runTree", () => {
             expect(await child.exited).toBe(143);
           } else {
             expect(await child.exited).toBe(code);
+            expect(fs.existsSync(finalized)).toBe(true);
           }
           const ending = Date.now() + 5_000;
           while (processRunning(grandchild, null) && Date.now() < ending) {

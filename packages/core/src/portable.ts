@@ -1,5 +1,6 @@
 import * as os from "node:os";
 import * as path from "node:path";
+import { Effect } from "effect";
 
 /** The words Python's OSError.strerror gives for the errors a pull meets, so a message names a failure as the Python
  * engine named it. */
@@ -94,7 +95,15 @@ export function homeRelative(home: string, target: string): string {
     : target;
 }
 
-/** A UTC stamp as Python's strftime('%Y%m%dT%H%M%S%fZ') writes one, to the microsecond, from Clock.currentTimeNanos.
+/** The wall clock to the microsecond, as Python's datetime.now() reads it. Effect's default Clock anchors its
+ * nanoseconds at Date.now(), which counts whole milliseconds, so the first stamp a process took from it ended in 000. */
+export const wallClockNanos = Effect.sync(
+  () =>
+    BigInt(Math.floor((performance.timeOrigin + performance.now()) * 1000)) *
+    1000n,
+);
+
+/** A UTC stamp as Python's strftime('%Y%m%dT%H%M%S%fZ') writes one, to the microsecond, from wallClockNanos.
  * Two writers that start a moment apart, such as the home files and the Windows hooks of one pull, get two folders. */
 export function utcStamp(epochNanos: bigint): string {
   const iso = new Date(Number(epochNanos / 1_000_000n)).toISOString();

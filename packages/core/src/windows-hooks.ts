@@ -1,10 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Clock, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { isPlainRecord } from "./host-state.ts";
 import { deliverHomeFiles, HomeFilesError } from "./home-files.ts";
 import type { Delivery } from "./home-files.ts";
-import { osErrorText, utcStamp, utf8 } from "./portable.ts";
+import { osErrorText, utcStamp, utf8, wallClockNanos } from "./portable.ts";
 import { Files, contents, isFile, lstatOrAbsent } from "./sync-files.ts";
 
 export const WINDOWS_HOOKS_SOURCE = "config/agent-env/windows-hooks.json";
@@ -256,11 +256,7 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
   const written = [...delivery.written];
   // A backup folder of its own, numbered from 0001, as Python's second Files writer makes one after the delivery.
   const files = new Files(
-    path.join(
-      state,
-      "home-file-backups",
-      utcStamp(yield* Clock.currentTimeNanos),
-    ),
+    path.join(state, "home-file-backups", utcStamp(yield* wallClockNanos)),
   );
   for (const [host, wanted] of Object.entries(planned.registrations)) {
     const relativeTarget = host === "claude" ? TARGETS.claude : TARGETS.codex;

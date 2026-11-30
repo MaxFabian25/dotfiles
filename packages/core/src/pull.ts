@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { ProcessLock, runTree } from "@dotfiles/platform";
 import type { TreeOutput } from "@dotfiles/platform";
 import { Cause, Clock, Context, Effect, Layer, Option, Schema } from "effect";
+import type { Exit } from "effect";
 import { reconcileMcpServers, mcpLines } from "./cua-mcp.ts";
 import { deliverHomeFiles, deliveryLines } from "./home-files.ts";
 import type { Delivery } from "./home-files.ts";
@@ -16,11 +17,12 @@ import {
 import { installTools } from "./mise-tools.ts";
 import type { MiseInstallError } from "./mise-tools.ts";
 import { machineStarted, sweepOldBuilds } from "./old-builds.ts";
-import { osErrorText, stateFolder, utf8 } from "./portable.ts";
+import { osErrorText, stateFolder, utf8, wallClockNanos } from "./portable.ts";
 import { Files, contents } from "./sync-files.ts";
 import { deliverWindowsHooks } from "./windows-hooks.ts";
 
 const GIT_TIMEOUT_SECONDS = 180;
+const ANCESTRY_TIMEOUT_SECONDS = 30;
 /** Seconds a pull waits for another pull on this machine, whether a person, an agent or the schedule started it. A
  * release's own pull passes 0, because finish has waited. */
 export const LOCK_WAIT_SECONDS = 300;
@@ -189,6 +191,10 @@ function removeLeftovers(records: string, now: number): void {
   }
 }
 
+/** The characters str.isprintable counts as not printable, which repr escapes: the Other and Separator categories,
+ * the ASCII space aside. */
+const UNPRINTABLE = /^[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]$/u;
+
 /** A string as Python's repr writes it, for the paths and flags of a command. */
 function pythonRepr(value: string): string {
   const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
@@ -202,11 +208,16 @@ function pythonRepr(value: string): string {
   let out = "";
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
+    const hex = code.toString(16);
     out +=
       named[char] ??
-      (code < 0x20 || (code >= 0x7f && code <= 0xa0)
-        ? `\\x${code.toString(16).padStart(2, "0")}`
-        : char);
+      (char === " " || !UNPRINTABLE.test(char)
+        ? char
+        : code <= 0xff
+          ? `\\x${hex.padStart(2, "0")}`
+          : code <= 0xffff
+            ? `\\u${hex.padStart(4, "0")}`
+            : `\\U${hex.padStart(8, "0")}`);
   }
   return `${quote}${out}${quote}`;
 }
@@ -347,6 +358,7 @@ export interface GitOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** The program and leading arguments git runs as, in place of git with the engine's line-ending settings. */
   readonly git?: ReadonlyArray<string> | undefined;
+  /** The time limit of every git run, in place of each run's own. */
   readonly timeoutSeconds?: number | undefined;
 }
 
@@ -449,20 +461,35 @@ export const update = Effect.fn("update")(function* (
     selected.set(tree, yield* git(tree, ["rev-parse", MAIN], options));
   }
   for (const tree of roots) {
-    const ancestor = yield* git(
+    // Any exit but 0 says HEAD is not behind the release; a run that ran out of time or did not start says nothing of
+    // the commits, so it stops with its own words, as subprocess.run's TimeoutExpired and OSError do in pull.py.
+    const command = [
+      ...(options.git ?? GIT_BASE_ARGS),
+      "-C",
       tree,
-      [
-        "merge-base",
-        "--is-ancestor",
-        heads.get(tree) ?? "",
-        selected.get(tree) ?? "",
-      ],
-      { ...options, timeoutSeconds: 30 },
-    ).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
+      "merge-base",
+      "--is-ancestor",
+      heads.get(tree) ?? "",
+      selected.get(tree) ?? "",
+    ];
+    const limit = options.timeoutSeconds ?? ANCESTRY_TIMEOUT_SECONDS;
+    const ancestry = yield* runTree({
+      cmd: command,
+      env: options.env,
+      timeoutSeconds: limit,
+    }).pipe(
+      Effect.catchTags({
+        TreeTimeoutError: () =>
+          new PullError({
+            message: `Command '[${command.map(pythonRepr).join(", ")}]' timed out after ${String(limit)} seconds`,
+          }),
+        TreeSpawnError: (error) =>
+          new PullError({
+            message: `${path.basename(tree)}: git merge-base failed: ${error.message}`,
+          }),
+      }),
     );
-    if (!ancestor) {
+    if (ancestry.exitCode !== 0) {
       return yield* new PullError({
         message: `${tree}: selected release would discard local commits; no checkout was advanced`,
       });
@@ -525,17 +552,18 @@ export const withPullLock = <A, E, R>(
     const deadline = (yield* Clock.currentTimeMillis) + patienceSeconds * 1000;
     let shown: string | null = null;
     for (;;) {
+      // The body's own ending travels as a value through the lock, so that only the lock's LockHeldError means wait.
       const held = yield* lock
-        .withLock(lockPath, Effect.asSome(body), {
+        .withLock(lockPath, Effect.asSome(Effect.exit(body)), {
           record: { command: options.command },
         })
         .pipe(
           Effect.catchTag("LockHeldError", () =>
-            Effect.succeed(Option.none<A>()),
+            Effect.succeed(Option.none<Exit.Exit<A, E>>()),
           ),
         );
       if (Option.isSome(held)) {
-        return held.value;
+        return yield* held.value;
       }
       const holder = yield* lock.holder(lockPath);
       const who =
@@ -582,8 +610,14 @@ export interface PullOptions {
   readonly mcpLockPauseMs?: number | undefined;
 }
 
-function isoUtcMicros(epochMs: number): string {
-  return `${new Date(epochMs).toISOString().slice(0, 23)}000+00:00`;
+/** The time as Python's datetime.now(timezone.utc).isoformat() writes it: to the microsecond, with no fraction when
+ * the microseconds are 0. */
+function isoUtcMicros(epochNanos: bigint): string {
+  const seconds = new Date(Number(epochNanos / 1_000_000n))
+    .toISOString()
+    .slice(0, 19);
+  const micros = (epochNanos / 1000n) % 1_000_000n;
+  return `${seconds}${micros === 0n ? "" : `.${String(micros).padStart(6, "0")}`}+00:00`;
 }
 
 const deliverHome = Effect.fn("deliverHome")(function* (
@@ -685,7 +719,8 @@ export const pull = (options: PullOptions) =>
     const gitOptions: GitOptions = { env: options.env, git: options.git };
     const install =
       options.installTools ??
-      ((home: string, state: string) => installTools(home, state));
+      ((home: string, state: string) =>
+        installTools(home, state, { stdout: options.syncStdout }));
     const state = stateFolder(options.home);
     const run = Effect.gen(function* () {
       yield* refuseLinkedAgentHomes(options.env).pipe(
@@ -843,7 +878,7 @@ const writeReceipt = Effect.fn("writeReceipt")(function* (
   ) {
     return;
   }
-  const at = isoUtcMicros(yield* Clock.currentTimeMillis);
+  const at = isoUtcMicros(yield* wallClockNanos);
   yield* new Files(path.join(state, "receipt-backups")).write(
     receipt,
     new TextEncoder().encode(

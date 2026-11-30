@@ -1,7 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Clock, Effect, Result, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { compareCodeUnits, escapeJsonNonAscii } from "./host-state.ts";
 import {
   errorCodeOf,
@@ -9,6 +9,7 @@ import {
   strerror,
   utcStamp,
   utf8,
+  wallClockNanos,
 } from "./portable.ts";
 import { Files, contents, lstatOrAbsent, sameBytes } from "./sync-files.ts";
 import type { FilesError } from "./sync-files.ts";
@@ -207,11 +208,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   const sources =
     options.sources ?? (yield* io(() => homeSourceFiles(privateRoot)));
   const files = new Files(
-    path.join(
-      state,
-      "home-file-backups",
-      utcStamp(yield* Clock.currentTimeNanos),
-    ),
+    path.join(state, "home-file-backups", utcStamp(yield* wallClockNanos)),
   );
   const written: Array<string> = [];
   const left: Array<readonly [string, string]> = [];

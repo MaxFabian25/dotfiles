@@ -442,11 +442,12 @@ function collectTreeFiles(
 
 // Temporary Wave 1 shadow-parity helper matching Python's json.dumps(..., ensure_ascii=True)
 // for non-ASCII paths in tree_digest until Wave 3 performs the one-time RFC 8785 re-lock.
+// ensure_ascii escapes all but space to tilde, so DEL (0x7f) as well, which JSON.stringify leaves as it is.
 export function escapeJsonNonAscii(jsonText: string): string {
   let out = "";
   for (let i = 0; i < jsonText.length; i += 1) {
     const code = jsonText.charCodeAt(i);
-    if (code >= 0x80) {
+    if (code >= 0x7f) {
       out += `\\u${code.toString(16).padStart(4, "0")}`;
     } else {
       out += jsonText[i] ?? "";
