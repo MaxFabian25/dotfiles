@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
+import { Effect } from "effect";
 import {
   CUA_SWITCH as CUA_SWITCH_FOR_TESTS,
   HOME_SOURCE,
+  reconcileMcpServers,
 } from "../src/index.ts";
 import {
   commit,
@@ -416,9 +419,18 @@ describe.skipIf(process.platform === "win32")(
 
     test("a server without an env table and with later tools tables gets one, and keeps its tools", async () => {
       const s = new Servers();
-      const layout =
+      // Python's tomlkit leaves a server whose tools table stands apart from it, after another server.
+      const apart =
         '[mcp_servers.cua-driver]\ncommand = "{0}"\nargs = ["mcp"]\n\n[mcp_servers.rea]\ncommand = "npx"\n\n' +
         '[mcp_servers.cua-driver.tools.click]\napproval_mode = "approve"\n';
+      fs.writeFileSync(s.codex, apart.replace("{0}", s.driver));
+      const [status, , err] = await s.pull();
+      expect(status).toBe(1);
+      expect(err).toContain("rewriting it would change more than its command");
+      expect(s.files()[1]).toBe(apart.replace("{0}", s.driver));
+      const layout =
+        '[mcp_servers.cua-driver]\ncommand = "{0}"\nargs = ["mcp"]\n\n' +
+        '[mcp_servers.cua-driver.tools.click]\napproval_mode = "approve"\n\n[mcp_servers.rea]\ncommand = "npx"\n';
       fs.writeFileSync(s.codex, layout.replace("{0}", s.driver));
       expect((await s.pull())[0]).toBe(0);
       expect(s.servers()[1]).toEqual({
@@ -454,3 +466,96 @@ describe.skipIf(process.platform === "win32")(
     });
   },
 );
+
+describe("the Codex config writer", () => {
+  const D = "/opt/cua/bin/cua-driver";
+  // Each layout as `codex mcp add` or a hand edit leaves it, and the bytes Python's tomlkit writes for it, read from
+  // cua_mcp.rewritten. W stands for the wrapper's path.
+  const LAYOUTS: ReadonlyArray<readonly [string, string, string]> = [
+    [
+      "codex mcp add",
+      `[mcp_servers.cua-driver]\ncommand = "${D}"\nargs = ["mcp"]\n`,
+      `[mcp_servers.cua-driver]\ncommand = "W"\nargs = ["mcp"]\n\n[mcp_servers.cua-driver.env]\nCUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "another table after the server",
+      `model = "x"\n\n[mcp_servers.cua-driver]\ncommand = "${D}"\nargs = ["mcp"]\n\n[mcp_servers.other]\ncommand = "other"\n`,
+      `model = "x"\n\n[mcp_servers.cua-driver]\ncommand = "W"\nargs = ["mcp"]\n\n[mcp_servers.cua-driver.env]\nCUA_DRIVER_BIN = "${D}"\n[mcp_servers.other]\ncommand = "other"\n`,
+    ],
+    [
+      "no final newline",
+      `[mcp_servers.cua-driver]\ncommand = "${D}"\nargs = ["mcp"]`,
+      `[mcp_servers.cua-driver]\ncommand = "W"\nargs = ["mcp"]\n[mcp_servers.cua-driver.env]\nCUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "a literal string",
+      `[mcp_servers.cua-driver]\ncommand = '${D}'\nargs = ["mcp"]\n`,
+      `[mcp_servers.cua-driver]\ncommand = 'W'\nargs = ["mcp"]\n\n[mcp_servers.cua-driver.env]\nCUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "a quoted header",
+      `[mcp_servers."cua-driver"]\ncommand = "${D}"\nargs = ["mcp"]\n`,
+      `[mcp_servers."cua-driver"]\ncommand = "W"\nargs = ["mcp"]\n\n[mcp_servers."cua-driver".env]\nCUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "a tools table after the server",
+      `[mcp_servers.cua-driver]\ncommand = "${D}"\nargs = ["mcp"]\n\n[mcp_servers.cua-driver.tools.click]\napproval = "never"\n`,
+      `[mcp_servers.cua-driver]\ncommand = "W"\nargs = ["mcp"]\n\n[mcp_servers.cua-driver.tools.click]\napproval = "never"\n\n[mcp_servers.cua-driver.env]\nCUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "an indented env table",
+      `[mcp_servers.cua-driver]\n  command = "${D}"\n  args = ["mcp"]\n\n  [mcp_servers.cua-driver.env]\n  DISPLAY = ":0"\n`,
+      `[mcp_servers.cua-driver]\n  command = "W"\n  args = ["mcp"]\n\n  [mcp_servers.cua-driver.env]\n  DISPLAY = ":0"\n  CUA_DRIVER_BIN = "${D}"\n`,
+    ],
+    [
+      "Windows line endings and an env table",
+      `[mcp_servers.cua-driver]\r\ncommand = "${D}"\r\nargs = ["mcp"]\r\n\r\n[mcp_servers.cua-driver.env]\r\nDISPLAY = ":0"\r\n`,
+      `[mcp_servers.cua-driver]\r\ncommand = "W"\r\nargs = ["mcp"]\r\n\r\n[mcp_servers.cua-driver.env]\r\nDISPLAY = ":0"\r\nCUA_DRIVER_BIN = "${D}"\n`,
+    ],
+  ];
+
+  test("writes the bytes Python's tomlkit writes for the layouts codex mcp add and hand edits leave", async () => {
+    for (const [name, before, after] of LAYOUTS) {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-mcp-toml-"));
+      try {
+        const home = path.join(root, "home");
+        const wrapper = path.join(home, ".local", "bin", "cua-driver-defaults");
+        fs.mkdirSync(path.dirname(wrapper), { recursive: true });
+        fs.writeFileSync(wrapper, "#!/bin/sh\n");
+        const toggle = path.join(
+          root,
+          "private",
+          ...CUA_SWITCH_FOR_TESTS.split("/"),
+        );
+        fs.mkdirSync(path.dirname(toggle), { recursive: true });
+        fs.writeFileSync(toggle, "wrapper = true\n");
+        const config = path.join(home, ".codex", "config.toml");
+        fs.mkdirSync(path.dirname(config), { recursive: true });
+        fs.writeFileSync(config, before);
+        const outcome = await Effect.runPromise(
+          reconcileMcpServers(
+            path.join(root, "private"),
+            home,
+            path.join(root, "state"),
+            {
+              apply: true,
+              env: {},
+              lockPauseMs: 5,
+            },
+          ),
+        );
+        expect([name, outcome?.left]).toEqual([name, []]);
+        const basic = wrapper.replaceAll("\\", "\\\\");
+        const expected = after.replace(/'W'|"W"/u, (quoted) =>
+          quoted === "'W'" ? `'${wrapper}'` : `"${basic}"`,
+        );
+        expect([name, fs.readFileSync(config, "utf8")]).toEqual([
+          name,
+          expected,
+        ]);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+});

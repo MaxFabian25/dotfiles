@@ -100,6 +100,7 @@ let cachedWinLib: {
       kernel: ReturnType<typeof ptr>,
       user: ReturnType<typeof ptr>,
     ) => boolean;
+    readonly GetLastError: () => number;
   };
 } | null = null;
 
@@ -150,6 +151,10 @@ function getWinKernel32() {
     GetProcessTimes: {
       args: [FFIType.i64, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
       returns: FFIType.bool,
+    },
+    GetLastError: {
+      args: [],
+      returns: FFIType.u32,
     },
   });
   return cachedWinLib.symbols;
@@ -227,13 +232,24 @@ function acquireNativeLock(rawLockPath: string): NativeLockHandle {
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const STILL_ACTIVE = 259;
 
-/** The creation time Windows gives a running process, in 100-nanosecond steps, or null once it has ended or cannot
- * be opened. A process of this user can always be opened, so a failure there means the process is gone. */
-function windowsStart(pid: number): string | null {
+const ERROR_INVALID_PARAMETER = 87;
+
+/** What Windows says of a process: gone, running since a creation time in 100-nanosecond steps, or running with no
+ * time this user may read, as Python's portable._windows_start tells them apart. Only ERROR_INVALID_PARAMETER means no
+ * process has the PID. Any other failure, such as ERROR_ACCESS_DENIED for an elevated process of the same user seen
+ * from an unelevated one, or for a SYSTEM process, leaves a process that runs. */
+type WindowsProcess =
+  | { readonly kind: "gone" }
+  | { readonly kind: "unreadable" }
+  | { readonly kind: "running"; readonly start: string };
+
+function windowsProcess(pid: number): WindowsProcess {
   const k32 = getWinKernel32();
   const handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
   if (handle === 0n) {
-    return null;
+    return k32.GetLastError() === ERROR_INVALID_PARAMETER
+      ? { kind: "gone" }
+      : { kind: "unreadable" };
   }
   try {
     const code = new Uint32Array(1);
@@ -247,13 +263,17 @@ function windowsStart(pid: number): string | null {
       !k32.GetExitCodeProcess(handle, ptr(code)) ||
       !k32.GetProcessTimes(handle, creation, exit, kernel, user)
     ) {
-      return null;
+      return { kind: "unreadable" };
     }
+    // An open handle keeps an ended process's record.
     if (code[0] !== STILL_ACTIVE) {
-      return null;
+      return { kind: "gone" };
     }
     const [low = 0, high = 0] = times[0] ?? [];
-    return ((BigInt(high) << 32n) | BigInt(low)).toString();
+    return {
+      kind: "running",
+      start: ((BigInt(high) << 32n) | BigInt(low)).toString(),
+    };
   } finally {
     k32.CloseHandle(handle);
   }
@@ -275,9 +295,11 @@ function linuxStart(pid: number): string | null {
 /** This process's start time as Python's portable.process_start gives it: field 22 of /proc/self/stat on Linux, the
  * creation time on Windows, null elsewhere. A holder note from either engine names its writer the same way. */
 export function processStart(): string | null {
-  return process.platform === "win32"
-    ? windowsStart(process.pid)
-    : linuxStart(process.pid);
+  if (process.platform !== "win32") {
+    return linuxStart(process.pid);
+  }
+  const own = windowsProcess(process.pid);
+  return own.kind === "running" ? own.start : null;
 }
 
 let procShowsHostCache: boolean | null = null;
@@ -302,8 +324,11 @@ function procShowsHost(): boolean {
 export function processRunning(pid: number, start: string | null): boolean {
   const known = start !== null && /^\d+$/u.test(start);
   if (process.platform === "win32") {
-    const started = windowsStart(pid);
-    return started !== null && (!known || started === start);
+    const found = windowsProcess(pid);
+    return (
+      found.kind === "unreadable" ||
+      (found.kind === "running" && (!known || found.start === start))
+    );
   }
   if (process.platform === "linux" && !procShowsHost()) {
     return true;

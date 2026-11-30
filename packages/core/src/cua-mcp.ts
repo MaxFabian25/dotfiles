@@ -11,7 +11,7 @@ import {
   utcStamp,
   utf8,
 } from "./portable.ts";
-import { Files, contents } from "./sync-files.ts";
+import { Files, contents, isFile } from "./sync-files.ts";
 import { sameJsonValue } from "./windows-hooks.ts";
 
 export const CUA_SWITCH = "config/cua-driver/mcp.toml";
@@ -54,10 +54,6 @@ export function mcpLines(outcome: McpOutcome, applied: boolean): Array<string> {
         `MCP server left as it is: ${SERVER} in ${where}: ${reason}`,
     ),
   ];
-}
-
-function isFile(target: string): boolean {
-  return fs.statSync(target, { throwIfNoEntry: false })?.isFile() === true;
 }
 
 /** True for the wrapper, false for the driver, null when the private checkout leaves the servers alone. A server
@@ -151,14 +147,20 @@ function tomlString(value: string): string {
   return `"${escaped}"`;
 }
 
-/** The dotted key of a [table] header line, or null for any other line. */
-function headerPath(line: string): ReadonlyArray<string> | null {
-  const match = /^\s*\[(?!\[)([^\]]*)\]\s*(?:#.*)?$/u.exec(line);
+/** A [table] or [[array]] header line: its bracketed text as written, and its dotted key, or null for any other line. */
+function headerOf(
+  line: string,
+): { readonly inner: string; readonly path: ReadonlyArray<string> } | null {
+  const match =
+    /^\s*\[(?!\[)([^\]]*)\]\s*(?:#.*)?\s*$|^\s*\[\[([^\]]*)\]\]\s*(?:#.*)?\s*$/u.exec(
+      line,
+    );
   if (match === null) {
     return null;
   }
+  const inner = match[1] ?? match[2] ?? "";
   const segments: Array<string> = [];
-  for (const raw of (match[1] ?? "").split(".")) {
+  for (const raw of inner.split(".")) {
     const segment = raw.trim();
     const quoted = /^"([^"\\]*)"$|^'([^']*)'$/u.exec(segment);
     if (quoted !== null) {
@@ -169,7 +171,7 @@ function headerPath(line: string): ReadonlyArray<string> | null {
       return null;
     }
   }
-  return segments;
+  return { inner, path: segments };
 }
 
 function isHeaderLine(line: string): boolean {
@@ -186,7 +188,7 @@ function tableSpan(
   wantedPath: ReadonlyArray<string>,
 ): readonly [number, number] | null {
   const starts = lines.flatMap((line, at) => {
-    const found = headerPath(line);
+    const found = headerOf(line)?.path ?? null;
     return found !== null && sameJsonValue(found, wantedPath) ? [at] : [];
   });
   const start = starts[0];
@@ -200,8 +202,22 @@ function tableSpan(
   return [start + 1, end];
 }
 
+function isBlank(line: string | undefined): boolean {
+  return line !== undefined && /^\s*$/u.test(line);
+}
+
+/** The value as tomlkit writes a new string into a key that held a string of this kind: a literal string stays one
+ * where the value can be one. */
+function sameKindOfString(original: string, value: string): string {
+  // oxlint-disable-next-line eslint/no-control-regex -- a TOML literal string holds no ' and no control character but tab
+  const literal = !/['\u0000-\u0008\u000a-\u001f\u007f]/u.test(value);
+  return original.startsWith("'") && literal ? `'${value}'` : tomlString(value);
+}
+
 /** config.toml with the server's command line and its CUA_DRIVER_BIN line changed and every other line as it was, or
- * null where the layout is not the plain one, such as dotted keys or an inline env table. */
+ * null where the layout is not the plain one, such as dotted keys or an inline env table. The bytes are tomlkit's,
+ * which Python's cua_mcp writes: a new line ends in \n, a new key takes the spaces that indent its table's header, a
+ * new env table follows the server's last sub-table, after a blank line unless one is there, with none after it. */
 function editCodexToml(
   text: string,
   server: Server,
@@ -209,11 +225,6 @@ function editCodexToml(
   toWrapper: boolean,
 ): string | null {
   const lines = text.split(/(?<=\n)/u);
-  const newline = (lines.find((line) => line.endsWith("\n")) ?? "\n").endsWith(
-    "\r\n",
-  )
-    ? "\r\n"
-    : "\n";
   const own = tableSpan(lines, ["mcp_servers", SERVER]);
   if (own === null) {
     return null;
@@ -240,7 +251,7 @@ function editCodexToml(
   const command = toWrapper ? wrapper : String(server.env[DRIVER_BIN]);
   const edited = [...lines];
   edited[commandAt] =
-    `${commandLine[1] ?? ""}${tomlString(command)}${commandLine[3] ?? ""}${commandLine[4] ?? ""}`;
+    `${commandLine[1] ?? ""}${sameKindOfString(commandLine[2] ?? "", command)}${commandLine[3] ?? ""}${commandLine[4] ?? ""}`;
   const envTable = tableSpan(lines, ["mcp_servers", SERVER, "env"]);
   if (!toWrapper) {
     if (envTable === null) {
@@ -258,35 +269,45 @@ function editCodexToml(
     edited.splice(binAt, 1);
     return edited.join("");
   }
-  const binLine = `${DRIVER_BIN} = ${tomlString(server.command)}${newline}`;
-  const lastContent = (start: number, end: number) => {
-    let at = end;
-    while (
-      at > start &&
-      !/\S/u.test((lines[at - 1] ?? "").replace(/#.*$/u, ""))
-    ) {
+  const binLine = `${DRIVER_BIN} = ${tomlString(server.command)}\n`;
+  if (envTable !== null) {
+    // After the table's last line that is not blank, a comment included.
+    let at = envTable[1];
+    while (at > envTable[0] && isBlank(lines[at - 1])) {
       at -= 1;
     }
-    return at;
-  };
-  const ending = (at: number) => {
     const before = edited[at - 1];
     if (before !== undefined && !before.endsWith("\n")) {
-      edited[at - 1] = `${before}${newline}`;
+      edited[at - 1] = `${before}\n`;
     }
-  };
-  if (envTable !== null) {
-    const at = lastContent(envTable[0], envTable[1]);
-    ending(at);
-    edited.splice(at, 0, binLine);
+    const lead = /^\s*/u.exec(lines[envTable[0] - 1] ?? "")?.[0] ?? "";
+    const indent = /^[^ ]*( +)/u.exec(lead)?.[1] ?? "";
+    edited.splice(at, 0, `${indent}${binLine}`);
     return edited.join("");
   }
-  const at = lastContent(ownStart, ownEnd);
-  ending(at);
+  // The server's sub-tables, such as [mcp_servers.cua-driver.tools.click], that follow it; tomlkit adds the env table
+  // after the last of them, and does not keep the layout where one stands apart from the server.
+  const within = (at: number) => {
+    const found = headerOf(lines[at] ?? "")?.path ?? [];
+    return (
+      found.length > 2 && found[0] === "mcp_servers" && found[1] === SERVER
+    );
+  };
+  let end = ownEnd;
+  while (end < lines.length && within(end)) {
+    end += 1;
+    while (end < lines.length && !isHeaderLine(lines[end] ?? "")) {
+      end += 1;
+    }
+  }
+  if (lines.some((_, at) => (at < ownStart || at >= end) && within(at))) {
+    return null;
+  }
+  const inner = headerOf(lines[ownStart - 1] ?? "")?.inner ?? "";
   edited.splice(
-    at,
+    end,
     0,
-    `${newline}[mcp_servers.${SERVER}.env]${newline}`,
+    `${isBlank(lines[end - 1]) ? "" : "\n"}[${inner}.env]\n`,
     binLine,
   );
   return edited.join("");
@@ -493,7 +514,7 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
     path.join(
       state,
       "mcp-server-backups",
-      utcStamp(yield* Clock.currentTimeMillis),
+      utcStamp(yield* Clock.currentTimeNanos),
     ),
   );
   const changed: Array<string> = [];

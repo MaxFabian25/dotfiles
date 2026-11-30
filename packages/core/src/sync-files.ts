@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Schema } from "effect";
+import { escapeJsonNonAscii } from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
 import { errorCodeOf, osErrorText, utcStamp } from "./portable.ts";
 
@@ -27,11 +28,27 @@ function failure(target: string) {
     new FilesError({ path: target, message: osErrorText(error) });
 }
 
+/** What lstat gives, or undefined where it fails for any reason: Python's os.path.islink and exists count a path that
+ * cannot be reached, such as one under a file (ENOTDIR) or under a folder that cannot be entered, as absent. */
+export function lstatOrAbsent(target: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a file is there, symlinks followed, as Python's Path.is_file says: false where stat fails for any reason. */
+export function isFile(target: string): boolean {
+  try {
+    return fs.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function readIfFile(target: string): Uint8Array | null {
-  const stat = fs.statSync(target, { throwIfNoEntry: false });
-  return stat?.isFile() === true
-    ? new Uint8Array(fs.readFileSync(target))
-    : null;
+  return isFile(target) ? new Uint8Array(fs.readFileSync(target)) : null;
 }
 
 /** The file's bytes, or null where no file is, as sync_files.contents gives them; a symlink is followed. */
@@ -46,8 +63,7 @@ export function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
 }
 
 function followed(target: string): string {
-  return fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ===
-    true
+  return lstatOrAbsent(target)?.isSymbolicLink() === true
     ? fs.realpathSync(target)
     : target;
 }
@@ -87,6 +103,8 @@ export class Files {
         const before = readIfFile(resolved);
         if (!this.saved.has(resolved)) {
           this.saved.set(resolved, before);
+          // As Python's mkdir(parents=True, mode=0o700) does, the mode is the backup folder's own, not its parents'.
+          fs.mkdirSync(path.dirname(this.backup), { recursive: true });
           fs.mkdirSync(this.backup, { recursive: true, mode: 0o700 });
           if (before !== null) {
             const copy = path.join(
@@ -119,7 +137,11 @@ export class Files {
       };
     }
     const where = path.join(this.backup, "files.json");
-    fs.writeFileSync(where, `${JSON.stringify(receipt, null, 2)}\n`, "utf8");
+    fs.writeFileSync(
+      where,
+      `${escapeJsonNonAscii(JSON.stringify(receipt, null, 2))}\n`,
+      "utf8",
+    );
     fs.chmodSync(where, 0o600);
   }
 
@@ -178,11 +200,14 @@ export class Files {
 }
 
 /** The backup folder of a run that writes the device's own files: CODEX_HOME/sync-backups/dotfiles/<UTC stamp>. */
-export function backupDirectory(roots: DeviceRoots, epochMs: number): string {
+export function backupDirectory(
+  roots: DeviceRoots,
+  epochNanos: bigint,
+): string {
   return path.join(
     roots.codexHome,
     "sync-backups",
     "dotfiles",
-    utcStamp(epochMs),
+    utcStamp(epochNanos),
   );
 }

@@ -475,6 +475,102 @@ describe("home files", () => {
     }
     expect(h.installed()[".local/bin/tool"]).toEqual(["tool 1\n", true]);
   });
+
+  test("a file whose folder is a file is named, and the rest delivered", async () => {
+    const h = new HomeFixture();
+    fs.mkdirSync(path.join(h.home, ".config"));
+    fs.writeFileSync(path.join(h.home, ".config/tool"), "a file\n");
+    expect((await h.deliver(false)).written).toEqual([
+      ".config/tool/rc",
+      ".local/bin/tool",
+    ]);
+    const delivery = await h.deliver();
+    expect(delivery.written).toEqual([".local/bin/tool"]);
+    expect(delivery.left.map(([relative]) => relative)).toEqual([
+      ".config/tool/rc",
+    ]);
+    expect(delivery.left[0]?.[1]).toStartWith("could not be delivered: ");
+    expect(h.installed()[".local/bin/tool"]).toEqual(["tool 1\n", true]);
+  });
+
+  test.skipIf(WINDOWS)(
+    "a file whose folder cannot be entered is named, and the rest delivered",
+    async () => {
+      const h = new HomeFixture();
+      fs.mkdirSync(path.join(h.home, ".config/tool"), { recursive: true });
+      fs.chmodSync(path.join(h.home, ".config/tool"), 0o000);
+      expect((await h.deliver(false)).written).toHaveLength(2);
+      const delivery = await h.deliver();
+      expect(delivery.written).toEqual([".local/bin/tool"]);
+      expect(delivery.left[0]?.[1]).toMatch(
+        /^could not be delivered: \[Errno 13\] Permission denied: /u,
+      );
+    },
+  );
+
+  test("a record's other keys are ignored, and a record that is not UTF-8 is refused", async () => {
+    const h = new HomeFixture();
+    const record = path.join(h.state, HOME_RECORD);
+    fs.writeFileSync(record, '{"files": {}, "note": "by hand"}');
+    expect((await h.deliver()).written).toHaveLength(2);
+    expect(fs.readFileSync(record, "utf8")).toStartWith('{\n  "files": {');
+    expect(fs.readFileSync(record, "utf8")).not.toContain("note");
+    fs.writeFileSync(record, Buffer.from('{"files": {"\xff": []}}', "latin1"));
+    h.release({ ".local/bin/tool": ["tool 2\n", true] });
+    const outcome = await h.attempt();
+    expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
+      "cannot read the record of delivered home files",
+    );
+    expect(h.installed()[".local/bin/tool"]).toEqual(["tool 1\n", true]);
+  });
+
+  test("names beyond ASCII are \\u escapes in the record and the backup receipt, as Python's json.dumps writes them", async () => {
+    const h = new HomeFixture();
+    h.release({ ".config/café.txt": ["c 1\n", false] });
+    fs.mkdirSync(path.join(h.home, ".config"), { recursive: true });
+    fs.writeFileSync(path.join(h.home, ".config/café.txt"), "c 1\n");
+    await h.deliver();
+    h.release({ ".config/café.txt": ["c 2\n", false] });
+    await h.deliver();
+    const record = fs.readFileSync(path.join(h.state, HOME_RECORD), "utf8");
+    expect(record).toContain('".config/caf\\u00e9.txt"');
+    const backups = path.join(h.state, "home-file-backups");
+    const receipts = fs
+      .readdirSync(backups)
+      .map((stamp) => path.join(backups, stamp, "files.json"))
+      .filter((file) => fs.existsSync(file))
+      .map((file) => fs.readFileSync(file, "utf8"));
+    expect(receipts.some((text) => text.includes("caf\\u00e9.txt"))).toBe(true);
+    expect(receipts.join("")).not.toContain("é");
+  });
+
+  test.skipIf(WINDOWS)(
+    "only each run's backup folder is private, as Python's mkdir(parents=True, mode=0o700) makes it",
+    async () => {
+      const h = new HomeFixture();
+      fs.mkdirSync(path.join(h.home, ".config/tool"), { recursive: true });
+      fs.writeFileSync(path.join(h.home, ".config/tool/rc"), "old\n");
+      fs.writeFileSync(
+        path.join(h.state, HOME_RECORD),
+        JSON.stringify({
+          files: {
+            ".config/tool/rc": [
+              new Bun.CryptoHasher("sha256").update("old\n").digest("hex"),
+            ],
+          },
+        }),
+      );
+      await h.deliver();
+      const backups = path.join(h.state, "home-file-backups");
+      const umask = process.umask();
+      expect(fs.statSync(backups).mode & 0o777).toBe(0o777 & ~umask);
+      for (const stamp of fs.readdirSync(backups)) {
+        expect(fs.statSync(path.join(backups, stamp)).mode & 0o777).toBe(
+          0o700 & ~umask,
+        );
+      }
+    },
+  );
 });
 
 describe("a pull delivers home files", () => {
@@ -688,6 +784,41 @@ describe("Windows hooks", () => {
     expect(fs.existsSync(path.join(w.home, ".claude/bin/linux-only.py"))).toBe(
       false,
     );
+  });
+
+  test("the home files and the settings files are backed up in a folder each, each numbered from 0001", async () => {
+    const w = new HooksFixture();
+    const old = path.join(w.home, ".claude/bin/example.py");
+    fs.mkdirSync(path.dirname(old), { recursive: true });
+    fs.writeFileSync(old, "old\n");
+    fs.writeFileSync(
+      path.join(w.state, HOME_RECORD),
+      JSON.stringify({
+        files: {
+          ".claude/bin/example.py": [
+            new Bun.CryptoHasher("sha256").update("old\n").digest("hex"),
+          ],
+        },
+      }),
+    );
+    w.write(".claude/settings.json", { model: "x" });
+    await w.delivered();
+    const backups = path.join(w.state, "home-file-backups");
+    expect(
+      fs
+        .readdirSync(backups)
+        .sort()
+        .map((stamp) => fs.readdirSync(path.join(backups, stamp)).sort()),
+    ).toEqual([
+      ["0001-example.py", "files.json"],
+      ["0001-settings.json", "files.json"],
+    ]);
+  });
+
+  test("a manifest's other keys are ignored", async () => {
+    const w = new HooksFixture();
+    fs.writeFileSync(w.manifest, JSON.stringify({ ...w.document, version: 1 }));
+    expect((await w.delivered(false)).written.length).toBeGreaterThan(0);
   });
 
   test("the merge keeps unrelated settings, hooks and approvals and is repeatable", async () => {

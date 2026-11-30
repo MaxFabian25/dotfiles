@@ -39,6 +39,70 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
     ));
 });
 
+describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => {
+  const ending = (args: ReadonlyArray<string>, home: string) => {
+    const child = Bun.spawnSync(
+      [process.execPath, CLI, "pull", "--json", ...args],
+      {
+        env: { ...ENV, HOME: home, USERPROFILE: home },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const read = decodeEnding(JSON.parse(child.stdout.toString()));
+    expect(child.exitCode).toBe(read.exitCode);
+    return read;
+  };
+
+  test("a usage error exits 2 and is named one, and --help exits 0", () => {
+    const pair = new Pair();
+    try {
+      for (const args of [
+        ["--wait", ""],
+        ["--wait=x"],
+        ["--update=yes"],
+        ["--wait"],
+        ["--bogus"],
+        ["--"],
+      ]) {
+        expect(ending(args, pair.home)).toMatchObject({
+          status: "usage-error",
+          exitCode: 2,
+        });
+      }
+      for (const args of [["--help"], ["-h"], ["--he"], ["--bogus", "-h"]]) {
+        expect(ending(args, pair.home)).toMatchObject({
+          status: "help",
+          exitCode: 0,
+        });
+      }
+      expect(ending(["--wait", "x", "--help"], pair.home).status).toBe(
+        "usage-error",
+      );
+    } finally {
+      pair.dispose();
+    }
+  });
+
+  test("--flag=value and a unique prefix of a flag are the flag", () => {
+    const pair = new Pair();
+    try {
+      commit(pair.public, "sync.py", recordingSync(0));
+      const read = ending(
+        [`--root=${pair.public}`, `--priv=${pair.private}`, "--wait=0"],
+        pair.home,
+      );
+      expect(read.status).not.toBe("usage-error");
+      expect(read.steps.map((step) => step.step).slice(0, 2)).toEqual([
+        "lock",
+        "clean",
+      ]);
+    } finally {
+      pair.dispose();
+    }
+  });
+});
+
 describe("dotfiles pull end to end", () => {
   test("with --json, stdout holds only the ending, and the sync's own report goes to stderr", async () => {
     const pair = new Pair();

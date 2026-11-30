@@ -5,7 +5,7 @@ import { isPlainRecord } from "./host-state.ts";
 import { deliverHomeFiles, HomeFilesError } from "./home-files.ts";
 import type { Delivery } from "./home-files.ts";
 import { osErrorText, utcStamp, utf8 } from "./portable.ts";
-import { Files, contents } from "./sync-files.ts";
+import { Files, contents, isFile, lstatOrAbsent } from "./sync-files.ts";
 
 export const WINDOWS_HOOKS_SOURCE = "config/agent-env/windows-hooks.json";
 const SCRIPT = /\.claude[/\\]bin[/\\]([\p{L}\p{N}_.-]+\.py)/gu;
@@ -35,8 +35,9 @@ const Manifest = Schema.Struct({
   files: Schema.Record(Schema.String, Schema.String),
   registrations: Schema.Record(Schema.String, Schema.Unknown),
 });
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- Python reads only "files" and "registrations", so another key is ignored
 const decodeManifest = Schema.decodeUnknownSync(Manifest, {
-  onExcessProperty: "error",
+  onExcessProperty: "ignore",
 });
 
 type Json = unknown;
@@ -188,15 +189,16 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
           : new HomeFilesError({ message: osErrorText(error) }),
     });
   const planned = yield* io(() => {
-    if (
-      fs.statSync(manifestPath, { throwIfNoEntry: false })?.isFile() !== true
-    ) {
+    if (!isFile(manifestPath)) {
       return null;
     }
     let manifest: typeof Manifest.Type;
     try {
       manifest = decodeManifest(
-        parseJson(fs.readFileSync(manifestPath, "utf8"), manifestPath),
+        parseJson(
+          utf8(new Uint8Array(fs.readFileSync(manifestPath))),
+          manifestPath,
+        ),
       );
     } catch (error) {
       throw error instanceof HomeFilesError
@@ -224,7 +226,7 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
       });
     }
     for (const [target, origin] of Object.entries(sources)) {
-      if (fs.statSync(origin, { throwIfNoEntry: false })?.isFile() !== true) {
+      if (!isFile(origin)) {
         throw new HomeFilesError({
           message: `${manifestPath}: missing Windows hook source for ${target}`,
         });
@@ -235,17 +237,9 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
   if (planned === null) {
     return { written: [], left: [] } satisfies Delivery;
   }
-  const files = new Files(
-    path.join(
-      state,
-      "home-file-backups",
-      utcStamp(yield* Clock.currentTimeMillis),
-    ),
-  );
   const delivery = yield* deliverHomeFiles(privateRoot, home, state, {
     apply: options.apply,
     sources: planned.sources,
-    files,
   });
   if (delivery.left.length > 0) {
     return {
@@ -260,11 +254,19 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
     } satisfies Delivery;
   }
   const written = [...delivery.written];
+  // A backup folder of its own, numbered from 0001, as Python's second Files writer makes one after the delivery.
+  const files = new Files(
+    path.join(
+      state,
+      "home-file-backups",
+      utcStamp(yield* Clock.currentTimeNanos),
+    ),
+  );
   for (const [host, wanted] of Object.entries(planned.registrations)) {
     const relativeTarget = host === "claude" ? TARGETS.claude : TARGETS.codex;
     const target = path.join(home, ...relativeTarget.split("/"));
     const before = yield* io(() => {
-      const kind = fs.lstatSync(target, { throwIfNoEntry: false });
+      const kind = lstatOrAbsent(target);
       if (kind !== undefined && (kind.isSymbolicLink() || !kind.isFile())) {
         throw new HomeFilesError({
           message: `${target}: Windows hook settings are not a plain file`,

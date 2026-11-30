@@ -419,6 +419,7 @@ export {
   endingOf,
   fetchOrigin,
   git,
+  helpEnding,
   LOCK_WAIT_SECONDS,
   pull,
   PullError,
@@ -428,6 +429,7 @@ export {
   SyncStep,
   SyncStepError,
   update,
+  usageEnding,
   withPullLock,
 } from "./pull.ts";
 export type { GitOptions, PullOptions, Say, SyncRequest } from "./pull.ts";

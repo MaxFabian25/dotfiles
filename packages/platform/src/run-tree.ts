@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import { Effect, Option, Schema } from "effect";
 
 export class TreeTimeoutError extends Schema.TaggedError<
@@ -35,6 +36,7 @@ export interface TreeRequest {
 }
 
 export interface TreeResult {
+  /** The exit status, or minus the number of the signal that ended the command, as Python's returncode gives it. */
   readonly exitCode: number;
   readonly stdout: Uint8Array;
   readonly stderr: Uint8Array;
@@ -134,11 +136,16 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
       signal.addEventListener("abort", () => stopTree(spawned.pid), {
         once: true,
       });
-      const [exitCode, stdout, stderr] = await Promise.all([
+      const [exited, stdout, stderr] = await Promise.all([
         spawned.exited,
         bytesOf(spawned.stdout),
         bytesOf(spawned.stderr),
       ]);
+      const ender = spawned.signalCode;
+      const exitCode =
+        ender === null
+          ? exited
+          : -(typeof ender === "number" ? ender : os.constants.signals[ender]);
       return { exitCode, stdout, stderr } satisfies TreeResult;
     },
     catch: (error) =>

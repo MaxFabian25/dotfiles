@@ -363,7 +363,7 @@ export const schedule = (options: ScheduleOptions) =>
       const writer = new Files(
         backupDirectory(
           DeviceRoots.current({ home: options.home, env: options.env }),
-          now,
+          yield* Clock.currentTimeNanos,
         ),
       );
       yield* Effect.try({

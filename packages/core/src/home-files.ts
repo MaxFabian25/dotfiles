@@ -2,9 +2,15 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Clock, Effect, Result, Schema } from "effect";
-import { compareCodeUnits } from "./host-state.ts";
-import { errorCodeOf, osErrorText, strerror, utcStamp } from "./portable.ts";
-import { Files, contents, sameBytes } from "./sync-files.ts";
+import { compareCodeUnits, escapeJsonNonAscii } from "./host-state.ts";
+import {
+  errorCodeOf,
+  osErrorText,
+  strerror,
+  utcStamp,
+  utf8,
+} from "./portable.ts";
+import { Files, contents, lstatOrAbsent, sameBytes } from "./sync-files.ts";
 import type { FilesError } from "./sync-files.ts";
 
 export const HOME_SOURCE = "config/agent-env/home";
@@ -103,8 +109,9 @@ function digest(data: Uint8Array): string {
 const RecordSchema = Schema.Struct({
   files: Schema.Record(Schema.String, Schema.Array(Schema.String)),
 });
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- Python reads only "files", so another key is ignored and the next write leaves it out
 const decodeRecord = Schema.decodeUnknownResult(RecordSchema, {
-  onExcessProperty: "error",
+  onExcessProperty: "ignore",
 });
 
 type Known = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -112,7 +119,7 @@ type Known = Readonly<Record<string, ReadonlyArray<string>>>;
 function readRecord(record: string): Known {
   let raw: unknown;
   try {
-    raw = JSON.parse(fs.readFileSync(record, "utf8"));
+    raw = JSON.parse(utf8(new Uint8Array(fs.readFileSync(record))));
   } catch (error) {
     if (errorCodeOf(error) === "ENOENT") {
       return {};
@@ -148,7 +155,7 @@ function writeRecord(record: string, known: Known): void {
     // Python's NamedTemporaryFile makes the record readable by its owner only.
     fs.writeFileSync(
       temporary,
-      `${JSON.stringify({ files: sortedKeys(known) }, null, 2)}\n`,
+      `${escapeJsonNonAscii(JSON.stringify({ files: sortedKeys(known) }, null, 2))}\n`,
       { mode: 0o600 },
     );
     fs.renameSync(temporary, record);
@@ -170,8 +177,6 @@ export interface DeliverOptions {
   readonly apply: boolean;
   /** Path under home to source file, in place of the private checkout's home files. */
   readonly sources?: Readonly<Record<string, string>> | undefined;
-  /** The writer whose backup folder keeps each replaced file, shared with a caller that writes more. */
-  readonly files?: Files | undefined;
 }
 
 /** Deliver the private checkout's home files: each file under config/agent-env/home goes to the same path under home,
@@ -201,15 +206,13 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   let saved = JSON.stringify(sortedKeys(known));
   const sources =
     options.sources ?? (yield* io(() => homeSourceFiles(privateRoot)));
-  const files =
-    options.files ??
-    new Files(
-      path.join(
-        state,
-        "home-file-backups",
-        utcStamp(yield* Clock.currentTimeMillis),
-      ),
-    );
+  const files = new Files(
+    path.join(
+      state,
+      "home-file-backups",
+      utcStamp(yield* Clock.currentTimeNanos),
+    ),
+  );
   const written: Array<string> = [];
   const left: Array<readonly [string, string]> = [];
   for (const [relative, source] of Object.entries(sources)) {
@@ -217,7 +220,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
     const step = Effect.gen(function* () {
       const data = yield* io(() => new Uint8Array(fs.readFileSync(source)));
       const wantExecutable = executable(source);
-      const kind = fs.lstatSync(destination, { throwIfNoEntry: false });
+      const kind = yield* io(() => lstatOrAbsent(destination));
       if (kind !== undefined && (kind.isSymbolicLink() || !kind.isFile())) {
         return "is not a plain file";
       }

@@ -51,7 +51,12 @@ const STATUS_NAMES = [
   "stopped",
 ] as const;
 const SYNC_OUTCOMES = ["done", "changes", "failed", "failed"] as const;
-export const StatusName = Schema.Literals(STATUS_NAMES);
+/** Besides a run's four: arguments that argparse refuses, which exit 2, and --help, which exits 0. */
+export const StatusName = Schema.Literals([
+  ...STATUS_NAMES,
+  "usage-error",
+  "help",
+]);
 export type StatusName = typeof StatusName.Type;
 
 export const StepRecord = Schema.Struct({
@@ -83,6 +88,25 @@ export function endingOf(
     steps,
     stop,
   };
+}
+
+/** The ending of a run whose arguments argparse would refuse, which exits 2 as pull.py's usage error does. */
+export function usageEnding(
+  command: Ending["command"],
+  reason: string,
+): Ending {
+  return {
+    command,
+    status: "usage-error",
+    exitCode: 2,
+    steps: [],
+    stop: reason,
+  };
+}
+
+/** The ending of --help, which prints the usage and exits 0. */
+export function helpEnding(command: Ending["command"]): Ending {
+  return { command, status: "help", exitCode: 0, steps: [], stop: null };
 }
 
 /** Where a run's own lines go: out for what it did or would do, err for what it left or why it stopped. With --json,
@@ -165,6 +189,41 @@ function removeLeftovers(records: string, now: number): void {
   }
 }
 
+/** A string as Python's repr writes it, for the paths and flags of a command. */
+function pythonRepr(value: string): string {
+  const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
+  const named: Readonly<Record<string, string>> = {
+    "\\": "\\\\",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+    [quote]: `\\${quote}`,
+  };
+  let out = "";
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    out +=
+      named[char] ??
+      (code < 0x20 || (code >= 0x7f && code <= 0xa0)
+        ? `\\x${code.toString(16).padStart(2, "0")}`
+        : char);
+  }
+  return `${quote}${out}${quote}`;
+}
+
+/** sys.executable of the pull.py the timer runs through `uv run`: the Python of the release's own environment. */
+function pythonExecutable(
+  root: string,
+  interpreter: ReadonlyArray<string> | null,
+): string {
+  if (interpreter !== null) {
+    return interpreter[0] ?? "";
+  }
+  return process.platform === "win32"
+    ? path.join(root, ".venv", "Scripts", "python.exe")
+    : path.join(root, ".venv", "bin", "python");
+}
+
 const runPythonSync = Effect.fn("runPythonSync")(function* (
   request: SyncRequest,
   interpreter: ReadonlyArray<string> | null,
@@ -223,9 +282,10 @@ const runPythonSync = Effect.fn("runPythonSync")(function* (
       stopWithCaller: true,
     }).pipe(
       Effect.catchTags({
+        // str(subprocess.TimeoutExpired), with the command pull.py runs: the release's Python, not uv's prefix.
         TreeTimeoutError: () =>
           new SyncStepError({
-            message: `sync.py did not finish within ${String(request.timeoutSeconds)} seconds`,
+            message: `Command '[${[pythonExecutable(request.root, interpreter), ...command.slice(python.length)].map(pythonRepr).join(", ")}]' timed out after ${String(request.timeoutSeconds)} seconds`,
           }),
         TreeSpawnError: (error) =>
           new SyncStepError({

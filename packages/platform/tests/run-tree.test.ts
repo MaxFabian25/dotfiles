@@ -27,6 +27,16 @@ describe("runTree", () => {
     expect(new TextDecoder().decode(result.stderr)).toBe("said");
   });
 
+  test.skipIf(process.platform === "win32")(
+    "a command a signal ends has minus the signal's number, as Python's returncode",
+    async () => {
+      const result = await Effect.runPromise(
+        runTree({ cmd: ["sh", "-c", "kill -9 $$"] }),
+      );
+      expect(result.exitCode).toBe(-9);
+    },
+  );
+
   test("the time limit stops the command and what it started", async () => {
     // The command starts a child, names it in the marker and waits on it; a slow start gets a longer limit.
     const startsAChild = [

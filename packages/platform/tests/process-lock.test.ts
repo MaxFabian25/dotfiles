@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
-import { ProcessLock } from "../src/index.ts";
+import { ProcessLock, processRunning, processStart } from "../src/index.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 
@@ -220,6 +220,13 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
         }
       }).pipe(Effect.provide(ProcessLock.layer)),
     ));
+
+  test("a PID that no process has is not running, and this process is", () => {
+    // On Windows the first is the ERROR_INVALID_PARAMETER of OpenProcess, the one failure that means no process.
+    expect(processRunning(4_194_300, null)).toBe(false);
+    expect(processRunning(4_194_300, "1")).toBe(false);
+    expect(processRunning(process.pid, processStart())).toBe(true);
+  });
 
   test("each engine names the other's recording lock as its holder", async () => {
     const pyBin = Bun.which("python3") ?? Bun.which("python");

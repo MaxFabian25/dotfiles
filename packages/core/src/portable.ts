@@ -94,11 +94,13 @@ export function homeRelative(home: string, target: string): string {
     : target;
 }
 
-/** A UTC stamp as Python's strftime('%Y%m%dT%H%M%S%fZ') writes one, with the microseconds the clock gives. */
-export function utcStamp(epochMs: number): string {
-  const iso = new Date(epochMs).toISOString();
-  const digits = iso.replace(/[-:]/gu, "");
-  return `${digits.slice(0, 15)}${digits.slice(16, 19)}000Z`;
+/** A UTC stamp as Python's strftime('%Y%m%dT%H%M%S%fZ') writes one, to the microsecond, from Clock.currentTimeNanos.
+ * Two writers that start a moment apart, such as the home files and the Windows hooks of one pull, get two folders. */
+export function utcStamp(epochNanos: bigint): string {
+  const iso = new Date(Number(epochNanos / 1_000_000n)).toISOString();
+  const digits = iso.replace(/[-:]/gu, "").slice(0, 15);
+  const micros = String((epochNanos / 1000n) % 1_000_000n).padStart(6, "0");
+  return `${digits}${micros}Z`;
 }
 
 /** The user name as Python's getpass.getuser() reads it. */

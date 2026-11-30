@@ -759,6 +759,45 @@ describe.skipIf(PYTHON === null)("the Python sync step", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  test.skipIf(process.platform === "win32")(
+    "a sync a signal ends is named by minus the signal's number, as Python names it",
+    async () => {
+      const root = tempRoot();
+      expect(
+        failure(
+          await sync(
+            root,
+            "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n",
+          ),
+        ),
+      ).toStartWith(
+        "sync.py exited -9 without recording how it ended, as after a crash or a kill; ",
+      );
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  );
+
+  test("a sync past its time limit stops as Python's TimeoutExpired names it", async () => {
+    const root = tempRoot();
+    const stop = failure(
+      await sync(root, "import time\ntime.sleep(30)\n", { timeoutSeconds: 1 }),
+    );
+    const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
+    const head = [
+      python[0] ?? "",
+      path.join(root, "sync.py"),
+      "--public",
+      path.join(root, "setup"),
+      "--check",
+      "--ending",
+    ]
+      .map(repr)
+      .join(", ");
+    expect(stop).toStartWith(`Command '[${head}, `);
+    expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   test("the record's folder goes whether the sync ended well or not, and so does one left over a day ago", async () => {
     const root = tempRoot();
     const records = path.join(root, "state", "sync-endings");
