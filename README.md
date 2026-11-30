@@ -235,8 +235,8 @@ schedule or authorise publishing private content.
 
 ## Dependency updates
 
-[Dependabot](.github/dependabot.yml) checks GitHub Actions and both uv projects, at the repository root
-and in `packages/prose`, weekly. Version-update PRs wait until a release is one day old. Dependabot
+[Dependabot](.github/dependabot.yml) checks GitHub Actions, the uv project at the repository root and
+the npm project in `packages/prose`, weekly. Version-update PRs wait until a release is one day old. Dependabot
 security updates use a separate repository setting and bypass that wait and the weekly schedule.
 The normal PR checks and merge controls apply. Dependabot does not update setup source pins or mise tool pins.
 

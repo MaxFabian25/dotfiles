@@ -38,7 +38,8 @@ Codex loads project skills from `.agents/skills`; see the official
 
 If you already use a marketplace that lists Prose, install its plugin entry instead. The release
 payload is the repository's `plugin/` directory. Writing prose requires no build step; running the
-bundled helper scripts (`scan_prose.py`, `contrast.py`, and `page_width.py`) uses Python 3.
+bundled helper scripts (`scan_prose.mjs`, `contrast.mjs`, and `page_width.mjs`) uses Node.js 22 or
+later, or Bun.
 
 ## How it works
 

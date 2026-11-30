@@ -107,7 +107,7 @@ efter reglerne dér.
 Når opgaven eller den styrende arbejdsgang kræver afprøvning med læsere, brug
 [proceduren for afprøvning](readability-and-reader-testing.md#reader-testing) og dens danske tillæg.
 
-Kør [scan_prose.py](../scripts/scan_prose.py) med `--lang da` på dansk prosa længere end et par
+Kør [scan_prose.mjs](../scripts/scan_prose.mjs) med `--lang da` på dansk prosa længere end et par
 afsnit, og tag stilling til hvert fund i sin sammenhæng.
 
 Arbejdet med dansk prosa er afsluttet når alle relevante danske regler er fulgt: stavning, bøjning

@@ -5,7 +5,9 @@
     "./node_modules/effect-config/oxlint/base.json"
   ],
   "ignorePatterns": [
-    "packages/prose/**",
+    "packages/prose/plugin/**",
+    "packages/prose/eval/tasks/**",
+    "packages/prose/node_modules/**",
     "packages/visual/**",
     "skills/**",
     "tests/**",
