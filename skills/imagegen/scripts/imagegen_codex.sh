@@ -27,7 +27,7 @@ set -euo pipefail
 
 err() { printf 'Error: %s\n' "$1" >&2; exit 1; }
 
-command -v codex >/dev/null 2>&1 || err "codex CLI not found on PATH. Install/login to codex, or use the image_gen.py API fallback."
+command -v codex >/dev/null 2>&1 || err "codex CLI not found on PATH. Install/login to codex, or use the image_gen.mjs API fallback."
 
 OUT="" ; PROMPT="" ; PROMPT_FILE="" ; SIZE="" ; EXTRA="" ; MODEL=""
 SANDBOX="workspace-write" ; TIMEOUT="600" ; TRANSPARENT="false" ; DRY="false"
@@ -123,4 +123,4 @@ fi
 echo "Last codex message:" >&2
 cat "$LAST_MSG" >&2 || true
 err "codex finished but the expected output file was not created: $OUT_ABS
-If codex could not reach the network in workspace-write mode, retry with --sandbox danger-full-access, or use the image_gen.py API fallback."
+If codex could not reach the network in workspace-write mode, retry with --sandbox danger-full-access, or use the image_gen.mjs API fallback."

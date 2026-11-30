@@ -10,7 +10,7 @@
 // tab that thinks it is in the background throttles its timers and requestAnimationFrame.
 //
 // As a module: const page = await connect('NAME'); await page.send('Runtime.evaluate', {...}); page.close().
-// The socket and page URL come through ab_session.py when NAME saved launch flags there, because a command
+// The socket and page URL come through ab_session.mjs, run with bun, when NAME saved launch flags there, because a command
 // without them restarts the session's browser.
 
 import { execFileSync } from 'node:child_process';
@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 function agentBrowser(name, args) {
 	const saved = join(homedir(), '.local/state/agent-browser-sessions', `${name}.json`);
 	const [file, argv] = existsSync(saved)
-		? ['python3', [join(dirname(fileURLToPath(import.meta.url)), 'ab_session.py'), 'run', name, ...args]]
+		? [process.versions.bun ? process.execPath : 'bun',
+			['--no-env-file', join(dirname(fileURLToPath(import.meta.url)), 'ab_session.mjs'), 'run', name, ...args]]
 		: ['agent-browser', ['--session', name, ...args]];
 	return execFileSync(file, argv, { encoding: 'utf8' }).trim();
 }

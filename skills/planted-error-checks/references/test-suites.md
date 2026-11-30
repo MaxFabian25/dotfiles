@@ -1,6 +1,6 @@
 # Planting faults in code test suites
 
-Read this when planting faults into a code repository's test suite, sampling random mutations, running sandboxed fault checks, or invoking `scripts/plant.py`.
+Read this when planting faults into a code repository's test suite, sampling random mutations, running sandboxed fault checks, or invoking `scripts/plant.mjs`.
 
 The same method shows which tests in a code repository earn their keep. The source code is where the
 faults go, and each test is a check.
@@ -24,9 +24,10 @@ faults go, and each test is a check.
   cannot read as success; and, for each new guard, a swapped argument of the same type, a changed
   constant, a member dropped from a list the code reads, a statement moved past its neighbour, and a
   secret added to an output.
-- For the faults you choose yourself, run `scripts/plant.py` from this skill's folder. Start the run
-  with `agent-job start NAME -- python3 -I scripts/plant.py SOURCE TEST PLANTS_JSON ...` and wait
-  with `agent-job wait NAME --timeout SECONDS` in background mode, because a restart of the agent
+- For the faults you choose yourself, run `scripts/plant.mjs` from this skill's folder. Start the run
+  with `agent-job start NAME -- bun --no-env-file scripts/plant.mjs SOURCE TEST PLANTS_JSON ...` and
+  wait with `agent-job wait NAME --timeout SECONDS` in background mode, because a restart of the agent
   app cancels a plant run, and a Claude Code hook refuses one outside `agent-job` or
-  `omarchy-run start`. With no arguments or with `--help`, `python3 -I scripts/plant.py` prints its
-  usage, the plant file's format and its outcomes. It runs each plant without a sandbox of its own.
+  `omarchy-run start`. With no arguments or with `--help`, `bun --no-env-file scripts/plant.mjs`
+  prints its usage, the plant file's format and its outcomes. TEST may be a Python file, a Bun test
+  file (`*.test.ts`) or a script of its own. It runs each plant without a sandbox of its own.

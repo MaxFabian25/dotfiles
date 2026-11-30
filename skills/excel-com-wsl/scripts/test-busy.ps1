@@ -1,5 +1,5 @@
 <#
-Test helper for test_fixtures.py. Keeps the Excel of one running job busy, the way a large workbook does on its own:
+Test helper for test_fixtures.mjs. Keeps the Excel of one running job busy, the way a large workbook does on its own:
 it finds the job's open workbook in the running object table, takes that Excel's Application object and rebuilds the
 calculation, again and again, so the job's own calls meet a calculating Excel. It never starts an Excel. It lets go
 once the job has closed the copy it reopened, because Excel can't quit while another client holds it, and ends at the

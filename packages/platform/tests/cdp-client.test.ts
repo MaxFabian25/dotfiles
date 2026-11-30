@@ -67,4 +67,85 @@ describe("CdpClient", () => {
       await server.stop(true);
     }
   });
+
+  test("sends a call to an attached target's session only when asked", async () => {
+    const received: Array<unknown> = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(req, srv) {
+        return srv.upgrade(req)
+          ? undefined
+          : new Response("upgrade required", { status: 426 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const parsed: unknown = JSON.parse(String(raw));
+          received.push(parsed);
+          if (Predicate.isObject(parsed)) {
+            ws.send(JSON.stringify({ id: parsed["id"], result: {} }));
+          }
+        },
+      },
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const cdp = yield* CdpClient;
+          yield* cdp.withSession(
+            `ws://127.0.0.1:${String(server.port)}/devtools/browser/1`,
+            (session) =>
+              Effect.gen(function* () {
+                yield* session.send("Target.getTargets");
+                yield* session.send(
+                  "Runtime.evaluate",
+                  { expression: "1" },
+                  "S1",
+                );
+              }),
+          );
+        }).pipe(Effect.provide(CdpClient.layer)),
+      );
+      expect(received).toEqual([
+        { id: 1, method: "Target.getTargets", params: {} },
+        {
+          id: 2,
+          method: "Runtime.evaluate",
+          params: { expression: "1" },
+          sessionId: "S1",
+        },
+      ]);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  test("stops waiting for a socket that does not open within openTimeout", async () => {
+    // A server that takes the connection and never answers its upgrade, as Chrome does while it asks the user.
+    const silent = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: { data() {} },
+    });
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          const cdp = yield* CdpClient;
+          return yield* Effect.result(
+            cdp.withSession(
+              `ws://127.0.0.1:${String(silent.port)}/devtools/browser/1`,
+              () => Effect.succeed("opened"),
+              { openTimeout: "100 millis" },
+            ),
+          );
+        }).pipe(Effect.provide(CdpClient.layer)),
+      );
+      expect(Result.isFailure(outcome)).toBe(true);
+      if (Result.isFailure(outcome)) {
+        expect(outcome.failure.method).toBe("connect");
+        expect(outcome.failure.message).toContain("did not open within 100ms");
+      }
+    } finally {
+      silent.stop(true);
+    }
+  });
 });

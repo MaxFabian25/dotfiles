@@ -1,0 +1,1510 @@
+{
+  "help": {
+    "status": 0,
+    "stdout": "{help:main}",
+    "stderr": "",
+    "requests": [],
+    "files": {}
+  },
+  "no arguments": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:main}image_gen.mjs: error: the following arguments are required: command\n",
+    "requests": [],
+    "files": {}
+  },
+  "unknown command": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:main}image_gen.mjs: error: argument command: invalid choice: 'paint' (choose from 'generate', 'generate-batch', 'edit')\n",
+    "requests": [],
+    "files": {}
+  },
+  "subcommand help": {
+    "status": 0,
+    "stdout": "{help:generate}",
+    "stderr": "",
+    "requests": [],
+    "files": {}
+  },
+  "batch help": {
+    "status": 0,
+    "stdout": "{help:generate-batch}",
+    "stderr": "",
+    "requests": [],
+    "files": {}
+  },
+  "edit help": {
+    "status": 0,
+    "stdout": "{help:edit}",
+    "stderr": "",
+    "requests": [],
+    "files": {}
+  },
+  "unknown option before the command": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:main}image_gen.mjs: error: unrecognized arguments: --foo\n",
+    "requests": [],
+    "files": {}
+  },
+  "-- before the command": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: x\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "extra argument": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:main}image_gen.mjs: error: unrecognized arguments: extra\n",
+    "requests": [],
+    "files": {}
+  },
+  "ambiguous abbreviation": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:generate}image_gen.mjs generate: error: ambiguous option: --s could match --size, --scene, --subject, --style\n",
+    "requests": [],
+    "files": {}
+  },
+  "abbreviations": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"o/image_1.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"hi\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "not a whole number": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:generate}image_gen.mjs generate: error: argument --n: invalid int value: 'two'\n",
+    "requests": [],
+    "files": {}
+  },
+  "value missing": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:generate}image_gen.mjs generate: error: argument --prompt: expected one argument\n",
+    "requests": [],
+    "files": {}
+  },
+  "flag given a value": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:generate}image_gen.mjs generate: error: argument --force: ignored explicit argument '1'\n",
+    "requests": [],
+    "files": {}
+  },
+  "batch needs --input": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:generate-batch}image_gen.mjs generate-batch: error: the following arguments are required: --input\n",
+    "requests": [],
+    "files": {}
+  },
+  "edit needs --image": {
+    "status": 2,
+    "stdout": "",
+    "stderr": "{usage:edit}image_gen.mjs edit: error: the following arguments are required: --image\n",
+    "requests": [],
+    "files": {}
+  },
+  "n above 10": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: --n must be between 1 and 10\n",
+    "requests": [],
+    "files": {}
+  },
+  "concurrency above 25": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: --concurrency must be between 1 and 25\n",
+    "requests": [],
+    "files": {}
+  },
+  "max attempts 0": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: --max-attempts must be between 1 and 10\n",
+    "requests": [],
+    "files": {}
+  },
+  "compression above 100": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: --output-compression must be between 0 and 100\n",
+    "requests": [],
+    "files": {}
+  },
+  "batch needs --out-dir": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: generate-batch requires --out-dir\n",
+    "requests": [],
+    "files": {}
+  },
+  "downscale 0": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: --downscale-max-dim must be >= 1\n",
+    "requests": [],
+    "files": {}
+  },
+  "not a GPT Image model": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: model must be a GPT Image model (for example gpt-image-1.5, gpt-image-1, or gpt-image-1-mini).\n",
+    "requests": [],
+    "files": {}
+  },
+  "size not multiple of 16": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: gpt-image-2 size width and height must be multiples of 16px.\n",
+    "requests": [],
+    "files": {}
+  },
+  "size edge too long": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: gpt-image-2 size maximum edge length must be less than or equal to 3840px.\n",
+    "requests": [],
+    "files": {}
+  },
+  "size ratio above 3": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: gpt-image-2 size long edge to short edge ratio must not exceed 3:1.\n",
+    "requests": [],
+    "files": {}
+  },
+  "size too few pixels": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: gpt-image-2 size total pixels must be at least 655,360 and no more than 8,294,400.\n",
+    "requests": [],
+    "files": {}
+  },
+  "size not WxH": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: size must be auto or WIDTHxHEIGHT, for example 1024x1024.\n",
+    "requests": [],
+    "files": {}
+  },
+  "legacy size": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: size must be one of 1024x1024, 1536x1024, 1024x1536, or auto for this GPT Image model.\n",
+    "requests": [],
+    "files": {}
+  },
+  "bad quality": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: quality must be one of low, medium, high, or auto.\n",
+    "requests": [],
+    "files": {}
+  },
+  "bad background": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: background must be one of transparent, opaque, or auto.\n",
+    "requests": [],
+    "files": {}
+  },
+  "transparent on gpt-image-2": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: transparent backgrounds are not supported in gpt-image-2, the latest model. Use --model gpt-image-1.5 --background transparent --output-format png instead.\n",
+    "requests": [],
+    "files": {}
+  },
+  "transparent JPEG": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nError: transparent background requires output-format png or webp.\n",
+    "requests": [],
+    "files": {}
+  },
+  "input fidelity on gpt-image-2": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: input_fidelity is not supported in gpt-image-2 because image inputs always use high fidelity for this model.\n",
+    "requests": [],
+    "files": {}
+  },
+  "bad output format": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nError: output-format must be png, jpeg, jpg, or webp.\n",
+    "requests": [],
+    "files": {}
+  },
+  "no key": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "Error: OPENAI_API_KEY is not set. Export it before running.\n",
+    "requests": [],
+    "files": {}
+  },
+  "no key, dry run": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "Warning: OPENAI_API_KEY is not set; dry-run only.\n",
+    "requests": [],
+    "files": {}
+  },
+  "prompt and prompt file": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nError: Use --prompt or --prompt-file, not both.\n",
+    "requests": [],
+    "files": {}
+  },
+  "no prompt": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nError: Missing prompt. Use --prompt or --prompt-file.\n",
+    "requests": [],
+    "files": {}
+  },
+  "prompt file missing": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nError: Prompt file not found: nope.txt\n",
+    "requests": [],
+    "files": {}
+  },
+  "dry run": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "dry run with every field": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"moderation\": \"low\",\n  \"n\": 1,\n  \"output_compression\": 80,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Use case: ads\\nPrimary request: A cat\\nScene/background: beach\\nSubject: dog\\nStyle/medium: oil\\nComposition/framing: wide\\nLighting/mood: noon\\nColor palette: warm\\nMaterials/textures: wood\\nText (verbatim): \\\"Sale \\\"50%\\\"\\\"\\nConstraints: no logos\\nAvoid: blur\",\n  \"quality\": \"high\",\n  \"size\": \"1024x1536\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "dry run without augmenting": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "dry run from a prompt file": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A lighthouse\\nat dusk, caf\\u00e9 sign\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "dry run with non-ASCII": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: \\u00c5 \\u732b \\ud83d\\udc31 tab\\there\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "output without a suffix": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"x/y.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "output suffix not the format": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"x/y.jpg\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\nWarning: Output extension .jpg does not match output-format png.\n",
+    "requests": [],
+    "files": {}
+  },
+  "output into a folder": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 2,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"outdir/image_1.png\",\n    \"outdir/image_2.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "output folder": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 3,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"made/here/image_1.png\",\n    \"made/here/image_2.png\",\n    \"made/here/image_3.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "numbered outputs, path tidied": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 3,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"a/b/c-1.png\",\n    \"a/b/c-2.png\",\n    \"a/b/c-3.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "downscale suffix without a dash": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 2,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output-1.png\",\n    \"output/imagegen/output-2.png\"\n  ],\n  \"outputs_downscaled\": [\n    \"output/imagegen/output-1-web.png\",\n    \"output/imagegen/output-2-web.png\"\n  ],\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "downscale suffix with an underscore": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": [\n    \"output/imagegen/output_small.png\"\n  ],\n  \"prompt\": \"Primary request: A cat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "edit dry run": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/edits\",\n  \"image\": [\n    \"in.png\",\n    \"in.png\"\n  ],\n  \"input_fidelity\": \"low\",\n  \"mask\": \"mask.png\",\n  \"model\": \"gpt-image-1.5\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: x\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "edit mask not PNG": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/edits\",\n  \"image\": [\n    \"in.png\"\n  ],\n  \"mask\": \"mask.jpg\",\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"output/imagegen/output.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: x\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\nWarning: Mask should be a PNG with an alpha channel: mask.jpg\n",
+    "requests": [],
+    "files": {}
+  },
+  "edit image missing": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nError: Image file not found: none.png\n",
+    "requests": [],
+    "files": {}
+  },
+  "batch dry run": {
+    "status": 0,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"job\": 1,\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"o/001-a-red-fox-in-snow.png\"\n  ],\n  \"outputs_downscaled\": [\n    \"o/001-a-red-fox-in-snow-web.png\"\n  ],\n  \"prompt\": \"Primary request: A red fox in snow\\nStyle/medium: flat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n{\n  \"endpoint\": \"/v1/images/generations\",\n  \"job\": 2,\n  \"model\": \"gpt-image-2\",\n  \"n\": 2,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"o/whale-1.png\",\n    \"o/whale-2.png\"\n  ],\n  \"outputs_downscaled\": [\n    \"o/whale-1-web.png\",\n    \"o/whale-2-web.png\"\n  ],\n  \"prompt\": \"Primary request: Blue whale\\nStyle/medium: watercolor\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n{\n  \"endpoint\": \"/v1/images/generations\",\n  \"job\": 3,\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"o/003-caf-ber-sign.png\"\n  ],\n  \"outputs_downscaled\": [\n    \"o/003-caf-ber-sign-web.png\"\n  ],\n  \"prompt\": \"Primary request: Caf\\u00e9 \\u00fcber sign!!\\nScene/background: street\\nStyle/medium: flat\",\n  \"quality\": \"high\",\n  \"size\": \"1536x1024\"\n}\n{\n  \"endpoint\": \"/v1/images/generations\",\n  \"job\": 4,\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"jpeg\",\n  \"outputs\": [\n    \"o/long.jpeg\"\n  ],\n  \"outputs_downscaled\": [\n    \"o/long-web.jpeg\"\n  ],\n  \"prompt\": \"Primary request: very long prompt words very long prompt words very long prompt words very long prompt words very long prompt words very long prompt words\\nStyle/medium: flat\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n{\n  \"background\": \"transparent\",\n  \"endpoint\": \"/v1/images/generations\",\n  \"job\": 5,\n  \"model\": \"gpt-image-1.5\",\n  \"n\": 1,\n  \"output_format\": \"webp\",\n  \"outputs\": [\n    \"o/005-stamp.webp\"\n  ],\n  \"outputs_downscaled\": [\n    \"o/005-stamp-web.webp\"\n  ],\n  \"prompt\": \"Primary request: Stamp\\nStyle/medium: flat\",\n  \"quality\": \"medium\",\n  \"size\": \"1024x1024\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\n",
+    "requests": [],
+    "files": {}
+  },
+  "batch stops at a bad job": {
+    "status": 1,
+    "stdout": "{\n  \"endpoint\": \"/v1/images/generations\",\n  \"job\": 1,\n  \"model\": \"gpt-image-2\",\n  \"n\": 1,\n  \"output_format\": \"png\",\n  \"outputs\": [\n    \"o/001-a-fox.png\"\n  ],\n  \"outputs_downscaled\": null,\n  \"prompt\": \"Primary request: A fox\",\n  \"quality\": \"medium\",\n  \"size\": \"auto\"\n}\n",
+    "stderr": "OPENAI_API_KEY is set.\nError: gpt-image-2 size width and height must be multiples of 16px.\n",
+    "requests": [],
+    "files": {}
+  },
+  "batch job without a prompt": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nError: Missing prompt for job 2\n",
+    "requests": [],
+    "files": {}
+  },
+  "batch fields null": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nAttributeError: 'NoneType' object has no attribute 'items'\n",
+    "requests": [],
+    "files": {}
+  },
+  "generate": {
+    "status": 0,
+    "stdout": "Wrote out/cat.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/cat.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "generate with organization and project": {
+    "status": 0,
+    "stdout": "Wrote out/cat.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": "org-test",
+        "project": "proj-test",
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/cat.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "generate two into a folder": {
+    "status": 0,
+    "stdout": "Wrote out/image_1.png\nWrote out/image_2.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 2,
+          "output_format": "png",
+          "quality": "low",
+          "size": "1024x1024"
+        }
+      }
+    ],
+    "files": {
+      "out/image_2.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00",
+      "out/image_1.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "generate onto an existing file": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\nError: Output already exists: outdir/x.png (use --force to overwrite)\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {}
+  },
+  "generate with --force": {
+    "status": 0,
+    "stdout": "Wrote outdir/x.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "outdir/x.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "downscale PNG": {
+    "status": 0,
+    "stdout": "Wrote out/cat.png\nWrote out/cat-web.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/cat-web.png": {
+        "width": 24,
+        "height": 16,
+        "rgba": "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"
+      },
+      "out/cat.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "downscale WebP": {
+    "status": 0,
+    "stdout": "Wrote out/cat.webp\nWrote out/cat-web.webp\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "webp",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/cat-web.webp": {
+        "width": 24,
+        "height": 16,
+        "rgba": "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"
+      },
+      "out/cat.webp": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "downscale JPEG": {
+    "status": 0,
+    "stdout": "Wrote out/cat.jpeg\nWrote out/cat-web.jpeg\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "jpeg",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/cat.jpeg": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00",
+      "out/cat-web.jpeg": {
+        "width": 24,
+        "height": 16,
+        "rgba": "//n6///3+P///P////3///L0///6+/////r////3////8v///+n////a///+0vX/+tPu///f9P//7fz///j////4////+f////v////7///+/////P////7////+//////r6///4+P///f////7///X5///7/v////v///Tm///mzPP/0q3Y/72Quf+1h67/tIip/7uUr//Tscn/687g///p9///9/////v////9///9/f///P////z////5/fz///v4///59/////3//P////f////4////6en//8zC5P+ljLb/jGaV/3lJe/96RHX/fEd1/4FMdv+aapD/u5Cu/+PC1f/54uz///n////8///9+/7/+v79//z////5//3///z1///89v/9//z/+f////X////p9f//wcff/5iStP9tWIP/Z0V3/2k6cP9zPHP/ej50/3s8cf+GSHv/kluD/7iMo//dvcr//+r0///6/////P3//v////v////5//////zy////9v/6//n/9/////D////Q4vD/laG3/2dqif9TRnH/Y0l5/3NIgP99R4H/h0eD/49Jhf+QSYX/i0d4/5lkfv/Cmaf/8tLd///0+v///f///v////v////4//////30////+P/5//v/9f///+j9//+1y9b/cYaX/09bdf9VVXf/aFmE/3NWhv93S4D/hEuC/5hUjf+gVpH/mFOC/5VbdP+1hZP/47/J///r8///+////f39//X++//3//7///36///++//4/vz/9P///+D4/P+gvcP/YHyI/0xmd/9ca4L/ZGiF/21ihP91W4D/hVuD/5Vgiv+jZI//p2eK/6Zof/+zf4z/16+4///k6////P3//Pz6//P8+f/3//////z9///9///4/P//8////931+f+Wtbj/Wn2D/1R3ff9beYP/XHJ9/2lxfv98eIf/jHeK/5Fwg/+ab4P/qHOH/7F3hv+0fov/0Kev//vg5f//+/v//f37//T9+v/3//////r////2/v/9/P//+P///9jt8P+Yt7n/Z4+O/1eGgP9Yh3//W4V7/2eHfP93i4D/h4qB/4+Gff+Wg3z/pIKA/7eGiv+/jJP/1a6z//ng4////Pv////9//b//P/3//////n////3/////P//+////9/z9P+kxMH/cJuS/1WKev9dl4H/WpV5/2GTdv9ul3f/fJd2/4eVdP+Tlnf/pZZ//7SPif/Empz/3b2+//vn5v///fr////9//f//f/3//////j////4////+////P///+z6+/+82tL/hrCi/1+Vff9lpIX/YKR9/2Old/9vqXf/fal2/4endf+Tqnb/pqiB/7Wejv/Qsaz/7NTQ///y7P////r//v/9//v////3//////j////6/////P////7///b////a8ef/p867/3mukv9trYj/aLCC/22zf/94uYH/hLqA/422ev+WtXr/pbKE/76ynP/gzMH/+uzj///78/////r//P/9//v////5//////z////8/////f///f39//v//f/u//f/yuvY/6HPsv+Cvpj/er6P/3i9h/+Av4j/isCG/5W+hP+iwYj/ssKV/83MsP/s5dP///3u////9P/8//j/+//7//z////6/v////7////+//////3/+/v5//z/+//3//j/5P/s/8fv1P+n3bn/l9ar/43Nm/+NyZX/l8eT/6XMl/+71aX/zd6y/+Hoyf/z9uH//P/v//v/8//5//j/+f/7//7////8/f///P/6//7/+v////r//P33//7/+P/5//b/8v/0/+H/6v/O/d3/vvXO/7Psw/+y57v/u+S6/8jnvf/d78n/6/nV//L/4f/1/+n/+P/v//f/8//4//j/+f/7//7////+/v//+v/3//z/+P/+//j//v/3//7/9v/7//b/9P/0/+3/8//k//P/2f/p/9T/4v/X/9//3//g/+j/3f/0/+L/+//m//f/6P/1/+z/8v/s//T/8v/3//j/+f/7//3//v///f//"
+      }
+    }
+  },
+  "downscale opaque PNG": {
+    "status": 0,
+    "stdout": "Wrote out/cat.png\nWrote out/cat-web.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/cat-web.png": {
+        "width": 24,
+        "height": 16,
+        "rgba": "BAYE/w4GDv8ZBhj/JAYh/y4GKP85Bjv/RAZS/04GXf9ZBl//YwZl/24GYv95Bmj/gwZt/44GWv+ZBmf/owZz/64GgP+4Bl3/wwZY/84Gbf/YBm7/4wZp/+4Gdf/4Bof/BBYO/w4WMP8ZFlH/JBZ4/y4Wqv85Fqf/RBaJ/04Whv9ZFoX/YxaI/24WiP95FoD/gxaI/44WeP+ZFoz/oxZ6/64WnP+4Fnb/wxaC/84Whv/YFoX/4xaC/+4Wev/4FnT/BCYY/w4mUf8ZJpf/JCbI/y4meP85Jl3/RCZ9/04mgf9ZJn7/YyZ9/24mgP95Jn//gyZ8/44mfP+ZJoH/oyZ6/64mfv+4JoH/wyaG/84me//YJoH/4yZ8/+4mgv/4JoX/BDYh/w42eP8ZNsf/JDZV/y42a/85Np//RDZ8/042gP9ZNoH/YzZ+/242ff95Nn3/gzZ9/442gP+ZNon/ozZ+/642fP+4NoT/wzZ+/842fv/YNoH/4zZ//+42dP/4Noj/BEYo/w5Gqv8ZRnj/JEZr/y5Gqv85RmP/REaD/05GfP9ZRn7/Y0Z//25Ggv95RoL/g0Z6/45GeP+ZRoD/o0Z6/65Gff+4RoT/w0aH/85Gf//YRoL/40Z7/+5GhP/4Rn7/BFY7/w5Wp/8ZVl3/JFaf/y5WY/85VpL/RFZ1/05Wgf9ZVnz/Y1aE/25Wf/95Vnv/g1Z8/45Wff+ZVn//o1Z5/65Wf/+4VoX/w1Z9/85Wf//YVoT/41Z//+5Wev/4VoD/BGZS/w5mif8ZZn3/JGZ8/y5mg/85ZnX/RGaS/05mef9ZZn7/Y2Z+/25mff95Znj/g2Z+/45mfv+ZZn7/o2aA/65mfP+4Zn3/w2Z+/85mgP/YZnv/42Z8/+5mc//4ZoL/BHVd/w51hv8ZdYH/JHWA/y51fP85dYH/RHV5/051gP9ZdXz/Y3V+/251fv95dYH/g3V//451ev+ZdY7/o3WE/651g/+4dX7/w3V7/851ff/YdYP/43V8/+51eP/4dYL/BIVe/w6Fhf8ZhX3/JIWB/y6Ffv85hXz/RIV+/06FfP9ZhXn/Y4V4/26Ffv95hYD/g4V5/46Fgv+ZhYD/o4V6/66Fif+4hYf/w4WD/86Fef/YhYH/44WF/+6Fgv/4hYT/BJVl/w6ViP8ZlX3/JJV+/y6Vf/85lYT/RJV+/06Vfv9ZlXf/Y5WH/26VjP95lX3/g5V6/46Vev+ZlX7/o5V7/66VeP+4lYz/w5WG/86Vhf/YlYb/45V4/+6VeP/4lX7/BKVi/w6liP8ZpYH/JKV9/y6lgv85pX//RKV9/06lfv9ZpX7/Y6WM/26lj/95pYL/g6V9/46lef+ZpYH/o6V9/66lf/+4pX7/w6WC/86lf//YpYX/46WK/+6lgv/4pXn/BLVo/w61gP8ZtX//JLV9/y61gf85tXv/RLV4/061gf9ZtYD/Y7V9/261gv95tXj/g7V0/461hv+ZtX//o7WH/661gP+4tX3/w7WE/861ev/YtYP/47WE/+61f//4tYH/BMVt/w7FiP8ZxXz/JMV9/y7Fev85xXz/RMV//07Ff/9ZxXn/Y8V6/27Fff95xXT/g8Vu/47FjP+ZxYD/o8V9/67Fe/+4xXv/w8V3/87FfP/YxX3/48V4/+7Fef/4xX//BNVa/w7Vd/8Z1Xz/JNWA/y7Vd/851X3/RNV+/07Vev9Z1YL/Y9V6/27VeP951Yb/g9WM/47VZv+Z1Xr/o9V8/67VgP+41X7/w9WD/87Vef/Y1Xr/49V7/+7VfP/41X//BOVn/w7ljP8Z5YD/JOWI/y7lgP855X7/ROV9/07ljv9Z5YD/Y+V+/27lgf955X//g+V//47lev+Z5Y7/o+WE/67lf/+45YH/w+WC/87lev/Y5YD/4+WF/+7lg//45YT/BPVz/w71e/8Z9X7/JPWC/y71d/859Xr/RPWD/071hf9Z9Xv/Y/V+/271fP959Yf/g/V+/471ev+Z9Yj/o/WA/671if+49YD/w/V3/871gf/Y9YP/4/WB/+71hv/49YL/"
+      },
+      "out/cat.png": "37c3b870a926dc6b03ce6c05f1ad1f53e989d78f5d7cd0ec33c8842535bfda86"
+    }
+  },
+  "downscale larger than the image": {
+    "status": 0,
+    "stdout": "Wrote out/cat.png\nWrote out/cat-web.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/cat-web.png": {
+        "width": 120,
+        "height": 80,
+        "sha256": "bec7d810a5a9d7ea80c3e1c007306becd200a4ca27ff9b1cb9b49e9cc37680ff"
+      },
+      "out/cat.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "API refuses": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nopenai.BadRequestError: Error code: 400 - Your prompt was rejected\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {}
+  },
+  "API answers text": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nopenai.AuthenticationError: Error code: 401\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {}
+  },
+  "API fails three times": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nopenai.InternalServerError: Error code: 500 - boom\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {}
+  },
+  "API rate limits once": {
+    "status": 0,
+    "stdout": "Wrote out/cat.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/cat.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "API says do not retry": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nopenai.InternalServerError: Error code: 503 - down\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {}
+  },
+  "API answers no data": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\nTypeError: 'NoneType' object is not iterable\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {}
+  },
+  "API answers a null image": {
+    "status": 1,
+    "stdout": "Wrote out/x-1.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (generation). This can take up to a couple of minutes.\nGeneration completed in X.Xs.\nTypeError: argument should be a bytes-like object or ASCII string, not 'NoneType'\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A cat",
+          "n": 2,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/x-1.png": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    }
+  },
+  "edit": {
+    "status": 0,
+    "stdout": "Wrote out/e.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (edit) with 1 image(s).\nEdit completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/edits",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "multipart/form-data",
+        "fields": [
+          {
+            "name": "prompt",
+            "value": "Primary request: Edit it"
+          },
+          {
+            "name": "model",
+            "value": "gpt-image-2"
+          },
+          {
+            "name": "n",
+            "value": "1"
+          },
+          {
+            "name": "output_format",
+            "value": "png"
+          },
+          {
+            "name": "quality",
+            "value": "medium"
+          },
+          {
+            "name": "size",
+            "value": "auto"
+          },
+          {
+            "name": "image",
+            "filename": "in.png",
+            "type": "image/png",
+            "sha256": "7acefe6a46d532f0168b9801021491ec39cf3d27df32e62bf7ae9967d2c09cb9"
+          }
+        ]
+      }
+    ],
+    "files": {
+      "out/e.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "edit two images with a mask": {
+    "status": 0,
+    "stdout": "Wrote out/e-1.png\nWrote out/e-2.png\n",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (edit) with 2 image(s).\nEdit completed in X.Xs.\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/edits",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "multipart/form-data",
+        "fields": [
+          {
+            "name": "prompt",
+            "value": "Primary request: Edit"
+          },
+          {
+            "name": "background",
+            "value": "transparent"
+          },
+          {
+            "name": "input_fidelity",
+            "value": "high"
+          },
+          {
+            "name": "model",
+            "value": "gpt-image-1.5"
+          },
+          {
+            "name": "n",
+            "value": "2"
+          },
+          {
+            "name": "output_compression",
+            "value": "50"
+          },
+          {
+            "name": "output_format",
+            "value": "png"
+          },
+          {
+            "name": "quality",
+            "value": "medium"
+          },
+          {
+            "name": "size",
+            "value": "auto"
+          },
+          {
+            "name": "image[]",
+            "filename": "in.png",
+            "type": "image/png",
+            "sha256": "7acefe6a46d532f0168b9801021491ec39cf3d27df32e62bf7ae9967d2c09cb9"
+          },
+          {
+            "name": "image[]",
+            "filename": "mask.jpg",
+            "type": "image/jpeg",
+            "sha256": "804a8cf34f45859765734274276cd82f63fb22dde8dd308af003165b7d917ba7"
+          },
+          {
+            "name": "mask",
+            "filename": "mask.png",
+            "type": "image/png",
+            "sha256": "05068ef77f3d98838ffa38e36572f864cd28ad76f609c40929287d4fa1409f89"
+          }
+        ]
+      }
+    ],
+    "files": {
+      "out/e-2.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00",
+      "out/e-1.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "edit with moderation": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\nCalling Image API (edit) with 1 image(s).\nTypeError: Images.edit() got an unexpected keyword argument 'moderation'\n",
+    "requests": [],
+    "files": {}
+  },
+  "batch with a failing job": {
+    "status": 1,
+    "stdout": "Wrote out/001-a-red-fox.png\nWrote out/001-a-red-fox-web.png\nWrote out/002-blue-whale-1.png\nWrote out/002-blue-whale-1-web.png\nWrote out/002-blue-whale-2.png\nWrote out/002-blue-whale-2-web.png\n",
+    "stderr": "OPENAI_API_KEY is set.\n[job 1/3] starting\n[job 2/3] starting\n[job 1/3] completed in X.Xs\n[job 3/3] starting\n[job 2/3] completed in X.Xs\n[job 3/3] failed: Error code: 400 - bad owl\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A red fox",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Blue whale",
+          "n": 2,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl FAIL",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/002-blue-whale-2.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00",
+      "out/002-blue-whale-1.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00",
+      "out/001-a-red-fox-web.png": {
+        "width": 24,
+        "height": 16,
+        "rgba": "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"
+      },
+      "out/002-blue-whale-2-web.png": {
+        "width": 24,
+        "height": 16,
+        "rgba": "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"
+      },
+      "out/002-blue-whale-1-web.png": {
+        "width": 24,
+        "height": 16,
+        "rgba": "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"
+      },
+      "out/001-a-red-fox.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "batch fail fast": {
+    "status": 1,
+    "stdout": "Wrote out/001-a-red-fox.png\nWrote out/002-blue-whale-1.png\nWrote out/002-blue-whale-2.png\n",
+    "stderr": "OPENAI_API_KEY is set.\n[job 1/3] starting\n[job 1/3] completed in X.Xs\n[job 2/3] starting\n[job 2/3] completed in X.Xs\n[job 3/3] starting\n[job 3/3] failed: Error code: 400 - bad owl\nopenai.BadRequestError: Error code: 400 - bad owl\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: A red fox",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Blue whale",
+          "n": 2,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl FAIL",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/002-blue-whale-2.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00",
+      "out/002-blue-whale-1.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00",
+      "out/001-a-red-fox.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "batch rate limited throughout": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\n[job 1/1] starting\n[job 1/1] attempt 1/3 failed (RateLimitError); retrying in 0.0s\n[job 1/1] attempt 2/3 failed (RateLimitError); retrying in 0.0s\n[job 1/1] failed: Error code: 429 - Rate limited, retry after 0\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {}
+  },
+  "batch rate limited, then fine": {
+    "status": 0,
+    "stdout": "Wrote out/001-owl-rate.png\n",
+    "stderr": "OPENAI_API_KEY is set.\n[job 1/1] starting\n[job 1/1] attempt 1/2 failed (RateLimitError); retrying in 0.0s\n[job 1/1] completed in X.Xs\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/001-owl-rate.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "batch rate limited with no wait named, then fine": {
+    "status": 0,
+    "stdout": "Wrote out/001-owl-rate.png\n",
+    "stderr": "OPENAI_API_KEY is set.\n[job 1/1] starting\n[job 1/1] attempt 1/2 failed (RateLimitError); retrying in 2.0s\n[job 1/1] completed in X.Xs\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {
+      "out/001-owl-rate.png": "10b0f11eaf5af71992b6d95ce0a7ff30bb2356cd27bc98504446cfe792ca2a00"
+    }
+  },
+  "batch onto an existing file": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "OPENAI_API_KEY is set.\n[job 1/1] starting\n[job 1/1] completed in X.Xs\nError: Output already exists: out/001-owl-rate.png (use --force to overwrite)\n",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "authorization": "Bearer sk-dummy-test-key",
+        "organization": null,
+        "project": null,
+        "contentType": "application/json",
+        "body": {
+          "model": "gpt-image-2",
+          "prompt": "Primary request: Owl RATE",
+          "n": 1,
+          "output_format": "png",
+          "quality": "medium",
+          "size": "auto"
+        }
+      }
+    ],
+    "files": {}
+  }
+}

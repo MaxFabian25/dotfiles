@@ -1,11 +1,11 @@
 <#
-Runs one fixed Excel job. excel.py writes job.json and calls this with Windows PowerShell. It never runs anything the
+Runs one fixed Excel job. excel.mjs writes job.json and calls this with Windows PowerShell. It never runs anything the
 job names: it opens the given workbook copy in a new, hidden Excel
 instance with macros, link updates and alerts off, rebuilds the calculation, reads and sets the given references,
 saves a copy, reopens that copy, and quits. It writes result.json beside job.json, and excel.pid and ps.pid first,
-so excel.py can stop this instance, and only this instance, after a timeout. Once that Excel has ended, it deletes the
+so excel.mjs can stop this instance, and only this instance, after a timeout. Once that Excel has ended, it deletes the
 Office log files of that Excel's session through office-logs.ps1. A call that Excel turns away because it
-is busy waits and goes again, for up to the calculation timeout. ok here says that Excel finished the job; excel.py
+is busy waits and goes again, for up to the calculation timeout. ok here says that Excel finished the job; excel.mjs
 turns it to false when a read failed or the error scan could not tell for a sheet.
 #>
 param([Parameter(Mandatory = $true)] [string] $Job)

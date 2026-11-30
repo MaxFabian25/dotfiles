@@ -14,7 +14,7 @@ COM from WSL with Windows PowerShell.
 Run the bundled script for a deck's measurements and PowerPoint's own PDF:
 
 ```sh
-python3 -I scripts/powerpoint.py deck.pptx --json layout.json --pdf deck.pdf
+bun --no-env-file scripts/powerpoint.mjs deck.pptx --json layout.json --pdf deck.pdf
 ```
 
 It copies the deck and `scripts/measure.ps1` into a job folder in the Windows user's temp folder,

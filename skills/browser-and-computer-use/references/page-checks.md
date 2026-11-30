@@ -3,7 +3,7 @@
 ## A page at a set width
 
 - To render a page at a set width, such as a 390 px phone, run `set viewport <width> <height>` and then `reload`, and confirm the width with `eval 'window.innerWidth'`. Chrome started headless without agent-browser holds its window at 500 px or wider. For sharp phone images, add the device scale as a third argument, `set viewport 390 900 3`, confirm it with `eval 'window.devicePixelRatio'`, and capture one element with `screenshot <selector> <path>`, which gives a 1170 px-wide image of just that section.
-- To check a page's layout at set widths, run `scripts/page_check.py <file-or-url>` with Python 3. It measures 390 and 1366 px and flags text under 12 px by default; `--help` lists its checks and options. Look at its contact sheet or one screenshot per revision rather than many full-page captures.
+- To check a page's layout at set widths, run `bun --no-env-file scripts/page_check.mjs <file-or-url>`. It measures 390 and 1366 px and flags text under 12 px by default; `--help` lists its checks and options. Look at its contact sheet or one screenshot per revision rather than many full-page captures.
 
 ## Playwright's Chromium on WSL
 

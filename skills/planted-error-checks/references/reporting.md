@@ -7,7 +7,7 @@ separately, and the clean copies' result. The score is caught out of the plants 
 output. Fix or remove each NOT APPLIED and NO CHANGE plant before you quote a score.
 
 A plant that names the check it is aimed at, as step 2 asks, counts as CAUGHT only when that check
-fails. `plant.py` prints CRASHED for a run that fails without naming a failed test, such as a plant
+fails. `plant.mjs` prints CRASHED for a run that fails without naming a failed test, such as a plant
 that breaks the import, and leaves it out of its count. It prints CAUGHT for any other non-zero
 exit, an error inside a test or a test that fails now and then on a busy machine included, and
 counts every such line in its closing "N of M plants caught" line and its exit status, so read the
@@ -18,7 +18,7 @@ aimed check runs, report it as "aimed check did not fire", outside the caught co
 plant in a copy without the check or guard that caught it. The plant is CAUGHT when the aimed check
 then fails, and MISSED when it passes, so close it as the MISSED paragraph below says. A crash, a
 CRASHED plant included, leaves nothing to remove, so it stays "aimed check did not fire". Never edit
-a plant or a record so that the tally reads N of N. Count a TIMED OUT plant from `plant.py` as not caught, and close it as
+a plant or a record so that the tally reads N of N. Count a TIMED OUT plant from `plant.mjs` as not caught, and close it as
 the MISSED paragraph says, such as with a test that fails within a time limit.
 
 A fault chosen at random names no check, so count it as caught when any test fails, and say beside

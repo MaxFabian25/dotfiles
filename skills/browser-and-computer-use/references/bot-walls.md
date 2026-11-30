@@ -4,4 +4,4 @@ When WebFetch, curl, or headless agent-browser gets a 403, a Cloudflare check, o
 
 ## A headed session on the hidden display
 
-SKILL.md starts a `--headed` session on the hidden display `:99` with `scripts/ab_session.py start`. `start` saves that display with the flags, and every later `run NAME ...` and `close NAME` puts it back, so a run after that session's browser stopped starts it again on `:99`, not on the user's desktop. agent-browser 0.42.0's `--help` stops a session after an hour idle by default, but exempts headed ones from that default; a crash or restart stops it too.
+SKILL.md starts a `--headed` session on the hidden display `:99` with `scripts/ab_session.mjs start`. `start` saves that display with the flags, and every later `run NAME ...` and `close NAME` puts it back, so a run after that session's browser stopped starts it again on `:99`, not on the user's desktop. agent-browser 0.42.0's `--help` stops a session after an hour idle by default, but exempts headed ones from that default; a crash or restart stops it too.
