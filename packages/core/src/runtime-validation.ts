@@ -13,7 +13,12 @@ import {
   resolveModelTarget,
   runCodexAppServerRpc,
 } from "./pstack-runtime.ts";
-import { errorMessage, isPlainRecord, locateCli } from "./host-state.ts";
+import {
+  errorMessage,
+  isPlainRecord,
+  isWslHost,
+  locateCli,
+} from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
 
 export class RuntimeValidationError extends Schema.TaggedError<
@@ -64,10 +69,30 @@ const validateModels = Effect.fn("validateModels")(function* (
 ) {
   const models = new Map<string, ReadonlySet<string>>();
   const seen = new Set<string>();
+  let codexCli: string | undefined;
+  if (isWslHost()) {
+    const routes = new TextDecoder()
+      .decode(data)
+      .split(/\r?\n/u)
+      .filter((line) => line.startsWith("# WSL standalone Codex launcher:"));
+    if (routes.length > 0) {
+      const route =
+        /^# WSL standalone Codex launcher: ~\/\.local\/bin\/([\w-]+)$/u.exec(
+          routes[0] ?? "",
+        );
+      if (routes.length !== 1 || route?.[1] === undefined) {
+        return yield* fail(
+          "Expected one WSL standalone Codex launcher under ~/.local/bin",
+        );
+      }
+      codexCli = path.join(roots.home, ".local", "bin", route[1]);
+    }
+  }
   let cursor: string | null = null;
   for (;;) {
     const [raw] = yield* rpc({
       codexHome: roots.codexHome,
+      codexCli,
       clientName: "pstack-runtime-validation",
       requests: [{ method: "model/list", params: { limit: 100, cursor } }],
     });

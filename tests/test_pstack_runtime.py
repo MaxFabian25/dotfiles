@@ -52,6 +52,24 @@ class PstackRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             runtime.model_entries(value)
 
+    def test_standalone_launcher_is_scoped_to_wsl_model_requests(self):
+        home = Path('/sample')
+        data = (b'# WSL standalone Codex launcher: ~/.local/bin/test-provider\n'
+                b'## claude-code\nreader: inherit-parent@low\n## codex\nreader: inherit-parent@low\n')
+        for kernel, executable in [('microsoft-standard-WSL2', str(home / '.local/bin/test-provider')),
+                                   ('generic', 'codex')]:
+            with self.subTest(kernel=kernel), patch.object(runtime.platform, 'system', return_value='Linux'), \
+                    patch.object(runtime.platform, 'release', return_value=kernel), \
+                    patch.object(runtime.portable, 'codex_cli', return_value='codex'), \
+                    patch.object(runtime.subprocess, 'Popen', side_effect=[
+                        self.native_process([{'data': [], 'nextCursor': None}]),
+                        self.native_process([{'config': {}}])]) as launch:
+                runtime.validate_models(home, data)
+                self.assertEqual(launch.call_args.args[0], [executable, 'app-server'])
+                with runtime.codex_requests(codex_home=home) as request:
+                    request('config/read', {})
+                self.assertEqual(launch.call_args.args[0], ['codex', 'app-server'])
+
     def test_accepts_claude_aliases_the_help_text_omits(self):
         with tempfile.TemporaryDirectory() as folder:
             codex_home = Path(folder)
