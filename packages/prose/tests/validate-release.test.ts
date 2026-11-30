@@ -17,6 +17,7 @@ const TERMINOLOGY = `${REFERENCES}/terminology-records.csv`;
 const AUTHORITIES = `${REFERENCES}/source-authorities.csv`;
 const DECISIONS = `${REFERENCES}/google-developer-documentation-word-list-decisions.csv`;
 const ENTRIES = `${REFERENCES}/google-developer-documentation-word-list-entries.csv`;
+const GOOGLE_PAGES = `${REFERENCES}/google-developer-documentation-pages.csv`;
 
 type Row = Record<string, string>;
 
@@ -703,6 +704,103 @@ describe("validate-release", () => {
           ),
         ).toBe(true);
       }
+    }),
+  );
+
+  // Built from parts, as the validator builds them, so this file holds no host path.
+  for (const text of [
+    ["/", "Users", "/someone/notes.md"].join(""),
+    ["FILE", "://etc/hosts"].join(""),
+  ]) {
+    runTest(`host path ${text} is rejected`, () =>
+      Effect.gen(function* () {
+        const root = cloneSource();
+        appendText(path.join(root, "skills/prose/SKILL.md"), `\n${text}\n`);
+        expect(yield* codes(root)).toContain("absolute-path-forbidden");
+      }),
+    );
+  }
+
+  runTest("malformed google page id is rejected", () =>
+    Effect.gen(function* () {
+      const root = cloneSource();
+      const file = path.join(root, GOOGLE_PAGES);
+      const rows = readRows(file);
+      firstRow(rows)["page_id"] = "NOT-A-PAGE-ID";
+      writeRows(file, rows);
+      expect(yield* codes(root)).toContain("google-register-invalid");
+    }),
+  );
+
+  runTest("malformed terminology source id is rejected", () =>
+    Effect.gen(function* () {
+      const root = cloneSource();
+      const file = path.join(root, TERMINOLOGY);
+      const rows = readRows(file);
+      firstRow(rows)["source_id"] = "LOCAL-lower case";
+      writeRows(file, rows);
+      expect(yield* codes(root)).toContain("terminology-register-invalid");
+    }),
+  );
+
+  runTest("register row shorter than its header is rejected", () =>
+    Effect.gen(function* () {
+      const root = cloneSource();
+      const file = path.join(root, TERMINOLOGY);
+      const [header = [], first = [], ...rest] = readCsv(readText(file)) ?? [];
+      writeText(
+        file,
+        [header, first.slice(0, -1), ...rest]
+          .map((record) => `${record.map(quoteCsv).join(",")}\r\n`)
+          .join(""),
+      );
+      expect(yield* codes(root)).toContain("terminology-register-invalid");
+    }),
+  );
+
+  runTest("tree nested past the depth limit is rejected", () =>
+    Effect.gen(function* () {
+      const root = cloneSource();
+      fs.mkdirSync(path.join(root, ...Array.from({ length: 70 }, () => "d")), {
+        recursive: true,
+      });
+      expect(yield* codes(root)).toContain("tree-too-deep");
+    }),
+  );
+
+  runTest("missing required file is rejected", () =>
+    Effect.gen(function* () {
+      const root = cloneSource();
+      fs.unlinkSync(path.join(root, "skills/charts/agents/openai.yaml"));
+      expect(yield* codes(root)).toContain("required-path-missing");
+    }),
+  );
+
+  runTest("claude manifest with another name is rejected", () =>
+    Effect.gen(function* () {
+      const source = cloneSource("source");
+      expect(
+        yield* codes(source, claudeCopy(source, { name: "not-prose" })),
+      ).toContain("installed-manifest-mismatch");
+    }),
+  );
+
+  runTest("explicit policy flips only the skills it names", () =>
+    Effect.gen(function* () {
+      const source = cloneSource("source");
+      const installed = cloneSource("codex-explicit");
+      applyExplicitPolicy(source, installed, false);
+      const yamlPath = path.join(installed, "skills/prose/agents/openai.yaml");
+      writeText(
+        yamlPath,
+        readText(yamlPath).replace(
+          "allow_implicit_invocation: true",
+          "allow_implicit_invocation: false",
+        ),
+      );
+      expect(yield* codes(source, installed)).toContain(
+        "payload-digest-mismatch",
+      );
     }),
   );
 });

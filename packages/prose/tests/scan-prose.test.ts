@@ -502,4 +502,51 @@ for (const runtime of RUNTIMES) {
       expect(checks(goodDa, ".md", "--lang", "da")).toEqual([]);
     });
   });
+
+  // The Python scanner took these from the standard library's re and html.parser; the port
+  // reimplements both, so these cases pin what Python did now that its oracle is gone.
+  describe(`python semantics kept by the port on ${runtime.name}`, () => {
+    test("word boundaries count non-ASCII letters as word characters", () => {
+      const da = (text: string) => checks(text, ".md", "--lang", "da");
+      expect(da("Over for rådet bemærkes, at planen er ændret.\n")).toEqual([]);
+      expect(da("Det bemærkes, at planen er ændret.\n")).toEqual([
+        "danish-empty-opener",
+      ]);
+    });
+
+    test("word characters include non-ASCII letters", () => {
+      expect(
+        checks("The data was naïvely parsed.\n", ".md", "--passive"),
+      ).toEqual(["passive"]);
+    });
+
+    test("html script text is not prose", () => {
+      const script = '<script>const note = "in order to";</script>\n';
+      expect(checks(`<p>Plain text.</p>\n${script}`, ".html")).toEqual([]);
+      expect(checks("<p>Note it in order to see.</p>\n", ".html")).toEqual([
+        "filler",
+      ]);
+    });
+
+    test("html br separates words", () => {
+      expect(
+        checks("<p>Step one<br>in order to finish, wait.</p>\n", ".html"),
+      ).toEqual(["filler"]);
+    });
+
+    test("html character references are decoded", () => {
+      expect(checks("<p>We waited &mdash; then left.</p>\n", ".html")).toEqual([
+        "em-dash",
+      ]);
+    });
+
+    test("checks run only on their block kinds", () => {
+      const table =
+        "| Setting | Effect |\n| --- | --- |\n| Cache | The value was cached |\n";
+      expect(checks(table, ".md", "--passive")).toEqual([]);
+      expect(checks("The value was cached.\n", ".md", "--passive")).toEqual([
+        "passive",
+      ]);
+    });
+  });
 }
