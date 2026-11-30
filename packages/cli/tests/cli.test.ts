@@ -5,16 +5,24 @@ import * as path from "node:path";
 import { Effect } from "effect";
 import { runCli } from "../src/index.ts";
 
+// A private root that does not exist, so a sync this process runs stops before it reads or writes a home. Without
+// it, a checkout beside dotfiles-private would apply to the real one.
+const NO_PRIVATE = path.join(os.tmpdir(), "dotfiles-cli-test-no-private", "x");
+
 describe("runCli", () => {
-  test("returns 0 for version, 2 for unknown command/flags or combined sync modes, 3 for a sync mode not ported yet, and 3 for missing --private", () =>
+  test("returns 0 for version, 2 for unknown command/flags or combined sync modes, 3 for a sync whose description cannot load, and 3 for missing --private", () =>
     Effect.runPromise(
       Effect.gen(function* () {
         expect(yield* runCli(["version"])).toBe(0);
         expect(yield* runCli(["unknown-cmd"])).toBe(2);
         expect(yield* runCli(["sync", "--check", "--apply"])).toBe(2);
         expect(yield* runCli(["sync", "--bogus-flag"])).toBe(2);
-        expect(yield* runCli(["sync", "--apply"])).toBe(3);
-        expect(yield* runCli(["sync", "--candidate"])).toBe(3);
+        expect(
+          yield* runCli(["sync", "--apply", "--private", NO_PRIVATE]),
+        ).toBe(3);
+        expect(
+          yield* runCli(["sync", "--candidate", "--private", NO_PRIVATE]),
+        ).toBe(3);
         expect(yield* runCli(["drift", "--bogus-flag"])).toBe(2);
         expect(yield* runCli(["leaks"])).toBe(3);
         expect(
@@ -40,9 +48,16 @@ describe("runCli", () => {
         (dir) =>
           Effect.gen(function* () {
             const ending = path.join(dir, "ending.json");
-            expect(yield* runCli(["sync", "--apply", "--ending", ending])).toBe(
-              0,
-            );
+            expect(
+              yield* runCli([
+                "sync",
+                "--apply",
+                "--private",
+                NO_PRIVATE,
+                "--ending",
+                ending,
+              ]),
+            ).toBe(0);
             expect(fs.readFileSync(ending, "utf8")).toBe('{"status": 3}');
           }),
         (dir) =>
