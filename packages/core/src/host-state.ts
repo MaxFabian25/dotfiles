@@ -839,6 +839,13 @@ export type FactValue = Data.TaggedEnum<{
   readonly FileValue: { readonly digest: Digest };
   readonly WorkingCopy: { readonly url: string; readonly within: string };
   readonly Approved: { readonly hooks: number };
+  // openai-primary-runtime as a Linux device holds it: the bundle's version (null when runtime.json does
+  // not say), whether Codex offers plugins from it, and why the copy is not simply at its version.
+  readonly RuntimeCatalog: {
+    readonly version: string | null;
+    readonly registered: boolean;
+    readonly problem: string;
+  };
 }>;
 export const FactValue = Data.taggedEnum<FactValue>();
 
@@ -963,6 +970,11 @@ export function factValuesEqual(a: FactValue, b: FactValue): boolean {
       va.url === b.url &&
       va.within === b.within,
     Approved: (va) => FactValue.$is("Approved")(b) && va.hooks === b.hooks,
+    RuntimeCatalog: (va) =>
+      FactValue.$is("RuntimeCatalog")(b) &&
+      va.version === b.version &&
+      va.registered === b.registered &&
+      va.problem === b.problem,
   });
 }
 

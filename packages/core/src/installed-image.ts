@@ -1,0 +1,450 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { Schema } from "effect";
+import { readFields } from "./configuration.ts";
+import type { FieldPath } from "./configuration.ts";
+import {
+  bytesDigest,
+  compareCodeUnits,
+  errorCode,
+  isPlainRecord,
+} from "./host-state.ts";
+import { pythonJson } from "./python-canonical.ts";
+
+// What a sync refuses to touch because someone else may have written it. Its message is the plan's
+// local-edit detail.
+export class ConcurrentEditError extends Schema.TaggedError<
+  ConcurrentEditError,
+  { readonly brand: unique symbol }
+>()("ConcurrentEditError", {
+  message: Schema.String,
+}) {}
+
+export type FieldSyntax = "toml" | "json" | "npmrc";
+
+export type FieldRead =
+  | { readonly present: false }
+  | { readonly present: true; readonly value: unknown };
+
+export interface ImageField {
+  readonly path: ReadonlyArray<string>;
+  readonly present: boolean;
+  readonly value?: unknown;
+}
+
+export type TreeEntry =
+  | { readonly kind: "directory" }
+  | { readonly kind: "file"; readonly sha256: string };
+
+// Raw path, entry-kind and byte evidence of an installed artifact, in the JSON form receipts store.
+export type Image =
+  | { readonly kind: "absent" }
+  | { readonly kind: "file"; readonly sha256: string }
+  | {
+      readonly kind: "tree";
+      readonly entries: Readonly<Record<string, TreeEntry>>;
+    }
+  | {
+      readonly kind: `${FieldSyntax}-fields`;
+      readonly fields: ReadonlyArray<ImageField>;
+    };
+
+export const ABSENT: Image = { kind: "absent" };
+const PYTHON_CACHE = "__pycache__";
+const CLAUDE_RUNTIME_MARKERS = new Set([".in_use", ".orphaned_at"]);
+
+// Receipts compare by their encoding: sorted keys, compact separators, raw Unicode.
+export function encoded(value: unknown): string {
+  return pythonJson(value ?? null);
+}
+
+export function same(left: unknown, right: unknown): boolean {
+  return encoded(left) === encoded(right);
+}
+
+export function imageDigest(value: unknown): string {
+  return bytesDigest(encoded(value)).slice("sha256:".length);
+}
+
+// value is an image as read or as a receipt recorded it.
+export function isMissing(value: unknown): boolean {
+  if (!isPlainRecord(value) || typeof value["kind"] !== "string") {
+    return false;
+  }
+  const fields = value["fields"];
+  return (
+    value["kind"] === "absent" ||
+    (value["kind"].endsWith("-fields") &&
+      Array.isArray(fields) &&
+      fields.every(
+        (field) => !isPlainRecord(field) || field["present"] !== true,
+      ))
+  );
+}
+
+function lstatOrNull(target: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(target);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+// A symbolic link, or on Windows a junction, which Node reports as a link too.
+export function isLinked(target: string): boolean {
+  return lstatOrNull(target)?.isSymbolicLink() === true;
+}
+
+export function isFile(target: string): boolean {
+  try {
+    return fs.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function isDirectory(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function exists(target: string): boolean {
+  try {
+    fs.statSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// sync_files.contents: a file's bytes, or null when no file is there.
+export function contents(target: string): Uint8Array | null {
+  return isFile(target) ? new Uint8Array(fs.readFileSync(target)) : null;
+}
+
+// Path equality as Python's pathlib spells it: Windows paths compare case-insensitively and with either
+// separator.
+export function samePath(left: string, right: string): boolean {
+  return pathKey(left) === pathKey(right);
+}
+
+export function pathKey(target: string): string {
+  const normal = path.normalize(target);
+  const trimmed =
+    normal.length > 1 &&
+    /[\\/]$/u.test(normal) &&
+    !/^[A-Za-z]:\\$/u.test(normal)
+      ? normal.slice(0, -1)
+      : normal;
+  return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+}
+
+function shadowHomeHint(target: string): string {
+  const overridden = ["CODEX_HOME", "CLAUDE_CONFIG_DIR"].some((name) => {
+    const value = process.env[name];
+    if (value === undefined || value === "") {
+      return false;
+    }
+    const base = pathKey(
+      value.startsWith("~")
+        ? path.join(process.env["HOME"] ?? "", value.slice(1))
+        : value,
+    );
+    const key = pathKey(target);
+    return key === base || key.startsWith(base + path.sep);
+  });
+  return overridden
+    ? " (rerun with `env -u CODEX_HOME -u CLAUDE_CONFIG_DIR` for the canonical home)"
+    : "";
+}
+
+function fileEntry(target: string): { kind: "file"; sha256: string } {
+  return { kind: "file", sha256: bytesDigest(fs.readFileSync(target)) };
+}
+
+function partsOf(relative: string): ReadonlyArray<string> {
+  return relative.split("/");
+}
+
+function compareParts(a: string, b: string): number {
+  const left = partsOf(process.platform === "win32" ? a.toLowerCase() : a);
+  const right = partsOf(process.platform === "win32" ? b.toLowerCase() : b);
+  for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
+    const cmp = compareCodeUnits(left[i] ?? "", right[i] ?? "");
+    if (cmp !== 0) {
+      return cmp;
+    }
+  }
+  return left.length - right.length;
+}
+
+// Every entry below root as POSIX relative paths, in pathlib's sorted rglob order. Links are listed,
+// never followed.
+function walk(root: string): ReadonlyArray<string> {
+  const found: Array<string> = [];
+  const visit = (folder: string, prefix: string) => {
+    for (const name of fs.readdirSync(folder)) {
+      const relative = prefix === "" ? name : `${prefix}/${name}`;
+      found.push(relative);
+      const full = path.join(folder, name);
+      const stat = fs.lstatSync(full);
+      if (stat.isDirectory()) {
+        visit(full, relative);
+      }
+    }
+  };
+  visit(root, "");
+  return found.sort(compareParts);
+}
+
+function fieldsImage(
+  values: ReadonlyArray<readonly [FieldPath, FieldRead]>,
+  syntax: FieldSyntax,
+): Image {
+  const sorted = [...values].sort(([a], [b]) => compareFieldPaths(a, b));
+  return {
+    kind: `${syntax}-fields`,
+    fields: sorted.map(([fieldPath, read]) =>
+      read.present
+        ? { path: [...fieldPath], present: true, value: read.value }
+        : { path: [...fieldPath], present: false },
+    ),
+  };
+}
+
+export function compareFieldPaths(a: FieldPath, b: FieldPath): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    const cmp = compareCodeUnits(a[i] ?? "", b[i] ?? "");
+    if (cmp !== 0) {
+      return cmp;
+    }
+  }
+  return a.length - b.length;
+}
+
+// The image of the managed fields at target: each field's value, or that it is absent.
+export function readFieldsImage(
+  target: string,
+  fields: ReadonlyArray<FieldPath>,
+  syntax: FieldSyntax,
+): Image {
+  if (exists(target) && !isFile(target)) {
+    throw new ConcurrentEditError({
+      message: `Managed ${syntax} path is not a file: ${target}`,
+    });
+  }
+  const unique = new Map<string, FieldPath>();
+  for (const fieldPath of fields) {
+    unique.set(fieldPath.join("\0"), fieldPath);
+  }
+  const read = readFields(contents(target), [...unique.values()], syntax);
+  return fieldsImage(
+    [...unique.entries()].map(([id, fieldPath]) => {
+      const found = read.get(id);
+      return [
+        fieldPath,
+        found?.present === true
+          ? { present: true, value: found.value }
+          : { present: false },
+      ] as const;
+    }),
+    syntax,
+  );
+}
+
+// The image the desired fields would leave: each one present with its value.
+export function desiredFieldsImage(
+  fields: ReadonlyArray<readonly [FieldPath, unknown]>,
+  syntax: FieldSyntax,
+): Image {
+  return fieldsImage(
+    fields.map(([fieldPath, value]) => [fieldPath, { present: true, value }]),
+    syntax,
+  );
+}
+
+// accepted_installations.image. Leaves out the folders and files under __pycache__, which Python
+// writes beside any module it imports, as tree digests do; a link or special file there is still
+// refused.
+export function image(
+  target: string,
+  fields?: ReadonlyArray<FieldPath> | null,
+  syntax: FieldSyntax = "toml",
+): Image {
+  if (isLinked(target)) {
+    throw new ConcurrentEditError({
+      message: `Refusing a linked working copy: ${target}${shadowHomeHint(target)}`,
+    });
+  }
+  if (fields !== undefined && fields !== null) {
+    return readFieldsImage(target, fields, syntax);
+  }
+  const stat = lstatOrNull(target);
+  if (stat === null) {
+    return ABSENT;
+  }
+  if (stat.isFile()) {
+    return fileEntry(target);
+  }
+  if (!stat.isDirectory()) {
+    throw new ConcurrentEditError({
+      message: `Unsupported installed entry: ${target}`,
+    });
+  }
+  const entries: Record<string, TreeEntry> = {};
+  for (const relative of walk(target)) {
+    const full = path.join(target, ...relative.split("/"));
+    const entry = fs.lstatSync(full);
+    if (entry.isSymbolicLink()) {
+      throw new ConcurrentEditError({
+        message: `Refusing a linked tree entry: ${full}`,
+      });
+    }
+    if (
+      partsOf(relative).includes(PYTHON_CACHE) &&
+      (entry.isDirectory() || entry.isFile())
+    ) {
+      continue;
+    }
+    if (entry.isDirectory()) {
+      entries[relative] = { kind: "directory" };
+    } else if (entry.isFile()) {
+      entries[relative] = fileEntry(full);
+    } else {
+      throw new ConcurrentEditError({
+        message: `Unsupported installed entry: ${full}`,
+      });
+    }
+  }
+  return { kind: "tree", entries };
+}
+
+// A Claude plugin cache folder without the session leases and orphan time Claude Code writes there
+// while a sync reads it.
+export function claudeCacheImage(target: string): Image {
+  if (isLinked(target) || !isDirectory(target)) {
+    return image(target);
+  }
+  const entries: Record<string, TreeEntry> = {};
+  for (const name of fs.readdirSync(target).sort(compareParts)) {
+    if (CLAUDE_RUNTIME_MARKERS.has(name)) {
+      continue;
+    }
+    const child = image(path.join(target, name));
+    if (name === PYTHON_CACHE) {
+      continue;
+    }
+    if (child.kind === "tree") {
+      entries[name] = { kind: "directory" };
+      for (const [relative, value] of Object.entries(child.entries)) {
+        entries[`${name}/${relative}`] = value;
+      }
+    } else if (child.kind === "file") {
+      entries[name] = child;
+    }
+  }
+  return { kind: "tree", entries };
+}
+
+export function treeEntries(value: unknown): Readonly<Record<string, unknown>> {
+  const entries = isPlainRecord(value) ? value["entries"] : undefined;
+  return isPlainRecord(entries) ? entries : {};
+}
+
+// pathlib's resolve(): links followed as far as the path exists, the rest kept as written.
+export function physical(target: string): string {
+  const absolute = path.resolve(target);
+  const { root } = path.parse(absolute);
+  const parts = absolute.slice(root.length).split(path.sep).filter(Boolean);
+  let current = root;
+  let hops = 0;
+  const pending = [...parts];
+  while (pending.length > 0) {
+    const part = pending.shift() ?? "";
+    const candidate = path.join(current, part);
+    const stat = lstatOrNull(candidate);
+    if (stat === null) {
+      return path.join(candidate, ...pending);
+    }
+    if (stat.isSymbolicLink()) {
+      hops += 1;
+      if (hops > 40) {
+        return path.join(candidate, ...pending);
+      }
+      const resolved = path.resolve(current, fs.readlinkSync(candidate));
+      const next = path.parse(resolved);
+      current = next.root;
+      pending.unshift(
+        ...resolved.slice(next.root.length).split(path.sep).filter(Boolean),
+      );
+      continue;
+    }
+    current = candidate;
+  }
+  return current;
+}
+
+export interface Binding {
+  readonly path: string;
+  readonly physical: string;
+  readonly links: ReadonlyArray<{
+    readonly path: string;
+    readonly target: string;
+  }>;
+}
+
+// Each alias with the physical path it reaches and every link on the way, as receipts record them.
+export function bindings(paths: ReadonlyArray<string>): ReadonlyArray<Binding> {
+  return paths.map((alias) => {
+    const chain: Array<string> = [];
+    let cursor = alias;
+    for (;;) {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        break;
+      }
+      chain.unshift(parent);
+      cursor = parent;
+    }
+    chain.push(alias);
+    const links = chain
+      .filter((part) => isLinked(part))
+      .map((part) => ({ path: part, target: fs.readlinkSync(part) }));
+    return { path: alias, physical: physical(physical(alias)), links };
+  });
+}
+
+const STRERROR: Readonly<Record<string, readonly [number, string]>> = {
+  ENOENT: [2, "No such file or directory"],
+  EACCES: [13, "Permission denied"],
+  EPERM: [1, "Operation not permitted"],
+  ENOTDIR: [20, "Not a directory"],
+  EISDIR: [21, "Is a directory"],
+  ELOOP: [40, "Too many levels of symbolic links"],
+};
+
+// An error's text as Python's str() gives it for the OSErrors these reads raise, so a plan names a
+// failed read the way the Python engine did.
+export function pythonErrorText(error: unknown): string {
+  if (typeof error === "object" && error !== null) {
+    const code = errorCode(error);
+    const known = STRERROR[code];
+    const target =
+      "path" in error && typeof error.path === "string" ? error.path : null;
+    if (known !== undefined) {
+      return target === null
+        ? `[Errno ${String(known[0])}] ${known[1]}`
+        : `[Errno ${String(known[0])}] ${known[1]}: '${target}'`;
+    }
+    if ("message" in error && typeof error.message === "string") {
+      return error.message;
+    }
+  }
+  return String(error);
+}

@@ -669,7 +669,7 @@ function canonicalizeSource(
   });
 }
 
-function canonicalizeEntry(
+export function canonicalizeEntry(
   entry: Package | LooseSkill,
 ): Record<string, unknown> {
   if (entry.entryKind === "loose") {

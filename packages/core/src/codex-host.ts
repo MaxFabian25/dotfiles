@@ -207,6 +207,28 @@ const VALID_TRUST_STATUSES = new Set([
   "managed",
 ]);
 
+// The plugin hook keys Codex reports enabled and trusted for the Codex home codexHome, asked from home.
+export const readApprovedHooks = (
+  cli: ReadonlyArray<string>,
+  home: string,
+  codexHome: string,
+): Effect.Effect<ReadonlySet<string>, UnreadError> =>
+  Effect.tryPromise({
+    try: (signal) => readApprovedHooksRpc(cli, home, codexHome, signal),
+    catch: (error) =>
+      new UnreadError({
+        message: `Native hook state is unreadable: ${errorMessage(error)}`,
+      }),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: 30_000,
+      orElse: () =>
+        Effect.fail(
+          new UnreadError({ message: "Native hooks/list timed out" }),
+        ),
+    }),
+  );
+
 async function readApprovedHooksRpc(
   cli: ReadonlyArray<string>,
   home: string,

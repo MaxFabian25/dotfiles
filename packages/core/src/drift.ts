@@ -419,6 +419,8 @@ function spellValue(value: FactValue | null): string {
     Approved: (v) => `${String(v.hooks)} hooks approved`,
     SkillMode: (v) => v.mode,
     WorkingCopy: (v) => `${v.url} at ${v.within}`,
+    RuntimeCatalog: (v) =>
+      `runtime ${v.version ?? "of unknown version"}${v.registered ? "" : ", not registered"}${v.problem ? `, ${v.problem}` : ""}`,
   });
 }
 
@@ -480,10 +482,31 @@ function applyExpectedUnmanagedFilter(
   readonly filtered: ReadonlyArray<Difference>;
   readonly notes: ReadonlyArray<Note>;
 } {
-  const listedIds = new Set(listed.map(factKeyId));
-  const unmanaged = differences.filter(
-    (d) => d.kind === "extra" && d.entry === null,
+  const { known, notes } = expectedUnmanaged(
+    listed,
+    differences.filter((d) => d.kind === "extra" && d.entry === null),
+    deviceList,
+    observedHosts,
   );
+  return {
+    filtered: differences.filter((d) => !known.has(d)),
+    notes,
+  };
+}
+
+// The unmanaged differences the device list names, with the notes that replace them: a count per host,
+// and one per listed item that is no longer an unmanaged difference, so the list cannot hide a stale
+// entry.
+export function expectedUnmanaged(
+  listed: ReadonlyArray<FactKey>,
+  unmanaged: ReadonlyArray<Difference>,
+  deviceList: DeviceList,
+  observedHosts: ReadonlySet<Host>,
+): {
+  readonly known: ReadonlySet<Difference>;
+  readonly notes: ReadonlyArray<Note>;
+} {
+  const listedIds = new Set(listed.map(factKeyId));
   const knownSet = new Set<Difference>();
   const matchedKeyIds = new Set<string>();
   const countByHost = new Map<Host, number>();
@@ -526,10 +549,7 @@ function applyExpectedUnmanagedFilter(
     });
   }
 
-  return {
-    filtered: differences.filter((d) => !knownSet.has(d)),
-    notes,
-  };
+  return { known: knownSet, notes };
 }
 
 export const diffSetup = Effect.fn("diffSetup")(function* (
@@ -844,6 +864,12 @@ function toPlainValue(value: FactValue | null): unknown {
       within: v.within,
     }),
     Approved: (v) => ({ type: "Approved", hooks: v.hooks }),
+    RuntimeCatalog: (v) => ({
+      type: "RuntimeCatalog",
+      version: v.version,
+      registered: v.registered,
+      problem: v.problem,
+    }),
   });
 }
 
