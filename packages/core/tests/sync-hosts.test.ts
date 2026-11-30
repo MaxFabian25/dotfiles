@@ -2,7 +2,7 @@
 // command, the plugin and skill switches, hook trust, marketplaces, the engine catalogs and the runtime
 // step. Each runs through HostApply or HostRehearsal on a device whose description lists only what the
 // test names, with stand-ins for the host CLIs.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
@@ -34,6 +34,7 @@ import {
   cleanUp,
   field,
   fixture,
+  observe,
   read,
   receipt,
   stopped,
@@ -43,6 +44,8 @@ import {
 import type { Fixture } from "./apply-fixtures.ts";
 
 afterEach(cleanUp);
+// A sync with the codex stand-in takes over Bun's 5 s default on a loaded Windows machine.
+setDefaultTimeout(60_000);
 
 // A device whose description lists nothing, so only the plan's own rows give the steps work.
 function bare(): Fixture {
@@ -506,6 +509,60 @@ describe("marketplaces", () => {
       ["plugin", "marketplace", "add", url, "--ref", commit, "--json"],
     ]);
   });
+
+  test("are not registered when the device changed after preparation", async () => {
+    const f = fixture();
+    const commit = "a".repeat(40);
+    const url = "https://github.com/example/skills.git";
+    f.setup = {
+      ...f.setup,
+      repos: {
+        skills: {
+          entryKind: "repo",
+          name: "skills",
+          visibility: "public",
+          note: "",
+          url,
+          commit,
+          codex: { name: "skills", sparse: [] },
+          claude: null,
+        },
+      },
+    };
+    const apply = operation(
+      f,
+      hostPlan(
+        [
+          difference(
+            { host: "codex", surface: "marketplace", subject: "skills" },
+            FactValue.GitMarketplace({ url, commit }),
+            "skills",
+          ),
+        ],
+        { codex: observe(f) },
+      ),
+    );
+    const skill = path.join(f.roots.codexHome, "skills", "loose", "SKILL.md");
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* apply.prepare(() => Effect.void);
+        write(skill, "Written by hand during the sync.\n");
+        yield* apply.run();
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => apply.close())),
+        Effect.provide(HOST_LAYERS),
+      ),
+    ).then(
+      () => "ran",
+      (error: unknown) =>
+        String(error instanceof Error ? error.message : error),
+    );
+    expect(outcome).toBe(
+      "Changed after preparation: codex:LOOSE_SKILL:{codex_home}/skills/loose",
+    );
+    expect(logged(f)).toEqual([]);
+    expect(read(skill)).toBe("Written by hand during the sync.\n");
+  });
 });
 
 describe("the engine catalogs", () => {
@@ -659,7 +716,7 @@ describe("the engine catalogs", () => {
           name: "kit",
           source: {
             source: "local",
-            path: `./${path.relative(f.roots.home, staged)}`,
+            path: `./${path.relative(f.roots.home, staged).replaceAll(path.sep, "/")}`,
           },
           policy: { installation: "AVAILABLE", authentication: "ON_USE" },
           category: "Developer Tools",

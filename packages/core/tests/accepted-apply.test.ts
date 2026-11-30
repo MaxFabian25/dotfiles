@@ -1,13 +1,44 @@
 // The apply side of tests/test_accepted_installations.py: what a sync writes into the agent homes, the
 // receipts it keeps, the work folders it leaves, and what it refuses to replace. Each sync runs the host
 // steps of the plan made just before it, as device_sync.apply does, with a stand-in for the codex CLI.
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Effect, Layer, Result } from "effect";
-import { HeldMoveError, applySync, image, planExitCode } from "../src/index.ts";
-import type { Plan } from "../src/index.ts";
+import {
+  AcceptedApply,
+  AcceptedInstallations,
+  Detail,
+  EntrySource,
+  FactValue,
+  Files,
+  HeldMoveError,
+  Install,
+  PackageBuilder,
+  Pin,
+  applySync,
+  computeIntent,
+  image,
+  planExitCode,
+  projectClaude,
+  setupForPlatform,
+} from "../src/index.ts";
+import type {
+  BuiltTree,
+  Fact,
+  Observation,
+  Package,
+  Plan,
+  Setup,
+} from "../src/index.ts";
 import { lockHeldText } from "../src/portable.ts";
 import {
   asRecord,
@@ -19,6 +50,7 @@ import {
   installed,
   noValidation,
   observe,
+  deniedText,
   plan,
   read,
   receipt,
@@ -35,6 +67,8 @@ import {
 import type { Fixture } from "./apply-fixtures.ts";
 
 afterEach(cleanUp);
+// A sync with the codex stand-in takes 3 to 6 s on Windows, over Bun's 5 s default.
+setDefaultTimeout(60_000);
 
 const LOOSE = "codex:LOOSE_SKILL:{codex_home}/skills/loose";
 const ATTEMPTS = 3;
@@ -242,6 +276,92 @@ describe("a sync", () => {
         read(path.join(work, "displaced", "SKILL.md")),
       ),
     ).toEqual(["A second loose skill.\n"]);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "keeps each receipt readable by the user alone",
+    async () => {
+      const f = fixture();
+      await looseBackup(f);
+      const modes = receiptPaths(f).map(
+        (file) => fs.statSync(file).mode & 0o777,
+      );
+      expect(modes).toEqual([0o600, 0o600, 0o600]);
+    },
+  );
+
+  test("stops on an edit made while it prepares, before any host command runs, and keeps the edit", async () => {
+    const f = fixture();
+    const current = await plan(f);
+    const calls = codexCalls(f).length;
+    const edited = path.join(f.loose, "SKILL.md");
+    expect(
+      await stopped(f, current, () => {
+        write(edited, "Written by hand during the sync.\n");
+      }),
+    ).toBe(`Changed after preparation: ${LOOSE}`);
+    expect(codexCalls(f).slice(calls)).toEqual([]);
+    expect(read(edited)).toBe("Written by hand during the sync.\n");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "stops when the skills folder becomes a link while it records the pending replacement, and writes nothing through it",
+    async () => {
+      const f = fixture();
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+      reviseLoose(f, "A second loose skill.\n");
+      const file = receiptFile(f, LOOSE);
+      const skills = path.dirname(f.loose);
+      const moved = path.join(f.roots.codexHome, "skills-moved");
+      let linked = false;
+      const spy = spyOn(fs, "renameSync").mockImplementation(
+        (source, target) => {
+          realRename(source, target);
+          if (!linked && String(target) === file) {
+            linked = true;
+            realRename(skills, moved);
+            fs.symlinkSync(moved, skills);
+          }
+        },
+      );
+      try {
+        expect(await stopped(f)).toBe(
+          `Path binding changed after preparation: ${LOOSE}`,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(linked).toBe(true);
+      expect(read(path.join(moved, "loose", "SKILL.md"))).toBe(
+        "A loose skill.\n",
+      );
+    },
+  );
+
+  test("stops when the tree it moved into place changes before it is checked, and keeps the change", async () => {
+    const f = fixture();
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    reviseLoose(f, "A second loose skill.\n");
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      realRename(source, target);
+      if (
+        path.basename(String(source)) === "staged" &&
+        String(target) === f.loose
+      ) {
+        realWrite(
+          path.join(f.loose, "SKILL.md"),
+          "Written by hand during the sync.\n",
+        );
+      }
+    });
+    try {
+      expect(await stopped(f)).toBe(
+        `Effective output failed verification: ${LOOSE}`,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(skillText(f)).toBe("Written by hand during the sync.\n");
   });
 });
 
@@ -465,7 +585,7 @@ describe("the backup of the tree before", () => {
       "A loose skill.\n",
     );
     expect(lines).toEqual([
-      `Work folder left in place: ${work}: [Errno 13] Permission denied: '${work}'`,
+      `Work folder left in place: ${work}: ${deniedText(work)}`,
     ]);
   });
 
@@ -594,6 +714,36 @@ describe("a stage", () => {
     expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
     expect(fs.statSync(path.join(stage, "SKILL.md")).isDirectory()).toBe(true);
   });
+
+  test("whose copy came out other than its source stops its release before anything moves", async () => {
+    const f = fixture();
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    reviseLoose(f, "A second loose skill.\n");
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(
+      (target, bytes, options) => {
+        const where = String(target);
+        if (
+          path.basename(where) === "SKILL.md" &&
+          path.basename(path.dirname(where)) === "staged"
+        ) {
+          realWrite(where, "A second lo");
+          return;
+        }
+        realWrite(target, bytes, options);
+      },
+    );
+    let message: string;
+    try {
+      message = await stopped(f);
+    } finally {
+      spy.mockRestore();
+    }
+    const [work] = workFolders(f);
+    expect(message).toBe(
+      `Prepared stage failed verification: ${path.join(work ?? "", "staged")}`,
+    );
+    expect(skillText(f)).toBe("A loose skill.\n");
+  });
 });
 
 // Install, then release a second loose skill, which a sync replaces in place, and a setting it writes
@@ -610,7 +760,7 @@ async function releaseInPlace(
 function refusalText(error: Error | undefined): string {
   const from = error !== undefined && "path" in error ? String(error.path) : "";
   const to = error !== undefined && "dest" in error ? String(error.dest) : "";
-  return `[Errno 13] Permission denied: '${from}' -> '${to}'`;
+  return deniedText(from, to);
 }
 
 function moveRefused(tree: string, refusal: string): string {
@@ -755,12 +905,12 @@ describe("a move Windows refuses", () => {
     }
     const displaced = String(pendingOf(f, LOOSE)["displaced"]);
     const last = refused.refusals.at(-1);
-    const putBack = `[Errno 13] Permission denied: '${displaced}' -> '${loose}'`;
+    const putBack = deniedText(displaced, loose);
     expect(String(last && "path" in last ? last.path : "")).toBe(displaced);
     expect(f.warnings).toEqual([
       `Old tree left aside: ${displaced}, from ${loose}: ${putBack}`,
     ]);
-    expect(message).toContain("Permission denied");
+    expect(message).toBe(refusalText(refused.refusals[0]));
     expect(fs.existsSync(loose)).toBe(false);
     expect(fs.existsSync(npmrc)).toBe(false);
   });
@@ -778,11 +928,13 @@ describe("a move Windows refuses", () => {
         saves += 1;
         return saves > savesAllowed;
       });
+      let message: string;
       try {
-        expect(await stopped(f)).toContain("Permission denied");
+        message = await stopped(f);
       } finally {
         refused.restore();
       }
+      expect(message).toBe(refusalText(refused.refusals.at(-1)));
       expect(refused.refusals.length).toBe(ATTEMPTS);
       expect(fs.existsSync(npmrc)).toBe(false);
       expect(skillText(f)).toBe("A loose skill.\n");
@@ -796,11 +948,13 @@ describe("a move Windows refuses", () => {
     const f = fixture();
     const { npmrc } = await releaseInPlace(f);
     const refused = refusing(f, (_source, target) => target === npmrc);
+    let message: string;
     try {
-      expect(await stopped(f)).toContain("Permission denied");
+      message = await stopped(f);
     } finally {
       refused.restore();
     }
+    expect(message).toBe(refusalText(refused.refusals.at(-1)));
     expect(fs.existsSync(npmrc)).toBe(false);
   });
 
@@ -1244,6 +1398,214 @@ describe("a plugin", () => {
   });
 });
 
+// The kit released to Claude Code alone, which runs its release from 1.0.0 in its cache as `claude plugin install`
+// leaves it, the install record naming that folder (test_accepted_installations.py's _claude_kit and claude_install).
+// The builder gives the release as that test's build_claude does, a copy of the Codex build. Gives the owner's apply
+// for Claude Code's observation, the folder Claude Code runs and the install record.
+function claudeKit(f: Fixture): {
+  readonly apply: () => void;
+  readonly loaded: string;
+  readonly record: string;
+} {
+  const roots = f.roots;
+  const pkg: Package = {
+    entryKind: "package",
+    name: "kit",
+    visibility: "public",
+    note: "",
+    source: EntrySource.LocalSource({
+      path: "owned/kit",
+      digest: roots.treeDigestSync(f.kitSource),
+      variants: {},
+    }),
+    modes: {},
+    toolNotes: "apply",
+    codex: null,
+    claude: {
+      installs: [Install.EngineInstall({ enabled: true, keepCurrent: false })],
+      modes: {},
+      windowsReplace: [],
+      replace: [],
+    },
+    platforms: new Set(),
+    forbid: [],
+  };
+  const setup: Setup = {
+    ...f.setup,
+    packages: { kit: pkg },
+    loose: {},
+    rules: null,
+    lock: {
+      kit: {
+        intent: computeIntent(pkg, {}, { pythonCompatAscii: true }),
+        trees: {
+          claude: {
+            version: "1.0.0",
+            digest: roots.treeDigestSync(f.kitSource),
+          },
+        },
+        roles: {},
+        placements: {},
+        hooks: 0,
+      },
+    },
+  };
+  const plugin = "kit@personal-collections";
+  class ClaudeBuilder extends PackageBuilder {
+    override claude(
+      _pkg: Package,
+      codex: BuiltTree,
+    ): Record<string, BuiltTree> {
+      const release = path.join(
+        roots.engine,
+        "claude",
+        "plugins",
+        "kit",
+        "1.0.0",
+      );
+      fs.rmSync(release, { recursive: true, force: true });
+      fs.cpSync(codex.root, release, { recursive: true });
+      return {
+        [plugin]: {
+          name: "kit",
+          root: release,
+          version: "1.0.0",
+          digest: roots.treeDigestSync(release),
+          pristine: null,
+        },
+      };
+    }
+  }
+  const loaded = path.join(
+    roots.claudeHome,
+    "plugins",
+    "cache",
+    "personal-collections",
+    "kit",
+    "1.0.0",
+  );
+  fs.cpSync(f.kitSource, loaded, { recursive: true });
+  const record = write(
+    path.join(roots.claudeHome, "plugins", "installed_plugins.json"),
+    JSON.stringify(
+      {
+        version: 2,
+        plugins: {
+          [plugin]: [
+            {
+              scope: "user",
+              installPath: loaded,
+              version: "1.0.0",
+              installedAt: "2026-11-14T08:00:00.000Z",
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  const projected = setupForPlatform(setup, "linux");
+  const facts = new Map<string, Fact>(projectClaude(projected));
+  const details = new Map<string, Detail>();
+  for (const [id, fact] of facts) {
+    if (fact.key.surface === "plugin") {
+      facts.set(id, {
+        ...fact,
+        value: FactValue.PluginValue({
+          enabled: true,
+          pin: Pin.Released({ version: "1.0.0" }),
+          fileOn: false,
+          keptCurrent: false,
+        }),
+      });
+      details.set(
+        id,
+        Detail.InstallDetail({
+          version: "1.0.0",
+          root: loaded,
+          release: null,
+          url: null,
+          path: null,
+          hooks: 0,
+          loaded: null,
+        }),
+      );
+    } else if (fact.key.surface === "tree") {
+      facts.set(id, {
+        ...fact,
+        value: FactValue.TreeValue({ digest: roots.treeDigestSync(loaded) }),
+      });
+    }
+  }
+  const observation: Observation = {
+    host: "claude",
+    version: "claude 1.0.0",
+    facts,
+    offered: new Set(),
+    notes: [],
+    unknown: [],
+    details,
+  };
+  const device = {
+    ...f.device,
+    hosts: [{ host: "claude" as const, cli: ["claude"] }],
+  };
+  const apply = () => {
+    const writes = new AcceptedApply(
+      new AcceptedInstallations(projected, device, { configurations: false }),
+      {
+        warn: (line) => {
+          f.warnings.push(line);
+        },
+      },
+    );
+    try {
+      const prepared = writes.admit(
+        writes.draft(
+          { claude: observation },
+          new ClaudeBuilder(setup, roots, roots.engine),
+        ),
+      );
+      for (const token of prepared.artifacts) {
+        writes.apply(token, new Files(path.join(f.dir, "backup")));
+      }
+    } finally {
+      writes.close();
+    }
+  };
+  return { apply, loaded, record };
+}
+
+describe("a Claude Code plugin", () => {
+  test("gets a folder of its own, which its install record then names, written as Claude Code writes it", () => {
+    const f = fixture({ plugin: false });
+    const { apply, loaded, record } = claudeKit(f);
+    const before = asRecord(JSON.parse(read(record)));
+    apply();
+    const folders = fs.readdirSync(path.dirname(loaded)).sort();
+    expect(folders.length).toBe(2);
+    const folder = path.join(path.dirname(loaded), folders[1] ?? "");
+    expect(folders[0]).toBe("1.0.0");
+    expect(path.basename(folder)).toStartWith("1.0.0-notes.");
+    const entry = asRecord(
+      field(before, "plugins", "kit@personal-collections", 0),
+    );
+    expect(read(record)).toBe(
+      JSON.stringify(
+        {
+          ...before,
+          plugins: {
+            "kit@personal-collections": [{ ...entry, installPath: folder }],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  });
+});
+
 describe("applySync", () => {
   // The plans made under the lock observe the stand-in home as plan() does.
   const applied = (f: Fixture, current: Plan, lockPath?: string) =>
@@ -1286,9 +1648,9 @@ describe("applySync", () => {
   test("applies the plan it was given when the device still reads as planned", async () => {
     const f = fixture();
     const outcome = await applied(f, await plan(f));
-    expect(Result.isSuccess(outcome) && planExitCode(outcome.success.plan)).toBe(
-      0,
-    );
+    expect(
+      Result.isSuccess(outcome) && planExitCode(outcome.success.plan),
+    ).toBe(0);
     expect(installed(f)).not.toBeNull();
   });
 

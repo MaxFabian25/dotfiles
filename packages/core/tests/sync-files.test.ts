@@ -135,6 +135,48 @@ describe("Files", () => {
     ).toEqual([]);
   });
 
+  test("a file written twice in one run keeps its bytes from before the first write in the backup", () => {
+    const dir = root();
+    const backup = path.join(dir, "backup");
+    const settings = path.join(dir, "settings.json");
+    fs.writeFileSync(settings, "first\n");
+    const files = new Files(backup);
+    files.writeSync(settings, bytes("second\n"), bytes("first\n"));
+    files.writeSync(settings, bytes("third\n"), bytes("second\n"));
+    expect(fs.readFileSync(settings, "utf8")).toBe("third\n");
+    expect(
+      fs.readFileSync(path.join(backup, "0001-settings.json"), "utf8"),
+    ).toBe("first\n");
+    expect(
+      JSON.parse(fs.readFileSync(path.join(backup, "files.json"), "utf8")),
+    ).toEqual({ [settings]: { existed: true, backup: "0001-settings.json" } });
+  });
+
+  test("a file edited while its new bytes are written beside it is left as edited", () => {
+    const dir = root();
+    const settings = path.join(dir, "settings.json");
+    fs.writeFileSync(settings, "as read\n");
+    const realChmod = fs.chmodSync;
+    const spy = spyOn(fs, "chmodSync").mockImplementation((target, mode) => {
+      realChmod(target, mode);
+      if (path.basename(String(target)).startsWith(".sync-")) {
+        fs.writeFileSync(settings, "edited elsewhere\n");
+      }
+    });
+    const files = new Files(path.join(dir, "backup"));
+    try {
+      expect(() =>
+        files.writeSync(settings, bytes("ours\n"), bytes("as read\n")),
+      ).toThrow(ChangedDuringWriteError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(settings, "utf8")).toBe("edited elsewhere\n");
+    expect(
+      fs.readdirSync(dir).filter((name) => name.startsWith(".sync-")),
+    ).toEqual([]);
+  });
+
   test.skipIf(process.platform === "win32")(
     "the staged copy of a file is never readable under a wider mode than the file's own",
     async () => {

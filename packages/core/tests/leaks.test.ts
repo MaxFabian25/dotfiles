@@ -1,10 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CommandRunner } from "@dotfiles/platform";
 import { Effect, Result } from "effect";
 import { scanLeaks } from "../src/leaks.ts";
+
+// The git runs take over Bun's 5 s default on Windows.
+setDefaultTimeout(60_000);
 
 describe("scanLeaks", () => {
   test("detects working-tree, unpublished-commit, and PR message leaks without printing the secret", () =>

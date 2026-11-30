@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -34,6 +34,9 @@ import {
 } from "../src/index.ts";
 import type { DeviceInfo, Fact, Observation, Setup } from "../src/index.ts";
 import { findStrayApprovals } from "../src/codex-host.ts";
+
+// The leak scan's git runs take over Bun's 5 s default on Windows.
+setDefaultTimeout(60_000);
 
 const withTempDir = <A, E, R>(
   prefix: string,

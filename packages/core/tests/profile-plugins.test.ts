@@ -27,6 +27,7 @@ import type {
   ProfileInspection,
   Setup,
 } from "../src/index.ts";
+import { deniedText } from "./apply-fixtures.ts";
 
 const VERSION = "2.0.0+explicit.abc";
 const ACCOUNT_HOMES = [".local/share/orca/codex-accounts/*/home"];
@@ -910,6 +911,25 @@ describe("applyMirrors", () => {
     }
   });
 
+  test("a ~/.codex copy removed after planning stops as unverified before any move", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const { mirrors } = await kit.inspect();
+      fs.rmSync(kit.canonical, { recursive: true });
+      let thrown: unknown;
+      try {
+        applyTo(kit, mirrors);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(ConcurrentEditError);
+      expect(thrown).toMatchObject({
+        message: `~/.codex has no verified copy of kit@personal to share: ${kit.canonical}`,
+      });
+      expect(fs.statSync(old).isDirectory()).toBe(true);
+      expect(fs.existsSync(kit.target)).toBe(false);
+    }));
+
   test("test_a_copy_that_fails_leaves_no_work_folder_in_the_home", () =>
     withKit("off", async (kit) => {
       kit.install("1.0.0");
@@ -918,9 +938,8 @@ describe("applyMirrors", () => {
         path.join(kit.home, "backup", "account-homes"),
         "a file where the backup folder goes",
       );
-      expect(() => applyTo(kit, mirrors)).toThrow(
-        process.platform === "win32" ? /EEXIST/u : /ENOTDIR/u,
-      );
+      // Bun's mkdir gives ENOTDIR on Windows as well, where Python's gives FileExistsError.
+      expect(() => applyTo(kit, mirrors)).toThrow(/ENOTDIR/u);
       expect(names(kit.cache)).toEqual(["1.0.0"]);
     }));
 
@@ -1085,7 +1104,7 @@ describe("applyMirrors", () => {
         ),
       ).toEqual([{ from: old, to: saved }]);
       expect(warnings).toEqual([
-        `Account home copy left in the sync backup: ${saved}, from ${old}: [Errno 13] Permission denied: '${saved}'`,
+        `Account home copy left in the sync backup: ${saved}, from ${old}: ${deniedText(saved)}`,
       ]);
       expect(await kit.inspect()).toEqual(NOTHING);
     }));

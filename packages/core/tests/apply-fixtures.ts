@@ -59,6 +59,17 @@ export function read(file: string): string {
   return fs.readFileSync(file, "utf8");
 }
 
+/** str() of the PermissionError Python raises for a refused rename or folder removal, each path as repr quotes it. On
+ * Windows those calls go through the Windows API, whose error reads `[WinError 5] Access is denied`. */
+export function deniedText(...paths: ReadonlyArray<string>): string {
+  const named = paths
+    .map((file) => `'${file.replaceAll("\\", "\\\\")}'`)
+    .join(" -> ");
+  return process.platform === "win32"
+    ? `[WinError 5] Access is denied: ${named}`
+    : `[Errno 13] Permission denied: ${named}`;
+}
+
 export function tempDir(prefix: string): string {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   made.push(dir);
@@ -462,8 +473,13 @@ export interface Applied {
   readonly backup: string;
 }
 
-/** device_sync.apply's host steps for the plan made now, then the plan made again: what run_apply gives. */
-export async function sync(f: Fixture, current?: Plan): Promise<Applied> {
+/** device_sync.apply's host steps for the plan made now, then the plan made again: what run_apply gives. between runs
+ * after prepare and before run, as another program acting while the sync builds. */
+export async function sync(
+  f: Fixture,
+  current?: Plan,
+  between?: () => void,
+): Promise<Applied> {
   const reviewed = current ?? (await plan(f));
   const operation = new HostApply(
     setupForPlatform(f.setup, "linux"),
@@ -482,6 +498,7 @@ export async function sync(f: Fixture, current?: Plan): Promise<Applied> {
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* operation.prepare(noValidation);
+        between?.();
         yield* operation.run();
       }).pipe(Effect.provide(HOST_LAYERS)),
     );
@@ -587,8 +604,12 @@ export function releaseSetting(f: Fixture): string {
 }
 
 /** What a sync that stops gives: the text after "Sync stopped:". */
-export async function stopped(f: Fixture, current?: Plan): Promise<string> {
-  const outcome: unknown = await sync(f, current).then(
+export async function stopped(
+  f: Fixture,
+  current?: Plan,
+  between?: () => void,
+): Promise<string> {
+  const outcome: unknown = await sync(f, current, between).then(
     () => null,
     (error: unknown) => error,
   );

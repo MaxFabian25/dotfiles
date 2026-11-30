@@ -1,7 +1,7 @@
 // The rows planSync gathers from beyond the accepted installations, which the D3a reviews found no test
 // held: the Codex runtime's row and the account homes' mirrors. Then the aligned-build branch of the
 // check, which no other test reaches.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
@@ -29,6 +29,8 @@ import {
 } from "./apply-fixtures.ts";
 
 afterEach(cleanUp);
+// A plan or sync with the codex stand-in takes over Bun's 5 s default on a loaded Windows machine.
+setDefaultTimeout(60_000);
 
 const ACCOUNT_HOMES = [".local/share/orca/codex-accounts/*/home"];
 
