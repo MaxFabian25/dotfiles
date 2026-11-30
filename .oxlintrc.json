@@ -18,7 +18,8 @@
   "overrides": [
     {
       "files": ["packages/prose/plugin/skills/*/scripts/*.mjs"],
-      "env": { "builtin": true, "node": true },
+      "env": { "builtin": true, "shared-node-browser": true },
+      "globals": { "process": "readonly", "Buffer": "readonly" },
       "rules": {
         "no-undef": "error",
         "effecttsgo/extends-native-error": "off",
