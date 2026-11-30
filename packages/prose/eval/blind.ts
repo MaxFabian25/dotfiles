@@ -19,7 +19,7 @@ import {
   workDir,
   write,
 } from "./harness.ts";
-import type { Env } from "./harness.ts";
+import type { Env, ParserSpec } from "./harness.ts";
 import {
   copyFile,
   copyTree,
@@ -32,7 +32,7 @@ import {
   pathParent,
   rmTree,
 } from "./python-compat.ts";
-import type { ParserSpec, Py, PyDict } from "./python-compat.ts";
+import type { Py, PyDict } from "./python-compat.ts";
 
 const IGNORE = ignorePatterns(
   ".venv",
@@ -175,7 +175,7 @@ export const main = Effect.fn("blind")(function* (
   argv: ReadonlyArray<string>,
   env: Env,
 ) {
-  const a = yield* parse(SPEC, argv, env);
+  const a = yield* parse(SPEC, argv);
   const work = workDir(stringArg(a, "work"), env);
   const seed = a.get("seed");
   const rng = new PyRandom(typeof seed === "bigint" ? seed : 0n);

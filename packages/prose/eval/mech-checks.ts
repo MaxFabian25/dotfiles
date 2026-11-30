@@ -14,7 +14,7 @@ import {
   workDir,
   write,
 } from "./harness.ts";
-import type { Env } from "./harness.ts";
+import type { Env, ParserSpec } from "./harness.ts";
 import {
   Tuple,
   compareStr,
@@ -26,7 +26,7 @@ import {
   pyRepr,
   readText,
 } from "./python-compat.ts";
-import type { ParserSpec, Py, PyDict } from "./python-compat.ts";
+import type { Py, PyDict } from "./python-compat.ts";
 
 const SPEC: ParserSpec = {
   prog: "mech-checks.ts",
@@ -271,7 +271,7 @@ export const main = Effect.fn("mechChecks")(function* (
   argv: ReadonlyArray<string>,
   env: Env,
 ) {
-  const a = yield* parse(SPEC, argv, env);
+  const a = yield* parse(SPEC, argv);
   const work = workDir(stringArg(a, "work"), env);
   for (const seatDir of seatDirs(work, stringArg(a, "label") ?? "")) {
     const meta = yield* readMeta(seatDir);

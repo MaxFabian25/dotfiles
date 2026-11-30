@@ -81,6 +81,31 @@ describe.each(RUNTIMES)("contrast.mjs on $name", (runtime) => {
     expect(contrast("--min", "3", "#777", "#fff").exitCode).toBe(0);
   });
 
+  // Python's min(1.0, max(0.0, nan)) is 0, so a NaN alpha (a template's 0/0) draws nothing and the
+  // pair fails --min. A NaN channel counts as 0 the same way.
+  test.each(["rgb(0,0,0,nan)", "rgba(0,0,0,NaN)"])(
+    "a NaN alpha in %s clamps to 0 and fails --min",
+    (fg) => {
+      expect(contrast("--min", "4.5", fg, "white").exitCode).toBe(1);
+      const result = contrast("--json", "--min", "4.5", fg, "white");
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('"ratio": 1.0,');
+      expect(decodeContrastLine(JSON.parse(result.stdout))).toMatchObject({
+        ratio: 1,
+        below_min: true,
+      });
+    },
+  );
+
+  test("a NaN channel clamps to 0", () => {
+    expect(ratio("rgb(nan,nan,nan)", "white")).toBe(21);
+  });
+
+  // Python's contrast.py gave 3.99:1, as for rgb(255,0,0).
+  test("a channel above 255 clamps to 255", () => {
+    expect(contrast("rgb(300,0,0)", "#ffffff").stdout).toContain("3.99:1");
+  });
+
   test("one background for several foregrounds", () => {
     const result = contrast("--bg", "#fff", "#595959", "#949494");
     expect(result.stdout.trimEnd().split("\n")).toHaveLength(2);

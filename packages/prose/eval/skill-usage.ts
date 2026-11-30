@@ -19,7 +19,7 @@ import {
   workDir,
   write,
 } from "./harness.ts";
-import type { Env } from "./harness.ts";
+import type { Env, ParserSpec } from "./harness.ts";
 import {
   PyFloat,
   comparePaths,
@@ -43,7 +43,7 @@ import {
   splitlines,
   truthy,
 } from "./python-compat.ts";
-import type { ParserSpec, Py, PyDict } from "./python-compat.ts";
+import type { Py, PyDict } from "./python-compat.ts";
 
 const SPEC: ParserSpec = {
   prog: "skill-usage.ts",
@@ -380,7 +380,7 @@ export const main = Effect.fn("skillUsage")(function* (
   argv: ReadonlyArray<string>,
   env: Env,
 ) {
-  const a = yield* parse(SPEC, argv, env);
+  const a = yield* parse(SPEC, argv);
   const work = workDir(stringArg(a, "work"), env);
   const label = stringArg(a, "label") ?? "";
   const out = joinPath(work, "runs", label, "skill-usage.md");

@@ -60,9 +60,7 @@ describe.skipIf(Bun.which("agent-browser") === null)("measure", () => {
     ];
     const print = spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
-      await Effect.runPromise(
-        main(argv, { vars: {}, home: os.homedir(), columns: 80 }),
-      );
+      await Effect.runPromise(main(argv, { vars: {}, home: os.homedir() }));
     } finally {
       print.mockRestore();
     }

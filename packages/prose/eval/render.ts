@@ -23,7 +23,7 @@ import {
   workDir,
   write,
 } from "./harness.ts";
-import type { Env } from "./harness.ts";
+import type { Env, ParserSpec } from "./harness.ts";
 import {
   asUri,
   copyFile,
@@ -37,7 +37,6 @@ import {
   resolvePath,
   withoutSuffix,
 } from "./python-compat.ts";
-import type { ParserSpec } from "./python-compat.ts";
 
 const WIDTHS = [
   ["phone", 390],
@@ -161,7 +160,7 @@ export const main = Effect.fn("render")(function* (
   argv: ReadonlyArray<string>,
   env: Env,
 ) {
-  const a = yield* parse(SPEC, argv, env);
+  const a = yield* parse(SPEC, argv);
   const work = workDir(stringArg(a, "work"), env);
   yield* Effect.acquireUseRelease(
     Effect.sync(() => new Browser("render")),

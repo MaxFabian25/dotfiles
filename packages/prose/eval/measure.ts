@@ -26,7 +26,7 @@ import {
   workDir,
   write,
 } from "./harness.ts";
-import type { Env } from "./harness.ts";
+import type { Env, ParserSpec } from "./harness.ts";
 import {
   PyFloat,
   asUri,
@@ -43,7 +43,7 @@ import {
   resolvePath,
   roundHalfEven,
 } from "./python-compat.ts";
-import type { ParserSpec, Py, PyDict } from "./python-compat.ts";
+import type { Py, PyDict } from "./python-compat.ts";
 
 const MAP = String.raw`
 (() => {
@@ -304,7 +304,7 @@ export const main = Effect.fn("measure")(function* (
   argv: ReadonlyArray<string>,
   env: Env,
 ) {
-  const a = yield* parse(SPEC, argv, env);
+  const a = yield* parse(SPEC, argv);
   const work = workDir(stringArg(a, "work"), env);
   const withMap = a.get("map") === true;
   const widthRows: Array<Array<string>> = [];

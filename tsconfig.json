@@ -4,7 +4,6 @@
   "compilerOptions": {
     "types": ["bun"],
     "allowImportingTsExtensions": true,
-    "allowJs": true,
     "paths": {
       "@dotfiles/platform": ["./packages/platform/src/index.ts"],
       "@dotfiles/core": ["./packages/core/src/index.ts"],

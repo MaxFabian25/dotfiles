@@ -8,7 +8,8 @@ minimumReleaseAge = 86400
 printWidth = 80
 ignorePatterns = [
   "dist/**",
-  "packages/prose/plugin/**",
+  "packages/prose/plugin/**/*.json",
+  "packages/prose/plugin/**/*.yaml",
   "packages/prose/eval/tasks/**",
   "packages/prose/node_modules/**",
   "packages/prose/*.json",

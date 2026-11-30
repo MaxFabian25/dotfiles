@@ -31,7 +31,7 @@ import {
   workDir,
   write,
 } from "./harness.ts";
-import type { Env } from "./harness.ts";
+import type { Env, ParserSpec } from "./harness.ts";
 import {
   claudeJson,
   claudeProse,
@@ -73,7 +73,7 @@ import {
   strRepr,
   truthy,
 } from "./python-compat.ts";
-import type { ParserSpec, Py, PyDict } from "./python-compat.ts";
+import type { Py, PyDict } from "./python-compat.ts";
 
 export const CLAUDE_BASE = [
   "claude", "-p", "--model", "claude-opus-5-5", "--effort", "high", "--permission-mode", "bypassPermissions",
@@ -784,7 +784,7 @@ export const main = Effect.fn("runWriters")(function* (
   argv: ReadonlyArray<string>,
   env: Env,
 ) {
-  const a = yield* parse(SPEC, argv, env);
+  const a = yield* parse(SPEC, argv);
   const work = workDir(stringArg(a, "work"), env);
   const label = stringArg(a, "label") ?? "";
   const tasks = (stringArg(a, "tasks") ?? "").split(",");

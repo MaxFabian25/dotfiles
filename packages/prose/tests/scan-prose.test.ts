@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { RUNTIMES, SCRIPTS, runScript } from "./runtimes.ts";
+import { SCAN_CASES } from "./scan-prose-cases.ts";
 import type { Run, RunOptions } from "./runtimes.ts";
 
 interface Finding {
@@ -501,5 +502,31 @@ for (const runtime of RUNTIMES) {
         "fugtighed og 45° hældning.\n";
       expect(checks(goodDa, ".md", "--lang", "da")).toEqual([]);
     });
+  });
+
+  // The Python scanner took these from the standard library's re and html.parser; the port
+  // reimplements both, so these cases pin what Python did now that its oracle is gone.
+  describe(`python semantics kept by the port on ${runtime.name}`, () => {
+    test("word boundaries count non-ASCII letters as word characters", () => {
+      const da = (text: string) => checks(text, ".md", "--lang", "da");
+      expect(da("Over for rådet bemærkes, at planen er ændret.\n")).toEqual([]);
+      expect(da("Det bemærkes, at planen er ændret.\n")).toEqual([
+        "danish-empty-opener",
+      ]);
+    });
+
+    test("html br separates words", () => {
+      expect(
+        checks("<p>Step one<br>in order to finish, wait.</p>\n", ".html"),
+      ).toEqual(["filler"]);
+    });
+
+    for (const [group, cases] of Object.entries(SCAN_CASES)) {
+      for (const { text, suffix, args, expected } of cases) {
+        test(`${group}: ${JSON.stringify(text)} ${args.join(" ")}`, () => {
+          expect(checks(text, suffix, ...args)).toEqual(expected);
+        });
+      }
+    }
   });
 }
