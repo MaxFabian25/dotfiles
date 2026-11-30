@@ -5,7 +5,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
 import { PyRandom } from "../eval/blind.ts";
-import { SystemExit, TASKS, delivered, digest } from "../eval/harness.ts";
+import {
+  ArgParseExit,
+  SystemExit,
+  TASKS,
+  delivered,
+  digest,
+  parse,
+} from "../eval/harness.ts";
+import type { ArgValue, ParserSpec } from "../eval/harness.ts";
 import {
   dumps,
   fromJs,
@@ -225,4 +233,98 @@ describe("eval harness", () => {
         ]);
       }),
     ));
+});
+
+// The tools' flags as argparse read them: the values here are what each tool's run used to get.
+describe("tool arguments", () => {
+  const SPEC: ParserSpec = {
+    prog: "tool.ts",
+    description: "A tool.",
+    args: [
+      { dest: "label" },
+      { dest: "seed", int: true },
+      { dest: "runs", nargs: "+" },
+      { flag: "--map", dest: "map", nargs: "true" },
+      { flag: "--parallel", dest: "parallel", int: true, default: 3n },
+      { flag: "--work", dest: "work" },
+      { flag: "--workers", dest: "workers" },
+    ],
+  };
+  const values = (argv: ReadonlyArray<string>) =>
+    Effect.runSync(parse(SPEC, argv));
+  const exit = (argv: ReadonlyArray<string>) => {
+    const result = Effect.runSync(Effect.result(parse(SPEC, argv)));
+    if (Result.isSuccess(result)) throw new Error("parsed");
+    expect(result.failure).toBeInstanceOf(ArgParseExit);
+    return result.failure;
+  };
+
+  test("positionals, defaults and flags in any order", () => {
+    const expected = new Map<string, ArgValue>([
+      ["label", "r1"],
+      ["seed", 1_000n],
+      ["runs", ["a", "-1", "x y"]],
+      ["map", true],
+      ["parallel", 3n],
+      ["work", "w"],
+    ]);
+    expect(
+      values(["r1", "--work", "w", "1_000", "--map", "a", "-1", "x y"]),
+    ).toEqual(expected);
+    expect(
+      values(["--map", "--work=w", "r1", "1_000", "--", "a", "-1", "x y"]),
+    ).toEqual(expected);
+  });
+
+  test("a unique prefix names its flag", () => {
+    expect(values(["--par", "7", "r1", "2", "a"]).get("parallel")).toBe(7n);
+    expect(values(["--work=", "r1", "2", "a"]).get("work")).toBe("");
+    expect(values(["--work", "x y", "r1", "2", "a"]).get("work")).toBe("x y");
+    expect(values(["--work=--x", "r1", "2", "a"]).get("work")).toBe("--x");
+  });
+
+  test("help exits zero even after an unknown flag", () => {
+    for (const argv of [["-h"], ["--help"], ["--he"], ["--nope", "-h"]]) {
+      const failure = exit(argv);
+      expect(failure.code).toBe(0);
+      expect(failure.stdout).toContain("usage: tool.ts");
+    }
+  });
+
+  test("usage errors exit two", () => {
+    for (const [argv, message] of [
+      [["r1", "2"], "the following arguments are required: runs"],
+      [["r1", "x", "a"], "argument seed: invalid int value: 'x'"],
+      [["r1", "2", "a", "--work"], "argument --work: expected one argument"],
+      [
+        ["r1", "2", "a", "--work", "--map"],
+        "argument --work: expected one argument",
+      ],
+      [["r1", "2", "a", "--wo", "w"], "ambiguous option: --wo could match"],
+      [
+        ["r1", "2", "a", "--map=1"],
+        "argument --map: ignored explicit argument '1'",
+      ],
+      [["r1", "2", "a", "--nope"], "unrecognized arguments: --nope"],
+    ] as const) {
+      const failure = exit(argv);
+      expect(failure.code).toBe(2);
+      expect(failure.stderr).toContain(`tool.ts: error: ${message}`);
+    }
+  });
+
+  test("a positional too many is a usage error", () => {
+    const one: ParserSpec = {
+      prog: "one.ts",
+      description: "",
+      args: [{ dest: "label" }],
+    };
+    const result = Effect.runSync(Effect.result(parse(one, ["a", "b"])));
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) {
+      expect(result.failure.stderr).toContain(
+        "one.ts: error: unrecognized arguments: b",
+      );
+    }
+  });
 });

@@ -14,16 +14,17 @@ import {
   joinPath,
   loads,
   normPath,
-  parseArgs,
+  parsePyInt,
   pathName,
   pathParent,
   pathSuffix,
   readText,
   relativeTo,
   rglob,
+  strRepr,
   toPlain,
 } from "./python-compat.ts";
-import type { ArgValue, ParserSpec, Py, PyDict } from "./python-compat.ts";
+import type { Py, PyDict } from "./python-compat.ts";
 
 // The browser session and the page-width and text-size measurements are the charts skill's
 // page_width.mjs, which ships with the skill and has no dependencies.
@@ -65,7 +66,7 @@ export class SystemExit extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-/** argparse printing help or a usage error and exiting. */
+/** A tool printing its help or a usage error and exiting. */
 export class ArgParseExit extends Schema.TaggedError<
   ArgParseExit,
   { readonly brand: unique symbol }
@@ -87,11 +88,10 @@ export const io = <A>(thunk: () => A): Effect.Effect<A, EvalError> =>
     catch: (cause) => new EvalError({ message: messageOf(cause) }),
   });
 
-/** What a tool reads from its process: the environment, the home folder and the terminal width. */
+/** What a tool reads from its process: the environment and the home folder. */
 export interface Env {
   readonly vars: Readonly<Record<string, string | undefined>>;
   readonly home: string;
-  readonly columns: number;
 }
 
 /** Write to standard output as print(text, end="") does. */
@@ -100,16 +100,206 @@ export const write = (text: string): Effect.Effect<void> =>
     process.stdout.write(text);
   });
 
-/** argparse for a tool: the values by dest, or ArgParseExit. */
+export type ArgValue = string | boolean | bigint | ReadonlyArray<string>;
+
+export interface ArgSpec {
+  /** "--name" for an option; a positional has none. */
+  readonly flag?: `--${string}`;
+  readonly dest: string;
+  /** "+" takes one or more values; "true" makes a flag that takes none. */
+  readonly nargs?: "+" | "true";
+  readonly metavar?: string;
+  readonly int?: boolean;
+  readonly help?: string;
+  readonly default?: ArgValue;
+}
+
+export interface ParserSpec {
+  readonly prog: string;
+  readonly description: string;
+  readonly args: ReadonlyArray<ArgSpec>;
+}
+
+const HELP_FLAGS: ReadonlySet<string> = new Set(["-h", "--help"]);
+
+const metavarOf = (arg: ArgSpec): string =>
+  arg.metavar ?? (arg.flag === undefined ? arg.dest : arg.dest.toUpperCase());
+
+const usageOf = (spec: ParserSpec): string => {
+  const parts = ["[-h]"];
+  for (const arg of spec.args) {
+    if (arg.flag === undefined) {
+      const name = metavarOf(arg);
+      parts.push(arg.nargs === "+" ? `${name} [${name} ...]` : name);
+    } else {
+      parts.push(
+        arg.nargs === "true"
+          ? `[${arg.flag}]`
+          : `[${arg.flag} ${metavarOf(arg)}]`,
+      );
+    }
+  }
+  return `usage: ${spec.prog} ${parts.join(" ")}\n`;
+};
+
+const helpOf = (spec: ParserSpec): string => {
+  const line = (name: string, help = "") =>
+    help === "" ? `  ${name}\n` : `  ${name}\n      ${help}\n`;
+  const positionals = spec.args.filter((arg) => arg.flag === undefined);
+  const options = spec.args.filter((arg) => arg.flag !== undefined);
+  return [
+    usageOf(spec),
+    `\n${spec.description}\n`,
+    positionals.length === 0 ? "" : "\npositional arguments:\n",
+    ...positionals.map((arg) => line(metavarOf(arg), arg.help)),
+    "\noptions:\n",
+    line("-h, --help", "show this help message and exit"),
+    ...options.map((arg) =>
+      line(
+        arg.nargs === "true"
+          ? (arg.flag ?? "")
+          : `${arg.flag ?? ""} ${metavarOf(arg)}`,
+        arg.help,
+      ),
+    ),
+  ].join("");
+};
+
+/**
+ * The tool's arguments by dest. Options take "--flag VALUE" or "--flag=VALUE", may be shortened
+ * to a unique prefix, and may come before, between or after the positionals; "--" ends them.
+ * Help exits 0 and a usage error exits 2, as argparse did.
+ */
 export const parse = (
   spec: ParserSpec,
   argv: ReadonlyArray<string>,
-  env: Env,
 ): Effect.Effect<ReadonlyMap<string, ArgValue>, ArgParseExit> => {
-  const result = parseArgs(spec, argv, env.columns);
-  return "code" in result
-    ? Effect.fail(new ArgParseExit(result))
-    : Effect.succeed(result);
+  const fail = (message: string) =>
+    Effect.fail(
+      new ArgParseExit({
+        code: 2,
+        stdout: "",
+        stderr: `${usageOf(spec)}${spec.prog}: error: ${message}\n`,
+      }),
+    );
+  const values = new Map<string, ArgValue>();
+  for (const arg of spec.args) {
+    if (arg.nargs === "true") values.set(arg.dest, false);
+    else if (arg.default !== undefined) values.set(arg.dest, arg.default);
+  }
+  const store = (arg: ArgSpec, word: string): string | undefined => {
+    if (arg.int !== true) {
+      values.set(arg.dest, word);
+      return undefined;
+    }
+    const parsed = parsePyInt(word);
+    if (parsed === undefined) {
+      return `argument ${arg.flag ?? metavarOf(arg)}: invalid int value: ${strRepr(word)}`;
+    }
+    values.set(arg.dest, parsed);
+    return undefined;
+  };
+
+  const options = spec.args.filter((arg) => arg.flag !== undefined);
+  const flags = [...HELP_FLAGS, ...options.map((arg) => arg.flag ?? "")];
+  const nameOf = (word: string): string => word.split("=", 1)[0] ?? word;
+  /** The flags WORD names exactly, else those it is a prefix of. */
+  const matchesOf = (word: string): ReadonlyArray<string> => {
+    const name = nameOf(word);
+    if (flags.includes(name)) return [name];
+    return name.startsWith("--")
+      ? flags.filter((flag) => flag.startsWith(name))
+      : [];
+  };
+  /** An option rather than a value: a known flag, else "-x" but not "-", "-1", "-.5" or text with a space. */
+  const isOption = (word: string): boolean =>
+    word.startsWith("-") &&
+    word !== "-" &&
+    (matchesOf(word).length > 0 ||
+      (!/^-\.?\d/.test(word) && !word.includes(" ")));
+
+  const words: Array<string> = [];
+  // Unknown options are reported at the end, as argparse did, so a later --help still prints help.
+  const unknown: Array<string> = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const word = argv[index] ?? "";
+    if (word === "--") {
+      words.push(...argv.slice(index + 1));
+      break;
+    }
+    if (!isOption(word)) {
+      words.push(word);
+      continue;
+    }
+    const name = nameOf(word);
+    const inline = name === word ? undefined : word.slice(name.length + 1);
+    const matches = matchesOf(word);
+    if (matches.length > 1) {
+      return fail(
+        `ambiguous option: ${name} could match ${matches.join(", ")}`,
+      );
+    }
+    const [flag] = matches;
+    if (HELP_FLAGS.has(flag ?? "")) {
+      return Effect.fail(
+        new ArgParseExit({ code: 0, stdout: helpOf(spec), stderr: "" }),
+      );
+    }
+    const arg = options.find((option) => option.flag === flag);
+    if (arg === undefined) {
+      unknown.push(word);
+      continue;
+    }
+    if (arg.nargs === "true") {
+      if (inline !== undefined) {
+        return fail(
+          `argument ${flag}: ignored explicit argument ${strRepr(inline)}`,
+        );
+      }
+      values.set(arg.dest, true);
+      continue;
+    }
+    let value = inline;
+    if (value === undefined) {
+      const next = argv[index + 1];
+      if (next === undefined || isOption(next)) {
+        return fail(`argument ${flag}: expected one argument`);
+      }
+      value = next;
+      index += 1;
+    }
+    const error = store(arg, value);
+    if (error !== undefined) return fail(error);
+  }
+
+  const positionals = spec.args.filter((arg) => arg.flag === undefined);
+  let next = 0;
+  for (const [position, arg] of positionals.entries()) {
+    const later = positionals.length - position - 1;
+    if (arg.nargs === "+") {
+      const end = Math.max(next, words.length - later);
+      if (end === next) break;
+      values.set(arg.dest, words.slice(next, end));
+      next = end;
+    } else {
+      const word = words[next];
+      if (word === undefined) break;
+      const error = store(arg, word);
+      if (error !== undefined) return fail(error);
+      next += 1;
+    }
+  }
+  const missing = positionals.filter((arg) => !values.has(arg.dest));
+  if (missing.length > 0) {
+    return fail(
+      `the following arguments are required: ${missing.map(metavarOf).join(", ")}`,
+    );
+  }
+  const extra = [...unknown, ...words.slice(next)];
+  if (extra.length > 0) {
+    return fail(`unrecognized arguments: ${extra.join(" ")}`);
+  }
+  return Effect.succeed(values);
 };
 
 /** A string option or positional, or undefined when it was not given. */
@@ -319,14 +509,6 @@ export const contrast = (
   return (hi + 0.05) / (lo + 0.05);
 };
 
-const terminalColumns = (
-  vars: Readonly<Record<string, string | undefined>>,
-) => {
-  const fromEnv = Number.parseInt(vars["COLUMNS"] ?? "", 10);
-  if (fromEnv > 0) return fromEnv;
-  return process.stdout.isTTY ? process.stdout.columns : 80;
-};
-
 /** Run a tool's main as a process: its status, or how Python would have stopped. */
 export const runCli = async (
   prog: string,
@@ -335,11 +517,7 @@ export const runCli = async (
     env: Env,
   ) => Effect.Effect<number | void, ToolError>,
 ): Promise<void> => {
-  const env: Env = {
-    vars: process.env,
-    home: os.homedir(),
-    columns: terminalColumns(process.env),
-  };
+  const env: Env = { vars: process.env, home: os.homedir() };
   const exit = await Effect.runPromiseExit(main(process.argv.slice(2), env));
   if (Exit.isSuccess(exit)) {
     process.exitCode = exit.value ?? 0;
