@@ -22,6 +22,7 @@ export type {
 export { RUNTIME_KEY, inspectCodexRuntime } from "./codex-runtime.ts";
 export { planExitCode, planSummary, planSync } from "./device-sync.ts";
 export type { Plan, PlanOptions } from "./device-sync.ts";
+export { which } from "./which.ts";
 export {
   ABSENT,
   ConcurrentEditError,
@@ -386,6 +387,80 @@ export {
   runtimeUrlProblem,
 } from "./runtime-pin.ts";
 export type { RuntimePin } from "./runtime-pin.ts";
+export {
+  CUA_SWITCH,
+  CuaMcpError,
+  mcpLines,
+  reconcileMcpServers,
+} from "./cua-mcp.ts";
+export type { McpOptions, McpOutcome } from "./cua-mcp.ts";
+export {
+  deliverHomeFiles,
+  deliveryLines,
+  EDITED,
+  HOME_RECORD,
+  HOME_SOURCE,
+  HomeFilesError,
+  homeSourceFiles,
+} from "./home-files.ts";
+export type { DeliverOptions, Delivery } from "./home-files.ts";
+export { installTools, MiseInstallError } from "./mise-tools.ts";
+export type { MiseInstallOptions } from "./mise-tools.ts";
+export {
+  builds,
+  machineStarted,
+  OldBuildsError,
+  sweepOldBuilds,
+} from "./old-builds.ts";
+export type { Sweep } from "./old-builds.ts";
+export { stateFolder, userName } from "./portable.ts";
+export {
+  clean,
+  Ending,
+  endingOf,
+  fetchOrigin,
+  git,
+  helpEnding,
+  LOCK_WAIT_SECONDS,
+  pull,
+  PullError,
+  Status,
+  StatusName,
+  StepRecord,
+  SyncStep,
+  SyncStepError,
+  update,
+  usageEnding,
+  withPullLock,
+} from "./pull.ts";
+export type { GitOptions, PullOptions, Say, SyncRequest } from "./pull.ts";
+export {
+  renderSchedule,
+  schedule,
+  SCHEDULE_LABEL,
+  scheduledCommand,
+  ScheduleError,
+  windowsCommandLine,
+} from "./schedule.ts";
+export type {
+  Registration,
+  RenderContext,
+  ScheduleOptions,
+} from "./schedule.ts";
+export {
+  backupDirectory,
+  ChangedDuringWriteError,
+  contents,
+  Files,
+  FilesError,
+} from "./sync-files.ts";
+export {
+  deliverWindowsHooks,
+  mergeHooks,
+  renderRegistrations,
+  sameJsonValue,
+  WINDOWS_HOOKS_SOURCE,
+} from "./windows-hooks.ts";
 
 import { encodeCanonicalJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";

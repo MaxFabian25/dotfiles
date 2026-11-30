@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
   BuildError,
@@ -35,8 +36,24 @@ import {
   setupForPlatform,
   staleEntries,
   takeClaim,
+  endingOf,
+  helpEnding,
+  LOCK_WAIT_SECONDS,
+  pull,
+  schedule,
+  SyncStep,
+  usageEnding,
+  userName,
+  which,
 } from "@dotfiles/core";
-import type { Package, TargetOs, Visibility } from "@dotfiles/core";
+import type {
+  Ending,
+  Package,
+  Say,
+  Status,
+  TargetOs,
+  Visibility,
+} from "@dotfiles/core";
 import {
   AtomicFs,
   CommandRunner,
@@ -808,8 +825,327 @@ const runLock = Effect.fn("runLock")(function* (args: ReadonlyArray<string>) {
   );
 });
 
+function resolved(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+function sayFor(json: boolean): Say {
+  return {
+    out: (line) => (json ? Console.error(line) : Console.log(line)),
+    err: (line) => Console.error(line),
+  };
+}
+
+const finish = Effect.fn("finish")(function* (ending: Ending, json: boolean) {
+  if (json) {
+    yield* Console.log(JSON.stringify(ending, null, 2));
+  }
+  return ending.exitCode;
+});
+
+const stopped = Effect.fn("stopped")(function* (
+  command: Ending["command"],
+  json: boolean,
+  status: Status,
+  reason: string,
+) {
+  yield* Console.error(`Dotfiles ${command} stopped: ${reason}`);
+  return yield* finish(endingOf(command, status, [], reason), json);
+});
+
+const NO_APPLY =
+  "--apply waits for this engine's sync apply (D3b); until then `uv run --locked python pull.py --apply` applies";
+
+/** The flags of pull.py or schedule.py, with --json, which only this engine has. */
+interface ScriptFlags {
+  readonly values: ReadonlyArray<string>;
+  readonly booleans: ReadonlyArray<string>;
+  readonly required: ReadonlyArray<string>;
+  readonly help: string;
+  /** The usage error a flag's value gives, as its argparse type= raises it while the parse reads that value. */
+  readonly check?: (flag: string, value: string) => string | null;
+}
+
+type ScriptArgs =
+  | {
+      readonly kind: "run";
+      readonly values: ReadonlyMap<string, string>;
+      readonly booleans: ReadonlySet<string>;
+    }
+  | { readonly kind: "help" }
+  | { readonly kind: "usage"; readonly message: string };
+
+/** The long flag that text names, exactly or as a unique prefix, as argparse's allow_abbrev reads it. */
+function flagNamed(
+  text: string,
+  flags: ScriptFlags,
+): { readonly flag: string } | { readonly message: string } | null {
+  const all = [...flags.values, ...flags.booleans, "--help"];
+  if (all.includes(text)) {
+    return { flag: text };
+  }
+  const matches = text.startsWith("--")
+    ? all.filter((flag) => flag.startsWith(text))
+    : [];
+  if (matches.length > 1) {
+    return {
+      message: `ambiguous option: ${text} could match ${matches.join(", ")}`,
+    };
+  }
+  return matches[0] === undefined ? null : { flag: matches[0] };
+}
+
+/** An argument argparse takes as a flag's value rather than as another flag: one that does not start with -, and -,
+ * a negative number or text with a space, which do. */
+function valueLike(text: string, flags: ScriptFlags): boolean {
+  if (!text.startsWith("-") || text === "-") {
+    return true;
+  }
+  if (flagNamed(text.split("=")[0] ?? "", flags) !== null) {
+    return false;
+  }
+  return /^-\d+$|^-\d*\.\d+$/u.test(text) || text.includes(" ");
+}
+
+/** The arguments as Python's argparse reads them for pull.py and schedule.py: --flag value and --flag=value, a unique
+ * prefix of a flag, -h or --help, which ends the parse where it stands, and unknown arguments named together at the
+ * end. */
+function parseScriptArgs(
+  args: ReadonlyArray<string>,
+  flags: ScriptFlags,
+): ScriptArgs {
+  const values = new Map<string, string>();
+  const booleans = new Set<string>();
+  const unknown: Array<string> = [];
+  for (let at = 0; at < args.length; at += 1) {
+    const arg = args[at] ?? "";
+    if (arg === "--") {
+      // Neither script takes a positional argument, so -- and all after it are unrecognized.
+      unknown.push(...args.slice(at));
+      break;
+    }
+    if (arg === "-h") {
+      return { kind: "help" };
+    }
+    const equals = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const name = equals === -1 ? arg : arg.slice(0, equals);
+    const named = arg.startsWith("--") ? flagNamed(name, flags) : null;
+    if (named === null) {
+      unknown.push(arg);
+      continue;
+    }
+    if ("message" in named) {
+      return { kind: "usage", message: named.message };
+    }
+    const { flag } = named;
+    if (flag === "--help") {
+      return { kind: "help" };
+    }
+    if (flags.booleans.includes(flag)) {
+      if (equals !== -1) {
+        return {
+          kind: "usage",
+          message: `argument ${flag}: ignored explicit argument '${arg.slice(equals + 1)}'`,
+        };
+      }
+      booleans.add(flag);
+      continue;
+    }
+    let value = equals === -1 ? undefined : arg.slice(equals + 1);
+    if (value === undefined) {
+      const next = args[at + 1];
+      if (next === undefined || !valueLike(next, flags)) {
+        return {
+          kind: "usage",
+          message: `argument ${flag}: expected one argument`,
+        };
+      }
+      value = next;
+      at += 1;
+    }
+    const refused = flags.check?.(flag, value) ?? null;
+    if (refused !== null) {
+      return { kind: "usage", message: refused };
+    }
+    values.set(flag, value);
+  }
+  const missing = flags.required.filter((flag) => !values.has(flag));
+  if (missing.length > 0) {
+    return {
+      kind: "usage",
+      message: `the following arguments are required: ${missing.join(", ")}`,
+    };
+  }
+  if (unknown.length > 0) {
+    return {
+      kind: "usage",
+      message: `unrecognized arguments: ${unknown.join(" ")}`,
+    };
+  }
+  return { kind: "run", values, booleans };
+}
+
+/** Python's float() of the text, or null where it raises ValueError. */
+function pythonFloat(text: string): number | null {
+  const trimmed = text.trim();
+  if (/^[+-]?(?:inf(?:inity)?|nan)$/iu.test(trimmed)) {
+    return Number(trimmed.replace(/inf(?:inity)?/iu, "Infinity"));
+  }
+  const digits = String.raw`\d(?:_?\d)*`;
+  const decimal = new RegExp(
+    `^[+-]?(?:${digits}(?:\\.(?:${digits})?)?|\\.${digits})(?:[eE][+-]?${digits})?$`,
+    "u",
+  );
+  return decimal.test(trimmed) ? Number(trimmed.replaceAll("_", "")) : null;
+}
+
+/** --wait as pull.py's seconds() reads it, or the usage error argparse gives. */
+function waitSeconds(text: string): number | string {
+  const value = pythonFloat(text);
+  if (value === null) {
+    return `argument --wait: invalid seconds value: '${text}'`;
+  }
+  return value >= 0 && value < Number.POSITIVE_INFINITY
+    ? value
+    : "argument --wait: give a number of seconds, zero or more";
+}
+
+/** Whether the arguments ask for --json, in any spelling argparse takes. */
+function wantsJson(args: ReadonlyArray<string>, flags: ScriptFlags): boolean {
+  return args.some((arg) => {
+    const named = flagNamed(arg, flags);
+    return named !== null && "flag" in named && named.flag === "--json";
+  });
+}
+
+const scriptArgs = Effect.fn("scriptArgs")(function* (
+  command: Ending["command"],
+  args: ReadonlyArray<string>,
+  flags: ScriptFlags,
+) {
+  const json = wantsJson(args, flags);
+  const parsed = parseScriptArgs(args, flags);
+  if (parsed.kind === "run") {
+    return { json, parsed };
+  }
+  if (parsed.kind === "help") {
+    yield* json ? Console.error(flags.help) : Console.log(flags.help);
+    return { json, ended: yield* finish(helpEnding(command), json) };
+  }
+  yield* Console.error(`Dotfiles ${command} stopped: ${parsed.message}`);
+  return {
+    json,
+    ended: yield* finish(usageEnding(command, parsed.message), json),
+  };
+});
+
+const PULL_FLAGS: ScriptFlags = {
+  values: ["--root", "--private", "--wait"],
+  booleans: ["--update", "--apply", "--notes", "--json"],
+  required: [],
+  check: (flag, value) => {
+    const wait = flag === "--wait" ? waitSeconds(value) : 0;
+    return typeof wait === "string" ? wait : null;
+  },
+  help: [
+    "usage: dotfiles pull [-h] [--root ROOT] [--private PRIVATE] [--update] [--apply] [--notes] [--wait WAIT] [--json]",
+    "",
+    "Pull reviewed dotfiles releases and reconcile this device. Check-only unless --apply is supplied.",
+    "",
+    "options:",
+    "  -h, --help         show this help message and exit",
+    "  --root ROOT",
+    "  --private PRIVATE",
+    "  --update           fetch and fast-forward clean checkouts",
+    "  --apply            apply the verified device plan",
+    "  --notes            list each of sync's notes in full instead of counting them",
+    "  --wait WAIT        seconds to wait for another pull on this machine before stopping",
+    "  --json             write only the ending to stdout, as one JSON document",
+  ].join("\n"),
+};
+
+const runPull = Effect.fn("runPull")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const read = yield* scriptArgs("pull", args, PULL_FLAGS);
+  if ("ended" in read) {
+    return read.ended;
+  }
+  const { json } = read;
+  const { values, booleans } = read.parsed;
+  const text = values.get("--wait");
+  const wait =
+    text === undefined ? LOCK_WAIT_SECONDS : (pythonFloat(text) ?? 0);
+  // D3b deletes the next line, once SyncStep can apply through this engine.
+  if (booleans.has("--apply")) return yield* stopped("pull", json, 2, NO_APPLY);
+  const privateArg = values.get("--private");
+  const ending = yield* pull({
+    root: resolved(values.get("--root") ?? ENGINE_ROOT),
+    privateRoot: privateArg === undefined ? null : resolved(privateArg),
+    update: booleans.has("--update"),
+    apply: booleans.has("--apply"),
+    notes: booleans.has("--notes"),
+    waitSeconds: wait,
+    home: os.homedir(),
+    platform: process.platform,
+    env,
+    command: process.argv.join(" "),
+    say: sayFor(json),
+    syncStdout: json ? 2 : "inherit",
+  }).pipe(Effect.provide(Layer.mergeAll(ProcessLock.layer, SyncStep.python)));
+  return yield* finish(ending, json);
+});
+
+const SCHEDULE_FLAGS: ScriptFlags = {
+  values: ["--root", "--private"],
+  booleans: ["--install", "--json"],
+  required: ["--private"],
+  help: [
+    "usage: dotfiles schedule [-h] [--root ROOT] --private PRIVATE [--install] [--json]",
+    "",
+    "options:",
+    "  -h, --help         show this help message and exit",
+    "  --root ROOT",
+    "  --private PRIVATE",
+    "  --install          install and enable the local schedule",
+    "  --json             write only the ending to stdout, as one JSON document",
+  ].join("\n"),
+};
+
+const runSchedule = Effect.fn("runSchedule")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const read = yield* scriptArgs("schedule", args, SCHEDULE_FLAGS);
+  if ("ended" in read) {
+    return read.ended;
+  }
+  const { json } = read;
+  const { values, booleans } = read.parsed;
+  const ending = yield* schedule({
+    root: resolved(values.get("--root") ?? ENGINE_ROOT),
+    privateRoot: resolved(values.get("--private") ?? ""),
+    install: booleans.has("--install"),
+    home: os.homedir(),
+    platform: process.platform,
+    env,
+    uv: which("uv"),
+    user: userName(env),
+    uid: process.getuid?.() ?? 0,
+    say: sayFor(json),
+    syncStdout: json ? 2 : "inherit",
+  }).pipe(Effect.provide(SyncStep.python));
+  return yield* finish(ending, json);
+});
+
 export const runCli = Effect.fn("runCli")(function* (
   args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ) {
   const command = args[0] ?? "version";
   const rest = args.slice(1);
@@ -839,6 +1175,12 @@ export const runCli = Effect.fn("runCli")(function* (
   }
   if (command === "lock") {
     return yield* runLock(rest);
+  }
+  if (command === "pull") {
+    return yield* runPull(rest, env);
+  }
+  if (command === "schedule") {
+    return yield* runSchedule(rest, env);
   }
   yield* Console.error(`Unknown dotfiles command: ${command}`);
   return 2;
