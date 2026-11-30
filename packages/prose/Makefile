@@ -1,31 +1,31 @@
 .PHONY: setup check lint format test validate eval-test
 
-export PYTHONDONTWRITEBYTECODE := 1
-
+# The TypeScript tools run on the repository's Bun workspace; the Markdown linter and the
+# validator's Markdown parser come from this folder's npm lockfile.
 setup:
-	uv sync --locked
+	cd ../.. && bun install --frozen-lockfile
 	npm ci
 
 check: lint test validate
 
-# npm ci writes this file, so a fresh checkout or worktree installs the Markdown linter before its first lint.
+# npm ci writes this file, so a fresh checkout or worktree installs the npm tools before first use.
 node_modules/.package-lock.json: package-lock.json
 	npm ci
 
+# Type-checks, lints and format-checks the TypeScript here with the rest of the repository.
 lint: node_modules/.package-lock.json
-	uv run --locked ruff check .
-	uv run --locked ruff format --check .
+	cd ../.. && bun run check && bun run format:check
 	npm run lint:markdown
 
 format:
-	uv run --locked ruff check --fix .
-	uv run --locked ruff format .
+	cd ../.. && bun fmt
 
-test:
-	uv run --locked python -B -m unittest discover -s tests
+# Runs the shipped skill scripts on Bun and, when it is on PATH, on Node.
+test: node_modules/.package-lock.json
+	bun --no-env-file test ./tests
 
-validate:
-	uv run --locked python -B scripts/validate_release.py --source plugin --json
+validate: node_modules/.package-lock.json
+	bun scripts/validate-release.ts --source plugin --json
 
 eval-test:
-	uv run --locked python -B -m unittest discover -s eval/tests
+	bun --no-env-file test ./eval/tests

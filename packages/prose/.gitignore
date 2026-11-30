@@ -1,8 +1,5 @@
 .DS_Store
+# The eval task fixtures include Python files that writers may run.
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.venv/
 node_modules/

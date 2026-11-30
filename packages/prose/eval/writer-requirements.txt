@@ -1,4 +1,4 @@
-# Python packages in the writers' environment, WORK/.venv, which run_writers.py creates with Python 3.12.
+# Python packages in the writers' environment, WORK/.venv, which run-writers.ts creates with Python 3.12.
 altair==6.3.0
 geopandas==1.2.0
 matplotlib==3.11.2
