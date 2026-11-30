@@ -42,6 +42,7 @@ import {
 } from "./python-canonical.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
 import type { PackageBuilder } from "./recipe-builder.ts";
+import { which } from "./which.ts";
 import { dumpSimpleYaml } from "./yaml-emit.ts";
 
 export class ProjectionError extends Schema.TaggedError<
@@ -199,7 +200,7 @@ function resolveCuaExecutable(
   kind: ProjectionKind,
 ): { readonly command: string; readonly environment: Record<string, string> } {
   const label = kind === "opencode" ? "OpenCode" : "Antigravity";
-  let command: string | null = Bun.which("cua-driver");
+  let command: string | null = which("cua-driver");
   if (command === null && platform === "windows") {
     const candidate = path.join(
       roots.home,

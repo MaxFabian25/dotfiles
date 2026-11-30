@@ -12,6 +12,7 @@ import {
   fieldPathKey,
   formatOpencodeModel,
   installedChrome,
+  isPlainRecord,
   materialiseProjection,
   parseModelEntries,
   patchFields,
@@ -507,4 +508,91 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  // Python's shutil.which spells the extension as PATHEXT does, and the receipts on Windows devices hold
+  // that spelling, so the plan must too.
+  test.skipIf(process.platform !== "win32")(
+    "the planned cua-driver command keeps the PATHEXT spelling on Windows",
+    () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-cua-which-"));
+      const saved = Object.entries(process.env).filter(([key]) =>
+        /^(PATH|PATHEXT)$/iu.test(key),
+      );
+      try {
+        const bin = path.join(tmp, "bin");
+        fs.mkdirSync(bin, { recursive: true });
+        fs.writeFileSync(path.join(bin, "cua-driver.exe"), "");
+        const config = path.join(tmp, "priv", "config");
+        fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+        fs.mkdirSync(path.join(config, "mcp-tool-filters"), {
+          recursive: true,
+        });
+        fs.writeFileSync(
+          path.join(config, "mcp-tool-filters", "filters.json"),
+          JSON.stringify({ claude_deny_rules: [], cua_browser_tools: [] }),
+        );
+        for (const kind of ["opencode", "antigravity"]) {
+          fs.mkdirSync(path.join(config, kind), { recursive: true });
+          fs.writeFileSync(
+            path.join(config, kind, "setup.toml"),
+            `enabled = true\nbaseline = "codex"\nmcp = ["cua-driver"]\nhooks = false\n`,
+          );
+        }
+        const setup: Setup = {
+          roots: {
+            publicRoot: path.join(tmp, "pub", "setup"),
+            privateRoot: path.join(tmp, "priv", "setup"),
+          },
+          packages: {},
+          repos: {},
+          loose: {},
+          hostSkills: { codex: {}, claude: {} },
+          rules: null,
+          runtime: null,
+          noteRules: [],
+          publicRepositories: new Set(),
+          expectedUnmanaged: {},
+          accountHomes: {},
+          lock: {},
+        };
+        for (const [key] of saved) {
+          delete process.env[key];
+        }
+        process.env["PATH"] = bin;
+        process.env["PATHEXT"] = ".EXE";
+        const roots = DeviceRoots.current({
+          home: path.join(tmp, "home"),
+          engine: path.join(tmp, "engine"),
+        });
+        const commands = (["opencode", "antigravity"] as const).map((kind) => {
+          const plan = planProjection({
+            kind,
+            setup,
+            roots,
+            platform: "windows",
+            adopted: true,
+          });
+          const fields = plan?.configurations.flatMap((item) =>
+            "fields" in item ? item.fields : [],
+          );
+          const server = fields?.find(
+            ([key]) => key.at(-1) === "cua-driver",
+          )?.[1];
+          return isPlainRecord(server) ? server["command"] : undefined;
+        });
+        const expected = path.join(bin, "cua-driver.EXE");
+        expect(commands).toEqual([[expected, "mcp"], expected]);
+      } finally {
+        for (const key of Object.keys(process.env)) {
+          if (/^(PATH|PATHEXT)$/iu.test(key)) {
+            delete process.env[key];
+          }
+        }
+        for (const [key, value] of saved) {
+          process.env[key] = value;
+        }
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 });
