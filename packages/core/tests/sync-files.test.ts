@@ -2,7 +2,14 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
-import { Files, installTools } from "../src/index.ts";
+import {
+  ChangedDuringWriteError,
+  Files,
+  PyObject,
+  RehearsalFiles,
+  installTools,
+} from "../src/index.ts";
+import { setPluginEnabled } from "../src/sync-settings.ts";
 import { tempRoot } from "./pull-fixtures.ts";
 
 const roots: Array<string> = [];
@@ -104,14 +111,10 @@ describe("Files", () => {
     fs.writeFileSync(settings, "as read\n");
     // The other program writes once the backup is made, the last step before the new bytes are staged and swapped in.
     class Racing extends Files {
-      override remember(target: string) {
-        return super
-          .remember(target)
-          .pipe(
-            Effect.tap(() =>
-              Effect.sync(() => fs.writeFileSync(target, "edited elsewhere\n")),
-            ),
-          );
+      override rememberSync(target: string) {
+        const before = super.rememberSync(target);
+        fs.writeFileSync(target, "edited elsewhere\n");
+        return before;
       }
     }
     const outcome = await Effect.runPromise(
@@ -227,6 +230,145 @@ describe("backup stamps", () => {
     }
     // Each ends in 000 one time in a thousand; all five together, as the millisecond clock gave them, never.
     expect(stamps.every(([stamp]) => stamp.endsWith("000Z"))).toBe(false);
+  });
+});
+
+// tests/test_sync.py's FileSafetyTest and tests/test_sync_files.py's rehearsal case.
+describe("Files edits", () => {
+  test("a write over a concurrent edit is refused and makes no backup (test_concurrent_edit_is_not_overwritten)", () => {
+    const dir = root();
+    const config = path.join(dir, "config.toml");
+    fs.writeFileSync(config, "new user change\n");
+    const files = new Files(path.join(dir, "backups"));
+    expect(() =>
+      files.writeSync(config, bytes("sync change\n"), bytes("old bytes\n")),
+    ).toThrow(ChangedDuringWriteError);
+    expect(fs.readFileSync(config, "utf8")).toBe("new user change\n");
+    expect(fs.existsSync(path.join(dir, "backups"))).toBe(false);
+  });
+
+  test("a TOML edit keeps comments and unmanaged secrets, and the backup holds the file before (test_toml_patch_preserves_comments_and_unmanaged_secrets)", () => {
+    const dir = root();
+    const config = path.join(dir, "config.toml");
+    const original =
+      '# keep this comment\n[mcp_servers.example.env]\nTOKEN = "test-only-secret"\n\n[plugins."kit@personal"]\nenabled = false\n';
+    fs.writeFileSync(config, original);
+    const files = new Files(path.join(dir, "backups"));
+    expect(
+      files.tomlSync(config, (document) => {
+        setPluginEnabled(document, "kit@personal", true);
+      }),
+    ).toBe(true);
+    expect(fs.readFileSync(config, "utf8")).toBe(
+      original.replace("enabled = false", "enabled = true"),
+    );
+    expect(
+      fs.readFileSync(path.join(dir, "backups", "0001-config.toml"), "utf8"),
+    ).toBe(original);
+  });
+
+  test("a plugin switch reaches a new table among spread-out plugin tables (test_plugin_toggle_reaches_a_new_table_among_spread_out_plugin_tables)", () => {
+    const dir = root();
+    const config = path.join(dir, "config.toml");
+    fs.writeFileSync(
+      config,
+      '[plugins."a@x"]\nenabled = true\n\n[tui]\nk = 1\n\n[plugins."b@x"]\n',
+    );
+    const files = new Files(path.join(dir, "backups"));
+    for (const identity of ["a@x", "b@x", "new@x"]) {
+      files.tomlSync(config, (document) => {
+        setPluginEnabled(document, identity, false);
+      });
+    }
+    const parsed: unknown = Bun.TOML.parse(fs.readFileSync(config, "utf8"));
+    expect(parsed).toEqual({
+      plugins: {
+        "a@x": { enabled: false },
+        "b@x": { enabled: false },
+        "new@x": { enabled: false },
+      },
+      tui: { k: 1 },
+    });
+  });
+
+  test("a JSON edit that changes nothing neither rewrites the file nor makes a backup (test_noop_does_not_create_a_backup_or_rewrite_the_file)", () => {
+    const dir = root();
+    const settings = path.join(dir, "settings.json");
+    fs.writeFileSync(settings, '{ "enabledPlugins": {} }\n');
+    const before = fs.statSync(settings).mtimeMs;
+    const files = new Files(path.join(dir, "backups"));
+    expect(
+      files.jsonSync(settings, (data) => {
+        data.setdefault("enabledPlugins", new PyObject());
+      }),
+    ).toBe(false);
+    expect(fs.statSync(settings).mtimeMs).toBe(before);
+    expect(fs.readFileSync(settings, "utf8")).toBe(
+      '{ "enabledPlugins": {} }\n',
+    );
+    expect(fs.existsSync(path.join(dir, "backups"))).toBe(false);
+  });
+
+  test("a JSON edit is written with two-space indents and the text as it is", () => {
+    const dir = root();
+    const settings = path.join(dir, "settings.json");
+    fs.writeFileSync(settings, '{"b": 1, "a": "caf\\u00e9"}');
+    const files = new Files(path.join(dir, "backups"));
+    expect(
+      files.jsonSync(settings, (data) => {
+        data.set("c", true);
+      }),
+    ).toBe(true);
+    expect(fs.readFileSync(settings, "utf8")).toBe(
+      '{\n  "b": 1,\n  "a": "café",\n  "c": true\n}\n',
+    );
+  });
+
+  test("an edit from bytes read earlier is refused once the file changed, even when the edit changes nothing", () => {
+    const dir = root();
+    const catalog = path.join(dir, "marketplace.json");
+    fs.writeFileSync(catalog, '{"plugins": []}');
+    const before = new Uint8Array(fs.readFileSync(catalog));
+    fs.writeFileSync(catalog, '{"plugins": [], "edited": true}');
+    const files = new Files(path.join(dir, "backups"));
+    expect(() => files.jsonSinceSync(catalog, before, () => {})).toThrow(
+      ChangedDuringWriteError,
+    );
+    expect(fs.readFileSync(catalog, "utf8")).toBe(
+      '{"plugins": [], "edited": true}',
+    );
+    fs.writeFileSync(catalog, before);
+    expect(files.jsonSinceSync(catalog, before, () => {})).toBe(false);
+    expect(
+      files.jsonSinceSync(catalog, before, (data) => {
+        data.set("name", "codex-aligned");
+      }),
+    ).toBe(true);
+    expect(JSON.parse(fs.readFileSync(catalog, "utf8"))).toEqual({
+      plugins: [],
+      name: "codex-aligned",
+    });
+  });
+});
+
+describe("RehearsalFiles", () => {
+  test("says which writes would change a file and writes none (test_a_rehearsal_says_which_writes_would_change_a_file_and_writes_none)", () => {
+    const dir = root();
+    const settings = path.join(dir, "settings.json");
+    fs.writeFileSync(settings, "same\n");
+    const rehearsal = new RehearsalFiles();
+    expect(
+      ["same\n", "other\n"].map((data) =>
+        rehearsal.writeSync(settings, bytes(data), bytes("same\n")),
+      ),
+    ).toEqual([false, true]);
+    expect(
+      rehearsal.jsonSync(path.join(dir, "new.json"), (data) => {
+        data.set("on", true);
+      }),
+    ).toBe(true);
+    expect(fs.readFileSync(settings, "utf8")).toBe("same\n");
+    expect(fs.readdirSync(dir)).toEqual(["settings.json"]);
   });
 });
 
