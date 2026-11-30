@@ -194,7 +194,10 @@ describe("a job that Excel finished", () => {
     const work = `${WIN_TEMP}\\${name}`;
     expect(done.status).toBe(0);
     expect(done.err).toBe("");
-    expect(done.out).toBe(PRINTED.replace("SAVED", saved));
+    // json.dumps escapes the path, so a Windows path prints with doubled backslashes.
+    expect(done.out).toBe(
+      PRINTED.replace("SAVED", JSON.stringify(saved).slice(1, -1)),
+    );
     expect(done.calls.map((call) => call.cmd)).toEqual([
       [...POWERSHELL, "-Command", "[IO.Path]::GetTempPath()"],
       ["wslpath", "-u", WIN_TEMP],

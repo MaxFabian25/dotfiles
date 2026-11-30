@@ -626,7 +626,8 @@ test("an input Pillow could not open fails with exit status 1", async () => {
   );
   expect(code).toBe(1);
   expect(recording.text("err")).toStartWith(
-    `Error: cannot identify image file '${garbage}'`,
+    // Python's repr doubles each backslash, so a Windows path prints with doubled backslashes.
+    `Error: cannot identify image file '${garbage.replaceAll("\\", "\\\\")}'`,
   );
   expect(fs.existsSync(path.join(dir, "garbage-out.png"))).toBe(false);
 });
