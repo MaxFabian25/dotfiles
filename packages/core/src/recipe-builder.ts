@@ -179,6 +179,26 @@ function writeJsonPretty(filePath: string, value: unknown): void {
   writeUtf8(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+// As align_with_codex.write_json: through a temporary file that replaces the old one, keeping its mode, or 0o600.
+function writeAlignedJson(filePath: string, value: unknown): void {
+  const folder = path.dirname(filePath);
+  fs.mkdirSync(folder, { recursive: true });
+  const temporary = path.join(
+    folder,
+    `.tmp-${crypto.randomBytes(6).toString("hex")}`,
+  );
+  try {
+    fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, {
+      flag: "wx",
+    });
+    const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
+    fs.chmodSync(temporary, mode === undefined ? 0o600 : mode & 0o777);
+    renameWithRetry(temporary, filePath);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
 function makeStagingDir(parent: string, prefix: string): string {
   fs.mkdirSync(parent, { recursive: true });
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -2187,7 +2207,7 @@ export function buildClaudeAligned(options: {
       nativeManifest["agents"] = Object.values(selectedAgents).map(
         (p) => `./${toPosixPath(path.relative(stage, p))}`,
       );
-      writeJsonPretty(
+      writeAlignedJson(
         path.join(stage, ".claude-plugin", "plugin.json"),
         nativeManifest,
       );
@@ -2214,7 +2234,7 @@ export function buildClaudeAligned(options: {
       if (relocations.length > 0) {
         receipt["developmentManifests"] = relocations;
       }
-      writeJsonPretty(
+      writeAlignedJson(
         path.join(stage, ".claude-plugin", "codex-alignment.json"),
         receipt,
       );

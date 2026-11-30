@@ -263,6 +263,20 @@ describe("RecipeBuilder & AlignedBuilder", () => {
       const alignedSkillText = fs.readFileSync(alignedSkillPath, "utf8");
       expect(alignedSkillText).toContain("general-purpose");
       expect(alignedSkillText).toContain('subagent_type: "snap-demo:helper"');
+      if (process.platform !== "win32") {
+        for (const written of ["plugin.json", "codex-alignment.json"]) {
+          const stat = fs.statSync(
+            path.join(
+              tmp,
+              "aligned-cat",
+              aligned?.source ?? "",
+              ".claude-plugin",
+              written,
+            ),
+          );
+          expect(stat.mode & 0o777).toBe(0o600);
+        }
+      }
 
       // Immutable release tamper check
       fs.writeFileSync(
