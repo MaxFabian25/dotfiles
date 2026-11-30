@@ -43,6 +43,7 @@ import {
   staleEntries,
 } from "./description.ts";
 import type { Setup, SkillRoot, Visibility } from "./description.ts";
+import { which } from "./which.ts";
 import { observeCodex, projectCodex } from "./codex-host.ts";
 import { observeClaude, projectClaude } from "./claude-host.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
@@ -199,7 +200,7 @@ export function detectCurrentDevice(options?: {
     process.platform === "win32" ? "claude.exe" : "claude",
   );
   const claudeCandidates = options?.claudeCandidates ?? [
-    Bun.which("claude") ?? undefined,
+    which("claude") ?? undefined,
     claudeLocal,
   ];
   const claudeBin = locateCli("CLAUDE_CLI", "claude", claudeCandidates, env);

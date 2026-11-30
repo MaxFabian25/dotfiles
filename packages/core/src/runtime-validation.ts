@@ -20,6 +20,7 @@ import {
   locateCli,
 } from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
+import { which } from "./which.ts";
 
 export class RuntimeValidationError extends Schema.TaggedError<
   RuntimeValidationError,
@@ -51,7 +52,7 @@ const rpc = (options: Parameters<typeof runCodexAppServerRpc>[0]) =>
 
 function claudeCli(home: string): string | undefined {
   return locateCli("CLAUDE_CLI", "claude", [
-    Bun.which("claude") ?? undefined,
+    which("claude") ?? undefined,
     path.join(
       home,
       ".local",
