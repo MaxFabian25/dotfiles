@@ -28,6 +28,7 @@ import { factKeyId, requestOf } from "./host-state.ts";
 import type { FactSet, Host, Observation, Surface } from "./host-state.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
 import { encoded } from "./installed-image.ts";
+import { lockHeldText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
 import { inspectProfilePlugins } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
@@ -253,12 +254,6 @@ function differenceKey(difference: Difference): string {
               cause.missingTree === null ? null : factKeyId(cause.missingTree),
           },
   });
-}
-
-function lockHeldText(lockPath: string): string {
-  return process.platform === "win32"
-    ? `Another run holds ${lockPath}`
-    : `[Errno ${process.platform === "darwin" ? "35" : "11"}] Resource temporarily unavailable`;
 }
 
 /** device_sync.apply: under the sync lock, the plan made again and compared with the reviewed one, then each host

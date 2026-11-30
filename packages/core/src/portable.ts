@@ -86,6 +86,15 @@ export function osErrorText(error: unknown): string {
   return `[Errno ${String(number)}] ${strerror(error)}${named}`;
 }
 
+/** What Python's portable.exclusive_lock raises while another run holds the lock: flock's EWOULDBLOCK, or on Windows
+ * its own message. */
+export function lockHeldText(lockPath: string): string {
+  if (process.platform === "win32") {
+    return `Another run holds ${lockPath}`;
+  }
+  return `[Errno ${process.platform === "darwin" ? "35" : "11"}] Resource temporarily unavailable`;
+}
+
 /** A move Windows still refused after while_held's last attempt, as portable.StillHeld: its text is the last
  * refusal's. */
 export class StillHeldError extends Schema.TaggedError<

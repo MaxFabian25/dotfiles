@@ -107,7 +107,8 @@ export class HeldMoveError extends Schema.TaggedError<
   }
 
   // The line a sync prints for it.
-  get line(): string {
+  // Not `line`: JavaScriptCore gives every Error instance an own `line` property, its source line.
+  get notice(): string {
     const move = this.into === null ? "the move" : `its move to ${this.into}`;
     const outcome =
       this.into === null

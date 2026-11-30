@@ -8,6 +8,7 @@ import {
   DeviceRoots,
   HostRehearsal,
   applySync,
+  failureText,
   installTools,
   stateFolder,
   validateRuntime,
@@ -309,7 +310,7 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
             new AcceptedApply(owner).rehearse(observations);
             new HostRehearsal(projected, device, current).run();
           },
-          catch: (error) => new SyncRefused({ message: errorMessage(error) }),
+          catch: (error) => new SyncRefused({ message: failureText(error) }),
         });
       }
       if (applying) {
@@ -335,7 +336,7 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
           yield* Console.error(`Backups: ${applied.backup}`);
         }
         for (const held of applied.held) {
-          yield* Console.error(held.line);
+          yield* Console.error(held.notice);
         }
       }
       return current;

@@ -4,7 +4,8 @@
 // so a --candidate run meets what a pull would meet.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { CommandRunner } from "@dotfiles/platform";
+import { LockHeldError } from "@dotfiles/platform";
+import type { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import {
   AcceptedApply,
@@ -17,7 +18,7 @@ import { AcceptedInstallations } from "./accepted-installations.ts";
 import type { RuntimeValidator } from "./accepted-installations.ts";
 import { inspectNativeMarketplace } from "./claude-host.ts";
 import type { NativeMarketplaceInfo } from "./claude-host.ts";
-import { RUNTIME_KEY } from "./codex-runtime.ts";
+import { RUNTIME_KEY, installCodexRuntime } from "./codex-runtime.ts";
 import { EVERY_SKILL } from "./codex-host.ts";
 import {
   Install,
@@ -51,7 +52,7 @@ import {
   samePath,
 } from "./installed-image.ts";
 import type { HeldRetries } from "./portable.ts";
-import { utf8 } from "./portable.ts";
+import { lockHeldText, utf8 } from "./portable.ts";
 import {
   applyMirrors,
   inspectProfilePlugins,
@@ -93,7 +94,11 @@ export class HostStepError extends Schema.TaggedError<
 
 const TIMEOUT_SECONDS = 180;
 
-type Steps = Effect.Effect<void, HostStepError | HeldMoveError, CommandRunner>;
+type Steps = Effect.Effect<
+  void,
+  HostStepError | HeldMoveError,
+  CommandRunner | ProcessLock
+>;
 
 // The plan the steps act on: its changes and the observations it made.
 export interface HostPlan {
@@ -113,7 +118,7 @@ export interface HostStepOptions {
 export type RuntimeInstaller = (
   pin: RuntimePin,
   roots: DeviceRoots,
-) => Effect.Effect<string, Error>;
+) => Effect.Effect<string, Error, ProcessLock>;
 
 export interface HostApplyOptions extends HostStepOptions {
   // When the backup folder's stamp is taken, as nanoseconds since the epoch.
@@ -304,7 +309,7 @@ class HostSteps {
       stderr: "pipe",
       timeout: TIMEOUT_SECONDS * 1000,
     });
-    if (result.exitCode === null || result.signalCode === "SIGTERM") {
+    if (result.exitedDueToTimeout === true) {
       throw new HostCommandError({
         message: `Command '${pythonList(argv)}' timed out after ${String(TIMEOUT_SECONDS)} seconds`,
       });
@@ -823,16 +828,24 @@ export class HostApply extends HostSteps {
         return;
       }
       const pin = this.setup.runtime;
-      const installer = this.options.installRuntime;
-      if (pin === null || installer === undefined) {
+      if (pin === null) {
         return yield* new HostStepError({
-          message:
-            "The Codex runtime changed, and this engine was given no way to install it",
+          message: "The Codex runtime changed, and the description pins none",
         });
       }
+      const installer: RuntimeInstaller =
+        this.options.installRuntime ??
+        ((runtime, roots) =>
+          installCodexRuntime(runtime, roots, { say: this.warn }));
       const catalog = yield* installer(pin, this.roots).pipe(
         Effect.mapError(
-          (error) => new HostStepError({ message: failureText(error) }),
+          (error) =>
+            new HostStepError({
+              message:
+                error instanceof LockHeldError
+                  ? lockHeldText(error.lockPath)
+                  : failureText(error),
+            }),
         ),
       );
       yield* step(() =>
@@ -1057,15 +1070,13 @@ export class HostApply extends HostSteps {
       if (!samePath(destination, built.root)) {
         stageSource(built.root, destination);
       }
-      listed
-        .get(marketplace)
-        ?.push(
-          pyObject({
-            name,
-            source: `./${relativePosix(catalog, destination)}`,
-            version: built.version,
-          }),
-        );
+      listed.get(marketplace)?.push(
+        pyObject({
+          name,
+          source: `./${relativePosix(catalog, destination)}`,
+          version: built.version,
+        }),
+      );
     }
     for (const [name, directory] of directories) {
       const catalogEntries = listed.get(name) ?? [];

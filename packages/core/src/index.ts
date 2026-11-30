@@ -25,6 +25,7 @@ export {
   HeldMoveError,
   PreparedToken,
   copyTree,
+  failureText,
 } from "./accepted-apply.ts";
 export type {
   CatalogPoint,
@@ -33,7 +34,17 @@ export type {
   Prepared,
   PreparedArtifact,
 } from "./accepted-apply.ts";
-export { RUNTIME_KEY, inspectCodexRuntime } from "./codex-runtime.ts";
+export {
+  CodexRuntimeError,
+  RUNTIME_KEY,
+  inspectCodexRuntime,
+  installCodexRuntime,
+} from "./codex-runtime.ts";
+export type {
+  CodexRuntimeFetch,
+  InstallCodexRuntimeError,
+  InstallCodexRuntimeOptions,
+} from "./codex-runtime.ts";
 export {
   SyncApplyError,
   applySync,
