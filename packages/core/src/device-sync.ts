@@ -227,6 +227,9 @@ export interface ApplySyncOptions extends PlanOptions {
   readonly held?: HeldRetries | undefined;
   // What the lock's holder note names this run as.
   readonly command?: string | undefined;
+  // What each plan made under the lock observes, read again for each; the hosts' own CLIs when not given.
+  readonly observe?:
+    (() => Readonly<Partial<Record<Host, Observation>>>) | undefined;
 }
 
 // A difference as Python's dataclass equality compares it: every field, values and causes included.
@@ -279,15 +282,15 @@ export const applySync = Effect.fn("applySync")(function* (
       message: "The apply configuration scope must match the reviewed plan",
     });
   }
-  const planOptions: PlanOptions = {
+  const planOptions = (): PlanOptions => ({
     ...options,
     configurations,
-    observations: undefined,
-  };
+    observations: options?.observe?.(),
+  });
   const lockPath = path.join(device.roots.codexHome, "dotfiles", "sync.lock");
   const lock = yield* ProcessLock;
   const body = Effect.gen(function* () {
-    const checked = yield* planSync(setup, device, planOptions);
+    const checked = yield* planSync(setup, device, planOptions());
     const before = current.result.differences.map(differenceKey);
     const now = checked.result.differences.map(differenceKey);
     if (
@@ -329,7 +332,7 @@ export const applySync = Effect.fn("applySync")(function* (
         }),
       ),
     );
-    const after = yield* planSync(setup, device, planOptions);
+    const after = yield* planSync(setup, device, planOptions());
     const backup = operation.files.backup;
     return {
       plan: after,

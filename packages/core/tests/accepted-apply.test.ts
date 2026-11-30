@@ -7,6 +7,8 @@ import * as path from "node:path";
 import { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Effect, Layer, Result } from "effect";
 import { HeldMoveError, applySync, image, planExitCode } from "../src/index.ts";
+import type { Plan } from "../src/index.ts";
+import { lockHeldText } from "../src/portable.ts";
 import {
   asRecord,
   check,
@@ -15,6 +17,8 @@ import {
   field,
   fixture,
   installed,
+  noValidation,
+  observe,
   plan,
   read,
   receipt,
@@ -1237,5 +1241,68 @@ describe("a plugin", () => {
     expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).toBe(
       "my edit\n",
     );
+  });
+});
+
+describe("applySync", () => {
+  // The plans made under the lock observe the stand-in home as plan() does.
+  const applied = (f: Fixture, current: Plan, lockPath?: string) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const attempt = Effect.result(
+          applySync(f.setup, f.device, current, {
+            configurations: f.configurations,
+            validate: noValidation,
+            approvedHooks: null,
+            validateProposed: noValidation,
+            observe: () => ({ codex: observe(f) }),
+            warn: (line) => {
+              f.warnings.push(line);
+            },
+            held: f.held,
+          }),
+        );
+        if (lockPath === undefined) {
+          return yield* attempt;
+        }
+        const lock = yield* ProcessLock;
+        return yield* lock.withLock(lockPath, attempt);
+      }).pipe(
+        Effect.provide(Layer.mergeAll(CommandRunner.layer, ProcessLock.layer)),
+      ),
+    );
+
+  test("stops while another run holds the sync lock Python's sync takes, and writes nothing", async () => {
+    const f = fixture();
+    const current = await plan(f);
+    const lockPath = path.join(f.roots.codexHome, "dotfiles", "sync.lock");
+    const outcome = await applied(f, current, lockPath);
+    expect(Result.isFailure(outcome) && outcome.failure.message).toBe(
+      lockHeldText(lockPath),
+    );
+    expect([installed(f), receiptPaths(f)]).toEqual([null, []]);
+  });
+
+  test("applies the plan it was given when the device still reads as planned", async () => {
+    const f = fixture();
+    const outcome = await applied(f, await plan(f));
+    expect(Result.isSuccess(outcome) && planExitCode(outcome.success.plan)).toBe(
+      0,
+    );
+    expect(installed(f)).not.toBeNull();
+  });
+
+  test("stops when the device changed after its plan was made, and writes nothing", async () => {
+    const f = fixture();
+    const current = await plan(f);
+    write(
+      path.join(f.roots.codexHome, "skills", "loose", "SKILL.md"),
+      "Written by hand after the plan.\n",
+    );
+    const outcome = await applied(f, current);
+    expect(Result.isFailure(outcome) && outcome.failure.message).toBe(
+      "The device changed after planning; run sync again to review its current state",
+    );
+    expect([installed(f), receiptPaths(f)]).toEqual([null, []]);
   });
 });
