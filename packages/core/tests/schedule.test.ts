@@ -38,7 +38,7 @@ describe("the Windows schedule", () => {
       },
     );
     expect(files.map(([target]) => target)).toEqual([
-      "/home/fixture/.local/state/dotfiles/pull-task.xml",
+      path.join("/home/fixture", ".local/state/dotfiles", "pull-task.xml"),
     ]);
     const xml = utf16(files[0]?.[1] ?? new Uint8Array());
     expect(xml).toStartWith('<?xml version="1.0" encoding="UTF-16"?>\n');
@@ -105,15 +105,21 @@ describe("the Linux and macOS schedules", () => {
         },
       );
       expect(target).toBe(
-        "/Users/fixture/Library/LaunchAgents/dev.dotfiles.pull.plist",
+        path.join(
+          "/Users/fixture",
+          "Library/LaunchAgents",
+          "dev.dotfiles.pull.plist",
+        ),
       );
+      // The paths are joined as schedule.py joins them, so on Windows they take its separator.
       const code = [
-        "import plistlib, sys",
-        "state = '/Users/fixture/.local/state/dotfiles'",
+        "import pathlib, plistlib, sys",
+        "home = pathlib.Path('/Users/fixture')",
+        "state = home / '.local/state/dotfiles'",
         `data = {'Label': 'dev.dotfiles.pull', 'ProgramArguments': ${JSON.stringify(argv)}, 'RunAtLoad': True,`,
-        "        'StartInterval': 1800, 'ProcessType': 'Background', 'StandardOutPath': state + '/pull.log',",
-        "        'StandardErrorPath': state + '/pull-error.log', 'EnvironmentVariables': {'PATH': ':'.join([",
-        "        '/Users/fixture/.local/bin', '/Users/fixture/.local/share/mise/shims', '/opt/homebrew/bin',",
+        "        'StartInterval': 1800, 'ProcessType': 'Background', 'StandardOutPath': str(state / 'pull.log'),",
+        "        'StandardErrorPath': str(state / 'pull-error.log'), 'EnvironmentVariables': {'PATH': ':'.join([",
+        "        str(home / '.local/bin'), str(home / '.local/share/mise/shims'), '/opt/homebrew/bin',",
         "        '/usr/local/bin', '/usr/bin', '/bin'])}}",
         "sys.stdout.buffer.write(plistlib.dumps(data))",
       ].join("\n");

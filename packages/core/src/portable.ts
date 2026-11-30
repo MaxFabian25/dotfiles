@@ -34,9 +34,30 @@ export function errorCodeOf(error: unknown): string {
   return typeof code === "string" ? code : "";
 }
 
+/** Python's errno numbers on Windows, from its C runtime. An error there carries libuv's own numbers, such as 4048. */
+const WINDOWS_ERRNO: Readonly<Record<string, number>> = {
+  EACCES: 13,
+  EBUSY: 16,
+  EEXIST: 17,
+  EISDIR: 21,
+  ELOOP: 10062,
+  ENOENT: 2,
+  ENOSPC: 28,
+  ENOTDIR: 20,
+  ENOTEMPTY: 41,
+  EPERM: 1,
+  EROFS: 30,
+};
+
+/** The code Python gives the error: libuv names Windows' access denied EPERM, and Python names it EACCES. */
+function pythonCode(error: unknown): string {
+  const code = errorCodeOf(error);
+  return process.platform === "win32" && code === "EPERM" ? "EACCES" : code;
+}
+
 /** What Python's OSError.strerror says for this error, such as "Permission denied". */
 export function strerror(error: unknown): string {
-  const known = STRERROR[errorCodeOf(error)];
+  const known = STRERROR[pythonCode(error)];
   if (known !== undefined) {
     return known;
   }
@@ -44,14 +65,18 @@ export function strerror(error: unknown): string {
   return typeof message === "string" ? message : String(error);
 }
 
-/** The error as str(OSError) gives it in Python: `[Errno 13] Permission denied: '/path'`. */
+/** The error as str(OSError) gives it in Python: `[Errno 13] Permission denied: '/path'`, the path as repr writes it. */
 export function osErrorText(error: unknown): string {
   const { errno, path: where } = fields(error);
-  if (typeof errno !== "number" || STRERROR[errorCodeOf(error)] === undefined) {
+  const code = pythonCode(error);
+  if (typeof errno !== "number" || STRERROR[code] === undefined) {
     return strerror(error);
   }
-  const named = typeof where === "string" ? `: '${where}'` : "";
-  return `[Errno ${String(Math.abs(errno))}] ${strerror(error)}${named}`;
+  const number =
+    process.platform === "win32" ? WINDOWS_ERRNO[code] : Math.abs(errno);
+  const named =
+    typeof where === "string" ? `: '${where.replaceAll("\\", "\\\\")}'` : "";
+  return `[Errno ${String(number)}] ${strerror(error)}${named}`;
 }
 
 /** The folder that holds the pull's lock, receipt and records, as mise_tools.state_folder gives it. */

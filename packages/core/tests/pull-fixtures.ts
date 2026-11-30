@@ -16,7 +16,8 @@ import type {
 export const ENV: Readonly<Record<string, string | undefined>> = (() => {
   const env: Record<string, string | undefined> = {
     ...process.env,
-    GIT_CONFIG_GLOBAL: os.devNull,
+    // Python's os.devnull: git for Windows opens `nul` but refuses Node's `\\.\nul`.
+    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "nul" : os.devNull,
     GIT_CONFIG_NOSYSTEM: "1",
   };
   delete env["CLAUDE_CONFIG_DIR"];

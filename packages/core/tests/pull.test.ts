@@ -287,9 +287,20 @@ describe("the pull lock", () => {
         stderr: "inherit",
       },
     );
-    const deadline = Date.now() + 10_000;
-    while (!fs.existsSync(ready) && Date.now() < deadline) {
+    // A first run on a fresh Windows copy once took over 10 seconds to start it.
+    const deadline = Date.now() + 45_000;
+    while (
+      !fs.existsSync(ready) &&
+      child.exitCode === null &&
+      Date.now() < deadline
+    ) {
       await Bun.sleep(20);
+    }
+    if (!fs.existsSync(ready)) {
+      child.kill();
+      throw new Error(
+        `the child meant to hold ${lock} never took it (exit ${String(child.exitCode)})`,
+      );
     }
     return child;
   }

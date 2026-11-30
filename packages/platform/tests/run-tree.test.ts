@@ -27,18 +27,24 @@ describe("runTree", () => {
     expect(new TextDecoder().decode(result.stderr)).toBe("said");
   });
 
-  test.skipIf(process.platform === "win32")(
-    "the time limit stops the command and what it started",
-    async () => {
+  test("the time limit stops the command and what it started", async () => {
+    // The command starts a child, names it in the marker and waits on it; a slow start gets a longer limit.
+    const startsAChild = [
+      `const child = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"]);`,
+      `require("node:fs").writeFileSync(process.argv[1] + ".part", String(child.pid));`,
+      `require("node:fs").renameSync(process.argv[1] + ".part", process.argv[1]);`,
+      `await child.exited;`,
+    ].join("\n");
+    for (const limit of [3, 10, 30]) {
       const dir = tempDir();
-      const marker = path.join(dir, "grandchild");
+      const marker = path.join(dir, "started");
       try {
-        const started = Date.now();
+        const began = Date.now();
         const outcome = await Effect.runPromise(
           Effect.result(
             runTree({
-              cmd: ["sh", "-c", `sleep 60 & echo $! > "${marker}"; wait`],
-              timeoutSeconds: 1,
+              cmd: [bun, "-e", startsAChild, marker],
+              timeoutSeconds: limit,
             }),
           ),
         );
@@ -46,18 +52,25 @@ describe("runTree", () => {
         if (Result.isFailure(outcome)) {
           expect(outcome.failure._tag).toBe("TreeTimeoutError");
         }
-        expect(Date.now() - started).toBeLessThan(10_000);
-        const grandchild = Number(fs.readFileSync(marker, "utf8").trim());
+        expect(Date.now() - began).toBeLessThan((limit + 10) * 1000);
+        if (!fs.existsSync(marker)) {
+          continue;
+        }
+        const grandchild = Number(fs.readFileSync(marker, "utf8"));
         const deadline = Date.now() + 5_000;
         while (processRunning(grandchild, null) && Date.now() < deadline) {
           await Bun.sleep(50);
         }
         expect(processRunning(grandchild, null)).toBe(false);
+        return;
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
-    },
-  );
+    }
+    throw new Error(
+      "The command never started its child within the longest limit",
+    );
+  }, 60_000);
 
   test.skipIf(process.platform === "win32")(
     "a caller that is hung up on or killed stops the command with what it started, unless it ignores the signal",

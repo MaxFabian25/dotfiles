@@ -53,6 +53,35 @@ function walkFolders(root: string): Array<string> {
   return found;
 }
 
+/** Make a folder refuse new files. chmod cannot on Windows, so there everyone is denied adding a file to it. */
+function refuseNewFiles(folder: string): void {
+  if (!WINDOWS) {
+    fs.chmodSync(folder, 0o500);
+    return;
+  }
+  icacls(folder, "/deny", "*S-1-1-0:(WD,AD)");
+}
+
+function allowNewFiles(folder: string): void {
+  if (!WINDOWS) {
+    fs.chmodSync(folder, 0o700);
+    return;
+  }
+  icacls(folder, "/remove:d", "*S-1-1-0");
+}
+
+function icacls(...args: ReadonlyArray<string>): void {
+  const result = Bun.spawnSync(["icacls", ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `icacls ${args.join(" ")} failed: ${result.stdout.toString()}${result.stderr.toString()}`,
+    );
+  }
+}
+
 function isExecutable(file: string): boolean {
   try {
     fs.accessSync(file, fs.constants.X_OK);
@@ -301,40 +330,46 @@ describe("home files", () => {
     },
   );
 
-  test.skipIf(WINDOWS)(
-    "a record that cannot be written leaves the file and says why",
-    async () => {
-      const h = new HomeFixture();
-      await h.deliver();
-      h.release({ ".local/bin/tool": ["tool 2\n", true] });
-      fs.chmodSync(h.state, 0o500);
+  test("a record that cannot be written leaves the file and says why", async () => {
+    const h = new HomeFixture();
+    await h.deliver();
+    h.release({ ".local/bin/tool": ["tool 2\n", true] });
+    try {
+      refuseNewFiles(h.state);
       const delivery = await h.deliver();
       expect(delivery.written).toEqual([]);
+      // str(PermissionError) on each system, with the path as repr writes it.
+      const temporary = path
+        .join(h.state, ".home-files-")
+        .replaceAll("\\", "\\\\")
+        .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
       expect(delivery.left).toEqual([
         [
           ".local/bin/tool",
           expect.stringMatching(
-            /^could not be delivered: .*Permission denied/u,
+            new RegExp(
+              `^could not be delivered: \\[Errno 13\\] Permission denied: '${temporary}[0-9a-f]+'$`,
+              "u",
+            ),
           ),
         ],
       ]);
       expect(h.installed()[".local/bin/tool"]).toEqual(["tool 1\n", true]);
       // The record of a file that only needed recording fails after the files, and says so.
-      fs.chmodSync(h.state, 0o700);
+      allowNewFiles(h.state);
       fs.rmSync(path.join(h.state, HOME_RECORD));
-      fs.chmodSync(h.state, 0o500);
+      refuseNewFiles(h.state);
       const outcome = await h.attempt();
       expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
         "the files are delivered, but their record could not be written",
       );
-      fs.chmodSync(h.state, 0o700);
-      expect(
-        fs
-          .readdirSync(h.state)
-          .filter((name) => name.startsWith(".home-files-")),
-      ).toEqual([]);
-    },
-  );
+    } finally {
+      allowNewFiles(h.state);
+    }
+    expect(
+      fs.readdirSync(h.state).filter((name) => name.startsWith(".home-files-")),
+    ).toEqual([]);
+  });
 
   test("a file a release dropped and a later one brings back is still known", async () => {
     const h = new HomeFixture();
