@@ -166,9 +166,20 @@ function rsplitThree(text: string): string {
   return text.slice(0, end);
 }
 
-function findStrayApprovals(
+// pathlib's is_absolute: on Windows a path needs a drive and a root, or must be a UNC or device path, so
+// `/home/...` from a Codex in WSL is not absolute there.
+function isAbsoluteOn(platform: NodeJS.Platform, source: string): boolean {
+  if (platform !== "win32") {
+    return source.startsWith("/");
+  }
+  const head = source.slice(0, 3).replaceAll("/", "\\");
+  return head.startsWith(":\\", 1) || head.startsWith("\\\\");
+}
+
+export function findStrayApprovals(
   names: ReadonlyArray<string>,
   defined: ReadonlySet<string>,
+  platform: NodeJS.Platform = process.platform,
 ): { readonly stray: number; readonly unreadable: Record<string, string> } {
   const files = new Map<string, Set<string> | string | null>();
   let stray = 0;
@@ -177,7 +188,7 @@ function findStrayApprovals(
     if (source.replace(/^\/+/u, "").startsWith("<")) {
       continue;
     }
-    if (path.isAbsolute(source)) {
+    if (isAbsoluteOn(platform, source)) {
       if (!files.has(source)) {
         files.set(source, fileHookKeys(source));
       }
@@ -206,6 +217,28 @@ const VALID_TRUST_STATUSES = new Set([
   "modified",
   "managed",
 ]);
+
+// The plugin hook keys Codex reports enabled and trusted for the Codex home codexHome, asked from home.
+export const readApprovedHooks = (
+  cli: ReadonlyArray<string>,
+  home: string,
+  codexHome: string,
+): Effect.Effect<ReadonlySet<string>, UnreadError> =>
+  Effect.tryPromise({
+    try: (signal) => readApprovedHooksRpc(cli, home, codexHome, signal),
+    catch: (error) =>
+      new UnreadError({
+        message: `Native hook state is unreadable: ${errorMessage(error)}`,
+      }),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: 30_000,
+      orElse: () =>
+        Effect.fail(
+          new UnreadError({ message: "Native hooks/list timed out" }),
+        ),
+    }),
+  );
 
 async function readApprovedHooksRpc(
   cli: ReadonlyArray<string>,

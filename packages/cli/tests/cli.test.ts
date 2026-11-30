@@ -6,13 +6,15 @@ import { Effect } from "effect";
 import { runCli } from "../src/index.ts";
 
 describe("runCli", () => {
-  test("returns 0 for version, 2 for unknown command/flags or sync, and 3 for missing --private", () =>
+  test("returns 0 for version, 2 for unknown command/flags or combined sync modes, 3 for a sync mode not ported yet, and 3 for missing --private", () =>
     Effect.runPromise(
       Effect.gen(function* () {
         expect(yield* runCli(["version"])).toBe(0);
         expect(yield* runCli(["unknown-cmd"])).toBe(2);
-        expect(yield* runCli(["sync", "--check"])).toBe(2);
-        expect(yield* runCli(["sync", "--apply"])).toBe(2);
+        expect(yield* runCli(["sync", "--check", "--apply"])).toBe(2);
+        expect(yield* runCli(["sync", "--bogus-flag"])).toBe(2);
+        expect(yield* runCli(["sync", "--apply"])).toBe(3);
+        expect(yield* runCli(["sync", "--candidate"])).toBe(3);
         expect(yield* runCli(["drift", "--bogus-flag"])).toBe(2);
         expect(yield* runCli(["leaks"])).toBe(3);
         expect(
@@ -27,6 +29,25 @@ describe("runCli", () => {
           ]),
         ).toBe(2);
       }),
+    ));
+
+  test("with --ending, sync records its status and exits 0 (test_with_ending_the_sync_prints_as_without_it_then_records_its_status_and_exits_0)", () =>
+    Effect.runPromise(
+      Effect.acquireUseRelease(
+        Effect.sync(() =>
+          fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-ending-")),
+        ),
+        (dir) =>
+          Effect.gen(function* () {
+            const ending = path.join(dir, "ending.json");
+            expect(yield* runCli(["sync", "--apply", "--ending", ending])).toBe(
+              0,
+            );
+            expect(fs.readFileSync(ending, "utf8")).toBe('{"status": 3}');
+          }),
+        (dir) =>
+          Effect.sync(() => fs.rmSync(dir, { recursive: true, force: true })),
+      ),
     ));
 
   test("runs claims take, conflict (exit 3), status, and release through the CLI", () =>

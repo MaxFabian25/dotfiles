@@ -442,11 +442,12 @@ function collectTreeFiles(
 
 // Temporary Wave 1 shadow-parity helper matching Python's json.dumps(..., ensure_ascii=True)
 // for non-ASCII paths in tree_digest until Wave 3 performs the one-time RFC 8785 re-lock.
+// ensure_ascii escapes all but space to tilde, so DEL (0x7f) as well, which JSON.stringify leaves as it is.
 export function escapeJsonNonAscii(jsonText: string): string {
   let out = "";
   for (let i = 0; i < jsonText.length; i += 1) {
     const code = jsonText.charCodeAt(i);
-    if (code >= 0x80) {
+    if (code >= 0x7f) {
       out += `\\u${code.toString(16).padStart(4, "0")}`;
     } else {
       out += jsonText[i] ?? "";
@@ -839,6 +840,13 @@ export type FactValue = Data.TaggedEnum<{
   readonly FileValue: { readonly digest: Digest };
   readonly WorkingCopy: { readonly url: string; readonly within: string };
   readonly Approved: { readonly hooks: number };
+  // openai-primary-runtime as a Linux device holds it: the bundle's version (null when runtime.json does
+  // not say), whether Codex offers plugins from it, and why the copy is not simply at its version.
+  readonly RuntimeCatalog: {
+    readonly version: string | null;
+    readonly registered: boolean;
+    readonly problem: string;
+  };
 }>;
 export const FactValue = Data.taggedEnum<FactValue>();
 
@@ -963,6 +971,11 @@ export function factValuesEqual(a: FactValue, b: FactValue): boolean {
       va.url === b.url &&
       va.within === b.within,
     Approved: (va) => FactValue.$is("Approved")(b) && va.hooks === b.hooks,
+    RuntimeCatalog: (va) =>
+      FactValue.$is("RuntimeCatalog")(b) &&
+      va.version === b.version &&
+      va.registered === b.registered &&
+      va.problem === b.problem,
   });
 }
 
