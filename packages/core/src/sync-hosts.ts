@@ -11,6 +11,7 @@ import {
   AcceptedApply,
   ApplyError,
   HeldMoveError,
+  copyTree,
   failureText,
 } from "./accepted-apply.ts";
 import type { Prepared } from "./accepted-apply.ts";
@@ -66,7 +67,6 @@ import {
   plainOf,
   pyOf,
 } from "./py-json.ts";
-import { copyTree } from "./accepted-apply.ts";
 import { resolveChildPath } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
 import { Files, RehearsalFiles, backupDirectory } from "./sync-files.ts";
@@ -125,7 +125,6 @@ export interface HostApplyOptions extends HostStepOptions {
   readonly epochNanos: bigint;
   readonly installTools?: Effect.Effect<void, Error> | undefined;
   readonly installRuntime?: RuntimeInstaller | undefined;
-  readonly approved?: Parameters<typeof inspectProfilePlugins>[4] | undefined;
 }
 
 // The names of the packages a plan changes a plugin, tree, skill or role of.
@@ -211,7 +210,7 @@ class HostSteps {
   readonly device: DeviceInfo;
   readonly current: HostPlan;
   readonly roots: DeviceRoots;
-  files: Files;
+  readonly files: Files;
   // Each engine catalog that differs from what the description wants, with the plugins it must list.
   readonly catalogs: ReadonlyMap<string, ReadonlySet<string>>;
   readonly packages: ReadonlySet<string>;
