@@ -28,6 +28,7 @@ import {
   buildCandidate,
   filterBoundaries,
 } from "../eval/run-writers.ts";
+import { ARGUMENT_CASES, SPEC } from "./tool-argument-cases.ts";
 import {
   codexProse,
   installed,
@@ -237,19 +238,6 @@ describe("eval harness", () => {
 
 // The tools' flags as argparse read them: the values here are what each tool's run used to get.
 describe("tool arguments", () => {
-  const SPEC: ParserSpec = {
-    prog: "tool.ts",
-    description: "A tool.",
-    args: [
-      { dest: "label" },
-      { dest: "seed", int: true },
-      { dest: "runs", nargs: "+" },
-      { flag: "--map", dest: "map", nargs: "true" },
-      { flag: "--parallel", dest: "parallel", int: true, default: 3n },
-      { flag: "--work", dest: "work" },
-      { flag: "--workers", dest: "workers" },
-    ],
-  };
   const values = (argv: ReadonlyArray<string>) =>
     Effect.runSync(parse(SPEC, argv));
   const exit = (argv: ReadonlyArray<string>) => {
@@ -327,4 +315,24 @@ describe("tool arguments", () => {
       );
     }
   });
+
+  for (const [group, cases] of Object.entries(ARGUMENT_CASES)) {
+    for (const { argv, expected } of cases) {
+      test(`${group}: ${JSON.stringify(argv)}`, () => {
+        if (typeof expected === "string") {
+          const failure = exit(argv);
+          expect(failure.code).toBe(2);
+          expect(failure.stderr).toEndWith(`tool.ts: error: ${expected}\n`);
+        } else {
+          expect(Object.fromEntries(values(argv))).toEqual({
+            label: "r1",
+            seed: 2n,
+            map: false,
+            parallel: 3n,
+            ...expected,
+          });
+        }
+      });
+    }
+  }
 });

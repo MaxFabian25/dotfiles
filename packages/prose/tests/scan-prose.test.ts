@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { RUNTIMES, SCRIPTS, runScript } from "./runtimes.ts";
+import { SCAN_CASES } from "./scan-prose-cases.ts";
 import type { Run, RunOptions } from "./runtimes.ts";
 
 interface Finding {
@@ -514,39 +515,18 @@ for (const runtime of RUNTIMES) {
       ]);
     });
 
-    test("word characters include non-ASCII letters", () => {
-      expect(
-        checks("The data was naïvely parsed.\n", ".md", "--passive"),
-      ).toEqual(["passive"]);
-    });
-
-    test("html script text is not prose", () => {
-      const script = '<script>const note = "in order to";</script>\n';
-      expect(checks(`<p>Plain text.</p>\n${script}`, ".html")).toEqual([]);
-      expect(checks("<p>Note it in order to see.</p>\n", ".html")).toEqual([
-        "filler",
-      ]);
-    });
-
     test("html br separates words", () => {
       expect(
         checks("<p>Step one<br>in order to finish, wait.</p>\n", ".html"),
       ).toEqual(["filler"]);
     });
 
-    test("html character references are decoded", () => {
-      expect(checks("<p>We waited &mdash; then left.</p>\n", ".html")).toEqual([
-        "em-dash",
-      ]);
-    });
-
-    test("checks run only on their block kinds", () => {
-      const table =
-        "| Setting | Effect |\n| --- | --- |\n| Cache | The value was cached |\n";
-      expect(checks(table, ".md", "--passive")).toEqual([]);
-      expect(checks("The value was cached.\n", ".md", "--passive")).toEqual([
-        "passive",
-      ]);
-    });
+    for (const [group, cases] of Object.entries(SCAN_CASES)) {
+      for (const { text, suffix, args, expected } of cases) {
+        test(`${group}: ${JSON.stringify(text)} ${args.join(" ")}`, () => {
+          expect(checks(text, suffix, ...args)).toEqual(expected);
+        });
+      }
+    }
   });
 }

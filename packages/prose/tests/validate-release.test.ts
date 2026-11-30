@@ -2,22 +2,31 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import {
   compareCodePoints,
   parseJson,
   readCsv,
   validate,
 } from "../scripts/validate-release.ts";
+import {
+  AUTHORITIES,
+  DECISIONS,
+  ENTRIES,
+  REFERENCES,
+  TERMINOLOGY,
+  TREE_CASES,
+  applyExplicitPolicy,
+  quoteCsv,
+  readManifest,
+  readText,
+  toClaudeLayout,
+  writeJson,
+  writeText,
+} from "./validate-release-cases.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const SCRIPT = path.join(ROOT, "scripts/validate-release.ts");
-const REFERENCES = "skills/prose/references";
-const TERMINOLOGY = `${REFERENCES}/terminology-records.csv`;
-const AUTHORITIES = `${REFERENCES}/source-authorities.csv`;
-const DECISIONS = `${REFERENCES}/google-developer-documentation-word-list-decisions.csv`;
-const ENTRIES = `${REFERENCES}/google-developer-documentation-word-list-entries.csv`;
-const GOOGLE_PAGES = `${REFERENCES}/google-developer-documentation-pages.csv`;
 
 type Row = Record<string, string>;
 
@@ -60,37 +69,8 @@ const unreachable = (root: string) =>
       ),
   );
 
-const readText = (file: string): string => fs.readFileSync(file, "utf8");
-const writeText = (file: string, text: string) => {
-  fs.writeFileSync(file, text, "utf8");
-};
 const appendText = (file: string, text: string) => {
   writeText(file, readText(file) + text);
-};
-
-const writeJson = (file: string, value: unknown) => {
-  writeText(file, `${JSON.stringify(value, null, 2)}\n`);
-};
-
-interface Manifest {
-  readonly [key: string]: unknown;
-  readonly name: string;
-  readonly version: string;
-}
-
-const isManifest = (value: unknown): value is Manifest =>
-  Predicate.isObject(value) &&
-  "name" in value &&
-  "version" in value &&
-  Predicate.isString(value.name) &&
-  Predicate.isString(value.version);
-
-const readManifest = (file: string): Manifest => {
-  const value: unknown = JSON.parse(readText(file));
-  if (!isManifest(value)) {
-    throw new TypeError(`${file} is not a plugin manifest`);
-  }
-  return value;
 };
 
 /** Rows as Python's csv.DictReader reads them. */
@@ -104,9 +84,6 @@ const readRows = (file: string): Array<Row> => {
       ),
     );
 };
-
-const quoteCsv = (value: string): string =>
-  /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 
 /** Python's csv.DictWriter: minimal quoting, CRLF, extra keys ignored. */
 const writeRows = (
@@ -421,20 +398,8 @@ describe("validate-release", () => {
   );
 
   /** Claude's aligned copy: the source skills with a .claude-plugin manifest. */
-  const claudeCopy = (source: string, manifest: Row = {}): string => {
-    const installed = cloneSource("claude");
-    fs.rmSync(path.join(installed, ".codex-plugin"), { recursive: true });
-    const codex = readManifest(path.join(source, ".codex-plugin/plugin.json"));
-    const version = `${codex.version.split("+")[0] ?? ""}+codex-aligned.81f941768923`;
-    fs.mkdirSync(path.join(installed, ".claude-plugin"));
-    writeJson(path.join(installed, ".claude-plugin/plugin.json"), {
-      name: codex.name,
-      version,
-      ...manifest,
-    });
-    writeJson(path.join(installed, ".claude-plugin/codex-alignment.json"), {});
-    return installed;
-  };
+  const claudeCopy = (source: string, manifest: Row = {}): string =>
+    toClaudeLayout(source, cloneSource("claude"), manifest);
 
   runTest("claude layout compares skills and manifest", () =>
     Effect.gen(function* () {
@@ -450,50 +415,6 @@ describe("validate-release", () => {
       );
     }),
   );
-
-  const applyExplicitPolicy = (
-    source: string,
-    installed: string,
-    claude: boolean,
-  ) => {
-    const manifest = readManifest(
-      path.join(source, ".codex-plugin/plugin.json"),
-    );
-    writeJson(path.join(installed, ".dotfiles-policy.json"), {
-      schema: 2,
-      upstream_version: manifest.version,
-      upstream_digest: "sha256:0000",
-      explicit: ["prose-maintainer"],
-    });
-    const yamlPath = path.join(
-      installed,
-      "skills/prose-maintainer/agents/openai.yaml",
-    );
-    writeText(
-      yamlPath,
-      readText(yamlPath).replace(
-        "allow_implicit_invocation: true",
-        "allow_implicit_invocation: false",
-      ),
-    );
-    if (claude) {
-      const skillPath = path.join(
-        installed,
-        "skills/prose-maintainer/SKILL.md",
-      );
-      const lines = readText(skillPath).split(/(?<=\n)/);
-      const close = lines.findIndex(
-        (line, index) => index > 0 && line.trim() === "---",
-      );
-      lines.splice(close, 0, "disable-model-invocation: true\n");
-      writeText(skillPath, lines.join(""));
-    } else {
-      writeJson(path.join(installed, ".codex-plugin/plugin.json"), {
-        ...manifest,
-        version: `${manifest.version}.explicit.20fd446f2f9db1ad`,
-      });
-    }
-  };
 
   runTest("dotfiles explicit policy installs pass and fail closed", () =>
     Effect.gen(function* () {
@@ -707,57 +628,6 @@ describe("validate-release", () => {
     }),
   );
 
-  // Built from parts, as the validator builds them, so this file holds no host path.
-  for (const text of [
-    ["/", "Users", "/someone/notes.md"].join(""),
-    ["FILE", "://etc/hosts"].join(""),
-  ]) {
-    runTest(`host path ${text} is rejected`, () =>
-      Effect.gen(function* () {
-        const root = cloneSource();
-        appendText(path.join(root, "skills/prose/SKILL.md"), `\n${text}\n`);
-        expect(yield* codes(root)).toContain("absolute-path-forbidden");
-      }),
-    );
-  }
-
-  runTest("malformed google page id is rejected", () =>
-    Effect.gen(function* () {
-      const root = cloneSource();
-      const file = path.join(root, GOOGLE_PAGES);
-      const rows = readRows(file);
-      firstRow(rows)["page_id"] = "NOT-A-PAGE-ID";
-      writeRows(file, rows);
-      expect(yield* codes(root)).toContain("google-register-invalid");
-    }),
-  );
-
-  runTest("malformed terminology source id is rejected", () =>
-    Effect.gen(function* () {
-      const root = cloneSource();
-      const file = path.join(root, TERMINOLOGY);
-      const rows = readRows(file);
-      firstRow(rows)["source_id"] = "LOCAL-lower case";
-      writeRows(file, rows);
-      expect(yield* codes(root)).toContain("terminology-register-invalid");
-    }),
-  );
-
-  runTest("register row shorter than its header is rejected", () =>
-    Effect.gen(function* () {
-      const root = cloneSource();
-      const file = path.join(root, TERMINOLOGY);
-      const [header = [], first = [], ...rest] = readCsv(readText(file)) ?? [];
-      writeText(
-        file,
-        [header, first.slice(0, -1), ...rest]
-          .map((record) => `${record.map(quoteCsv).join(",")}\r\n`)
-          .join(""),
-      );
-      expect(yield* codes(root)).toContain("terminology-register-invalid");
-    }),
-  );
-
   runTest("tree nested past the depth limit is rejected", () =>
     Effect.gen(function* () {
       const root = cloneSource();
@@ -765,14 +635,6 @@ describe("validate-release", () => {
         recursive: true,
       });
       expect(yield* codes(root)).toContain("tree-too-deep");
-    }),
-  );
-
-  runTest("missing required file is rejected", () =>
-    Effect.gen(function* () {
-      const root = cloneSource();
-      fs.unlinkSync(path.join(root, "skills/charts/agents/openai.yaml"));
-      expect(yield* codes(root)).toContain("required-path-missing");
     }),
   );
 
@@ -784,25 +646,29 @@ describe("validate-release", () => {
       ).toContain("installed-manifest-mismatch");
     }),
   );
+});
 
-  runTest("explicit policy flips only the skills it names", () =>
-    Effect.gen(function* () {
-      const source = cloneSource("source");
-      const installed = cloneSource("codex-explicit");
-      applyExplicitPolicy(source, installed, false);
-      const yamlPath = path.join(installed, "skills/prose/agents/openai.yaml");
-      writeText(
-        yamlPath,
-        readText(yamlPath).replace(
-          "allow_implicit_invocation: true",
-          "allow_implicit_invocation: false",
-        ),
+describe("bad trees give the findings the Python validator gave", () => {
+  for (const [group, cases] of Object.entries(TREE_CASES)) {
+    for (const { name, build, about, expected } of cases) {
+      runTest(`${group}: ${name}`, () =>
+        Effect.gen(function* () {
+          const source = cloneSource("source");
+          const installed = build(source, () => cloneSource("installed"));
+          const findings = yield* validate(source, installed);
+          expect(
+            findings
+              .filter((item) => about === undefined || item.path === about)
+              .map(
+                (item) =>
+                  `${item.code} ${item.path}${item.line === undefined ? "" : `:${String(item.line)}`}`,
+              )
+              .sort(),
+          ).toEqual([...expected]);
+        }),
       );
-      expect(yield* codes(source, installed)).toContain(
-        "payload-digest-mismatch",
-      );
-    }),
-  );
+    }
+  }
 });
 
 // The Python validator these tests came from set these semantics; the

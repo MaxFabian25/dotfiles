@@ -101,6 +101,11 @@ describe.each(RUNTIMES)("contrast.mjs on $name", (runtime) => {
     expect(ratio("rgb(nan,nan,nan)", "white")).toBe(21);
   });
 
+  // Python's contrast.py gave 3.99:1, as for rgb(255,0,0).
+  test("a channel above 255 clamps to 255", () => {
+    expect(contrast("rgb(300,0,0)", "#ffffff").stdout).toContain("3.99:1");
+  });
+
   test("one background for several foregrounds", () => {
     const result = contrast("--bg", "#fff", "#595959", "#949494");
     expect(result.stdout.trimEnd().split("\n")).toHaveLength(2);
