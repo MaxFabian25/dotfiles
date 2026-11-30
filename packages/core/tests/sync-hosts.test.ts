@@ -2,7 +2,14 @@
 // command, the plugin and skill switches, hook trust, marketplaces, the engine catalogs and the runtime
 // step. Each runs through HostApply or HostRehearsal on a device whose description lists only what the
 // test names, with stand-ins for the host CLIs.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
@@ -723,6 +730,27 @@ describe("the engine catalogs", () => {
         },
       ],
     });
+  });
+
+  test("an interrupted catalog copy leaves no partial release and the next sync can publish it", async () => {
+    const f = fixture();
+    const sources = path.join(f.roots.agentsHome, "plugins", "sources", "kit");
+    const writeFile = fs.writeFileSync;
+    const interrupt = spyOn(fs, "writeFileSync").mockImplementation(
+      (file, data, options) => {
+        writeFile(file, data, options);
+        if (String(file).startsWith(sources + path.sep)) {
+          throw new Error("Catalog copy interrupted");
+        }
+      },
+    );
+    try {
+      expect(await stopped(f)).toBe("Catalog copy interrupted");
+    } finally {
+      interrupt.mockRestore();
+    }
+    expect(fs.readdirSync(sources)).toEqual([]);
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
   });
 });
 

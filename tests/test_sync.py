@@ -607,6 +607,35 @@ class PinnedBuildTest(unittest.TestCase):
 
 
 class NativeCatalogTest(unittest.TestCase):
+    def test_interrupted_catalog_copy_leaves_no_partial_release(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            operation, paths = self.catalog_operation(root, {}, [])
+            source = root / 'built'
+            source.mkdir()
+            (source / 'first').write_bytes(b'finished')
+            (source / 'second').write_bytes(b'not copied yet')
+            operation.claude = {'kit@codex-aligned': SimpleNamespace(root=source, version='1.0.0')}
+            catalog = paths['codex-aligned']
+            before = catalog.read_bytes()
+            target = catalog.parent.parent / 'plugins/kit/1.0.0'
+
+            def interrupt(source, stage):
+                stage.mkdir(parents=True)
+                (stage / 'first').write_bytes((source / 'first').read_bytes())
+                raise OSError('Catalog copy interrupted')
+
+            with mock.patch('sync_hosts.copy_tree', side_effect=interrupt), self.assertRaisesRegex(OSError, 'interrupted'):
+                operation._catalogs()
+            self.assertFalse(target.exists())
+            self.assertEqual(catalog.read_bytes(), before)
+            self.assertEqual(operation.commands, [])
+            operation._catalogs()
+            self.assertEqual((target / 'first').read_bytes(), b'finished')
+            self.assertEqual((target / 'second').read_bytes(), b'not copied yet')
+            self.assertEqual(json.loads(catalog.read_bytes())['plugins'][0]['version'], '1.0.0')
+
     def test_repository_engine_catalogs_use_the_verified_local_tree(self):
         from description import CodexPlacement, EngineInstall, RepoSource
         from host_state import DeviceRoots, Host

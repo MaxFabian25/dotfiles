@@ -53,7 +53,7 @@ import {
   samePath,
 } from "./installed-image.ts";
 import type { HeldRetries } from "./portable.ts";
-import { lockHeldText, utf8 } from "./portable.ts";
+import { lockHeldText, stagingFolder, utf8, whileHeld } from "./portable.ts";
 import {
   applyMirrors,
   inspectProfilePlugins,
@@ -1212,8 +1212,30 @@ function readJsonOr(file: string): unknown {
 
 function stageSource(source: string, destination: string): void {
   const expected = image(source);
-  if (!fs.existsSync(destination)) {
-    copyTree(source, destination);
+  const published = () => exists(destination) || isLinked(destination);
+  if (!published()) {
+    const parent = path.dirname(destination);
+    fs.mkdirSync(parent, { recursive: true });
+    const work = stagingFolder(".stage-source-", parent);
+    const staged = path.join(work, "tree");
+    try {
+      copyTree(source, staged);
+      whileHeld(() => {
+        if (published()) {
+          throw new ConcurrentEditError({
+            message: `Tree changed during replacement: ${destination}`,
+          });
+        }
+        if (!same(image(staged), expected)) {
+          throw new ConcurrentEditError({
+            message: `Staged source differs from prepared content: ${destination}`,
+          });
+        }
+        fs.renameSync(staged, destination);
+      });
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
   }
   if (!same(image(destination), expected)) {
     throw new ConcurrentEditError({
