@@ -12,7 +12,6 @@ import {
   pyOf,
   samePyJson,
 } from "./py-json.ts";
-import type { PyJson } from "./py-json.ts";
 import { TomlEditError, TomlFloat } from "./toml-edit.ts";
 import type { TomlDocument, TomlFields, TomlValue } from "./toml-edit.ts";
 
@@ -257,12 +256,3 @@ export class CatalogOwnerError extends Schema.TaggedError<
   CatalogOwnerError,
   { readonly brand: unique symbol }
 >()("CatalogOwnerError", { message: Schema.String }) {}
-
-// A PyJson value read as text, or undefined.
-export function textAt(
-  data: PyJson | undefined,
-  key: string,
-): string | undefined {
-  const value = isPyObject(data) ? data.get(key) : undefined;
-  return typeof value === "string" ? value : undefined;
-}

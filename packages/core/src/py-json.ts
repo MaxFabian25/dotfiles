@@ -61,10 +61,6 @@ export class PyObject {
 export type PyJson =
   null | boolean | string | PyNumber | PyObject | Array<PyJson>;
 
-export function pyInt(value: number): PyNumber {
-  return new PyNumber(String(value));
-}
-
 // float.__repr__: the shortest digits that read back as the same double, fixed between 1e-4 and 1e16
 // and with an exponent of at least two digits elsewhere, as Python 3 writes it.
 export function floatRepr(value: number): string {
