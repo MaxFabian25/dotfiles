@@ -34,7 +34,6 @@ import type {
   Setup,
 } from "../src/index.ts";
 
-const posixOnly = process.platform === "win32" ? test.skip : test;
 const made: Array<string> = [];
 
 afterEach(() => {
@@ -493,70 +492,64 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
   });
 
-  posixOnly(
-    "a linked plugin folder is refused and a retargeted rules link blocks (test_unowned_extra_content_and_linked_working_copy_are_blocked)",
-    async () => {
-      const f = fixture();
-      acceptAll(f);
-      const real = path.join(f.dir, "real-kit");
-      fs.renameSync(f.plugin, real);
-      fs.symlinkSync(real, f.plugin);
-      const o = owner(f);
-      // The receipt binds the plugin's path, so the link shows first as a changed binding, and
-      // without a receipt as a linked working copy.
-      expect(await inspect(f)).toEqual([
-        "local-edit plugin:codex:kit@personal: Accepted path binding changed: plugin:codex:kit@personal",
-      ]);
-      fs.rmSync(o.receiptPath("plugin:codex:kit@personal"));
-      const other = path.join(f.dir, "other-rules.md");
-      write(other, "Shared rules.\n");
-      const identity = `rules:${f.rules}`;
-      const receipt = storedReceipt(o, identity);
-      receipt.accepted["bindings"] = [
-        {
-          path: f.rules,
-          physical: other,
-          links: [{ path: f.rules, target: other }],
-        },
-      ];
-      writeReceipt(o, identity, receipt);
-      expect(await inspect(f)).toEqual([
-        `local-edit plugin:codex:kit@personal: Refusing a linked working copy: ${f.plugin}`,
-        `local-edit ${identity}: Accepted path binding changed: ${identity}`,
-      ]);
-    },
-  );
+  test("a linked plugin folder is refused and a retargeted rules link blocks (test_unowned_extra_content_and_linked_working_copy_are_blocked)", async () => {
+    const f = fixture();
+    acceptAll(f);
+    const real = path.join(f.dir, "real-kit");
+    fs.renameSync(f.plugin, real);
+    fs.symlinkSync(real, f.plugin);
+    const o = owner(f);
+    // The receipt binds the plugin's path, so the link shows first as a changed binding, and
+    // without a receipt as a linked working copy.
+    expect(await inspect(f)).toEqual([
+      "local-edit plugin:codex:kit@personal: Accepted path binding changed: plugin:codex:kit@personal",
+    ]);
+    fs.rmSync(o.receiptPath("plugin:codex:kit@personal"));
+    const other = path.join(f.dir, "other-rules.md");
+    write(other, "Shared rules.\n");
+    const identity = `rules:${f.rules}`;
+    const receipt = storedReceipt(o, identity);
+    receipt.accepted["bindings"] = [
+      {
+        path: f.rules,
+        physical: other,
+        links: [{ path: f.rules, target: other }],
+      },
+    ];
+    writeReceipt(o, identity, receipt);
+    expect(await inspect(f)).toEqual([
+      `local-edit plugin:codex:kit@personal: Refusing a linked working copy: ${f.plugin}`,
+      `local-edit ${identity}: Accepted path binding changed: ${identity}`,
+    ]);
+  });
 
-  posixOnly(
-    "rules reached through a link share one artifact and receipt",
-    () => {
-      const f = fixture();
-      const claudeRules = path.join(f.roots.claudeHome, "CLAUDE.md");
-      fs.mkdirSync(path.dirname(claudeRules), { recursive: true });
-      fs.symlinkSync(path.join("..", ".codex", "AGENTS.md"), claudeRules);
-      const o = new AcceptedInstallations(
-        f.setup,
-        {
-          ...f.device,
-          hosts: [...f.device.hosts, { host: "claude", cli: ["claude"] }],
-        },
-        { configurations: false },
-      );
-      const rules = o
-        .artifacts({ codex: inStep(f) })
-        .filter((a) => a.kind === "file");
-      expect(rules.map((a) => [a.identity, a.aliases])).toEqual([
-        [`rules:${f.rules}`, [f.rules, claudeRules]],
-      ]);
-      expect(bindings([claudeRules])[0]).toEqual({
-        path: claudeRules,
-        physical: f.rules,
-        links: [
-          { path: claudeRules, target: path.join("..", ".codex", "AGENTS.md") },
-        ],
-      });
-    },
-  );
+  test("rules reached through a link share one artifact and receipt", () => {
+    const f = fixture();
+    const claudeRules = path.join(f.roots.claudeHome, "CLAUDE.md");
+    fs.mkdirSync(path.dirname(claudeRules), { recursive: true });
+    fs.symlinkSync(path.join("..", ".codex", "AGENTS.md"), claudeRules);
+    const o = new AcceptedInstallations(
+      f.setup,
+      {
+        ...f.device,
+        hosts: [...f.device.hosts, { host: "claude", cli: ["claude"] }],
+      },
+      { configurations: false },
+    );
+    const rules = o
+      .artifacts({ codex: inStep(f) })
+      .filter((a) => a.kind === "file");
+    expect(rules.map((a) => [a.identity, a.aliases])).toEqual([
+      [`rules:${f.rules}`, [f.rules, claudeRules]],
+    ]);
+    expect(bindings([claudeRules])[0]).toEqual({
+      path: claudeRules,
+      physical: f.rules,
+      links: [
+        { path: claudeRules, target: path.join("..", ".codex", "AGENTS.md") },
+      ],
+    });
+  });
 
   test("a release that manages one more key accepts it only while it is absent (test_toml_fields_accept_a_newly_managed_key_only_while_it_is_absent)", async () => {
     const f = fixture({ npmrc: "min-release-age = 3\n" });

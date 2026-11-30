@@ -448,61 +448,63 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
   });
 
   // Receipts the Python engine wrote hold antigravity.plan's intent. The digests below are what
-  // antigravity.plan returned for this fixture, so a live receipt keeps reading as unchanged.
-  test.skipIf(process.platform === "win32")(
-    "Antigravity intent equals the Python engine's for the same setup, field order included",
-    () => {
-      const tmp = fs.mkdtempSync(
-        path.join(os.tmpdir(), "dotfiles-agy-intent-"),
-      );
-      try {
-        const configDir = path.join(tmp, "priv", "config", "antigravity");
-        fs.mkdirSync(configDir, { recursive: true });
-        fs.mkdirSync(path.join(tmp, "priv", "setup"));
-        const setup: Setup = {
-          roots: {
-            publicRoot: path.join(tmp, "pub", "setup"),
-            privateRoot: path.join(tmp, "priv", "setup"),
-          },
-          packages: {},
-          repos: {},
-          loose: {},
-          hostSkills: { codex: {}, claude: {} },
-          rules: null,
-          runtime: null,
-          noteRules: [],
-          publicRepositories: new Set(),
-          expectedUnmanaged: {},
-          accountHomes: {},
-          lock: {},
-        };
-        const roots = DeviceRoots.current({
-          home: "/nonexistent-golden-home",
-          engine: path.join(tmp, "engine"),
-        });
-        const intentFor = (cliSettings: string) => {
-          fs.writeFileSync(
-            path.join(configDir, "setup.toml"),
-            `enabled = true\nbaseline = "codex"\n\n[cli_settings]\n${cliSettings}`,
-            "utf8",
-          );
-          return planProjection({
-            kind: "antigravity",
-            setup,
-            roots,
-            platform: "linux",
-            adopted: true,
-          })?.intent;
-        };
-        expect(intentFor("zeta = 1\nalpha = true\n")).toBe(
+  // antigravity.plan returned for this fixture, so a live receipt keeps reading as unchanged. The intent
+  // holds Windows paths on Windows, so Python's digests there are others.
+  const [zetaFirst, alphaFirst] =
+    process.platform === "win32"
+      ? [
+          "sha256:47a386b122311e788f1a16a686a8081e900d392a7a685aec46744ae861cf447e",
+          "sha256:45ea352a60281cf8e6eeb7a20d6f09000a170578625c6344560246a2c8237794",
+        ]
+      : [
           "sha256:8c6c334fd1b0562481a94de18cdb15b547d2dc575c2cfd5cca5b24b0ad2a487b",
-        );
-        expect(intentFor("alpha = true\nzeta = 1\n")).toBe(
           "sha256:3c86f1a76931c4762541d3d3cfaf77e51f11ab7b6650ded5c0cfa4e4060bb183",
+        ];
+  test("Antigravity intent equals the Python engine's for the same setup, field order included", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-agy-intent-"));
+    try {
+      const configDir = path.join(tmp, "priv", "config", "antigravity");
+      fs.mkdirSync(configDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, "priv", "setup"));
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(tmp, "pub", "setup"),
+          privateRoot: path.join(tmp, "priv", "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+      const roots = DeviceRoots.current({
+        home: "/nonexistent-golden-home",
+        engine: path.join(tmp, "engine"),
+      });
+      const intentFor = (cliSettings: string) => {
+        fs.writeFileSync(
+          path.join(configDir, "setup.toml"),
+          `enabled = true\nbaseline = "codex"\n\n[cli_settings]\n${cliSettings}`,
+          "utf8",
         );
-      } finally {
-        fs.rmSync(tmp, { recursive: true, force: true });
-      }
-    },
-  );
+        return planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        })?.intent;
+      };
+      expect(intentFor("zeta = 1\nalpha = true\n")).toBe(zetaFirst);
+      expect(intentFor("alpha = true\nzeta = 1\n")).toBe(alphaFirst);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -32,9 +32,12 @@ const LAYOUT: ReadonlyArray<
   ],
 ];
 
-// Python's codex_runtime.digest(codex_runtime._survey(folder, {})[0]) over LAYOUT at version 26.1.1.
+// Python's codex_runtime.digest(codex_runtime._survey(folder, {})[0]) over LAYOUT at version 26.1.1. Windows
+// keeps no executable bit and stores a link's target with backslashes, so Python's tree there is another.
 const PYTHON_TREE_26_1_1 =
-  "sha256:05e0e52246776000cf04e430265dc192674aef40ce1d87d2d0fff2158c0777c4";
+  process.platform === "win32"
+    ? "sha256:92fc6743540cf4b03e80d875ff0e498b4407f1f0772fe4ad760fe12b99268514"
+    : "sha256:05e0e52246776000cf04e430265dc192674aef40ce1d87d2d0fff2158c0777c4";
 
 const homes: Array<string> = [];
 
@@ -360,9 +363,9 @@ describe("inspectCodexRuntime", () => {
   test("changes are counted and the first five paths named, changed then added then removed", async () => {
     const home = makeHome();
     const pin = installed(home);
-    fs.chmodSync(
+    write(
       path.join(home.bundle, "dependencies/python/share/terminfo/f/f100"),
-      0o755,
+      "terminfo 2\n",
     );
     write(path.join(home.bundle, "zz/new.txt"), "new\n");
     write(path.join(home.bundle, "aa/new.txt"), "new\n");
@@ -372,6 +375,26 @@ describe("inspectCodexRuntime", () => {
         "26.1.1",
         true,
         "edited: 1 changed, 2 added, 4 removed (dependencies/python/share/terminfo/f/f100, aa/new.txt, zz/new.txt, docs/café ✓.txt, docs/del\u007f.txt); move it aside, then pull again",
+      ),
+    );
+  });
+
+  test("a flipped executable bit is a local edit, where the file system keeps one", async () => {
+    const home = makeHome();
+    const pin = installed(home);
+    const file = "dependencies/python/share/terminfo/f/f100";
+    fs.chmodSync(path.join(home.bundle, file), 0o755);
+    const differences = await inspect(home, pin);
+    if (process.platform === "win32") {
+      // Windows keeps no executable bit, and Python's lstat there sees no edit either.
+      expect(differences).toEqual([]);
+      return;
+    }
+    expect(only(differences).observed).toEqual(
+      catalog(
+        "26.1.1",
+        true,
+        `edited: 1 changed (${file}); move it aside, then pull again`,
       ),
     );
   });
@@ -413,7 +436,7 @@ describe("inspectCodexRuntime", () => {
     writeReceipt(home, copy);
     const pin = pinAt("26.1.1", copy.tree);
     expect(await inspect(home, pin)).toEqual([]);
-    fs.chmodSync(path.join(home.bundle, file), 0o644);
+    fs.utimesSync(path.join(home.bundle, file), 1_700_000_000, 1_700_000_000);
     expect(only(await inspect(home, pin)).observed).toEqual(
       catalog(
         "26.1.1",
@@ -585,16 +608,29 @@ describe("inspectCodexRuntime", () => {
   test("a special file in the bundle is incomplete", async () => {
     const home = makeHome();
     const pin = installed(home);
-    const made = Bun.spawnSync([
-      "mkfifo",
-      path.join(home.bundle, "dependencies/pipe"),
-    ]);
-    expect(made.exitCode).toBe(0);
-    expect(only(await inspect(home, pin))).toEqual({
+    // A Unix socket, made at a short path and moved in, since Windows caps a socket's path at 108 characters.
+    // Git for Windows' mkfifo makes a plain file instead.
+    const socket = path.join(home.home, "s");
+    const server = Bun.listen({ unix: socket, socket: { data() {} } });
+    const difference = await Promise.resolve()
+      .then(() => {
+        fs.renameSync(socket, path.join(home.bundle, "dependencies/pipe"));
+        return inspect(home, pin);
+      })
+      .finally(() => server.stop(true));
+    const prefix = "{home}/.cache/codex-runtimes/codex-primary-runtime: ";
+    if (process.platform === "win32") {
+      // Windows lstat refuses a socket, as Python's does, and an OSError is incomplete too.
+      const { kind, observed, detail } = only(difference);
+      expect([kind, observed]).toEqual(["incomplete", null]);
+      expect(detail).toStartWith(prefix);
+      expect(detail).toContain(path.join("dependencies", "pipe"));
+      return;
+    }
+    expect(only(difference)).toEqual({
       kind: "incomplete",
       observed: null,
-      detail:
-        "{home}/.cache/codex-runtimes/codex-primary-runtime: dependencies/pipe is not a file, folder or link",
+      detail: `${prefix}dependencies/pipe is not a file, folder or link`,
     });
   });
 
