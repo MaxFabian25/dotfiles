@@ -4,6 +4,7 @@
   "compilerOptions": {
     "types": ["bun"],
     "allowImportingTsExtensions": true,
+    "allowJs": true,
     "paths": {
       "@dotfiles/platform": ["./packages/platform/src/index.ts"],
       "@dotfiles/core": ["./packages/core/src/index.ts"],
@@ -22,6 +23,10 @@
     "packages/devtools/tests",
     "packages/skills/src",
     "packages/skills/tests",
-    "scripts"
-  ]
+    "scripts",
+    "packages/prose/scripts",
+    "packages/prose/eval",
+    "packages/prose/tests"
+  ],
+  "exclude": ["packages/prose/eval/tasks"]
 }

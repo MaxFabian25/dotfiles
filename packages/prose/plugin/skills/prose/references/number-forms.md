@@ -130,7 +130,7 @@ Apply the postal authority for the destination and the selected locale. Preserve
 order, abbreviations, punctuation, and postal code. When reproducing an address, preserve its source
 form. Apply ordinary-prose conventions only outside that scope.
 
-Run [scan_prose.py](../scripts/scan_prose.py) (with `--lang da` for Danish) on longer drafts to
+Run [scan_prose.mjs](../scripts/scan_prose.mjs) (with `--lang da` for Danish) on longer drafts to
 check date, clock, percentage, temperature, and range-unit forms.
 
 Complete this branch when one convention governs each numerical category consistently, decimal

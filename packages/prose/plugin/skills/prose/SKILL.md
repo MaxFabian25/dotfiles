@@ -13,7 +13,7 @@ description: Draft, edit, or review English or Danish prose, such as reports, ac
 2. **Apply governing rules.** Follow [Authority and preservation](#authority-and-preservation),
    [House choices](#house-choices), and the rules in every opened reference.
 3. **Scan prose.** Before handing over English or Danish prose longer than a few paragraphs, run
-   `scripts/scan_prose.py FILE` on the HTML, Markdown, or text file (add `--lang da` for Danish)
+   `node scripts/scan_prose.mjs FILE` on the HTML, Markdown, or text file (add `--lang da` for Danish)
    and settle each finding in context. It flags serial-comma gaps, British-spelling, date, clock,
    unit-spacing, and house-style slips, and filler, cliché, and conversational leftovers. Add
    `--no-serial-comma` when a style omits the serial comma, or `--us-english` when supplied or
@@ -62,7 +62,7 @@ description: Draft, edit, or review English or Danish prose, such as reports, ac
 ## Hand over
 
 Return the requested artefact when each requested change is made, the rules of each opened
-reference are applied, and each finding of `scan_prose.py` is settled. When the user asks for the
+reference are applied, and each finding of `scan_prose.mjs` is settled. When the user asks for the
 artefact alone, begin the reply with its first line. When you report a check's result, also say
 what the check exempted, because a pass says nothing about exempted text. Disclose missing
 information or unavailable guidance that materially limits the result. Include method when the user

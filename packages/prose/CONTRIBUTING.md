@@ -1,7 +1,9 @@
 # Develop Prose
 
-Run development commands from `packages/prose` in the dotfiles checkout. Install Python 3.10 or later,
-[uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 22 or later, npm, and Make.
+Run development commands from `packages/prose` in the dotfiles checkout. Install
+[Bun](https://bun.sh/) at the version the repository's `package.json` pins, Node.js 22 or later, npm,
+and Make. The release steps below also use [uv](https://docs.astral.sh/uv/getting-started/installation/)
+for the repository's setup tools.
 
 Install the development dependencies:
 
@@ -82,7 +84,8 @@ Run the repository checks:
 make check
 ```
 
-This checks lint, formatting, Markdown, release tests, reference integrity, and the payload. It
+This checks types, lint, formatting, Markdown, the shipped scripts on Bun and Node, release tests,
+reference integrity, and the payload. It
 does not establish writing quality; the user's corrections do, as
 [Count repeated corrections](#count-repeated-corrections) describes.
 
@@ -106,7 +109,7 @@ Preserve the actual outputs and record an inconclusive result as inconclusive.
 Use the real host when checking skill discovery. Run each comparison with the plugin loaded as the
 host loads it and a prompt a user would type. A brief that names Prose or tells writers to open its
 references changes which references they read, and so inflates a rule's measured effect. Check
-which files each run opened with `eval/skill_usage.py`. A rule changes nothing in runs that never
+which files each run opened with `eval/skill-usage.ts`. A rule changes nothing in runs that never
 open its file, so put each rule where the runs that need it read, such as `SKILL.md` or the
 reference the task routes to.
 
@@ -114,8 +117,9 @@ Tests should exercise retained behaviour through the validator's public interfac
 for meaningful contracts such as broken links and exact installed bytes. Avoid assertions about
 incidental wording, headings, or internal call order.
 
-Use `make format` for Python formatting. Commit lockfiles when dependencies change. Development
-scripts, tests, and the evaluation tools stay outside `plugin/`.
+Use `make format` for TypeScript formatting. Commit lockfiles when dependencies change. Development
+scripts, tests, and the evaluation tools stay outside `plugin/`. The scripts under `plugin/` ship to
+machines that may lack Bun, so write them as dependency-free `.mjs` that runs on both Node and Bun.
 
 ## Review a source
 
@@ -179,7 +183,7 @@ After a device has pulled, compare each host's copy with the source. Codex's is
 older cache that Claude no longer reads. Replace `INSTALLED_PLUGIN_ROOT` with each in turn:
 
 ```sh
-uv run --locked python -B scripts/validate_release.py --source plugin --installed INSTALLED_PLUGIN_ROOT --json
+bun scripts/validate-release.ts --source plugin --installed INSTALLED_PLUGIN_ROOT --json
 ```
 
 Require exact payload parity. Claude's copy has its own manifest, so the check compares its
