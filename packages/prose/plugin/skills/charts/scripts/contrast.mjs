@@ -57,7 +57,11 @@ const toFloat = (token) => {
 
 /** The remainder with the divisor's sign, as Python's % gives it. */
 const modulo = (value, divisor) => ((value % divisor) + divisor) % divisor;
-const clamp = (value) => Math.min(1, Math.max(0, value));
+/** Python's min(1.0, max(0.0, value)), which turns NaN into 0 where Math.max would keep it. */
+const clamp = (value) => {
+  const low = value > 0 ? value : 0;
+  return low < 1 ? low : 1;
+};
 
 const parseAlpha = (token) =>
   token.endsWith("%") ? toFloat(token.slice(0, -1)) / 100 : toFloat(token);
