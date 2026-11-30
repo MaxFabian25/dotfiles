@@ -829,7 +829,7 @@ function toPlainPin(pin: Pin): Record<string, unknown> {
   });
 }
 
-function toPlainValue(value: FactValue | null): unknown {
+export function toPlainValue(value: FactValue | null): unknown {
   if (value === null) {
     return null;
   }

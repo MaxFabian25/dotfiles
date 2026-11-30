@@ -77,7 +77,7 @@ function splitPluginId(id: string): readonly [string, string] {
   return [id.slice(0, idx), id.slice(idx + 1)];
 }
 
-function resolveLoadedDir(
+export function resolveLoadedDir(
   catalogs: ReadonlyMap<
     string,
     { readonly directory: string; readonly catalog: Record<string, unknown> }
@@ -119,7 +119,7 @@ function resolveLoadedDir(
   return root;
 }
 
-interface NativeMarketplaceInfo {
+export interface NativeMarketplaceInfo {
   readonly root: string;
   readonly url: string;
   readonly commit: Commit;
@@ -144,7 +144,7 @@ function shallowEqualJson(a: unknown, b: unknown): boolean {
   return false;
 }
 
-const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
+export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
   function* (
     roots: DeviceRoots,
     name: string,

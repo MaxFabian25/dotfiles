@@ -59,7 +59,7 @@ const ENGINE_MP = ENGINE_MARKETPLACE.codex;
 const FETCHED_RECORD = ".codex-marketplace-install.json";
 const PLUGIN_LISTING_TIMEOUT_MS = 300_000;
 const ACCOUNT_CATALOG = "openai-curated-remote";
-const EVERY_SKILL = "*";
+export const EVERY_SKILL = "*";
 
 function keyOf(surface: Surface, subject: string): FactKey {
   return { host: HOST, surface, subject };

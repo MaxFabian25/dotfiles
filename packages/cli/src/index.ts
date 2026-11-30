@@ -2,8 +2,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  AcceptedApply,
+  AcceptedInstallations,
   BuildError,
   DeviceRoots,
+  HostRehearsal,
+  applySync,
+  installTools,
+  stateFolder,
+  validateRuntime,
   Install,
   LeakScanError,
   PackageBuilder,
@@ -49,6 +56,7 @@ import {
 import type {
   Ending,
   Package,
+  Plan,
   Say,
   Status,
   TargetOs,
@@ -255,13 +263,9 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
   const showNotes = booleans.has("--notes");
   const ending = values.get("--ending");
 
+  const applying = booleans.has("--apply");
+  const candidate = booleans.has("--candidate");
   const runEffect = Effect.gen(function* () {
-    const refused = modes.find((flag) => flag !== "--check");
-    if (refused !== undefined) {
-      return yield* new SyncRefused({
-        message: `${refused} is not ported yet; run sync.py ${refused} from the engine checkout`,
-      });
-    }
     yield* refuseLinkedAgentHomes();
     const roots = resolveRoots({
       publicRoot: values.get("--public"),
@@ -272,7 +276,13 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
     const engineDir = path.dirname(path.resolve(roots.publicRoot));
     const deviceRoots = DeviceRoots.current({ engine: engineDir });
     const installed = deviceRoots.installedEngine();
-    if (installed !== undefined && !samePath(installed, engineDir)) {
+    // A candidate's engine is not the one Claude installs from, so its plan also lists the plugin builds
+    // it cannot see as changes. Only a stop or a blocker tells whether the pull could apply the release.
+    if (
+      installed !== undefined &&
+      !samePath(installed, engineDir) &&
+      !candidate
+    ) {
       return yield* new SyncRefused({
         message: `this device installs from the checkout at ${installed}, whose plugin builds this engine at ${engineDir} cannot see; run sync.py or pull.py from that checkout`,
       });
@@ -281,9 +291,54 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
     const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");
+    const projected = setupForPlatform(setup, device.platform);
     const plan = yield* Effect.gen(function* () {
       const cache = yield* DigestCache;
-      return yield* planSync(setup, device, { treeOptions: { cache } });
+      const treeOptions = { treeOptions: { cache } };
+      let current: Plan = yield* planSync(setup, device, treeOptions);
+      if (candidate) {
+        // The apply step, which a candidate never reaches, validates changed settings and checks each
+        // file against the copy it last accepted, and a pull stops there too.
+        const owner = new AcceptedInstallations(projected, device);
+        yield* validateRuntime(owner.configurations, device.roots, {
+          proposed: true,
+        });
+        const observations = current.observations;
+        yield* Effect.try({
+          try: () => {
+            new AcceptedApply(owner).rehearse(observations);
+            new HostRehearsal(projected, device, current).run();
+          },
+          catch: (error) => new SyncRefused({ message: errorMessage(error) }),
+        });
+      }
+      if (applying) {
+        if (current.blocked.length > 0 && !jsonOutput) {
+          // Its attention rows name each blocker and its fix.
+          yield* Console.log(
+            renderDiff(current.result, { notes: showNotes }).replace(
+              /\n$/u,
+              "",
+            ),
+          );
+        }
+        const applied = yield* applySync(setup, device, current, {
+          ...treeOptions,
+          installTools: installTools(
+            deviceRoots.home,
+            stateFolder(deviceRoots.home),
+          ),
+          command: ["dotfiles", ...args].join(" ").slice(0, 300),
+        });
+        current = applied.plan;
+        if (applied.backup !== null) {
+          yield* Console.error(`Backups: ${applied.backup}`);
+        }
+        for (const held of applied.held) {
+          yield* Console.error(held.line);
+        }
+      }
+      return current;
     }).pipe(Effect.provide(DigestCache.makeLayer(cacheDbPath)));
     if (jsonOutput) {
       yield* Console.log(diffToJson(plan.result));
@@ -292,6 +347,9 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
         renderDiff(plan.result, { notes: showNotes }).replace(/\n$/u, ""),
       );
       yield* Console.log(planSummary(plan));
+    }
+    if (candidate && plan.blocked.length === 0) {
+      return 0;
     }
     return planExitCode(plan);
   });
@@ -1091,7 +1149,7 @@ const runPull = Effect.fn("runPull")(function* (
   const text = values.get("--wait");
   const wait =
     text === undefined ? LOCK_WAIT_SECONDS : (pythonFloat(text) ?? 0);
-  // D3b deletes the next line, once SyncStep can apply through this engine.
+  // D3d deletes the next line, once SyncStep can apply through this engine.
   if (booleans.has("--apply")) return yield* stopped("pull", json, 2, NO_APPLY);
   const privateArg = values.get("--private");
   const ending = yield* pull({

@@ -103,12 +103,12 @@ export interface Artifact {
   readonly loaded: string | null;
 }
 
-function isClaudeCache(artifact: Artifact): boolean {
+export function isClaudeCache(artifact: Artifact): boolean {
   return artifact.kind === "plugin" && artifact.key?.host === "claude";
 }
 
 // A Codex plugin of the engine's personal catalog, whose entry names the source Codex installs it from.
-function isCatalogued(artifact: Artifact): boolean {
+export function isCatalogued(artifact: Artifact): boolean {
   return (
     artifact.kind === "plugin" &&
     artifact.key?.host === "codex" &&
@@ -117,36 +117,44 @@ function isCatalogued(artifact: Artifact): boolean {
 }
 
 const ImageJson = Schema.Unknown;
+// Every other key a record holds, kept, so a record written back holds the bytes either engine wrote.
+const OtherKeys = [Schema.Record(Schema.String, Schema.Unknown)] as const;
 
-const AcceptedRecordSchema = Schema.Struct({
-  path: Schema.String,
-  image: ImageJson,
-  intent: Schema.String,
-  bindings: Schema.Array(Schema.Unknown),
-  provenance: Schema.optional(Schema.Unknown),
-  delivery: Schema.optional(Schema.String),
-  backup: Schema.optional(Schema.String),
-  backup_image: Schema.optional(ImageJson),
-  source: Schema.optional(
-    Schema.NullOr(Schema.Struct({ path: Schema.String, image: ImageJson })),
-  ),
-  legacy: Schema.optional(Schema.Unknown),
-});
+const AcceptedRecordSchema = Schema.StructWithRest(
+  Schema.Struct({
+    path: Schema.String,
+    image: ImageJson,
+    intent: Schema.String,
+    bindings: Schema.Array(Schema.Unknown),
+    provenance: Schema.optional(Schema.Unknown),
+    delivery: Schema.optional(Schema.String),
+    backup: Schema.optional(Schema.String),
+    backup_image: Schema.optional(ImageJson),
+    source: Schema.optional(
+      Schema.NullOr(Schema.Struct({ path: Schema.String, image: ImageJson })),
+    ),
+    legacy: Schema.optional(Schema.Unknown),
+  }),
+  OtherKeys,
+);
 export type AcceptedRecord = typeof AcceptedRecordSchema.Type;
 
 // The in-place replacement an apply records before it moves anything, so the next sync can finish or
 // take it over. Windows refusing a move leaves one behind.
-const PendingSchema = Schema.Struct({
-  target: AcceptedRecordSchema,
-  before: ImageJson,
-  before_path: Schema.String,
-  bindings: Schema.Array(Schema.Unknown),
-  destination_before: ImageJson,
-  staged: Schema.String,
-  displaced: Schema.String,
-  swap_before: ImageJson,
-  pristine: Schema.optional(ImageJson),
-});
+const PendingSchema = Schema.StructWithRest(
+  Schema.Struct({
+    target: AcceptedRecordSchema,
+    before: ImageJson,
+    before_path: Schema.String,
+    bindings: Schema.Array(Schema.Unknown),
+    destination_before: ImageJson,
+    staged: Schema.String,
+    displaced: Schema.String,
+    swap_before: ImageJson,
+    pristine: Schema.optional(ImageJson),
+  }),
+  OtherKeys,
+);
 export type PendingRecord = typeof PendingSchema.Type;
 
 const ReceiptSchema = Schema.Struct({
@@ -158,6 +166,8 @@ const ReceiptSchema = Schema.Struct({
 export interface Receipt {
   readonly accepted: AcceptedRecord | null;
   readonly pending: PendingRecord | null;
+  // The receipt as stored, which an aligned build's first directory receipt keeps as its legacy record.
+  readonly stored: unknown;
 }
 
 const RawReceipt = Schema.Struct({
@@ -173,7 +183,7 @@ class ReadError extends Schema.TaggedError<
 >()("ReadError", { message: Schema.String }) {}
 
 // Where a replacement stopped: swapped in, its old tree moved aside, not started, or with its tree gone.
-type Stop = "swapped" | "aside" | "unstarted" | "lost";
+export type Stop = "swapped" | "aside" | "unstarted" | "lost";
 
 interface Assessment {
   readonly kind: DifferenceKind | null;
@@ -187,7 +197,7 @@ function assessed(kind: DifferenceKind, detail: string): Assessment {
 }
 
 // A recorded image read back from a receipt is stored JSON, compared only with same().
-type Read = (target: string) => unknown;
+export type Read = (target: string) => unknown;
 
 export interface AcceptedInstallationsOptions {
   readonly configurations?: boolean | undefined;
@@ -327,6 +337,7 @@ export class AcceptedInstallations {
     const receipt: Receipt = {
       accepted: decoded.value.accepted,
       pending: decoded.value.pending ?? null,
+      stored: value,
     };
     for (const record of [receipt.accepted, receipt.pending?.target ?? null]) {
       if (record !== null && !same(record.bindings, rebind(record.bindings))) {
@@ -739,7 +750,7 @@ export class AcceptedInstallations {
     );
   }
 
-  private readAsRecorded(
+  readAsRecorded(
     artifact: Artifact,
     pending: PendingRecord,
     target: string,
@@ -751,7 +762,7 @@ export class AcceptedInstallations {
     return readFieldsImage(target, recorded, artifact.syntax);
   }
 
-  private knownPending(artifact: Artifact, pending: PendingRecord): Image {
+  knownPending(artifact: Artifact, pending: PendingRecord): Image {
     let actual = this.readAsRecorded(artifact, pending, pending.target.path);
     let displacedKnown = false;
     if (truthy(pending.displaced) && same(actual, ABSENT)) {
@@ -778,7 +789,7 @@ export class AcceptedInstallations {
     return actual;
   }
 
-  private stopped(artifact: Artifact, pending: PendingRecord): Stop | null {
+  stopped(artifact: Artifact, pending: PendingRecord): Stop | null {
     const target = pending.target.path;
     const displaced = pending.displaced;
     const actual = this.readAsRecorded(artifact, pending, target);
@@ -805,7 +816,7 @@ export class AcceptedInstallations {
     return vacant ? "lost" : null;
   }
 
-  private takenOver(
+  takenOver(
     artifact: Artifact,
     receipt: Receipt,
     pending: PendingRecord,
@@ -830,7 +841,7 @@ export class AcceptedInstallations {
     return { accepted, read, verified };
   }
 
-  private baseline(
+  baseline(
     artifact: Artifact,
     accepted: AcceptedRecord | null,
     read: Read,
@@ -860,13 +871,13 @@ export class AcceptedInstallations {
   // What a replacement starts from, or ConcurrentEditError where prepare refuses to replace it. It
   // starts from the installed content when that is already the release, or else from a verified
   // baseline.
-  private before(
+  before(
     artifact: Artifact,
     target: Image | null,
     accepted: AcceptedRecord | null,
     read: Read,
     verified: ReadonlyArray<readonly [string, unknown]>,
-  ): unknown {
+  ): { readonly start: unknown; readonly atTarget: unknown } {
     const atTarget = read(artifact.destination);
     const start =
       target !== null && same(atTarget, target)
@@ -883,7 +894,7 @@ export class AcceptedInstallations {
         message: `Unowned tree content preserved: ${artifact.destination}`,
       });
     }
-    return start;
+    return { start, atTarget };
   }
 
   // The image prepare installs for artifacts whose release needs no build: files, fields and loose
@@ -1122,11 +1133,14 @@ export class AcceptedInstallations {
     );
   }
 
-  // Throws ConcurrentEditError where the aligned build's earlier accepted content was edited.
-  private directoryEvidence(receipt: Receipt | null): void {
+  // What the aligned build's earlier accepted folder holds now, which apply checks again before it
+  // accepts the build. Throws ConcurrentEditError where that content was edited.
+  directoryEvidence(
+    receipt: Receipt | null,
+  ): ReadonlyArray<readonly [string, Image]> {
     const accepted = receipt?.accepted ?? null;
     if (accepted === null) {
-      return;
+      return [];
     }
     const actual =
       accepted.delivery === "directory"
@@ -1137,6 +1151,7 @@ export class AcceptedInstallations {
         message: `Previously accepted aligned content was edited: ${accepted.path}`,
       });
     }
+    return [[accepted.path, actual]];
   }
 
   // What the plan reports for one artifact: null when it is in step.
@@ -1366,7 +1381,7 @@ function ownedDifference(
 }
 
 // Whether held is the staged tree or the tree moved aside in one of destination's own work folders.
-function ownWork(destination: string, held: string): boolean {
+export function ownWork(destination: string, held: string): boolean {
   const work = path.dirname(held);
   const prefix = `.sync-${path.basename(destination)}-`;
   const name = path.basename(work);
@@ -1419,7 +1434,7 @@ function truthy(value: unknown): boolean {
   return true;
 }
 
-function digestOf(value: FactValue | null): string {
+export function digestOf(value: FactValue | null): string {
   if (
     value !== null &&
     (FactValue.$is("TreeValue")(value) || FactValue.$is("FileValue")(value))
