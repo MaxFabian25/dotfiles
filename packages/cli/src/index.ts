@@ -44,6 +44,7 @@ import {
   SyncStep,
   usageEnding,
   userName,
+  which,
 } from "@dotfiles/core";
 import type {
   Ending,
@@ -1133,7 +1134,7 @@ const runSchedule = Effect.fn("runSchedule")(function* (
     home: os.homedir(),
     platform: process.platform,
     env,
-    uv: Bun.which("uv"),
+    uv: which("uv"),
     user: userName(env),
     uid: process.getuid?.() ?? 0,
     say: sayFor(json),

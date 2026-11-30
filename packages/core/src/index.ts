@@ -22,6 +22,7 @@ export type {
 export { RUNTIME_KEY, inspectCodexRuntime } from "./codex-runtime.ts";
 export { planExitCode, planSummary, planSync } from "./device-sync.ts";
 export type { Plan, PlanOptions } from "./device-sync.ts";
+export { which } from "./which.ts";
 export {
   ABSENT,
   ConcurrentEditError,
