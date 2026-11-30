@@ -103,16 +103,21 @@ describe("finding Chrome", () => {
 
   test("approve runs the same attach under the prompt helper", () => {
     const command = approveCommand(4711, "mine", ["get", "url"]);
-    expect(command.slice(0, 2)).toEqual([process.execPath, "--no-env-file"]);
-    expect(command.slice(2, 6)).toEqual([
+    expect(command.slice(0, 3)).toEqual([
+      process.execPath,
+      "--no-env-file",
+      `--config=${os.devNull}`,
+    ]);
+    expect(command.slice(3, 7)).toEqual([
       path.join(SCRIPTS, "approve_attach.ts"),
       "--pid",
       "4711",
       "--",
     ]);
-    expect(command.slice(6)).toEqual([
+    expect(command.slice(7)).toEqual([
       process.execPath,
       "--no-env-file",
+      `--config=${os.devNull}`,
       SCRIPT,
       "attach",
       "mine",

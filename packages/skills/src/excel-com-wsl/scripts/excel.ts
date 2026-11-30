@@ -1,6 +1,6 @@
 // Check a workbook in desktop Excel on Windows from WSL.
 //
-//     bun --no-env-file excel.mjs WORKBOOK.xlsx [--read REF]... [--set REF=VALUE]... [--save OUT.xlsx] [--json OUT.json]
+//     bun --no-env-file --config=/dev/null excel.mjs WORKBOOK.xlsx [--read REF]... [--set REF=VALUE]... [--save OUT.xlsx] [--json OUT.json]
 //                                 [--job-timeout 300] [--calc-timeout 120]
 //
 // REF is a workbook-scoped name or a Sheet!A1 / Sheet!A1:B9 range of one rectangle: a read of several, such as

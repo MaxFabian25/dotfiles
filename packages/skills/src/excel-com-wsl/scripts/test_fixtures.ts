@@ -18,7 +18,7 @@ import {
   Result,
   Schema,
 } from "effect";
-import { runScript, splitLines, Stdio } from "../../lib/cli.ts";
+import { bunScript, runScript, splitLines, Stdio } from "../../lib/cli.ts";
 import { Processes } from "../../lib/processes.ts";
 import { dumps, fromPlain, str, strip, toPlain } from "../../lib/py.ts";
 import {
@@ -33,7 +33,7 @@ import { readZip, writeZip } from "../zip.ts";
 
 export const USAGE = `Prove excel.mjs in desktop Excel with workbooks that have each tripped its COM layer.
 
-    bun --no-env-file test_fixtures.mjs EVIDENCE_DIR [--no-excel]
+    bun --no-env-file --config=/dev/null test_fixtures.mjs EVIDENCE_DIR [--no-excel]
 
 Prints PASS or FAIL per check and exits 1 on any FAIL. EVIDENCE_DIR must not exist yet, and keeps each job's JSON,
 what it printed (NAME.out) and its stderr (NAME.stderr). --no-excel runs only the cases that start no Excel: the
@@ -981,9 +981,7 @@ const startJob = (
   try {
     return start(
       [
-        process.execPath,
-        "--no-env-file",
-        path.join(here, "excel.mjs"),
+        ...bunScript(path.join(here, "excel.mjs")),
         path.join(evidence, book),
         "--json",
         path.join(evidence, `${name}.json`),
@@ -3028,10 +3026,11 @@ const crashLogCases = (checks: Checks, self: string, evidence: string) =>
       ]),
       parsed,
     );
-    const rejected = run(
-      [process.execPath, "--no-env-file", self, "--no-excel"],
-      { cwd: evidence, env: { PATH: "" }, timeout: 60 },
-    );
+    const rejected = run([...bunScript(self), "--no-excel"], {
+      cwd: evidence,
+      env: { PATH: "" },
+      timeout: 60,
+    });
     yield* check(
       "a missing evidence directory prints usage and starts no suite",
       rejected.status !== 0 &&

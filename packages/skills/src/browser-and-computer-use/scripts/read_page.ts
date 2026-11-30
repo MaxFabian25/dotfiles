@@ -16,7 +16,7 @@ import {
   Result,
   Schema,
 } from "effect";
-import { runScript, splitLines, Stdio } from "../../lib/cli.ts";
+import { bunScript, runScript, splitLines, Stdio } from "../../lib/cli.ts";
 import {
   flagValue,
   listValue,
@@ -189,6 +189,7 @@ export class ReadPageSystem extends Context.Service<
       options: {
         readonly input?: string;
         readonly env?: Env;
+        readonly cwd?: string;
         readonly timeout: number;
       },
     ) => Effect.Effect<Completed, ReadPageError>;
@@ -226,23 +227,30 @@ export const systemLayer = Layer.effect(
       uid: () => (typeof process.getuid === "function" ? process.getuid() : 0),
       which: (name) => Bun.which(name),
       run: (argv, options) =>
-        runner.run({ cmd: argv, stdin: options.input, env: options.env }).pipe(
-          Effect.map((result): Completed => ({
-            returncode: result.exitCode,
-            stdout: result.stdout,
-            stderr: result.stderr,
-          })),
-          Effect.mapError(
-            (error) => new ReadPageError({ message: error.message }),
+        runner
+          .run({
+            cmd: argv,
+            stdin: options.input,
+            env: options.env,
+            cwd: options.cwd,
+          })
+          .pipe(
+            Effect.map((result): Completed => ({
+              returncode: result.exitCode,
+              stdout: result.stdout,
+              stderr: result.stderr,
+            })),
+            Effect.mapError(
+              (error) => new ReadPageError({ message: error.message }),
+            ),
+            Effect.timeoutOrElse({
+              duration: Duration.seconds(options.timeout),
+              orElse: () =>
+                fail(
+                  `Command '${commandText(argv)}' timed out after ${String(options.timeout)} seconds`,
+                ),
+            }),
           ),
-          Effect.timeoutOrElse({
-            duration: Duration.seconds(options.timeout),
-            orElse: () =>
-              fail(
-                `Command '${commandText(argv)}' timed out after ${String(options.timeout)} seconds`,
-              ),
-          }),
-        ),
       spawnDaemon: (argv, options) =>
         Effect.try({
           try: (): DaemonProcess => {
@@ -677,9 +685,7 @@ export const hyprland = (
         return yield* system
           .run(
             [
-              process.execPath,
-              "--no-env-file",
-              system.script("atspi_do"),
+              ...bunScript(system.script("atspi_do")),
               "--pid",
               String(pid),
               ...args,
@@ -947,19 +953,14 @@ export const keyringRefusal = (env: Env) =>
   Effect.gen(function* () {
     const system = yield* ReadPageSystem;
     const name = "chrome_keyring.mjs";
+    const script = system.script("chrome_keyring");
+    // From the check's own folder, so that no file in the folder read_page started in reaches it.
     const check = yield* Effect.result(
-      system.run(
-        [
-          process.execPath,
-          "--no-env-file",
-          system.script("chrome_keyring"),
-          "check",
-        ],
-        {
-          env,
-          timeout: 60,
-        },
-      ),
+      system.run([...bunScript(script), "check"], {
+        env,
+        cwd: path.dirname(script),
+        timeout: 60,
+      }),
     );
     if (Result.isFailure(check)) {
       return `${name} check could not run (${check.failure.message}), so Chrome was not started`;

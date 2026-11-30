@@ -27,7 +27,7 @@ The CLI needs only Bun; the bundle carries its own HTTP client and image code, s
 Dry-run (no API call; no network required):
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" generate \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --prompt "Test" \
   --out output/imagegen/test.png \
   --dry-run
@@ -40,7 +40,7 @@ Notes:
 Generate (requires `OPENAI_API_KEY` + network):
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" generate \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --prompt "A cozy alpine cabin at dawn" \
   --size 1024x1024 \
   --out output/imagegen/alpine-cabin.png
@@ -49,14 +49,14 @@ bun --no-env-file "$IMAGE_GEN" generate \
 Edit:
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" edit \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" edit \
   --image input.png \
   --prompt "Replace only the background with a warm sunset" \
   --out output/imagegen/sunset-edit.png
 ```
 
 ## Guardrails
-- Use the bundled CLI directly (`bun --no-env-file "$IMAGE_GEN" ...`). `--no-env-file` keeps Bun from loading a `.env` file from the current folder, so set `OPENAI_API_KEY` in the environment.
+- Use the bundled CLI directly (`bun --no-env-file --config=/dev/null "$IMAGE_GEN" ...`). `--no-env-file` keeps Bun from loading a `.env` file from the current folder, so set `OPENAI_API_KEY` in the environment. `--config=/dev/null` keeps it from running a `bunfig.toml` preload from that folder; on Windows, write `--config=NUL`.
 - Do **not** create one-off runners (for example `gen_images.py`) unless the user explicitly asks for a custom wrapper.
 - **Never modify** `scripts/image_gen.mjs`. If something is missing, ask the user before doing anything else.
 - Do not silently downgrade from CLI `gpt-image-2` or the codex CLI bridge to CLI `gpt-image-1.5`; ask first unless the user already explicitly requested `gpt-image-1.5`, `scripts/image_gen.mjs`, or CLI fallback.
@@ -101,7 +101,7 @@ Popular `gpt-image-2` sizes:
 Fast draft:
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" generate \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --prompt "A product thumbnail of a matte ceramic mug on a stone surface" \
   --quality low \
   --size 1024x1024 \
@@ -111,7 +111,7 @@ bun --no-env-file "$IMAGE_GEN" generate \
 Final 2K landscape:
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" generate \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --prompt "A polished landing-page hero image of a matte ceramic mug on a stone surface" \
   --quality high \
   --size 2048x1152 \
@@ -121,7 +121,7 @@ bun --no-env-file "$IMAGE_GEN" generate \
 4K landscape:
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" generate \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --prompt "A detailed architectural visualization at golden hour" \
   --size 3840x2160 \
   --quality high \
@@ -133,7 +133,7 @@ True transparent fallback request:
 Ask for confirmation before using this command unless the user already explicitly requested `gpt-image-1.5`, `scripts/image_gen.mjs`, or CLI fallback.
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" generate \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --model gpt-image-1.5 \
   --prompt "A clean product cutout on a transparent background" \
   --background transparent \
@@ -153,7 +153,7 @@ These are explicit CLI controls. They are not codex CLI bridge arguments.
 Example:
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" edit \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" edit \
   --model gpt-image-1.5 \
   --image input.png \
   --prompt "Change only the background" \
@@ -184,7 +184,7 @@ Mask notes:
 Generate with augmentation fields:
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" generate \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --prompt "A minimal hero image of a ceramic coffee mug" \
   --use-case "product-mockup" \
   --style "clean product photography" \
@@ -196,7 +196,7 @@ bun --no-env-file "$IMAGE_GEN" generate \
 Generate + also write a downscaled copy for fast web loading:
 
 ```bash
-bun --no-env-file "$IMAGE_GEN" generate \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --prompt "A cozy alpine cabin at dawn" \
   --size 1024x1024 \
   --downscale-max-dim 1024 \
@@ -212,7 +212,7 @@ cat > tmp/imagegen/prompts.jsonl << 'EOF'
 {"prompt":"Gray wolf in profile in a snowy forest","use_case":"photorealistic-natural","composition":"eye-level","constraints":"no logos or trademarks; no watermark","size":"1024x1024"}
 EOF
 
-bun --no-env-file "$IMAGE_GEN" generate-batch \
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate-batch \
   --input tmp/imagegen/prompts.jsonl \
   --out-dir output/imagegen/batch \
   --concurrency 5

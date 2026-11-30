@@ -31,7 +31,9 @@ describe("refusal", () => {
     const reason = refusal(answered("b true\n"));
     expect(reason).toContain("is locked");
     expect(reason).toContain(`${path.basename(SCRIPT)} unlock`);
-    expect(reason).toContain(`bun --no-env-file ${SCRIPT} unlock`);
+    expect(reason).toContain(
+      `bun --no-env-file --config=/dev/null ${SCRIPT} unlock`,
+    );
     expect(reason).toContain("Never unlock it yourself");
   });
 

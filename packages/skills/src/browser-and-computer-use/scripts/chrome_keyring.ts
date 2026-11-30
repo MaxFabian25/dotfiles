@@ -16,14 +16,14 @@ import { Variant } from "../lib/dbus-wire.ts";
 const SERVICE = "org.freedesktop.secrets";
 const DEFAULT = "/org/freedesktop/secrets/aliases/default";
 const SCRIPT = import.meta.path;
-export const COMMAND = `bun --no-env-file ${SCRIPT} unlock`;
+export const COMMAND = `bun --no-env-file --config=/dev/null ${SCRIPT} unlock`;
 
 export const USAGE = `Refuse to start Chrome on the user's own profile while the keyring that holds its cookie key is locked. Linux only.
 
-  bun --no-env-file chrome_keyring.mjs check
+  bun --no-env-file --config=/dev/null chrome_keyring.mjs check
                                       exit 0 when the default keyring is unlocked; otherwise exit 1 and say how
                                       to unlock it
-  bun --no-env-file chrome_keyring.mjs unlock
+  bun --no-env-file --config=/dev/null chrome_keyring.mjs unlock
                                       for the user: ask for the keyring's password in this terminal and unlock it
 
 Chrome on Linux encrypts cookies with a key it keeps in the desktop's default Secret Service keyring. Started while

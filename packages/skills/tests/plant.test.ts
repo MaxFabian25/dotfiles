@@ -472,7 +472,7 @@ describe("plant with Bun tests", () => {
       ]);
       expect(done.exitCode).toBe(2);
       expect(done.stderr.toString()).toContain(
-        "Usage: bun --no-env-file plant.mjs",
+        "Usage: bun --no-env-file --config=/dev/null plant.mjs",
       );
     }
   });

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Duration, Effect, Option, Result } from "effect";
-import { runScript, Stdio } from "../../lib/cli.ts";
+import { bunScript, runScript, Stdio } from "../../lib/cli.ts";
 import { dumps, get, loads, parseInt, strip, tail } from "../../lib/py.ts";
 import { integer, parse, pick, text } from "../lib/session-argparse.ts";
 import type { Parser } from "../lib/session-argparse.ts";
@@ -11,7 +11,7 @@ export const DESCRIPTION = `Attach to a throwaway Chrome several times and print
 
 Run it after an agent-browser or Chrome version change, and after a change to ab_session.mjs or approve_attach.mjs:
 
-  bun --no-env-file attach_selftest.mjs [--cycles N] [--new-tab]
+  bun --no-env-file --config=/dev/null attach_selftest.mjs [--cycles N] [--new-tab]
 
 The unit tests of those scripts run against stand-ins, so they cannot show that a new Chrome or agent-browser
 still behaves as the scripts expect. On 10 November 2026 Chrome ignored an Allow press that landed as its prompt
@@ -229,11 +229,7 @@ export const main = (
       "--no-default-browser-check",
       ...(newTab ? [] : ["about:blank"]),
     ];
-    const session = [
-      process.execPath,
-      "--no-env-file",
-      path.join(scripts, `ab_session${EXTENSION}`),
-    ];
+    const session = bunScript(path.join(scripts, `ab_session${EXTENSION}`));
 
     const cleanUp = Effect.gen(function* () {
       yield* Effect.ignore(

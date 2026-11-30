@@ -10,7 +10,7 @@ Desktop Excel on Windows is the authority for workbook repair and calculation re
 ## Check a workbook
 
 ```sh
-bun --no-env-file scripts/excel.mjs model.xlsx --read Result --read 'Model!B2:B4' --set Growth=0.1 --save baseline.xlsx
+bun --no-env-file --config=/dev/null scripts/excel.mjs model.xlsx --read Result --read 'Model!B2:B4' --set Growth=0.1 --save baseline.xlsx
 ```
 
 Until 30 November 2026 the scripts were `scripts/excel.py` and `scripts/test_fixtures.py`, run with `python3 -I`. The Bun bundles keep their flags, JSON, printed lines and exit statuses, and the dated records in the references name the Python scripts that ran then.
@@ -57,7 +57,7 @@ The script copies the workbook and `scripts/excel-job.ps1` into a Windows temp j
 ## Prove a change to the scripts
 
 ```sh
-bun --no-env-file scripts/test_fixtures.mjs EVIDENCE_DIR
+bun --no-env-file --config=/dev/null scripts/test_fixtures.mjs EVIDENCE_DIR
 ```
 
 Builds its workbooks with the exceljs bundled into it, runs real-Excel regression fixtures, and prints PASS/FAIL per check. Read [references/testing.md](references/testing.md) before running it after any script edit. From a sandboxed agent, run the same cases through the file queue served outside the sandbox so the agent route itself is tested.

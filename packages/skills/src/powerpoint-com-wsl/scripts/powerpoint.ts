@@ -1,6 +1,6 @@
 // Measure a deck in desktop PowerPoint on Windows from WSL, and optionally export PowerPoint's own PDF.
 //
-//     bun --no-env-file powerpoint.mjs DECK.pptx [--json OUT.json] [--pdf OUT.pdf] [--allow-running]
+//     bun --no-env-file --config=/dev/null powerpoint.mjs DECK.pptx [--json OUT.json] [--pdf OUT.pdf] [--allow-running]
 //
 // Copies the deck and measure.ps1 to a job folder in the Windows user's temp folder, runs it there,
 // copies the results out, and deletes the job folder. Stops with exit 3 when PowerPoint is already

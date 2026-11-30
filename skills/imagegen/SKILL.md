@@ -91,7 +91,7 @@ The background must be one uniform color with no shadows, gradients, texture, re
 Keep the subject fully separated with crisp edges and generous padding. Do not use #00ff00 in the subject.
 No cast shadow, no contact shadow, no reflection, no watermark, and no text unless requested."
 
-bun --no-env-file "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/remove_chroma_key.mjs" \
+bun --no-env-file --config=/dev/null "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/remove_chroma_key.mjs" \
   --input tmp/imagegen/source.png --out output/imagegen/final.png \
   --auto-key border --soft-matte --transparent-threshold 12 --opaque-threshold 220 --despill
 ```
@@ -144,10 +144,12 @@ Only when the bridge is unavailable or explicit CLI/API/model control is needed.
 IMAGE_GEN="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/image_gen.mjs"
 export OPENAI_API_KEY=...             # never paste the key in chat; set it locally
 
-bun --no-env-file "$IMAGE_GEN" generate --prompt "..." --out output/imagegen/asset.png
-bun --no-env-file "$IMAGE_GEN" edit --image in.png --prompt "..." --out output/imagegen/edited.png
-bun --no-env-file "$IMAGE_GEN" generate-batch --input jobs.jsonl --out-dir output/imagegen/
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate --prompt "..." --out output/imagegen/asset.png
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" edit --image in.png --prompt "..." --out output/imagegen/edited.png
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate-batch --input jobs.jsonl --out-dir output/imagegen/
 ```
+
+`--config=/dev/null` keeps Bun from running a `bunfig.toml` preload from the current folder. On Windows, write `--config=NUL`, because Bun there refuses `/dev/null`.
 
 - Defaults to `gpt-image-2`; `quality` is `low|medium|high|auto`; sizes follow gpt-image-2 constraints (max edge ≤ 3840px, edges multiples of 16, ratio ≤ 3:1, 655,360–8,294,400 px). `--dry-run` prints the request.
 - `gpt-image-2` always uses high input fidelity (do not set `input_fidelity`) and does not support `background=transparent` — that needs `gpt-image-1.5`.

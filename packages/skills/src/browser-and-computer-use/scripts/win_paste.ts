@@ -30,7 +30,7 @@ import type { Parser } from "../lib/session-argparse.ts";
 
 export const DESCRIPTION = `Paste text into a window on the Windows desktop from WSL, at a pixel of its screenshot, through cua-driver.exe.
 
-  bun --no-env-file win_paste.mjs --pid PID --window-id ID --x X --y Y [--replace] < text
+  bun --no-env-file --config=/dev/null win_paste.mjs --pid PID --window-id ID --x X --y Y [--replace] < text
 
 For a window with no accessibility tree, such as an Electron app's message box, where \`set_value\` has no
 route and typed text stops when the window loses focus. Take PID, ID and the pixel from \`list_windows\` and a

@@ -1,5 +1,16 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import { Context, Effect, Exit, Layer } from "effect";
+
+// The argv that runs a Bun skill script as python3 -I ran the Python one: Bun reads no .env and no bunfig.toml from
+// the folder it starts in, whose preload would otherwise run inside the script. os.devNull is /dev/null, or \\.\nul
+// on Windows, where Bun refuses /dev/null.
+export const bunScript = (script: string): Array<string> => [
+  process.execPath,
+  "--no-env-file",
+  `--config=${os.devNull}`,
+  script,
+];
 
 // Writes each piece of text straight to its file descriptor, so that stdout and stderr keep the order they were
 // written in when a caller sends both into one stream, as Python's print with flush=True did.

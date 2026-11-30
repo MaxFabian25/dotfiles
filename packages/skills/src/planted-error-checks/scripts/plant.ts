@@ -14,7 +14,7 @@ import { runScript, splitLines, Stdio } from "../../lib/cli.ts";
 
 export const USAGE = `Plant one defect at a time in a copy of a source file and run its test file on each copy.
 
-Usage: bun --no-env-file plant.mjs [--keep-git] SOURCE TEST PLANTS_JSON [ROOT] [-- TEST_ARGUMENT...]
+Usage: bun --no-env-file --config=/dev/null plant.mjs [--keep-git] SOURCE TEST PLANTS_JSON [ROOT] [-- TEST_ARGUMENT...]
 
 PLANTS_JSON holds a list of [label, old, new]: each plant replaces the one place where \`old\` occurs in SOURCE
 with \`new\`. ROOT is the folder copied for each run, which must hold SOURCE, TEST and every file TEST reads; it

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Duration, Effect, Result, Schema } from "effect";
-import { runScript, Stdio } from "../../lib/cli.ts";
+import { bunScript, runScript, Stdio } from "../../lib/cli.ts";
 import {
   dumps,
   get,
@@ -31,7 +31,7 @@ different value, restarts the session's browser, and the restart loses the profi
   ab_session.mjs run NAME COMMAND...                  run COMMAND with NAME's saved flags
   ab_session.mjs close NAME                           close NAME with its saved flags and forget them
 
-Run each as \`bun --no-env-file ab_session.mjs ...\`.
+Run each as \`bun --no-env-file --config=/dev/null ab_session.mjs ...\`.
 
 attach stops with exit 3 and agent-browser's error when Chrome refused the session or nobody approved it in time.
 It closes that session, so attach again. --approve runs the attach under approve_attach.mjs, which
@@ -308,15 +308,11 @@ export const approveCommand = (
   name: string,
   rest: ReadonlyArray<string>,
 ) => [
-  process.execPath,
-  "--no-env-file",
-  path.join(HERE, `approve_attach${EXTENSION}`),
+  ...bunScript(path.join(HERE, `approve_attach${EXTENSION}`)),
   "--pid",
   String(pid),
   "--",
-  process.execPath,
-  "--no-env-file",
-  path.join(HERE, `ab_session${EXTENSION}`),
+  ...bunScript(path.join(HERE, `ab_session${EXTENSION}`)),
   "attach",
   name,
   ...rest,

@@ -17,7 +17,7 @@ address starts with --url-prefix, finds the one input, textarea or editable elem
 name or id matches --field, focuses it, inserts the text, and reads the field back. It prints only whether the field
 holds the text, so a secret on standard input never reaches the output.
 
-  bun --no-env-file cdp_insert_text.mjs --url-prefix https://example.com/ --field '^Email' < value
+  bun --no-env-file --config=/dev/null cdp_insert_text.mjs --url-prefix https://example.com/ --field '^Email' < value
 Exit status 1 means no single tab or field, 2 that the field does not hold the text afterwards.
 `;
 

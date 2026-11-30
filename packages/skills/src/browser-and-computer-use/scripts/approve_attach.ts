@@ -20,7 +20,7 @@ on the session's accessibility bus. Chrome ignores a press that lands as the pro
 while the prompt stays. It never presses a prompt that was there before it started, because that one belongs to
 another connection. It exits with COMMAND's status.
 
-  bun --no-env-file approve_attach.mjs --pid CHROME_PID -- bun --no-env-file ab_session.mjs attach NAME
+  bun --no-env-file --config=/dev/null approve_attach.mjs --pid CHROME_PID -- bun --no-env-file --config=/dev/null ab_session.mjs attach NAME
 
 \`ab_session.mjs attach --approve NAME\` runs exactly that. Use it only after the user said yes to attaching in this
 task. CHROME_PID is Chrome's browser process, the one

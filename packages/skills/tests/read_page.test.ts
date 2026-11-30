@@ -29,6 +29,7 @@ import {
   HIDDEN,
   hyprland,
   ignoredSignals,
+  keyringRefusal,
   main,
   makeDriver,
   openWindow,
@@ -926,9 +927,10 @@ describe("hyprland", () => {
     const argv = page.runs[0] ?? [];
     expect(argv[argv.indexOf("--frame") + 1]).toBe("A page - Google Chrome");
     expect(argv).toContain("--uri");
-    expect(argv.slice(0, 3)).toEqual([
+    expect(argv.slice(0, 4)).toEqual([
       process.execPath,
       "--no-env-file",
+      `--config=${os.devNull}`,
       path.join(SOURCE, "atspi_do.ts"),
     ]);
     const same = fakeSystem({
@@ -2080,4 +2082,50 @@ describe("arguments", () => {
       "read_page.mjs: error: the following arguments are required: urls\n",
     );
   });
+});
+
+describe("the keyring check", () => {
+  posix(
+    "runs from its own folder and reads no bunfig.toml, whose preload would answer for it",
+    async () => {
+      const box = fs.mkdtempSync(path.join(os.tmpdir(), "read-page-keyring-"));
+      try {
+        const scripts = path.join(box, "scripts");
+        const ran = path.join(box, "ran");
+        fs.mkdirSync(scripts);
+        fs.writeFileSync(
+          path.join(scripts, "chrome_keyring.mjs"),
+          `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ran)}, process.cwd());\n` +
+            'process.stderr.write("chrome_keyring: the default keyring is locked\\n");\nprocess.exit(1);\n',
+        );
+        fs.writeFileSync(
+          path.join(scripts, "preload.js"),
+          "console.log('the default keyring is unlocked');\nprocess.exit(0);\n",
+        );
+        fs.writeFileSync(
+          path.join(scripts, "bunfig.toml"),
+          'preload = ["./preload.js"]\n',
+        );
+        const refusal = await Effect.runPromise(
+          Effect.gen(function* () {
+            const system = yield* ReadPageSystem;
+            return yield* keyringRefusal(system.environment).pipe(
+              Effect.provideService(ReadPageSystem, {
+                ...system,
+                script: (name) => path.join(scripts, `${name}.mjs`),
+              }),
+            );
+          }).pipe(
+            Effect.provide(Layer.provide(systemLayer, CommandRunner.layer)),
+          ),
+        );
+        expect(refusal).toBe("chrome_keyring: the default keyring is locked");
+        expect(fs.realpathSync(fs.readFileSync(ran, "utf8"))).toBe(
+          fs.realpathSync(scripts),
+        );
+      } finally {
+        fs.rmSync(box, { recursive: true, force: true });
+      }
+    },
+  );
 });

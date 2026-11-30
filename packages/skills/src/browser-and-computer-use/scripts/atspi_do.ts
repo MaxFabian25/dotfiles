@@ -22,7 +22,7 @@ of each matching page document instead, which Chrome's address bar leaves out of
 --frame takes every window of that name.
 
 Run it with one D-Bus connection for the whole walk:
-  bun --no-env-file atspi_do.mjs --pid PID --role 'push button' --name '^Save$' --action press
+  bun --no-env-file --config=/dev/null atspi_do.mjs --pid PID --role 'push button' --name '^Save$' --action press
 Exit status 1 means, without --uri, no match, more than one for --action, or a refused action; with --uri it means
 no frame of that name, and a frame with no page document yet exits 0 and prints nothing.`;
 

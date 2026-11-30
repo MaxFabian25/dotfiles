@@ -25,9 +25,11 @@ faults go, and each test is a check.
   constant, a member dropped from a list the code reads, a statement moved past its neighbour, and a
   secret added to an output.
 - For the faults you choose yourself, run `scripts/plant.mjs` from this skill's folder. Start the run
-  with `agent-job start NAME -- bun --no-env-file scripts/plant.mjs SOURCE TEST PLANTS_JSON ...` and
+  with `agent-job start NAME -- bun --no-env-file --config=/dev/null scripts/plant.mjs SOURCE TEST PLANTS_JSON ...` and
   wait with `agent-job wait NAME --timeout SECONDS` in background mode, because a restart of the agent
   app cancels a plant run, and a Claude Code hook refuses one outside `agent-job` or
-  `omarchy-run start`. With no arguments or with `--help`, `bun --no-env-file scripts/plant.mjs`
-  prints its usage, the plant file's format and its outcomes. TEST may be a Python file, a Bun test
+  `omarchy-run start`. With no arguments or with `--help`, `bun --no-env-file --config=/dev/null scripts/plant.mjs`
+  prints its usage, the plant file's format and its outcomes. `--config=/dev/null` keeps Bun from
+  running a `bunfig.toml` preload from the current folder; on Windows, write `--config=NUL`, because
+  Bun there refuses `/dev/null`. TEST may be a Python file, a Bun test
   file (`*.test.ts`) or a script of its own. It runs each plant without a sandbox of its own.
