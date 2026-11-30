@@ -33,6 +33,7 @@ import {
   versionFolder,
 } from "../src/index.ts";
 import type { DeviceInfo, Fact, Observation, Setup } from "../src/index.ts";
+import { findStrayApprovals } from "../src/codex-host.ts";
 
 const withTempDir = <A, E, R>(
   prefix: string,
@@ -707,4 +708,28 @@ process.exit(1);
         }),
       ).pipe(Effect.provide(CommandRunner.layer)),
     ));
+
+  // A Codex in WSL writes approvals for /home/... and /mnt/c/... hooks files into the Windows config. As
+  // in Python, Windows counts only a source with a drive and a root, or a UNC path, as a hooks file path.
+  test("hooks.state approvals for another platform's path count nothing as stray", () => {
+    const approvals = (sources: ReadonlyArray<string>) =>
+      sources.map((source) => `${source}:stop:0:0`);
+    const posix = approvals([
+      "/home/x/.codex/hooks.json",
+      "/mnt/c/x/.codex/hooks.json",
+    ]);
+    const drive = approvals([
+      "C:\\d3a-none\\.codex\\hooks.json",
+      "C:/d3a-none/.codex/hooks.json",
+    ]);
+    const relative = approvals([
+      "C:d3a-none\\hooks.json",
+      "\\d3a-none\\hooks.json",
+    ]);
+    expect(findStrayApprovals(posix, new Set(), "win32").stray).toBe(0);
+    expect(findStrayApprovals(relative, new Set(), "win32").stray).toBe(0);
+    expect(findStrayApprovals(drive, new Set(), "win32").stray).toBe(2);
+    expect(findStrayApprovals(posix, new Set(), "linux").stray).toBe(2);
+    expect(findStrayApprovals(drive, new Set(), "linux").stray).toBe(0);
+  });
 });

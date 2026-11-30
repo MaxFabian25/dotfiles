@@ -13,6 +13,18 @@ export type {
 } from "./digest-cache.ts";
 export { HostInfo, TargetOs } from "./host-info.ts";
 export type { HostEnvironment } from "./host-info.ts";
-export { LockHeldError, LockIoError, ProcessLock } from "./process-lock.ts";
-export type { ProcessLockError } from "./process-lock.ts";
+export {
+  LockHeldError,
+  LockIoError,
+  ProcessLock,
+  processRunning,
+  processStart,
+} from "./process-lock.ts";
+export type {
+  LockHolder,
+  LockRecord,
+  ProcessLockError,
+} from "./process-lock.ts";
+export { runTree, TreeSpawnError, TreeTimeoutError } from "./run-tree.ts";
+export type { TreeOutput, TreeRequest, TreeResult } from "./run-tree.ts";
 export { extractTar, TarExtractError } from "./tar.ts";

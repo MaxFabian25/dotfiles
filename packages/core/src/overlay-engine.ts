@@ -611,8 +611,9 @@ export function collectSkillFiles(root: string): Array<string> {
     .readdirSync(root, { withFileTypes: true })
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const out: Array<string> = [];
+  // The recursive call skips non-directories after following links, as Python's Path.is_dir does.
   for (const entry of entries) {
-    if (entry.isDirectory() && !COLLECT_SKIP_DIRS.has(entry.name)) {
+    if (!COLLECT_SKIP_DIRS.has(entry.name)) {
       out.push(...collectSkillFiles(path.join(root, entry.name)));
     }
   }

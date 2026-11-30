@@ -3,6 +3,8 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import platform
+import re
 import subprocess
 import time
 
@@ -78,7 +80,16 @@ def opencode_model(model: str, effort: str) -> str:
 
 def validate_models(home, data, *, codex_home=None):
     models = {}
-    with codex_requests(codex_home=codex_home or portable.codex_home(home)) as request:
+    launcher = None
+    if platform.system() == "Linux" and "microsoft" in platform.release().lower():
+        prefix = "# WSL standalone Codex launcher:"
+        routes = [line for line in data.decode("utf-8-sig").splitlines() if line.startswith(prefix)]
+        if routes:
+            route = re.fullmatch(r"# WSL standalone Codex launcher: ~/\.local/bin/([\w-]+)", routes[0], re.ASCII)
+            if len(routes) != 1 or not route:
+                raise ValueError("Expected one WSL standalone Codex launcher under ~/.local/bin")
+            launcher = Path(home) / ".local/bin" / route[1]
+    with codex_requests(codex_home=codex_home or portable.codex_home(home), launcher=launcher) as request:
         cursor, seen = None, set()
         while True:
             page = request('model/list', {'limit': 100, 'cursor': cursor})
@@ -112,8 +123,9 @@ def validate_models(home, data, *, codex_home=None):
 
 
 @contextmanager
-def codex_requests(*, codex_home=None, overrides=()):
-    command = cli_command("codex", "app-server", *overrides)
+def codex_requests(*, codex_home=None, overrides=(), launcher=None):
+    command = ([str(launcher), "app-server", *overrides] if launcher is not None
+               else cli_command("codex", "app-server", *overrides))
     environment = portable.native_cli_environment()
     if codex_home is not None:
         environment['CODEX_HOME'] = str(codex_home)

@@ -1,0 +1,1070 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { LockHeldError, ProcessLock } from "@dotfiles/platform";
+import { Effect, Result, Schema } from "effect";
+import {
+  clean,
+  Ending,
+  fetchOrigin,
+  git,
+  MiseInstallError,
+  SyncStep,
+  update,
+  withPullLock,
+} from "../src/index.ts";
+import type { SyncRequest } from "../src/index.ts";
+import {
+  commit,
+  dig,
+  ENV,
+  fakeSync,
+  gitIn,
+  listener,
+  Pair,
+  PYTHON,
+  recordingSync,
+  runPull,
+  tempRoot,
+} from "./pull-fixtures.ts";
+
+// Each case runs git and child processes, which take seconds on a Windows runner.
+setDefaultTimeout(60_000);
+
+const pairs: Array<Pair> = [];
+function pair(): Pair {
+  const made = new Pair();
+  pairs.push(made);
+  return made;
+}
+afterEach(() => {
+  for (const made of pairs.splice(0)) {
+    made.dispose();
+  }
+});
+
+const run = <A, E>(effect: Effect.Effect<A, E, ProcessLock>) =>
+  Effect.runPromise(
+    Effect.result(effect.pipe(Effect.provide(ProcessLock.layer))),
+  );
+
+function failure<A, E extends { readonly message: string }>(
+  outcome: Result.Result<A, E>,
+): string {
+  if (Result.isSuccess(outcome)) {
+    throw new Error("expected a failure");
+  }
+  return outcome.failure.message;
+}
+
+const bun = process.execPath;
+/** A stand-in git that runs code under Bun, in place of git with the engine's settings. */
+const fakeGit = (code: string) => [bun, "-e", code, "--"];
+
+describe("update", () => {
+  test("takes each origin tip whatever release.toml names, and a repeat changes nothing", async () => {
+    const p = pair();
+    const candidate = commit(p.publicOrigin, "content", "second");
+    expect(
+      Result.isSuccess(await run(update(p.public, p.private, { env: ENV }))),
+    ).toBe(true);
+    expect(p.head(p.public)).toBe(candidate);
+    expect(
+      fs.readFileSync(path.join(p.private, "release.toml"), "utf8"),
+    ).toContain(p.initial);
+    expect(
+      Result.isSuccess(await run(clean(p.public, p.private, { env: ENV }))),
+    ).toBe(true);
+    const privateCommit = commit(p.privateOrigin, "note", "private half");
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(p.head(p.private)).toBe(privateCommit);
+    const before = fs.statSync(path.join(p.public, "content")).mtimeMs;
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(fs.statSync(path.join(p.public, "content")).mtimeMs).toBe(before);
+  });
+
+  test("a dirty private checkout leaves the public checkout and the local bytes as they are", async () => {
+    const p = pair();
+    commit(p.publicOrigin, "content", "second");
+    fs.writeFileSync(path.join(p.private, "local-work"), "keep me");
+    expect(
+      failure(await run(update(p.public, p.private, { env: ENV }))),
+    ).toContain("local changes");
+    expect(p.head(p.public)).toBe(p.initial);
+    expect(fs.readFileSync(path.join(p.private, "local-work"), "utf8")).toBe(
+      "keep me",
+    );
+  });
+
+  test("a change merged between the two fetches never gives the old public half with the new private one", async () => {
+    const p = pair();
+    const merged: Record<string, string> = {};
+    const fetch: typeof fetchOrigin = (root, options) =>
+      fetchOrigin(root, options).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (merged["public"] === undefined) {
+              merged["public"] = commit(
+                p.publicOrigin,
+                "content",
+                "what the private half needs",
+              );
+              merged["private"] = commit(
+                p.privateOrigin,
+                "note",
+                "needs the new content",
+              );
+            }
+          }),
+        ),
+      );
+    await run(update(p.public, p.private, { env: ENV, fetch }));
+    expect([p.head(p.public), p.head(p.private)]).not.toEqual([
+      p.initial,
+      merged["private"],
+    ]);
+    expect(p.head(p.public)).toBe(merged["public"] ?? "");
+  });
+
+  test("a pull installs origin/main whatever branch main tracks", async () => {
+    const p = pair();
+    gitIn(p.publicOrigin, "switch", "-q", "-c", "unmerged");
+    commit(p.publicOrigin, "content", "a pull request nobody merged");
+    gitIn(p.publicOrigin, "switch", "-q", "main");
+    gitIn(p.public, "fetch", "-q", "origin");
+    gitIn(
+      p.public,
+      "branch",
+      "-q",
+      "--set-upstream-to=origin/unmerged",
+      "main",
+    );
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(p.head(p.public)).toBe(p.initial);
+    const second = commit(p.publicOrigin, "content", "second");
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(p.head(p.public)).toBe(second);
+  });
+
+  test("local commits that origin/main does not hold stop the update, though a fast-forward would call itself up to date", async () => {
+    const p = pair();
+    const local = commit(p.public, "content", "an unreviewed local commit");
+    const outcome = await run(update(p.public, p.private, { env: ENV }));
+    expect(failure(outcome)).toBe(
+      `${p.public}: selected release would discard local commits; no checkout was advanced`,
+    );
+    expect(p.head(p.public)).toBe(local);
+  });
+
+  test("a checkout that changes after it was checked and before its merge is not advanced", async () => {
+    const p = pair();
+    const second = commit(p.publicOrigin, "content", "second");
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(p.head(p.public)).toBe(second);
+    for (const [change, head] of [
+      // A file that appears in the checkout.
+      [() => fs.writeFileSync(path.join(p.public, "new-work"), "mine"), second],
+      // HEAD moved back to a commit the release holds, which the ancestry check alone would let through.
+      [() => gitIn(p.public, "reset", "-q", "--hard", p.initial), p.initial],
+    ] as const) {
+      commit(p.publicOrigin, "content", `next ${head}`);
+      let changed = false;
+      const fetch: typeof fetchOrigin = (root, options) =>
+        fetchOrigin(root, options).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (!changed) {
+                changed = true;
+                change();
+              }
+            }),
+          ),
+        );
+      const outcome = await run(
+        update(p.public, p.private, { env: ENV, fetch }),
+      );
+      expect(failure(outcome)).toBe(
+        `${p.public}: changed during pull; no device files changed`,
+      );
+      expect(p.head(p.public)).toBe(head);
+      fs.rmSync(path.join(p.public, "new-work"), { force: true });
+      gitIn(p.public, "reset", "-q", "--hard", second);
+    }
+  });
+
+  test("an ancestry check that runs out of time stops with the command and its limit, not as local commits", async () => {
+    const p = pair();
+    commit(p.publicOrigin, "content", "second");
+    // git as the engine runs it, except that merge-base hangs.
+    const hangingMergeBase = fakeGit(
+      [
+        `const args = process.argv.slice(process.argv.indexOf("-C"));`,
+        `if (args.includes("merge-base")) { setTimeout(() => {}, 60000); }`,
+        `else { const run = Bun.spawnSync(["git", ...args], { stdout: "inherit", stderr: "inherit" }); process.exit(run.exitCode); }`,
+      ].join("\n"),
+    );
+    const outcome = await run(
+      update(p.public, p.private, {
+        env: ENV,
+        git: hangingMergeBase,
+        timeoutSeconds: 5,
+      }),
+    );
+    const stop = failure(outcome);
+    const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
+    expect(stop).toStartWith(`Command '[${repr(bun)}, '-e', `);
+    expect(stop).toContain(
+      `, '-C', ${repr(p.public)}, 'merge-base', '--is-ancestor', `,
+    );
+    expect(stop).toEndWith("]' timed out after 5 seconds");
+    expect(p.head(p.public)).toBe(p.initial);
+  });
+
+  test("a checkout on another branch or on none stops the pull before any fetch", async () => {
+    const p = pair();
+    const candidate = commit(p.publicOrigin, "content", "second");
+    const privateHead = p.head(p.private);
+    for (const [leave, where] of [
+      [["switch", "-q", "-c", "topic"], "is on topic"],
+      [["switch", "-q", "--detach"], "is on no branch"],
+    ] as const) {
+      gitIn(p.private, ...leave);
+      expect(
+        failure(await run(update(p.public, p.private, { env: ENV }))),
+      ).toContain(`${where}, and a pull installs main`);
+      expect([p.head(p.public), p.head(p.private)]).toEqual([
+        p.initial,
+        privateHead,
+      ]);
+      gitIn(p.private, "switch", "-q", "main");
+    }
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(p.head(p.public)).toBe(candidate);
+  });
+});
+
+describe("git", () => {
+  test("keeps the text git wrote, with its line endings as \\n, whatever it wrote on stderr", async () => {
+    const root = tempRoot();
+    for (const [out, expected] of [
+      ["  ok\\n", "ok"],
+      ["  caf\\u00e9\\n", "café"],
+      ["  first\\r\\nsecond\\rthird\\n", "first\nsecond\nthird"],
+      ["", ""],
+    ] as const) {
+      const said = await run(
+        git(root, ["status"], {
+          env: ENV,
+          git: fakeGit(
+            `process.stdout.write("${out}"); process.stderr.write(new Uint8Array([0xff]))`,
+          ),
+        }),
+      );
+      expect(said).toEqual(Result.succeed(expected));
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("output that is not UTF-8 stops with the checkout's name, and a failure keeps git's own words", async () => {
+    const root = tempRoot();
+    const name = path.basename(root);
+    const badOut = await run(
+      git(root, ["status"], {
+        env: ENV,
+        git: fakeGit("process.stdout.write(new Uint8Array([0x61, 0xff]))"),
+      }),
+    );
+    expect(failure(badOut)).toBe(
+      `${name}: git status output is not valid UTF-8`,
+    );
+    const failed = await run(
+      git(root, ["status"], {
+        env: ENV,
+        git: fakeGit(
+          "process.stderr.write(new Uint8Array([0x20, 0x66, 0x61, 0x74, 0x61, 0x6c, 0x3a, 0x20, 0xff, 0x0d, 0x0a, 0x78])); process.exit(7)",
+        ),
+      }),
+    );
+    expect(failure(failed)).toBe(`${name}: git status failed: fatal: �\nx`);
+    const slow = await run(
+      git(root, ["fetch"], {
+        env: ENV,
+        git: fakeGit("setTimeout(() => {}, 30000)"),
+        timeoutSeconds: 1,
+      }),
+    );
+    expect(failure(slow)).toBe(
+      `${name}: git fetch did not finish within 1 seconds`,
+    );
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("a fetch that fails is tried once more, and one that ran out of time is not", async () => {
+    const root = tempRoot();
+    const calls = path.join(root, "calls");
+    const failsFirst = fakeGit(
+      `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(calls)}, "x"); if (fs.readFileSync(${JSON.stringify(calls)}, "utf8").length === 1) { process.stderr.write("error: cannot lock ref 'refs/remotes/origin/main'"); process.exit(1); }`,
+    );
+    expect(
+      Result.isSuccess(
+        await run(fetchOrigin(root, { env: ENV, git: failsFirst })),
+      ),
+    ).toBe(true);
+    expect(fs.readFileSync(calls, "utf8")).toBe("xx");
+    const alwaysFails = fakeGit(
+      `require("node:fs").appendFileSync(${JSON.stringify(calls)}, "y"); process.stderr.write("error: cannot lock ref"); process.exit(1);`,
+    );
+    expect(
+      failure(await run(fetchOrigin(root, { env: ENV, git: alwaysFails }))),
+    ).toContain("git fetch failed: error: cannot lock ref");
+    expect(fs.readFileSync(calls, "utf8")).toBe("xxyy");
+    const hangs = fakeGit(
+      `require("node:fs").appendFileSync(${JSON.stringify(calls)}, "z"); setTimeout(() => {}, 30000)`,
+    );
+    expect(
+      failure(
+        await run(
+          fetchOrigin(root, { env: ENV, git: hangs, timeoutSeconds: 1 }),
+        ),
+      ),
+    ).toContain("did not finish within");
+    expect(fs.readFileSync(calls, "utf8")).toBe("xxyyz");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("the pull lock", () => {
+  async function heldByChild(
+    lock: string,
+    record: boolean,
+    releaseAfterMs: number | null,
+  ) {
+    const ready = `${lock}.ready`;
+    const platformEntry = path.resolve(
+      import.meta.dir,
+      "../../platform/src/process-lock.ts",
+    );
+    const child = Bun.spawn(
+      [
+        bun,
+        "-e",
+        [
+          `const { Effect } = require("effect");`,
+          `const { ProcessLock } = require(${JSON.stringify(platformEntry)});`,
+          `const fs = require("node:fs");`,
+          `const body = Effect.gen(function* () { fs.writeFileSync(${JSON.stringify(ready)}, "1"); yield* Effect.sleep(${String(releaseAfterMs ?? 60_000)}); });`,
+          `Effect.runPromise(Effect.gen(function* () { const lock = yield* ProcessLock; yield* lock.withLock(${JSON.stringify(lock)}, body, ${record ? `{ record: { command: "dotfiles pull --update" } }` : "{}"}); }).pipe(Effect.provide(ProcessLock.layer)));`,
+        ].join("\n"),
+      ],
+      {
+        cwd: path.resolve(import.meta.dir, "../../.."),
+        stdout: "ignore",
+        stderr: "inherit",
+      },
+    );
+    // A first run on a fresh Windows copy once took over 10 seconds to start it.
+    const deadline = Date.now() + 45_000;
+    while (
+      !fs.existsSync(ready) &&
+      child.exitCode === null &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(20);
+    }
+    if (!fs.existsSync(ready)) {
+      child.kill();
+      throw new Error(
+        `the child meant to hold ${lock} never took it (exit ${String(child.exitCode)})`,
+      );
+    }
+    return child;
+  }
+
+  test("a pull stops by naming the pull that still holds the lock, and says it waits once", async () => {
+    const root = tempRoot();
+    const lock = path.join(root, "pull.lock");
+    const child = await heldByChild(lock, true, null);
+    try {
+      const heard = listener();
+      const outcome = await run(
+        withPullLock(
+          lock,
+          0.2,
+          { command: "test", pollMs: 20, say: heard.say },
+          Effect.succeed("ran"),
+        ),
+      );
+      const stop = failure(outcome);
+      expect(stop).toContain(`PID ${String(child.pid)} since `);
+      expect(stop).toContain("dotfiles pull --update");
+      expect(stop).toContain(
+        "another pull still runs on this machine after 0.2 seconds",
+      );
+      expect(
+        heard.err.filter((line) => line.startsWith("Waiting for another pull"))
+          .length,
+      ).toBe(1);
+    } finally {
+      child.kill();
+      await child.exited;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a stop without a holder note names the lock", async () => {
+    const root = tempRoot();
+    const lock = path.join(root, "pull.lock");
+    const child = await heldByChild(lock, false, null);
+    try {
+      const outcome = await run(
+        withPullLock(
+          lock,
+          0,
+          { command: "test", say: listener().say },
+          Effect.succeed("ran"),
+        ),
+      );
+      expect(failure(outcome)).toContain(`the run that holds ${lock}`);
+    } finally {
+      child.kill();
+      await child.exited;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a pull waits for the pull ahead of it and then holds the lock, naming itself", async () => {
+    const root = tempRoot();
+    const lock = path.join(root, "pull.lock");
+    const child = await heldByChild(lock, true, 300);
+    try {
+      const heard = listener();
+      const outcome = await run(
+        Effect.gen(function* () {
+          const processLock = yield* ProcessLock;
+          return yield* withPullLock(
+            lock,
+            30,
+            { command: "dotfiles pull --wait 30", pollMs: 20, say: heard.say },
+            processLock.holder(lock),
+          );
+        }),
+      );
+      expect(Result.isSuccess(outcome) && outcome.success?.pid).toBe(
+        process.pid,
+      );
+      expect(heard.err.length).toBe(1);
+      expect(heard.err[0]).toContain(
+        `Waiting for another pull: PID ${String(child.pid)}`,
+      );
+    } finally {
+      child.kill();
+      await child.exited;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a lock a step inside the pull finds held fails that step, and the pull neither waits nor runs again", async () => {
+    const root = tempRoot();
+    const heard = listener();
+    let runs = 0;
+    const inner = new LockHeldError({
+      lockPath: path.join(root, "other.lock"),
+      message: "Another process holds other.lock",
+    });
+    const outcome = await run(
+      withPullLock(
+        path.join(root, "pull.lock"),
+        5,
+        { command: "t", pollMs: 20, say: heard.say },
+        Effect.suspend(() => {
+          runs += 1;
+          return Effect.fail(inner);
+        }),
+      ),
+    );
+    expect(outcome).toEqual(Result.fail(inner));
+    expect([runs, heard.err]).toEqual([1, []]);
+    expect(fs.existsSync(path.join(root, "pull.lock.holder"))).toBe(false);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("a free lock is taken without a word", async () => {
+    const root = tempRoot();
+    const heard = listener();
+    await run(
+      withPullLock(
+        path.join(root, "pull.lock"),
+        0,
+        { command: "t", say: heard.say },
+        Effect.void,
+      ),
+    );
+    expect(heard.err).toEqual([]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("pull", () => {
+  test("a pull without update refuses uncommitted code before it runs the sync", async () => {
+    const p = pair();
+    const first = fakeSync(0);
+    expect(
+      (await runPull(p, { update: true, apply: true, sync: first.layer }))
+        .exitCode,
+    ).toBe(0);
+    const before = fs.readFileSync(p.receipt);
+    for (const dirty of [
+      path.join(p.public, "content"),
+      path.join(p.private, "note"),
+    ]) {
+      fs.writeFileSync(dirty, "unreviewed local code\n");
+      const sync = fakeSync(0);
+      const ending = await runPull(p, { apply: true, sync: sync.layer });
+      expect(ending.exitCode).toBe(3);
+      expect(ending.stop).toContain("a release pull requires clean checkouts");
+      expect(sync.requests).toEqual([]);
+      expect(fs.readFileSync(p.receipt)).toEqual(before);
+      gitIn(path.dirname(dirty), "clean", "-qfd");
+      gitIn(path.dirname(dirty), "checkout", "-q", "--", ".");
+    }
+  });
+
+  test("a repeated success does not rewrite the release receipt", async () => {
+    const p = pair();
+    commit(p.publicOrigin, "content", "second");
+    expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
+    const receipt: unknown = JSON.parse(fs.readFileSync(p.receipt, "utf8"));
+    expect(receipt).toMatchObject({
+      public: p.head(p.public),
+      private: p.head(p.private),
+    });
+    expect(Object.keys(receipt ?? {})).toEqual(["at", "public", "private"]);
+    // As datetime.now(timezone.utc).isoformat() writes it, to the microsecond.
+    expect(dig(receipt, "at")).toMatch(
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?\+00:00$/u,
+    );
+    const before = [fs.readFileSync(p.receipt), fs.statSync(p.receipt).mtimeMs];
+    expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
+    expect([
+      fs.readFileSync(p.receipt),
+      fs.statSync(p.receipt).mtimeMs,
+    ]).toEqual(before);
+  });
+
+  test("a release whose private commit alone moved is recorded with that commit", async () => {
+    const p = pair();
+    expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
+    const privateCommit = commit(p.privateOrigin, "note", "private half");
+    expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
+    expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+      public: p.initial,
+      private: privateCommit,
+    });
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "mise's own report goes where the sync's goes, so that with --json stdout holds only the ending",
+    async () => {
+      const p = pair();
+      const bin = path.join(p.root, "bin");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, "mise"),
+        "#!/bin/sh\necho mise reports to stdout\n",
+      );
+      fs.chmodSync(path.join(bin, "mise"), 0o755);
+      const config = path.join(p.home, ".config/mise/config.toml");
+      fs.mkdirSync(path.dirname(config), { recursive: true });
+      fs.writeFileSync(config, '[tools]\nnpm = "12.2.0"\n');
+      const fixtures = path.resolve(import.meta.dir, "pull-fixtures.ts");
+      const child = Bun.spawnSync(
+        [
+          bun,
+          "-e",
+          [
+            `const fx = require(${JSON.stringify(fixtures)});`,
+            `const p = Object.assign(Object.create(fx.Pair.prototype), ${JSON.stringify(p)});`,
+            `fx.runPull(p, { apply: true, installTools: undefined, syncStdout: 2 }).then((ending) => process.stderr.write("ending " + ending.exitCode));`,
+          ].join("\n"),
+        ],
+        {
+          cwd: path.resolve(import.meta.dir, "../../.."),
+          env: { ...ENV, PATH: `${bin}${path.delimiter}${ENV["PATH"] ?? ""}` },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(child.stderr.toString()).toContain("mise reports to stdout");
+      expect(child.stderr.toString()).toContain("ending 0");
+      expect(child.stdout.toString()).toBe("");
+    },
+  );
+
+  test("tools install before every applying sync and after one that nothing blocked", async () => {
+    const p = pair();
+    const calls: Array<string> = [];
+    for (const [status, apply] of [
+      [0, false],
+      [1, false],
+      [2, true],
+      [3, true],
+      [1, true],
+      [0, true],
+    ] as const) {
+      const heard = listener();
+      const ending = await runPull(p, {
+        apply,
+        heard,
+        sync: fakeSync(status).layer,
+        installTools: () =>
+          Effect.sync(
+            () => void calls.push(`${String(status)}${String(apply)}`),
+          ),
+      });
+      expect(ending.exitCode).toBe(status);
+      expect(
+        heard.err.some((line) =>
+          line.includes("managed changes remain after applying"),
+        ),
+      ).toBe(status === 1 && apply);
+      // Changes that remain after applying leave the pair unrecorded, so only the last pull writes a receipt.
+      expect(fs.existsSync(p.receipt)).toBe(status === 0 && apply);
+    }
+    expect(calls).toEqual([
+      "2true",
+      "3true",
+      "1true",
+      "1true",
+      "0true",
+      "0true",
+    ]);
+  });
+
+  test("a failed install before the sync is reported and the sync still runs", async () => {
+    const p = pair();
+    let installs = 0;
+    const heard = listener();
+    const ending = await runPull(p, {
+      apply: true,
+      heard,
+      installTools: () =>
+        Effect.suspend(() => {
+          installs += 1;
+          return installs === 1
+            ? Effect.fail(
+                new MiseInstallError({
+                  message: "mise install exited 1; the next pull retries it",
+                }),
+              )
+            : Effect.void;
+        }),
+    });
+    expect(ending.exitCode).toBe(0);
+    expect(heard.err.join("\n")).toContain(
+      "did not install before the sync: mise install exited 1",
+    );
+    expect(installs).toBe(2);
+  });
+
+  test("a sync that did not end with a status stops the pull with 3 and changes nothing after it", async () => {
+    const p = pair();
+    fs.mkdirSync(path.join(p.private, "config/agent-env/home/.local/bin"), {
+      recursive: true,
+    });
+    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
+    let installs = 0;
+    const counting = () => Effect.sync(() => void (installs += 1));
+    expect(
+      (await runPull(p, { apply: true, installTools: counting })).exitCode,
+    ).toBe(0);
+    const before = fs.readFileSync(p.receipt);
+    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 2\n");
+    for (const kind of ["stop", "crash"] as const) {
+      const heard = listener();
+      const ending = await runPull(p, {
+        apply: true,
+        heard,
+        sync: fakeSync(kind).layer,
+        installTools: counting,
+      });
+      expect(ending.exitCode).toBe(3);
+      expect(ending.status).toBe("stopped");
+      expect(heard.err.at(-1)).toStartWith("Dotfiles pull stopped: ");
+      if (kind === "crash") {
+        expect(ending.stop).toContain("dotfiles pull crashed with");
+        expect(ending.stop).toContain("'list' object has no attribute 'get'");
+      }
+      expect(heard.err.join("\n")).not.toContain("managed changes remain");
+      expect(fs.readFileSync(p.receipt)).toEqual(before);
+      expect(
+        fs.readFileSync(path.join(p.home, ".local/bin/tool"), "utf8"),
+      ).toBe("tool 1\n");
+    }
+    // Each pull installs before its sync; only the one whose sync ended well installs again after it.
+    expect(installs).toBe(4);
+  });
+
+  test("the sync gets the pull's mode, notes, checkouts, state folder and time limit", async () => {
+    const p = pair();
+    for (const [apply, notes, platform] of [
+      [false, false, "linux"],
+      [true, true, "linux"],
+      [true, false, "win32"],
+    ] as const) {
+      const sync = fakeSync(0);
+      await runPull(p, { apply, notes, platform, sync: sync.layer });
+      expect(sync.requests).toEqual([
+        {
+          root: p.public,
+          privateRoot: p.private,
+          state: p.state,
+          apply,
+          notes,
+          timeoutSeconds: platform === "win32" ? 3600 : 1200,
+          stdout: "inherit",
+        } satisfies SyncRequest,
+      ]);
+    }
+  });
+
+  test("only an applied pull that ended well removes the plugin builds no session can read", async () => {
+    const p = pair();
+    const claude = path.join(p.home, ".claude");
+    const old = path.join(
+      claude,
+      "marketplaces/codex-aligned/plugins/pstack/1.0.0+codex-aligned.aaaaaaaaaaaa",
+    );
+    const cache = path.join(
+      claude,
+      "plugins/cache/codex-aligned/pstack/1.0.0-codex-aligned.aaaaaaaaaaaa",
+    );
+    fs.mkdirSync(old, { recursive: true });
+    fs.mkdirSync(cache, { recursive: true });
+    for (const [file, data] of [
+      [
+        "marketplaces/codex-aligned/.claude-plugin/marketplace.json",
+        { plugins: [] },
+      ],
+      ["plugins/installed_plugins.json", { plugins: {} }],
+    ] as const) {
+      fs.mkdirSync(path.dirname(path.join(claude, file)), { recursive: true });
+      fs.writeFileSync(path.join(claude, file), JSON.stringify(data));
+    }
+    fs.mkdirSync(p.state, { recursive: true });
+    fs.writeFileSync(
+      path.join(p.state, "builds-out-of-use.json"),
+      JSON.stringify({ [old]: 1.0, [cache]: 1.0 }),
+    );
+    for (const [status, stays] of [
+      [1, true],
+      [0, false],
+    ] as const) {
+      const heard = listener();
+      await runPull(p, {
+        apply: true,
+        heard,
+        sync: fakeSync(status).layer,
+        machineStarted: () => 2.0,
+      });
+      expect(fs.existsSync(old)).toBe(stays);
+      expect(fs.existsSync(cache)).toBe(true);
+      if (!stays) {
+        expect(heard.err).toContain(
+          `Dotfiles pull: removed the old plugin build ${old}`,
+        );
+      }
+    }
+  });
+
+  test("a linked shadow agent home stops the pull before it takes the lock", async () => {
+    const p = pair();
+    const real = path.join(p.root, "real");
+    const shadow = path.join(p.root, "shadow");
+    fs.mkdirSync(real);
+    fs.mkdirSync(shadow);
+    fs.writeFileSync(path.join(real, "config.toml"), "");
+    try {
+      fs.symlinkSync(
+        path.join(real, "config.toml"),
+        path.join(shadow, "config.toml"),
+      );
+    } catch {
+      return; // symlinks unavailable here
+    }
+    const sync = fakeSync(0);
+    const ending = await runPull(p, {
+      env: { ...ENV, CODEX_HOME: shadow },
+      sync: sync.layer,
+    });
+    expect(ending.exitCode).toBe(3);
+    expect(ending.stop).toContain("is a linked shadow profile");
+    expect(ending.stop).toContain("env -u CODEX_HOME -u CLAUDE_CONFIG_DIR");
+    expect(ending.steps).toEqual([]);
+    expect(fs.existsSync(path.join(p.state, "pull.lock"))).toBe(false);
+  });
+
+  test("the ending names the status, the steps run and the stop, as the Ending schema has them", async () => {
+    const p = pair();
+    const ending = await runPull(p, { update: true });
+    const decoded = Schema.decodeUnknownSync(Ending, {
+      onExcessProperty: "error",
+    })(JSON.parse(JSON.stringify(ending)));
+    expect(decoded).toEqual({
+      command: "pull",
+      status: "in-step",
+      exitCode: 0,
+      steps: [
+        { step: "lock", outcome: "done" },
+        { step: "update", outcome: "done" },
+        { step: "clean", outcome: "done" },
+        { step: "sync", outcome: "done", detail: "in-step" },
+        { step: "home-files", outcome: "done", detail: "0 written, 0 left" },
+      ],
+      stop: null,
+    });
+  });
+});
+
+describe.skipIf(PYTHON === null)("the Python sync step", () => {
+  const python = [PYTHON ?? "python3"];
+
+  async function sync(
+    root: string,
+    text: string,
+    request: Partial<SyncRequest> = {},
+  ) {
+    fs.writeFileSync(path.join(root, "sync.py"), text);
+    return Effect.runPromise(
+      Effect.result(
+        Effect.gen(function* () {
+          const step = yield* SyncStep;
+          return yield* step.run({
+            root,
+            privateRoot: null,
+            state: path.join(root, "state"),
+            apply: false,
+            notes: false,
+            timeoutSeconds: 60,
+            stdout: "inherit",
+            ...request,
+          });
+        }).pipe(Effect.provide(SyncStep.pythonWith(python))),
+      ),
+    );
+  }
+
+  test("the status a sync recorded before it exited 0 is the step's result", async () => {
+    const root = tempRoot();
+    for (const status of [0, 1, 2, 3] as const) {
+      expect(await sync(root, recordingSync(status))).toEqual(
+        Result.succeed(status),
+      );
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("a sync that did not end by recording its status is a stop that names its exit", async () => {
+    const root = tempRoot();
+    const crashed =
+      "sync.py exited 1 without recording how it ended, as after a crash or a kill; ";
+    for (const [text, head] of [
+      ["raise KeyError('a stand-in sync that crashes')\n", crashed],
+      ["raise SystemExit(1)\n", crashed],
+      [
+        "raise SystemExit(0)\n",
+        "sync.py exited 0 without recording how it ended; ",
+      ],
+      [
+        recordingSync(1, "raise SystemExit(1)"),
+        "sync.py recorded status 1 and then exited 1; ",
+      ],
+      [
+        recordingSync(0, "raise SystemExit(2)"),
+        "sync.py recorded status 0 and then exited 2; ",
+      ],
+    ] as const) {
+      const stop = failure(await sync(root, text));
+      expect(stop).toStartWith(head);
+      expect(stop).toEndWith("; its own output above, if any, says why");
+    }
+    const unreadable =
+      "sync.py exited 0, and its record of how it ended cannot be read: ";
+    for (const status of [true, "0", 4]) {
+      expect(failure(await sync(root, recordingSync(status)))).toStartWith(
+        unreadable,
+      );
+    }
+    for (const record of ["{", "null", "[0]"]) {
+      expect(
+        failure(
+          await sync(
+            root,
+            recordingSync(0, `ending.write_text(${JSON.stringify(record)})`),
+          ),
+        ),
+      ).toStartWith(unreadable);
+    }
+    expect(
+      failure(
+        await sync(root, recordingSync(0, "ending.unlink()\nending.mkdir()")),
+      ),
+    ).toStartWith(unreadable);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a sync a signal ends is named by minus the signal's number, as Python names it",
+    async () => {
+      const root = tempRoot();
+      expect(
+        failure(
+          await sync(
+            root,
+            "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n",
+          ),
+        ),
+      ).toStartWith(
+        "sync.py exited -9 without recording how it ended, as after a crash or a kill; ",
+      );
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  );
+
+  test("a sync past its time limit stops as Python's TimeoutExpired names it", async () => {
+    const root = tempRoot();
+    const stop = failure(
+      await sync(root, "import time\ntime.sleep(30)\n", { timeoutSeconds: 1 }),
+    );
+    const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
+    const head = [
+      python[0] ?? "",
+      path.join(root, "sync.py"),
+      "--public",
+      path.join(root, "setup"),
+      "--check",
+      "--ending",
+    ]
+      .map(repr)
+      .join(", ");
+    expect(stop).toStartWith(`Command '[${head}, `);
+    expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test.skipIf(Bun.which("uv") === null)(
+    "the default step's time limit names the release's own Python, as pull.py's sys.executable, with repr's quotes and escapes",
+    async () => {
+      // A ' in the path makes repr quote with ", and a soft hyphen is a character repr escapes.
+      const softHyphen = String.fromCodePoint(0xad);
+      const root = tempRoot(`dotfiles-pull-it's-${softHyphen}-`);
+      fs.writeFileSync(
+        path.join(root, "sync.py"),
+        "import time\ntime.sleep(60)\n",
+      );
+      const outcome = await Effect.runPromise(
+        Effect.result(
+          Effect.gen(function* () {
+            const step = yield* SyncStep;
+            return yield* step.run({
+              root,
+              privateRoot: null,
+              state: path.join(root, "state"),
+              apply: false,
+              notes: false,
+              timeoutSeconds: 5,
+              stdout: "inherit",
+            });
+          }).pipe(Effect.provide(SyncStep.python)),
+        ),
+      );
+      const repr = (text: string) => {
+        const escaped = text
+          .replaceAll("\\", "\\\\")
+          .replaceAll(softHyphen, "\\xad");
+        return text.includes("'") ? `"${escaped}"` : `'${escaped}'`;
+      };
+      const python =
+        process.platform === "win32"
+          ? path.join(root, ".venv", "Scripts", "python.exe")
+          : path.join(root, ".venv", "bin", "python");
+      const head = [
+        python,
+        path.join(root, "sync.py"),
+        "--public",
+        path.join(root, "setup"),
+        "--check",
+        "--ending",
+      ]
+        .map(repr)
+        .join(", ");
+      const stop = failure(outcome);
+      expect(stop).toStartWith(`Command '[${head}, "`);
+      expect(stop).toEndWith(`ending.json"]' timed out after 5 seconds`);
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  );
+
+  test("the record's folder goes whether the sync ended well or not, and so does one left over a day ago", async () => {
+    const root = tempRoot();
+    const records = path.join(root, "state", "sync-endings");
+    for (const [name, ageSeconds] of [
+      ["sync-old", 86_400 + 60],
+      ["sync-young", 86_400 - 3600],
+    ] as const) {
+      fs.mkdirSync(path.join(records, name), { recursive: true });
+      const then = Date.now() / 1000 - ageSeconds;
+      fs.utimesSync(path.join(records, name), then, then);
+    }
+    expect(await sync(root, recordingSync(2))).toEqual(Result.succeed(2));
+    await sync(root, recordingSync(2, "raise SystemExit(1)"));
+    expect(fs.readdirSync(records)).toEqual(["sync-young"]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("the sync gets the caller's mode, checkouts and notes", async () => {
+    const root = tempRoot();
+    const keep =
+      "pathlib.Path(__file__).with_name('arguments.json').write_text(json.dumps(sys.argv[1:]))";
+    const privateRoot = path.join(root, "private");
+    await sync(root, recordingSync(0, keep), {
+      privateRoot,
+      apply: true,
+      notes: true,
+    });
+    const kept = () =>
+      Schema.decodeUnknownSync(Schema.Array(Schema.String), {
+        onExcessProperty: "error",
+      })(
+        JSON.parse(fs.readFileSync(path.join(root, "arguments.json"), "utf8")),
+      );
+    let args = kept();
+    expect(args[args.indexOf("--public") + 1]).toBe(path.join(root, "setup"));
+    expect(args[args.indexOf("--private") + 1]).toBe(
+      path.join(privateRoot, "setup"),
+    );
+    expect(
+      ["--apply", "--notes", "--check"].map((flag) => args.includes(flag)),
+    ).toEqual([true, true, false]);
+    expect(args[args.indexOf("--ending") + 1]).toStartWith(
+      path.join(root, "state", "sync-endings", "sync-"),
+    );
+    await sync(root, recordingSync(0, keep));
+    args = kept();
+    expect(
+      ["--check", "--apply", "--private", "--notes"].map((flag) =>
+        args.includes(flag),
+      ),
+    ).toEqual([true, false, false, false]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("the pull's own sync step runs the release's sync.py end to end", async () => {
+    const p = pair();
+    commit(p.publicOrigin, "sync.py", recordingSync(1));
+    const ending = await runPull(p, {
+      update: true,
+      sync: SyncStep.pythonWith(python),
+    });
+    expect([ending.exitCode, ending.status]).toEqual([1, "changes-remain"]);
+  });
+});
