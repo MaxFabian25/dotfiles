@@ -3,6 +3,16 @@ import * as path from "node:path";
 import { Data, Schema } from "effect";
 import { isPlainRecord } from "./host-state.ts";
 import type { DeviceRoots, Platform } from "./host-state.ts";
+import {
+  PyObject,
+  dumpsPyJson,
+  isPyObject,
+  parsePyJson,
+  pyOf,
+  samePyJson,
+} from "./py-json.ts";
+import { patchTomlFields } from "./sync-settings.ts";
+import { editToml } from "./toml-edit.ts";
 
 const ALL_PLATFORMS: ReadonlyArray<Platform> = ["macos", "linux", "windows"];
 import {
@@ -78,32 +88,6 @@ export function leafFields(
     }
   }
   return out;
-}
-
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) {
-    return true;
-  }
-  if (a instanceof Date && b instanceof Date) {
-    return a.getTime() === b.getTime();
-  }
-  if (typeof a !== typeof b || a === null || b === null) {
-    return false;
-  }
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return (
-      a.length === b.length && a.every((item, idx) => deepEqual(item, b[idx]))
-    );
-  }
-  if (isPlainRecord(a) && isPlainRecord(b)) {
-    const keysA = Object.keys(a);
-    const keysB = Object.keys(b);
-    return (
-      keysA.length === keysB.length &&
-      keysA.every((key) => key in b && deepEqual(a[key], b[key]))
-    );
-  }
-  return false;
 }
 
 function stripBom(data: Uint8Array): {
@@ -240,402 +224,6 @@ export function readFields(
   return out;
 }
 
-function formatTomlScalar(value: unknown): string {
-  if (typeof value === "boolean") {
-    return value ? "true" : "false";
-  }
-  if (typeof value === "number") {
-    return String(value);
-  }
-  if (typeof value === "string") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(formatTomlScalar).join(", ")}]`;
-  }
-  if (isPlainRecord(value)) {
-    const inner = Object.entries(value)
-      .map(([k, v]) => `${formatTomlKeySegment(k)} = ${formatTomlScalar(v)}`)
-      .join(", ");
-    return `{ ${inner} }`;
-  }
-  throw new ConfigurationError({
-    message: `Unsupported TOML value type: ${typeof value}`,
-  });
-}
-
-function formatTomlKeySegment(key: string): string {
-  return /^[A-Za-z0-9_-]+$/u.test(key) ? key : JSON.stringify(key);
-}
-
-function splitLinesPreserveEndings(text: string): Array<string> {
-  if (text.length === 0) {
-    return [];
-  }
-  const matches = text.match(/[^\r\n]*(?:\r\n|\n|$)/gu) ?? [];
-  return matches.filter((line, idx) =>
-    idx < matches.length - 1 ? true : line.length > 0,
-  );
-}
-
-function parseTomlKeySegments(raw: string): Array<string> | null {
-  const segments: Array<string> = [];
-  let i = 0;
-  const len = raw.length;
-  while (i < len) {
-    while (i < len && (raw[i] === " " || raw[i] === "\t")) {
-      i += 1;
-    }
-    if (i >= len) {
-      return null;
-    }
-    const ch = raw[i];
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      let j = i + 1;
-      let seg = "";
-      while (j < len) {
-        const c = raw[j] ?? "";
-        if (quote === '"' && c === "\\" && j + 1 < len) {
-          const next = raw[j + 1] ?? "";
-          if (next === "n") seg += "\n";
-          else if (next === "t") seg += "\t";
-          else if (next === "r") seg += "\r";
-          else seg += next;
-          j += 2;
-          continue;
-        }
-        if (c === quote) {
-          break;
-        }
-        seg += c;
-        j += 1;
-      }
-      if (j >= len || raw[j] !== quote) {
-        return null;
-      }
-      segments.push(seg);
-      i = j + 1;
-    } else {
-      let j = i;
-      while (j < len && /[A-Za-z0-9_-]/u.test(raw[j] ?? "")) {
-        j += 1;
-      }
-      if (j === i) {
-        return null;
-      }
-      segments.push(raw.slice(i, j));
-      i = j;
-    }
-    while (i < len && (raw[i] === " " || raw[i] === "\t")) {
-      i += 1;
-    }
-    if (i < len) {
-      if (raw[i] !== ".") {
-        return null;
-      }
-      i += 1;
-    }
-  }
-  return segments.length > 0 ? segments : null;
-}
-
-function stripTomlCommentFromLine(lineNoEnding: string): {
-  readonly body: string;
-  readonly comment: string;
-} {
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < lineNoEnding.length; i += 1) {
-    const ch = lineNoEnding[i] ?? "";
-    if (quote !== null) {
-      if (quote === '"' && ch === "\\") {
-        i += 1;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === "#") {
-      let start = i;
-      while (
-        start > 0 &&
-        (lineNoEnding[start - 1] === " " || lineNoEnding[start - 1] === "\t")
-      ) {
-        start -= 1;
-      }
-      return {
-        body: lineNoEnding.slice(0, start),
-        comment: lineNoEnding.slice(start),
-      };
-    }
-  }
-  return { body: lineNoEnding, comment: "" };
-}
-
-function isBalancedSingleLineTomlValue(valueBody: string): boolean {
-  const trimmed = valueBody.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-  if (trimmed.startsWith('"""') || trimmed.startsWith("'''")) {
-    const delim = trimmed.slice(0, 3);
-    return trimmed.length >= 6 && trimmed.endsWith(delim);
-  }
-  let quote: "'" | '"' | null = null;
-  let bracketDepth = 0;
-  let braceDepth = 0;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const ch = trimmed[i] ?? "";
-    if (quote !== null) {
-      if (quote === '"' && ch === "\\") {
-        i += 1;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-    } else if (ch === "[") {
-      bracketDepth += 1;
-    } else if (ch === "]") {
-      bracketDepth -= 1;
-    } else if (ch === "{") {
-      braceDepth += 1;
-    } else if (ch === "}") {
-      braceDepth -= 1;
-    }
-  }
-  return quote === null && bracketDepth === 0 && braceDepth === 0;
-}
-
-interface TomlSectionSpan {
-  readonly path: ReadonlyArray<string> | null; // null = array-of-tables [[...]]
-  readonly startLine: number;
-  readonly endLine: number; // exclusive
-}
-
-function scanTomlSections(
-  lines: ReadonlyArray<string>,
-): Array<TomlSectionSpan> {
-  const sections: Array<TomlSectionSpan> = [];
-  let currentPath: ReadonlyArray<string> | null = [];
-  let currentStart = 0;
-  let multilineDelim: '"""' | "'''" | null = null;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = (lines[i] ?? "").replace(/\r?\n$/u, "");
-    if (multilineDelim !== null) {
-      if (rawLine.includes(multilineDelim)) {
-        multilineDelim = null;
-      }
-      continue;
-    }
-    const { body } = stripTomlCommentFromLine(rawLine);
-    const trimmed = body.trim();
-    if (trimmed.startsWith("[[") && trimmed.endsWith("]]")) {
-      sections.push({ path: currentPath, startLine: currentStart, endLine: i });
-      currentPath = null;
-      currentStart = i + 1;
-      continue;
-    }
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      const parsed = parseTomlKeySegments(trimmed.slice(1, -1));
-      if (parsed !== null) {
-        sections.push({
-          path: currentPath,
-          startLine: currentStart,
-          endLine: i,
-        });
-        currentPath = parsed;
-        currentStart = i + 1;
-        continue;
-      }
-    }
-    const eqIdx = body.indexOf("=");
-    if (eqIdx >= 0) {
-      const rhs = body.slice(eqIdx + 1).trim();
-      if (
-        (rhs.startsWith('"""') && !rhs.slice(3).includes('"""')) ||
-        (rhs.startsWith("'''") && !rhs.slice(3).includes("'''"))
-      ) {
-        multilineDelim = rhs.startsWith('"""') ? '"""' : "'''";
-      }
-    }
-  }
-  sections.push({
-    path: currentPath,
-    startLine: currentStart,
-    endLine: lines.length,
-  });
-  return sections;
-}
-
-function pathsEqual(
-  a: ReadonlyArray<string>,
-  b: ReadonlyArray<string>,
-): boolean {
-  return a.length === b.length && a.every((seg, idx) => seg === b[idx]);
-}
-
-function findEqualsIndex(body: string): number {
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i] ?? "";
-    if (quote !== null) {
-      if (quote === '"' && ch === "\\") {
-        i += 1;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-    } else if (ch === "=") {
-      return i;
-    }
-  }
-  return -1;
-}
-
-function patchTomlPreserving(
-  originalText: string,
-  expectedDoc: Record<string, unknown>,
-  changes: ReadonlyArray<FieldEntry>,
-): string {
-  const lines = splitLinesPreserveEndings(originalText);
-  const firstEnding = lines.find((line) => line.endsWith("\n"));
-  const newline =
-    firstEnding !== undefined && firstEnding.endsWith("\r\n") ? "\r\n" : "\n";
-
-  for (const [fieldPath, desiredValue] of changes) {
-    const sections = scanTomlSections(lines);
-    const formattedValue = formatTomlScalar(desiredValue);
-    let patchedExisting = false;
-
-    for (const sec of sections) {
-      if (sec.path === null) {
-        continue;
-      }
-      if (sec.path.length >= fieldPath.length) {
-        continue;
-      }
-      const prefixMatches = sec.path.every(
-        (seg, idx) => seg === fieldPath[idx],
-      );
-      if (!prefixMatches) {
-        continue;
-      }
-      const expectedKey = fieldPath.slice(sec.path.length);
-      for (let lineIdx = sec.startLine; lineIdx < sec.endLine; lineIdx += 1) {
-        const line = lines[lineIdx] ?? "";
-        const ending = line.endsWith("\r\n")
-          ? "\r\n"
-          : line.endsWith("\n")
-            ? "\n"
-            : "";
-        const lineNoEnd = line.slice(0, line.length - ending.length);
-        const { body, comment } = stripTomlCommentFromLine(lineNoEnd);
-        const eqIdx = findEqualsIndex(body);
-        if (eqIdx < 0) {
-          continue;
-        }
-        const lhs = body.slice(0, eqIdx);
-        const keySegs = parseTomlKeySegments(lhs.trim());
-        if (keySegs === null || !pathsEqual(keySegs, expectedKey)) {
-          continue;
-        }
-        const rhs = body.slice(eqIdx + 1);
-        if (!isBalancedSingleLineTomlValue(rhs)) {
-          throw new ConfigurationError({
-            message: `Refusing to patch multi-line TOML value for ${fieldPath.join(".")} without corrupting formatting`,
-          });
-        }
-        lines[lineIdx] =
-          `${lhs.trimEnd()} = ${formattedValue}${comment}${ending}`;
-        patchedExisting = true;
-        break;
-      }
-      if (patchedExisting) {
-        break;
-      }
-    }
-
-    if (patchedExisting) {
-      continue;
-    }
-
-    const tablePath = fieldPath.slice(0, -1);
-    const leafKey = fieldPath[fieldPath.length - 1] ?? "";
-    const newLine = `${formatTomlKeySegment(leafKey)} = ${formattedValue}${newline}`;
-
-    const matchingSection = sections.find(
-      (sec) => sec.path !== null && pathsEqual(sec.path, tablePath),
-    );
-    if (matchingSection !== undefined) {
-      let insertAt = matchingSection.endLine;
-      while (
-        insertAt > matchingSection.startLine &&
-        (lines[insertAt - 1] ?? "").trim().length === 0
-      ) {
-        insertAt -= 1;
-      }
-      if (insertAt > 0) {
-        const prev = lines[insertAt - 1] ?? "";
-        if (!prev.endsWith("\n")) {
-          lines[insertAt - 1] = `${prev}${newline}`;
-        }
-      }
-      lines.splice(insertAt, 0, newLine);
-      continue;
-    }
-
-    if (lines.length > 0) {
-      const last = lines[lines.length - 1] ?? "";
-      if (!last.endsWith("\n")) {
-        lines[lines.length - 1] = `${last}${newline}`;
-      }
-      if (last.trim().length > 0) {
-        lines.push(newline);
-      }
-    }
-    if (tablePath.length > 0) {
-      lines.push(
-        `[${tablePath.map(formatTomlKeySegment).join(".")}]${newline}`,
-      );
-    }
-    lines.push(newLine);
-  }
-
-  const rendered = lines.join("");
-  let reparsed: unknown;
-  try {
-    reparsed = Bun.TOML.parse(rendered);
-  } catch (error) {
-    throw new ConfigurationError({
-      message: `Patched TOML failed round-trip parse: ${error instanceof Error ? error.message : String(error)}`,
-    });
-  }
-  if (!isPlainRecord(reparsed) || !deepEqual(reparsed, expectedDoc)) {
-    throw new ConfigurationError({
-      message:
-        "Refusing to write TOML patch because round-trip verification detected a structural mismatch",
-    });
-  }
-  return rendered;
-}
-
 function prependBomIfNeeded(bytes: Uint8Array, hasBom: boolean): Uint8Array {
   if (!hasBom) {
     return bytes;
@@ -693,42 +281,73 @@ export function patchFields(
     return prependBomIfNeeded(new TextEncoder().encode(lines.join("")), hasBom);
   }
 
-  const doc = parseDocument(data, syntax);
-  const changedFields: Array<FieldEntry> = [];
+  const text = data !== null ? strictText(data) : "";
+  if (syntax === "toml") {
+    // As tomlkit's dumps after the edit: every byte the fields do not change stays.
+    const rendered = editToml(
+      text,
+      (document) => {
+        patchTomlFields(document, fields);
+      },
+      "a managed TOML file",
+    );
+    return prependBomIfNeeded(new TextEncoder().encode(rendered), hasBom);
+  }
+  // The file is written again only when a managed value changes, keeping every other key and its order.
+  const document =
+    text.trim().length === 0 ? new PyObject() : parsePyJson(text);
+  if (!isPyObject(document)) {
+    throw new ConfigurationError({
+      message: "A managed JSON file must hold an object",
+    });
+  }
+  let changed = false;
   for (const [fieldPath, desiredValue] of fields) {
-    let table: Record<string, unknown> = doc;
-    for (let i = 0; i < fieldPath.length - 1; i += 1) {
-      const key = fieldPath[i] ?? "";
-      const existing = table[key];
-      if (existing === undefined) {
-        const next: Record<string, unknown> = {};
-        table[key] = next;
-        table = next;
-      } else if (isPlainRecord(existing)) {
-        table = existing;
-      } else {
+    let table: PyObject = document;
+    for (const key of fieldPath.slice(0, -1)) {
+      const next = table.setdefault(key, new PyObject());
+      if (!isPyObject(next)) {
         throw new ConfigurationError({
-          message: `A managed ${syntax.toUpperCase()} key traverses a non-table: ${fieldPath.join(".")}`,
+          message: `A managed JSON key traverses a non-object: ${fieldPath.join(".")}`,
         });
       }
+      table = next;
     }
-    const leafKey = fieldPath[fieldPath.length - 1] ?? "";
-    if (!(leafKey in table) || !deepEqual(table[leafKey], desiredValue)) {
-      table[leafKey] = desiredValue;
-      changedFields.push([fieldPath, desiredValue]);
+    const leaf = fieldPath.at(-1) ?? "";
+    const desired = pyOf(desiredValue);
+    const current = table.get(leaf);
+    if (current === undefined || !samePyJson(current, desired)) {
+      table.set(leaf, desired);
+      changed = true;
     }
   }
-
-  if (data !== null && changedFields.length === 0) {
+  if (data !== null && !changed) {
     return data;
   }
+  return prependBomIfNeeded(
+    new TextEncoder().encode(
+      `${dumpsPyJson(document, { indent: 2, ensureAscii: false })}\n`,
+    ),
+    hasBom,
+  );
+}
 
-  const originalText = data !== null ? stripBom(data).text : "";
-  const rendered =
-    syntax === "json"
-      ? `${JSON.stringify(doc, null, 2)}\n`
-      : patchTomlPreserving(originalText, doc, changedFields);
-  return prependBomIfNeeded(new TextEncoder().encode(rendered), hasBom);
+// The text as Python's decode('utf-8-sig') gives it: a byte order mark dropped, invalid UTF-8 refused.
+function strictText(data: Uint8Array): string {
+  const hasBom =
+    data.length >= 3 &&
+    data[0] === 0xef &&
+    data[1] === 0xbb &&
+    data[2] === 0xbf;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      hasBom ? data.subarray(3) : data,
+    );
+  } catch {
+    throw new ConfigurationError({
+      message: "A managed file is not UTF-8",
+    });
+  }
 }
 
 export function cuaDefaults(

@@ -12,6 +12,7 @@ import {
   parseDigest,
 } from "./host-state.ts";
 import type { DeviceRoots, Digest, FactKey } from "./host-state.ts";
+import { compareCodePoints } from "./py-json.ts";
 import type { RuntimePin } from "./runtime-pin.ts";
 
 // OpenAI's Codex workspace runtime on Linux, as codex_runtime.py inspects it. The bundle's identity is a
@@ -152,27 +153,6 @@ function parsePythonJson(data: Uint8Array): unknown {
         ? BigInt(context.source)
         : value,
   );
-}
-
-// Python orders str by code point; JavaScript compares UTF-16 code units, which puts a surrogate pair
-// below U+E000..U+FFFF.
-function compareCodePoints(a: string, b: string): number {
-  const length = Math.min(a.length, b.length);
-  for (let index = 0; index < length; index += 1) {
-    const left = a.charCodeAt(index);
-    const right = b.charCodeAt(index);
-    if (left !== right) {
-      return codePointRank(left) - codePointRank(right);
-    }
-  }
-  return a.length - b.length;
-}
-
-function codePointRank(unit: number): number {
-  if (unit >= 0xe000) {
-    return unit - 0x800;
-  }
-  return unit >= 0xd800 ? unit + 0x2000 : unit;
 }
 
 // sha256 over Python's json.dumps(rows, separators=(',', ':')): ensure_ascii escapes DEL and every

@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  ConfigurationError,
   ConfigurationItem,
   DeviceRoots,
   EntrySource,
@@ -243,23 +242,25 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         "toml",
       ),
     );
-    expect(patched).toContain("# Top comment to keep");
-    expect(patched).toContain("# inline comment");
-    expect(patched).toContain("temperature = 1.0");
-    expect(patched).toContain("started = 2026-11-29T10:00:00Z");
-    expect(patched).toContain("[[mcp_servers.demo.tools]]");
-    expect(patched).toContain("expose_spawn_agent_model_overrides = true");
-    expect(patched).toContain("[new_section]\nenabled = true");
+    // The bytes configuration.patch_fields gives through tomlkit 0.15.3 for the same input.
+    expect(patched).toBe(
+      sample.replace(
+        "expose_spawn_agent_model_overrides = false",
+        "expose_spawn_agent_model_overrides = true",
+      ) + "\n[new_section]\nenabled = true\n",
+    );
 
-    // Multi-line value replacement fails closed instead of corrupting the file
+    // A value written over several lines is replaced whole, as tomlkit replaces it.
     const multiline = 'arr = [\n  "a",\n  "b"\n]\n';
-    expect(() =>
-      patchFields(
-        new TextEncoder().encode(multiline),
-        [[["arr"], ["c"]]],
-        "toml",
+    expect(
+      new TextDecoder().decode(
+        patchFields(
+          new TextEncoder().encode(multiline),
+          [[["arr"], ["c"]]],
+          "toml",
+        ),
       ),
-    ).toThrow(ConfigurationError);
+    ).toBe('arr = ["c"]\n');
   });
 
   test("OpenCode planProjection emits runtime, guards, skill-mentions, tool-filter, model, provider.use deny, and Windows launcher (B2)", () => {
