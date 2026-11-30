@@ -16,6 +16,8 @@ export const USAGE = `Plant one defect at a time in a copy of a source file and 
 
 Usage: bun --no-env-file --config=/dev/null plant.mjs [--keep-git] SOURCE TEST PLANTS_JSON [ROOT] [-- TEST_ARGUMENT...]
 
+On native Windows, use --config=NUL.
+
 PLANTS_JSON holds a list of [label, old, new]: each plant replaces the one place where \`old\` occurs in SOURCE
 with \`new\`. ROOT is the folder copied for each run, which must hold SOURCE, TEST and every file TEST reads; it
 defaults to SOURCE's folder. Each copy leaves out every \`__pycache__\`, \`.venv\` and \`.git\` in ROOT, so a TEST that

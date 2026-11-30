@@ -474,6 +474,9 @@ describe("plant with Bun tests", () => {
       expect(done.stderr.toString()).toContain(
         "Usage: bun --no-env-file --config=/dev/null plant.mjs",
       );
+      expect(done.stderr.toString()).toContain(
+        "On native Windows, use --config=NUL.",
+      );
     }
   });
 

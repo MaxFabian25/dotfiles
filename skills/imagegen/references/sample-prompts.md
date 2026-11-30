@@ -13,7 +13,7 @@ When adapting a user's prompt:
 
 The labeled lines are prompt scaffolding, not a closed schema. `Asset type` and `Input images` are prompt-only scaffolding; the CLI does not expose them as dedicated flags.
 
-Execution details such as explicit CLI flags, `quality`, `input_fidelity`, masks, output formats, and local output paths depend on mode. Use the codex CLI bridge by default, including simple transparent-image requests. For transparent images, prompt for a flat chroma-key background and remove it locally with `bun --no-env-file --config=/dev/null "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/remove_chroma_key.mjs"`; only apply CLI-specific controls when the user explicitly opts into fallback mode or explicitly confirms that the transparent request should use true CLI transparency.
+Execution details such as explicit CLI flags, `quality`, `input_fidelity`, masks, output formats, and local output paths depend on mode. Use the codex CLI bridge by default, including simple transparent-image requests. For transparent images, prompt for a flat chroma-key background and remove it locally with `bun --no-env-file --config=/dev/null "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/remove_chroma_key.mjs"`; only apply CLI-specific controls when the user explicitly opts into fallback mode or explicitly confirms that the transparent request should use true CLI transparency. On native Windows, use `--config=NUL` and pass the installed script's path in the commands on this page.
 
 CLI model notes:
 - `gpt-image-2` is the fallback CLI default for new workflows.
