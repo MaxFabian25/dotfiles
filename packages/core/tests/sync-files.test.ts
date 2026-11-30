@@ -251,6 +251,7 @@ describe("backup stamps", () => {
         ],
         { cwd: path.resolve(import.meta.dir, "../../.."), stdout: "pipe" },
       );
+      expect(child.exitCode).toBe(0);
       const [stamp = "", millis = "0"] = child.stdout
         .toString()
         .trim()
@@ -272,7 +273,7 @@ describe("backup stamps", () => {
     }
     // Each ends in 000 one time in a thousand; all five together, as the millisecond clock gave them, never.
     expect(stamps.every(([stamp]) => stamp.endsWith("000Z"))).toBe(false);
-  });
+  }, 60_000);
 });
 
 // tests/test_sync.py's FileSafetyTest and tests/test_sync_files.py's rehearsal case.
