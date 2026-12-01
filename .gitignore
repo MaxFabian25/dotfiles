@@ -8,6 +8,7 @@
 !/tsconfig.json
 !/.oxfmtrc.json
 !/.oxlintrc.json
+!/.effect-docs.json
 !/.vscode/
 !/.vscode/settings.json
 !/scripts/
