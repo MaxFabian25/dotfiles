@@ -684,6 +684,7 @@ function verifiedProblem(
 /** The archive's bytes in order, as Python's Fetch yields them; the default downloads the URL. */
 export type CodexRuntimeFetch = (
   url: string,
+  signal?: AbortSignal,
 ) => AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
 
 export interface InstallCodexRuntimeOptions {
@@ -819,8 +820,18 @@ const DOWNLOAD_IDLE_MS = 60_000;
 
 // _download. The host answers 403 to a client's default User-Agent. Like urllib's timeout, the limit is on
 // each wait for bytes, not on the whole download.
-async function* download(url: string): AsyncGenerator<Uint8Array> {
+async function* download(
+  url: string,
+  signal?: AbortSignal,
+): AsyncGenerator<Uint8Array> {
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal !== undefined) {
+    if (signal.aborted) {
+      throw new Interrupted();
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
   let timer = setTimeout(() => controller.abort(), DOWNLOAD_IDLE_MS);
   try {
     const response = await globalThis
@@ -829,6 +840,9 @@ async function* download(url: string): AsyncGenerator<Uint8Array> {
         signal: controller.signal,
       })
       .catch((error: unknown) => {
+        if (signal?.aborted) {
+          throw new Interrupted();
+        }
         throw new CodexRuntimeError({
           message: `<urlopen error ${errorMessage(error)}>`,
         });
@@ -842,21 +856,29 @@ async function* download(url: string): AsyncGenerator<Uint8Array> {
       return;
     }
     const reader = response.body.getReader();
-    for (;;) {
-      const next = await reader.read().catch((error: unknown) => {
-        throw new CodexRuntimeError({
-          message: `${url}: ${errorMessage(error)}`,
+    try {
+      for (;;) {
+        const next = await reader.read().catch((error: unknown) => {
+          if (signal?.aborted) {
+            throw new Interrupted();
+          }
+          throw new CodexRuntimeError({
+            message: `${url}: ${errorMessage(error)}`,
+          });
         });
-      });
-      if (next.done) {
-        return;
+        if (next.done) {
+          return;
+        }
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(), DOWNLOAD_IDLE_MS);
+        yield next.value;
       }
-      clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(), DOWNLOAD_IDLE_MS);
-      yield next.value;
+    } finally {
+      void reader.cancel().catch(() => {});
     }
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -872,6 +894,24 @@ function checkSignal(signal: AbortSignal): void {
   }
 }
 
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  checkSignal(signal);
+  const deferred = Promise.withResolvers<T>();
+  const onAbort = () => deferred.reject(new Interrupted());
+  signal.addEventListener("abort", onAbort, { once: true });
+  void promise.then(
+    (value) => {
+      signal.removeEventListener("abort", onAbort);
+      deferred.resolve(value);
+    },
+    (error: unknown) => {
+      signal.removeEventListener("abort", onAbort);
+      deferred.reject(error);
+    },
+  );
+  return deferred.promise;
+}
+
 // _fetch: download url to the new file, reading no more than size bytes; an error unless it has exactly that
 // size and digest.
 async function fetchArchive(
@@ -883,18 +923,40 @@ async function fetchArchive(
   const hasher = new Bun.CryptoHasher("sha256");
   let total = 0;
   const handle = fs.openSync(file, "wx");
+  const source = fetch(pin.url, signal);
+  const asyncIterator =
+    Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : null;
   try {
-    for await (const chunk of fetch(pin.url)) {
-      checkSignal(signal);
-      total += chunk.length;
-      if (total > pin.archiveBytes) {
-        break;
+    if (asyncIterator !== null) {
+      for (;;) {
+        const next = await raceAbort(asyncIterator.next(), signal);
+        if (next.done) {
+          break;
+        }
+        checkSignal(signal);
+        total += next.value.length;
+        if (total > pin.archiveBytes) {
+          break;
+        }
+        hasher.update(next.value);
+        writeAll(handle, next.value);
       }
-      hasher.update(chunk);
-      writeAll(handle, chunk);
+    } else if (Symbol.iterator in source) {
+      for (const chunk of source) {
+        checkSignal(signal);
+        total += chunk.length;
+        if (total > pin.archiveBytes) {
+          break;
+        }
+        hasher.update(chunk);
+        writeAll(handle, chunk);
+      }
     }
   } finally {
     fs.closeSync(handle);
+    if (asyncIterator !== null) {
+      void asyncIterator.return?.().catch(() => {});
+    }
   }
   if (
     total !== pin.archiveBytes ||
@@ -903,6 +965,33 @@ async function fetchArchive(
     throw new CodexRuntimeError({
       message: `${pin.url} does not match its pinned size and sha256`,
     });
+  }
+}
+
+// Restore a verified displaced copy back to paths.bundle if a previous swap crashed between its two renames.
+function restoreDisplaced(paths: BundlePaths, receipt: Receipt): Copy | null {
+  const accepted = receipt.accepted;
+  if (
+    accepted === null ||
+    probe(paths.displaced, true)?.isDirectory() !== true ||
+    probe(paths.displaced, false)?.isSymbolicLink() === true
+  ) {
+    return null;
+  }
+  const { manifest, stamps } = survey(paths.displaced, known([accepted]));
+  if (digest(manifest) !== accepted.tree) {
+    return null;
+  }
+  fs.renameSync(paths.displaced, paths.bundle);
+  return { version: accepted.version, tree: accepted.tree, manifest, stamps };
+}
+
+function removeEmptyDir(dir: string): void {
+  if (
+    probe(dir, true)?.isDirectory() === true &&
+    fs.readdirSync(dir).length === 0
+  ) {
+    fs.rmdirSync(dir);
   }
 }
 
@@ -929,7 +1018,7 @@ function reuse(
 }
 
 // _prepare: download, check, unpack and survey the pin's archive into the work folder's staged tree. A failed
-// or interrupted attempt deletes the work folder, so the next one downloads again.
+// or interrupted attempt removes its own archive and staged output without discarding any displaced copy.
 async function prepare(
   paths: BundlePaths,
   pin: RuntimePin,
@@ -937,7 +1026,8 @@ async function prepare(
   say: (line: string) => void,
   signal: AbortSignal,
 ): Promise<Copy> {
-  deleteTree(paths.work);
+  const archive = path.join(paths.work, "archive.tar.xz");
+  fs.rmSync(archive, { force: true });
   fs.mkdirSync(paths.runtimes, { recursive: true });
   const needed =
     BigInt(pin.archiveBytes) + (BigInt(pin.treeBytes) * 125n) / 100n;
@@ -948,13 +1038,15 @@ async function prepare(
       message: `${paths.runtimes} has ${megabytes(free)} free, and installing runtime ${pin.version} needs ${megabytes(needed)}`,
     });
   }
-  fs.mkdirSync(paths.work);
+  fs.mkdirSync(paths.work, { recursive: true });
+  let touchedStaged = false;
   try {
-    const archive = path.join(paths.work, "archive.tar.xz");
     say(
       `Codex runtime ${pin.version}: downloading ${megabytes(BigInt(pin.archiveBytes))}`,
     );
     await fetchArchive(fetch, pin, archive, signal);
+    touchedStaged = true;
+    deleteTree(paths.staged);
     await extract(archive, paths.staged, signal);
     fs.unlinkSync(archive);
     const { manifest, stamps } = survey(paths.staged, new Map());
@@ -968,7 +1060,11 @@ async function prepare(
     }
     return { version: pin.version, tree: pin.tree, manifest, stamps };
   } catch (error) {
-    deleteTree(paths.work);
+    fs.rmSync(archive, { force: true });
+    if (touchedStaged) {
+      deleteTree(paths.staged);
+    }
+    removeEmptyDir(paths.work);
     throw error;
   }
 }
@@ -1001,18 +1097,24 @@ function guarded<A>(run: () => A): Effect.Effect<A, InstallFailure> {
 function guardedAsync<A>(
   run: (signal: AbortSignal) => Promise<A>,
 ): Effect.Effect<A, InstallFailure> {
-  return Effect.flatMap(
-    Effect.promise((signal) =>
-      run(signal).then(
-        (value) => Result.succeed(value),
-        (error: unknown) => Result.fail(error),
-      ),
-    ),
-    (result) =>
-      Result.isSuccess(result)
-        ? Effect.succeed(result.success)
-        : installFailure(result.failure),
-  );
+  return Effect.callback<A, InstallFailure>((resume) => {
+    const controller = new AbortController();
+    const settled = run(controller.signal).then(
+      (value) => {
+        resume(Effect.succeed(value));
+      },
+      (error: unknown) => {
+        if (error instanceof Interrupted) {
+          return;
+        }
+        resume(installFailure(error));
+      },
+    );
+    return Effect.promise(async () => {
+      controller.abort();
+      await settled;
+    });
+  });
 }
 
 /** Make the bundle hold exactly the pin's tree and return the catalog folder Codex must register, as
@@ -1041,13 +1143,17 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
     paths.lock,
     Effect.gen(function* () {
       const receipt = yield* guarded(() => readReceipt(roots, paths.record));
-      const state = yield* guarded(() =>
-        bundleState(pin, roots, paths, receipt),
-      );
+      let state = yield* guarded(() => bundleState(pin, roots, paths, receipt));
       if (State.$is("Unverified")(state)) {
         return yield* new ConcurrentEditError({
           message: `${paths.bundle}: ${state.reason}; move it aside, then pull again`,
         });
+      }
+      if (State.$is("Absent")(state)) {
+        const restored = yield* guarded(() => restoreDisplaced(paths, receipt));
+        if (restored !== null) {
+          state = State.Verified({ copy: restored });
+        }
       }
       const current = State.$is("Verified")(state) ? state.copy : null;
       if (current !== null && current.tree === pin.tree) {
@@ -1758,11 +1864,13 @@ async function extract(
     stdout: "pipe",
     stderr: "ignore",
   });
+  const onAbort = () => child.kill();
+  signal.addEventListener("abort", onAbort, { once: true });
   const reader = child.stdout.getReader();
   const tar = new TarStream(
     new ByteStream(async () => {
       checkSignal(signal);
-      const next = await reader.read();
+      const next = await raceAbort(reader.read(), signal);
       if (!next.done) {
         return next.value;
       }
@@ -1821,6 +1929,7 @@ async function extract(
     }
     throw error;
   } finally {
+    signal.removeEventListener("abort", onAbort);
     child.kill();
     await child.exited;
   }

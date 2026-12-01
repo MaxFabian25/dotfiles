@@ -9,7 +9,13 @@ import {
   RehearsalFiles,
   installTools,
 } from "../src/index.ts";
-import { setPluginEnabled } from "../src/sync-settings.ts";
+import { patchFields } from "../src/configuration.ts";
+import { PyJsonError } from "../src/py-json.ts";
+import {
+  setClaudePluginEnabled,
+  setPluginEnabled,
+  setSkillRow,
+} from "../src/sync-settings.ts";
 import { tempRoot } from "./pull-fixtures.ts";
 
 const roots: Array<string> = [];
@@ -391,6 +397,172 @@ describe("Files edits", () => {
       plugins: [],
       name: "codex-aligned",
     });
+  });
+
+  test("unpaired UTF-16 surrogates are refused before writing in settings and managed JSON", () => {
+    const dir = root();
+    const settings = path.join(dir, "settings.json");
+    const raw = '{"kept":"\\ud800"}';
+    fs.writeFileSync(settings, raw);
+    const files = new Files(path.join(dir, "backups"));
+    expect(() =>
+      files.jsonSync(settings, (data) => {
+        setClaudePluginEnabled(data, "demo@local", true);
+      }),
+    ).toThrow(PyJsonError);
+    expect(fs.readFileSync(settings, "utf8")).toBe(raw);
+    expect(fs.existsSync(path.join(dir, "backups"))).toBe(false);
+
+    expect(() =>
+      patchFields(bytes(raw), [[["enabled"], true]], "json"),
+    ).toThrow(PyJsonError);
+  });
+
+  test("managed JSON uses Python-compatible numeric equality without equating booleans to numbers", () => {
+    const sole = bytes('{"number":1.0, "other" : "kept"}');
+    const unchanged = patchFields(sole, [[["number"], 1]], "json");
+    expect(Buffer.from(unchanged).equals(Buffer.from(sole))).toBe(true);
+
+    const sibling = bytes('{"count":1.0,"enabled":false}');
+    const patched = patchFields(
+      sibling,
+      [
+        [["count"], 1],
+        [["enabled"], true],
+      ],
+      "json",
+    );
+    expect(new TextDecoder().decode(patched)).toBe(
+      '{\n  "count": 1.0,\n  "enabled": true\n}\n',
+    );
+
+    const boolVsNum = bytes('{"flag":true}');
+    const updated = patchFields(boolVsNum, [[["flag"], 1]], "json");
+    expect(new TextDecoder().decode(updated)).toBe('{\n  "flag": 1\n}\n');
+  });
+
+  test("JSON settings writes accept UTF-8 BOM and UTF-16LE BOM inputs", () => {
+    const dir = root();
+    for (const encoding of ["utf8", "utf16le"] as const) {
+      const target = path.join(dir, `${encoding}.json`);
+      fs.writeFileSync(target, Buffer.from('\ufeff{"keep":"value"}', encoding));
+      const files = new Files(path.join(dir, `backups-${encoding}`));
+      expect(
+        files.jsonSync(target, (data) => {
+          data.set("flag", true);
+        }),
+      ).toBe(true);
+      expect(JSON.parse(fs.readFileSync(target, "utf8"))).toEqual({
+        keep: "value",
+        flag: true,
+      });
+    }
+  });
+
+  test("Windows held-file retry re-checks bytes and refuses if a concurrent edit arrived between attempts", () => {
+    const dir = root();
+    const target = path.join(dir, "settings.json");
+    fs.writeFileSync(target, '{"v":1}\n');
+    const files = new Files(path.join(dir, "backups"), {
+      retries: true,
+      attempts: 3,
+      delaySeconds: 0,
+    });
+    const realRename = fs.renameSync;
+    let calls = 0;
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      calls += 1;
+      if (calls === 1 && to === target) {
+        fs.writeFileSync(target, '{"v":99}\n');
+        throw Object.assign(new Error("Access is denied"), { code: "EACCES" });
+      }
+      return realRename(from, to);
+    });
+    try {
+      expect(() =>
+        files.writeSync(target, bytes('{"v":2}\n'), bytes('{"v":1}\n')),
+      ).toThrow(ChangedDuringWriteError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toBe(1);
+    expect(fs.readFileSync(target, "utf8")).toBe('{"v":99}\n');
+  });
+
+  test("TOML edits support inline plugin tables, dotted siblings, inline skill rows, and split skill tables in both apply and rehearsal", () => {
+    const dir = root();
+    const cases: ReadonlyArray<
+      readonly [
+        string,
+        string,
+        (doc: Parameters<typeof setPluginEnabled>[0]) => void,
+        unknown,
+      ]
+    > = [
+      [
+        "inline-plugin",
+        '[plugins]\n"demo@local" = { enabled = false, extra = 1 } # keep\n',
+        (doc) => setPluginEnabled(doc, "demo@local", true),
+        { plugins: { "demo@local": { enabled: true, extra: 1 } } },
+      ],
+      [
+        "dotted-sibling",
+        'plugins."demo@local".extra = 1 # keep\n',
+        (doc) => setPluginEnabled(doc, "demo@local", true),
+        { plugins: { "demo@local": { enabled: true, extra: 1 } } },
+      ],
+      [
+        "inline-rows",
+        '[skills]\nconfig = [{name="demo", enabled=true}, {name="other", enabled=true}]\n',
+        (doc) => setSkillRow(doc, "name", "demo", "off"),
+        {
+          skills: {
+            config: [
+              { name: "other", enabled: true },
+              { name: "demo", enabled: false },
+            ],
+          },
+        },
+      ],
+      [
+        "separate-rows",
+        '[[skills.config]]\nname="demo"\nenabled=true\n[unrelated]\ncount=2\n[[skills.config]]\nname="other"\nenabled=true\n',
+        (doc) => setSkillRow(doc, "name", "demo", "off"),
+        {
+          unrelated: { count: 2 },
+          skills: {
+            config: [
+              { name: "other", enabled: true },
+              { name: "demo", enabled: false },
+            ],
+          },
+        },
+      ],
+    ];
+
+    for (const [id, before, action, expected] of cases) {
+      const target = path.join(dir, `${id}.toml`);
+      fs.writeFileSync(target, before);
+      // Candidate / rehearsal path: succeeds and leaves file untouched.
+      const rehearsal = new RehearsalFiles();
+      expect(rehearsal.tomlSync(target, action)).toBe(true);
+      expect(fs.readFileSync(target, "utf8")).toBe(before);
+
+      // Apply path: writes valid TOML matching Python's semantics.
+      const files = new Files(path.join(dir, `backups-${id}`));
+      expect(files.tomlSync(target, action)).toBe(true);
+      const after = fs.readFileSync(target, "utf8");
+      expect<unknown>(Bun.TOML.parse(after)).toEqual(expected);
+      if (id === "inline-plugin") {
+        expect(after).toBe(
+          '[plugins]\n"demo@local" = { enabled = true, extra = 1 } # keep\n',
+        );
+      } else if (id === "dotted-sibling") {
+        expect(after).toBe(
+          'plugins."demo@local".extra = 1 # keep\nplugins."demo@local".enabled = true\n',
+        );
+      }
+    }
   });
 });
 

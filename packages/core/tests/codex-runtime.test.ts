@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1179,6 +1180,83 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
     expect(server.calls).toEqual(downloads);
     expect(fs.readdirSync(path.dirname(home.bundle))).toEqual([ROOT]);
     expect(await inspect(home, next)).toEqual([]);
+  });
+
+  test("a failed changed-pin retry after an interrupted swap preserves a working runtime", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const v1 = server.publish("26.1.1");
+    await installed_(home, v1, server);
+    const v2 = server.publish("26.2.1");
+    const spy = cutPower((from) => from === path.join(home.work, "staged"));
+    try {
+      expect((await refused(home, v2, server)).message).toBe("power cut");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(exists(home.bundle)).toBe(false);
+    const v3 = server.publish("26.3.1");
+    const offline = await Effect.runPromise(
+      Effect.result(
+        installCodexRuntime(v3, home.roots, {
+          say: () => {},
+          fetch: () => {
+            throw Object.assign(new Error("offline"), { code: "ENETDOWN" });
+          },
+        }).pipe(Effect.provide(ProcessLock.layer)),
+      ),
+    );
+    expect(Result.isFailure(offline)).toBe(true);
+    expect(exists(home.bundle)).toBe(true);
+    expect(runtimeVersion(home)).toBe("26.1.1");
+    expect(exists(path.join(home.work, "staged"))).toBe(true);
+  });
+
+  test("cancelling an in-flight install finishes cleanup before releasing the lock", async () => {
+    const home = makeHome();
+    const lockFile = path.join(
+      home.home,
+      ".local/state/dotfiles/codex-runtime.lock",
+    );
+    const lockFree = () =>
+      spawnSync("flock", ["-n", lockFile, "true"]).status === 0;
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const abort = new AbortController();
+    const pin: RuntimePin = {
+      version: "26.1.1",
+      url: "https://example.invalid/bundle",
+      archive: `sha256:${"1".repeat(64)}`,
+      archiveBytes: 1,
+      tree: `sha256:${"0".repeat(64)}`,
+      treeBytes: 1,
+      plugins: ["pdf"],
+      platform: "linux",
+    };
+    const run = Effect.runPromiseExit(
+      installCodexRuntime(pin, home.roots, {
+        say: () => {},
+        fetch: async function* () {
+          started.resolve();
+          await resume.promise;
+          yield new Uint8Array([0]);
+        },
+      }).pipe(Effect.provide(ProcessLock.layer)),
+      { signal: abort.signal },
+    );
+    await started.promise;
+    expect(exists(home.work)).toBe(true);
+    expect(lockFree()).toBe(false);
+    abort.abort();
+    await run;
+    expect(exists(home.work)).toBe(false);
+    expect(lockFree()).toBe(true);
+    fs.mkdirSync(home.work, { recursive: true });
+    const laterMarker = path.join(home.work, "later-run");
+    fs.writeFileSync(laterMarker, "keep");
+    resume.resolve();
+    await Bun.sleep(50);
+    expect(exists(laterMarker)).toBe(true);
   });
 
   test("a staged copy edited after a crash is not reused, and the archive is downloaded again", async () => {

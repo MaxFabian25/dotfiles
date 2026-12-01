@@ -1108,4 +1108,77 @@ describe("applyMirrors", () => {
       ]);
       expect(await kit.inspect()).toEqual(NOTHING);
     }));
+
+  test("cross-device backup move verifies copy against isolated source and retains original on failure or mismatch", async () => {
+    // 1. EXDEV success path: moves aside on own volume, copies, verifies, and removes retained source.
+    await withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const before = image(old);
+      const { mirrors } = await kit.inspect();
+      const saved = path.join(kit.home, SAVED, "1.0.0");
+      const realRename = fs.renameSync;
+      const renameSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (from === old && to === saved) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        applyTo(kit, mirrors);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      expect(image(saved)).toEqual(before);
+      expect(fs.existsSync(old)).toBe(false);
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+    });
+
+    // 2. EXDEV mismatch/failure path: retains original at old when copied backup disagrees or copy fails.
+    for (const mode of ["mismatch", "copy-error"] as const) {
+      await withKit("off", async (kit) => {
+        const old = kit.install("1.0.0");
+        const before = image(old);
+        const { mirrors } = await kit.inspect();
+        const saved = path.join(kit.home, SAVED, "1.0.0");
+        const realRename = fs.renameSync;
+        const realCp = fs.cpSync;
+        const renameSpy = spyOn(fs, "renameSync").mockImplementation(
+          (from, to) => {
+            if (from === old && to === saved) {
+              throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+            }
+            return realRename(from, to);
+          },
+        );
+        const cpSpy = spyOn(fs, "cpSync").mockImplementation(
+          (from, to, opts) => {
+            if (to === saved) {
+              if (mode === "copy-error") {
+                throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+              }
+              realCp(from, to, opts);
+              write(path.join(String(to), "corrupt.txt"), "mismatch");
+              return;
+            }
+            return realCp(from, to, opts);
+          },
+        );
+        try {
+          if (mode === "mismatch") {
+            expect(() => applyTo(kit, mirrors)).toThrow(ConcurrentEditError);
+          } else {
+            expect(() => applyTo(kit, mirrors)).toThrow("ENOSPC");
+          }
+        } finally {
+          cpSpy.mockRestore();
+          renameSpy.mockRestore();
+        }
+        expect(image(old)).toEqual(before);
+        expect(fs.existsSync(saved)).toBe(false);
+        expect(fs.existsSync(kit.target)).toBe(false);
+      });
+    }
+  });
 });

@@ -29,8 +29,10 @@ import {
   ABSENT,
   ConcurrentEditError,
   contents,
+  exists,
   image,
   isDirectory,
+  isLinked,
   pathKey,
   physical,
   same,
@@ -538,7 +540,8 @@ export function preflightMirrors(mirrors: ReadonlyArray<Mirror>): void {
 }
 
 // A home's copy moved into the sync backup, or back, with one rename, again while Windows refuses it and
-// the copy is still the one planned; across file systems, copied and then deleted.
+// the copy is still the one planned; across file systems, moved aside on its own volume first, copied,
+// verified against the retained source, and only then removed.
 function moveCopy(
   from: string,
   planned: Image,
@@ -559,8 +562,46 @@ function moveCopy(
     if (errorCodeOf(error) !== "EXDEV") {
       throw error;
     }
-    fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
-    fs.rmSync(from, { recursive: true, force: true });
+    const work = stagingFolder(
+      `.move-${path.basename(from)}-`,
+      path.dirname(from),
+    );
+    const aside = path.join(work, "copy");
+    let movedAside = false;
+    try {
+      whileHeld(
+        () => {
+          fs.renameSync(from, aside);
+          movedAside = true;
+        },
+        () => {
+          unchangedCopy(from, planned);
+        },
+        held,
+      );
+      fs.cpSync(aside, to, { recursive: true, verbatimSymlinks: true });
+      if (!same(image(to), image(aside))) {
+        throw new ConcurrentEditError({
+          message: `Cross-device backup copy failed verification: ${to}`,
+        });
+      }
+      fs.rmSync(work, { recursive: true, force: true });
+    } catch (copyError) {
+      fs.rmSync(to, { recursive: true, force: true });
+      if (movedAside) {
+        if (!exists(from) && !isLinked(from)) {
+          try {
+            fs.renameSync(aside, from);
+            fs.rmSync(work, { recursive: true, force: true });
+          } catch {
+            // Retain the isolated copy in work if restoring to from fails.
+          }
+        }
+      } else {
+        fs.rmSync(work, { recursive: true, force: true });
+      }
+      throw copyError;
+    }
   }
 }
 

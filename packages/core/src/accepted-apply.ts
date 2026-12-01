@@ -11,6 +11,7 @@ import {
   digestOf,
   isCatalogued,
   isClaudeCache,
+  ownPendingWork,
   ownWork,
 } from "./accepted-installations.ts";
 import type {
@@ -59,6 +60,7 @@ import {
   PyObject,
   compareCodePoints,
   dumpsPyJson,
+  encodeStrictUtf8,
   isPyObject,
   parsePyJson,
 } from "./py-json.ts";
@@ -272,7 +274,9 @@ function versioned(tree: string, version: string): void {
     manifest.set("version", version);
     fs.writeFileSync(
       manifestPath,
-      `${dumpsPyJson(manifest, { indent: 2, ensureAscii: false })}\n`,
+      encodeStrictUtf8(
+        `${dumpsPyJson(manifest, { indent: 2, ensureAscii: false })}\n`,
+      ),
     );
     written += 1;
   }
@@ -1230,6 +1234,11 @@ export class AcceptedApply {
   }
 
   private putBack(artifact: Artifact, pending: PendingRecord): void {
+    if (!ownPendingWork(artifact.destination, pending)) {
+      throw new ConcurrentEditError({
+        message: `Unknown partial installation preserved: ${artifact.identity}`,
+      });
+    }
     const destination = pending.target.path;
     const displaced = pending.displaced;
     if (!exists(displaced)) {
@@ -1281,6 +1290,11 @@ export class AcceptedApply {
     const destination = artifact.destination;
     const staged = pending.staged;
     const displaced = pending.displaced;
+    if (!ownPendingWork(destination, pending)) {
+      throw new ConcurrentEditError({
+        message: `Unknown partial installation preserved: ${artifact.identity}`,
+      });
+    }
     if (hasUnowned(actual)) {
       throw new ConcurrentEditError({
         message: `Unowned tree content preserved: ${destination}`,
@@ -1512,7 +1526,7 @@ export class AcceptedApply {
       record.entry.set("installPath", folder);
       files.writeSync(
         path.join(this.roots.claudeHome, "plugins", "installed_plugins.json"),
-        new TextEncoder().encode(
+        encodeStrictUtf8(
           dumpsPyJson(record.data, { indent: 2, ensureAscii: false }),
         ),
         record.before,

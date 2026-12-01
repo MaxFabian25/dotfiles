@@ -275,6 +275,34 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(os.listdir(runtime.bundle.parent), [cr.ROOT])
             self.assertEqual((runtime.inspect(new), runtime.verify(new)), ((), 0))
 
+    @not_on_windows
+    def test_a_failed_changed_pin_retry_after_an_interrupted_swap_preserves_a_working_runtime(self):
+        with Runtime() as runtime:
+            v1 = runtime.publish('26.1.1')
+            runtime.install(v1)
+            v2 = runtime.publish('26.2.1')
+            rename, renames = Path.rename, []
+
+            def crash_on_the_second_rename(path, target):
+                renames.append(path)
+                if len(renames) == 2:
+                    raise OSError('power cut')
+                return rename(path, target)
+
+            with mock.patch.object(Path, 'rename', crash_on_the_second_rename), self.assertRaises(OSError):
+                runtime.install(v2)
+            self.assertFalse(runtime.bundle.exists())
+            v3 = runtime.publish('26.3.1')
+
+            def offline(_url):
+                raise OSError('offline')
+
+            with self.assertRaises(OSError):
+                cr.install(v3, runtime.roots, fetch=offline, say=lambda _line: None)
+            self.assertTrue(runtime.bundle.is_dir())
+            self.assertEqual(json.loads((runtime.bundle / 'runtime.json').read_text())['bundleVersion'], '26.1.1')
+            self.assertTrue((runtime.work / 'staged').is_dir())
+
     def test_a_folder_this_device_did_not_install_is_refused_and_left_alone(self):
         with Runtime() as runtime:
             pin = runtime.publish('26.1.1')

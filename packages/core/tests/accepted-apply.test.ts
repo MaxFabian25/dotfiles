@@ -915,6 +915,43 @@ describe("a move Windows refuses", () => {
     expect(fs.existsSync(npmrc)).toBe(false);
   });
 
+  test("tampered staging or displaced paths in a pending receipt are refused without touching outside paths", async () => {
+    for (const fieldName of ["staged", "displaced"] as const) {
+      const f = fixture();
+      const { loose } = await releaseInPlace(f);
+      const refused = refusing(f, (_source, target) => target === loose);
+      try {
+        await stopped(f);
+      } finally {
+        refused.restore();
+      }
+      const file = receiptFile(f, LOOSE);
+      const raw = asRecord(JSON.parse(read(file)));
+      const pending = asRecord(raw["pending"]);
+      const outside = path.join(
+        f.roots.home,
+        `outside-${fieldName}`,
+        "nested",
+        fieldName,
+      );
+      const updated = {
+        ...raw,
+        pending: { ...pending, [fieldName]: outside },
+      };
+      const tampered = `${JSON.stringify(updated, null, 2)}\n`;
+      write(file, tampered);
+
+      const message = await stopped(f);
+      expect(message).toContain(
+        `Unknown partial installation preserved: ${LOOSE}`,
+      );
+      expect(
+        fs.existsSync(path.join(f.roots.home, `outside-${fieldName}`)),
+      ).toBe(false);
+      expect(read(file)).toBe(tampered);
+    }
+  });
+
   test("of a receipt save stops the sync, and the next sync finishes (test_a_pending_replacement_whose_first_save_windows_refuses_stops_the_sync_and_the_next_sync_finishes)", async () => {
     for (const savesAllowed of [0, 1]) {
       const f = fixture();

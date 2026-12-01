@@ -23,8 +23,10 @@ import {
   Install,
   PackageBuilder,
   Pin,
+  PyObject,
   changedPackages,
   factKeyId,
+  parsePyJson,
   planExitCode,
 } from "../src/index.ts";
 import type {
@@ -734,6 +736,116 @@ describe("marketplaces", () => {
     expect(urlMismatch).toContain(
       "Native marketplace source disagrees with settings: skills",
     );
+
+    // Lossless typed comparison: boolean vs numeric metadata and large-integer metadata never collide.
+    const pyObj = (text: string): PyObject => {
+      const parsed = parsePyJson(text);
+      if (!(parsed instanceof PyObject)) {
+        throw new Error("expected JSON object");
+      }
+      return parsed;
+    };
+    const boolVsNum = await Effect.runPromise(
+      inspectNativeMarketplace(
+        f.roots,
+        "skills",
+        pyObj(
+          JSON.stringify({
+            source: {
+              source: "git",
+              url: upstream,
+              ref: newCommit,
+              flag: true,
+            },
+            autoUpdate: false,
+          }),
+        ),
+        pyObj(
+          JSON.stringify({
+            source: { source: "git", url: upstream, ref: newCommit, flag: 1 },
+            installLocation: cache,
+            autoUpdate: false,
+          }),
+        ),
+      ).pipe(Effect.provide(HOST_LAYERS)),
+    ).then(
+      () => "ok",
+      (error: unknown) =>
+        String(error instanceof Error ? error.message : error),
+    );
+    expect(boolVsNum).toContain(
+      "Native marketplace source disagrees with settings: skills",
+    );
+
+    const bigIntDiff = await Effect.runPromise(
+      inspectNativeMarketplace(
+        f.roots,
+        "skills",
+        pyObj(
+          `{"source":{"source":"git","url":${JSON.stringify(upstream)},"ref":${JSON.stringify(newCommit)},"id":9007199254740992},"autoUpdate":false}`,
+        ),
+        pyObj(
+          `{"source":{"source":"git","url":${JSON.stringify(upstream)},"ref":${JSON.stringify(newCommit)},"id":9007199254740993},"installLocation":${JSON.stringify(cache)},"autoUpdate":false}`,
+        ),
+      ).pipe(Effect.provide(HOST_LAYERS)),
+    ).then(
+      () => "ok",
+      (error: unknown) =>
+        String(error instanceof Error ? error.message : error),
+    );
+    expect(bigIntDiff).toContain(
+      "Native marketplace source disagrees with settings: skills",
+    );
+
+    // Registration files encoded with UTF-8 BOM or UTF-16LE BOM are read consistently.
+    for (const encoding of ["utf8", "utf16le"] as const) {
+      fs.writeFileSync(
+        settingsPath,
+        Buffer.from(
+          `\ufeff${JSON.stringify({
+            extraKnownMarketplaces: {
+              skills: {
+                source: { source: "git", url: upstream, ref: newCommit },
+                autoUpdate: false,
+              },
+            },
+          })}`,
+          encoding,
+        ),
+      );
+      fs.writeFileSync(
+        registryPath,
+        Buffer.from(
+          `\ufeff${JSON.stringify({
+            skills: {
+              source: { source: "git", url: upstream, ref: oldCommit },
+              installLocation: cache,
+              autoUpdate: false,
+            },
+          })}`,
+          encoding,
+        ),
+      );
+      await runSteps(
+        operation(
+          f,
+          hostPlan([
+            difference(
+              { host: "claude", surface: "marketplace", subject: "skills" },
+              FactValue.GitMarketplace({ url: upstream, commit: newCommit }),
+              "skills",
+            ),
+          ]),
+        ),
+      );
+      expect<unknown>(JSON.parse(read(registryPath))).toEqual({
+        skills: {
+          source: { source: "git", url: upstream, ref: newCommit },
+          installLocation: cache,
+          autoUpdate: false,
+        },
+      });
+    }
   });
 });
 

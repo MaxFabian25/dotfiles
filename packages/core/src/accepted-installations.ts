@@ -763,6 +763,11 @@ export class AcceptedInstallations {
   }
 
   knownPending(artifact: Artifact, pending: PendingRecord): Image {
+    if (!ownPendingWork(artifact.destination, pending)) {
+      throw new ConcurrentEditError({
+        message: `Unknown partial installation preserved: ${artifact.identity}`,
+      });
+    }
     let actual = this.readAsRecorded(artifact, pending, pending.target.path);
     let displacedKnown = false;
     if (truthy(pending.displaced) && same(actual, ABSENT)) {
@@ -790,6 +795,9 @@ export class AcceptedInstallations {
   }
 
   stopped(artifact: Artifact, pending: PendingRecord): Stop | null {
+    if (!ownPendingWork(artifact.destination, pending)) {
+      return null;
+    }
     const target = pending.target.path;
     const displaced = pending.displaced;
     const actual = this.readAsRecorded(artifact, pending, target);
@@ -1393,6 +1401,70 @@ export function ownWork(destination: string, held: string): boolean {
     !isLinked(work) &&
     isDirectory(work)
   );
+}
+
+/** Validate target, staging and displaced paths of a pending receipt as a single unit against destination's
+ * designated swap directory. Permits a genuinely missing work folder on first attempt while validating its
+ * location, naming and existing parent chain independently of existence. */
+export function ownPendingWork(
+  destination: string,
+  pending: PendingRecord,
+): boolean {
+  const target = pending.target.path;
+  const staged = pending.staged;
+  const displaced = pending.displaced;
+  if (
+    !path.isAbsolute(target) ||
+    !path.isAbsolute(staged) ||
+    !path.isAbsolute(displaced) ||
+    !samePath(target, destination)
+  ) {
+    return false;
+  }
+  const destResolved = path.resolve(destination);
+  const destParent = path.dirname(destResolved);
+  const work = path.dirname(staged);
+  const workResolved = path.resolve(work);
+  const prefix = `.sync-${path.basename(destResolved)}-`;
+  const name = path.basename(workResolved);
+  if (
+    path.basename(staged) !== "staged" ||
+    path.basename(displaced) !== "displaced" ||
+    !name.startsWith(prefix) ||
+    !/^[0-9a-f]{32}$/u.test(name.slice(prefix.length))
+  ) {
+    return false;
+  }
+  if (
+    path.resolve(staged) !== path.join(workResolved, "staged") ||
+    path.resolve(displaced) !== path.join(workResolved, "displaced") ||
+    path.dirname(workResolved) !== destParent ||
+    !samePath(path.dirname(displaced), work) ||
+    !samePath(path.dirname(work), path.dirname(destination))
+  ) {
+    return false;
+  }
+  if (isLinked(work) || isLinked(staged) || isLinked(displaced)) {
+    return false;
+  }
+  if (exists(work) && !isDirectory(work)) {
+    return false;
+  }
+  let ancestor = destParent;
+  for (;;) {
+    if (exists(ancestor) || isLinked(ancestor)) {
+      if (!isDirectory(ancestor)) {
+        return false;
+      }
+      break;
+    }
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) {
+      break;
+    }
+    ancestor = parent;
+  }
+  return true;
 }
 
 function rebind(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {

@@ -332,6 +332,157 @@ export function samePyJson(a: PyJson, b: PyJson): boolean {
   );
 }
 
+function equalPyNumber(
+  a: PyNumber,
+  b: PyNumber,
+  strictNumberType: boolean,
+): boolean {
+  if (strictNumberType && a.isInt !== b.isInt) {
+    return false;
+  }
+  if (a.isInt && b.isInt) {
+    return BigInt(a.lexeme) === BigInt(b.lexeme);
+  }
+  if (!a.isInt && !b.isInt) {
+    return Number(a.lexeme) === Number(b.lexeme);
+  }
+  const intNum = a.isInt ? a : b;
+  const fltNum = a.isInt ? b : a;
+  const fltVal = Number(fltNum.lexeme);
+  if (!Number.isFinite(fltVal) || !Number.isInteger(fltVal)) {
+    return false;
+  }
+  return BigInt(fltVal) === BigInt(intNum.lexeme);
+}
+
+function comparePyJson(
+  a: PyJson,
+  b: PyJson,
+  strictNumberType: boolean,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  if (typeof a === "boolean" || typeof b === "boolean") {
+    return false;
+  }
+  if (typeof a === "string" || typeof b === "string") {
+    return false;
+  }
+  if (a instanceof PyNumber || b instanceof PyNumber) {
+    return (
+      a instanceof PyNumber &&
+      b instanceof PyNumber &&
+      equalPyNumber(a, b, strictNumberType)
+    );
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, index) =>
+        comparePyJson(item, b[index] ?? null, strictNumberType),
+      )
+    );
+  }
+  if (a.entries.size !== b.entries.size) {
+    return false;
+  }
+  for (const [key, value] of a.entries) {
+    if (!b.has(key)) {
+      return false;
+    }
+    if (!comparePyJson(value, b.get(key) ?? null, strictNumberType)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Value equality for managed JSON fields: 1.0 equals 1, while true does not equal 1, and large integers compare
+ * with arbitrary precision. */
+export function equalPyJson(a: PyJson, b: PyJson): boolean {
+  return comparePyJson(a, b, false);
+}
+
+/** Lossless typed equality for registration snapshots: preserves integer/float/boolean distinction and
+ * arbitrary-precision integer values. */
+export function exactPyJsonEqual(a: PyJson, b: PyJson): boolean {
+  return comparePyJson(a, b, true);
+}
+
+/** Encode text as strict UTF-8, refusing unpaired UTF-16 surrogates as Python's str.encode('utf-8') does. */
+export function encodeStrictUtf8(text: string): Uint8Array {
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 1;
+        continue;
+      }
+      throw new PyJsonError({
+        message: `Unpaired UTF-16 surrogate U+${unit.toString(16).toUpperCase().padStart(4, "0")} cannot be encoded as UTF-8`,
+      });
+    }
+    if (unit >= 0xdc00 && unit <= 0xdfff) {
+      throw new PyJsonError({
+        message: `Unpaired UTF-16 surrogate U+${unit.toString(16).toUpperCase().padStart(4, "0")} cannot be encoded as UTF-8`,
+      });
+    }
+  }
+  return new TextEncoder().encode(text);
+}
+
+function decodeStrictEncoding(
+  encoding: "utf-8" | "utf-16le" | "utf-16be",
+  data: Uint8Array,
+): string {
+  try {
+    return new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(
+      data,
+    );
+  } catch (error) {
+    throw new PyJsonError({
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/** Decode JSON bytes as Python's json.loads(bytes) does: UTF-8 (with or without BOM) and UTF-16LE/BE (with BOM
+ * or null-byte detection). */
+export function decodeJsonBytes(data: Uint8Array): string {
+  if (
+    data.length >= 3 &&
+    data[0] === 0xef &&
+    data[1] === 0xbb &&
+    data[2] === 0xbf
+  ) {
+    return decodeStrictEncoding("utf-8", data.subarray(3));
+  }
+  if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) {
+    return decodeStrictEncoding("utf-16be", data.subarray(2));
+  }
+  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) {
+    return decodeStrictEncoding("utf-16le", data.subarray(2));
+  }
+  if (data.length >= 2) {
+    const b0 = data[0] ?? 0;
+    const b1 = data[1] ?? 0;
+    if (b0 === 0 && b1 !== 0) {
+      return decodeStrictEncoding("utf-16be", data);
+    }
+    if (b0 !== 0 && b1 === 0) {
+      return decodeStrictEncoding("utf-16le", data);
+    }
+  }
+  return decodeStrictEncoding("utf-8", data);
+}
+
 // A parsed value as a plain JavaScript value, for code that only reads it.
 export function plainOf(value: PyJson | undefined): unknown {
   if (value === undefined || value === null || typeof value !== "object") {

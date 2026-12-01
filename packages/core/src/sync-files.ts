@@ -4,13 +4,21 @@ import * as path from "node:path";
 import { Effect, Schema } from "effect";
 import { escapeJsonNonAscii } from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
+import type { HeldRetries } from "./portable.ts";
 import {
   errorCodeOf,
   osErrorText,
   textModeLines,
   utcStamp,
 } from "./portable.ts";
-import { PyObject, dumpsPyJson, isPyObject, parsePyJson } from "./py-json.ts";
+import {
+  PyObject,
+  decodeJsonBytes,
+  dumpsPyJson,
+  encodeStrictUtf8,
+  isPyObject,
+  parsePyJson,
+} from "./py-json.ts";
 import { editToml } from "./toml-edit.ts";
 import type { TomlDocument } from "./toml-edit.ts";
 
@@ -76,18 +84,28 @@ function followed(target: string): string {
     : target;
 }
 
-/** os.replace, again while Windows refuses it because another process holds the file open. */
-function replace(source: string, target: string): void {
+/** os.replace, again while Windows refuses it because another process holds the file open, re-checking
+ * expected bytes and binding before each retry. */
+function replace(
+  source: string,
+  target: string,
+  beforeRetry: () => void,
+  held?: HeldRetries,
+): void {
+  const retries = held?.retries ?? process.platform === "win32";
+  const maxAttempts = held?.attempts ?? 20;
+  const delayMs = held !== undefined ? held.delaySeconds * 1000 : 250;
   for (let attempt = 1; ; attempt += 1) {
     try {
       fs.renameSync(source, target);
       return;
     } catch (error) {
-      const held = ["EPERM", "EACCES", "EBUSY"].includes(errorCodeOf(error));
-      if (process.platform !== "win32" || !held || attempt === 20) {
+      const refused = ["EPERM", "EACCES", "EBUSY"].includes(errorCodeOf(error));
+      if (!retries || !refused || attempt >= maxAttempts) {
         throw error;
       }
-      Bun.sleepSync(250);
+      Bun.sleepSync(delayMs);
+      beforeRetry();
     }
   }
 }
@@ -100,9 +118,11 @@ export class Files {
   readonly saved = new Map<string, Uint8Array | null>();
   readonly changed: Array<string> = [];
   readonly backup: string;
+  readonly held: HeldRetries | undefined;
 
-  constructor(backup: string) {
+  constructor(backup: string, held?: HeldRetries) {
     this.backup = backup;
+    this.held = held;
   }
 
   remember(target: string) {
@@ -193,15 +213,21 @@ export class Files {
       folder,
       `.sync-${crypto.randomBytes(6).toString("hex")}`,
     );
+    const checkUnchanged = () => {
+      if (
+        followed(target) !== resolved ||
+        !sameBytes(readIfFile(resolved), before)
+      ) {
+        throw changed;
+      }
+    };
     try {
       const found = fs.statSync(resolved, { throwIfNoEntry: false })?.mode;
       const mode = found === undefined ? 0o600 : found & 0o777;
       fs.writeFileSync(temporary, data, { mode, flag: "wx" });
       fs.chmodSync(temporary, mode);
-      if (!sameBytes(readIfFile(resolved), before)) {
-        throw changed;
-      }
-      replace(temporary, resolved);
+      checkUnchanged();
+      replace(temporary, resolved, checkUnchanged, this.held);
     } finally {
       fs.rmSync(temporary, { force: true });
     }
@@ -214,7 +240,7 @@ export class Files {
   jsonSync(target: string, change: (data: PyObject) => void): boolean {
     const before = readIfFile(target);
     const data =
-      before === null ? new PyObject() : parsePyJson(decoded(before, true));
+      before === null ? new PyObject() : parsePyJson(decodeJsonBytes(before));
     if (!isPyObject(data)) {
       throw new FilesError({
         path: target,
@@ -228,7 +254,7 @@ export class Files {
     }
     return this.writeSync(
       target,
-      new TextEncoder().encode(
+      encodeStrictUtf8(
         `${dumpsPyJson(data, { indent: 2, ensureAscii: false })}\n`,
       ),
       before,
@@ -243,7 +269,7 @@ export class Files {
     change: (data: PyObject) => void,
   ): boolean {
     const data =
-      before === null ? new PyObject() : parsePyJson(decoded(before, true));
+      before === null ? new PyObject() : parsePyJson(decodeJsonBytes(before));
     if (!isPyObject(data)) {
       throw new FilesError({
         path: target,
@@ -255,7 +281,7 @@ export class Files {
     const after =
       before !== null && dumpsPyJson(data, { sortKeys: true }) === original
         ? before
-        : new TextEncoder().encode(
+        : encodeStrictUtf8(
             `${dumpsPyJson(data, { indent: 2, ensureAscii: false })}\n`,
           );
     return this.writeSync(target, after, before);

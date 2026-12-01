@@ -63,10 +63,13 @@ import type { Mirror } from "./profile-plugins.ts";
 import {
   PyObject,
   compareCodePoints,
+  decodeJsonBytes,
+  exactPyJsonEqual,
   isPyObject,
-  plainOf,
+  parsePyJson,
   pyOf,
 } from "./py-json.ts";
+import type { PyJson } from "./py-json.ts";
 import { resolveChildPath } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
 import { Files, RehearsalFiles, backupDirectory } from "./sync-files.ts";
@@ -872,17 +875,19 @@ export class HostApply extends HostSteps {
         settings: readJsonOr(settingsPath),
         registry: readJsonOr(registryPath),
       }));
-      const known = isPlainRecord(settings)
-        ? settings["extraKnownMarketplaces"]
+      const known = isPyObject(settings)
+        ? settings.get("extraKnownMarketplaces")
         : undefined;
-      const configuredValue = isPlainRecord(known)
-        ? known[spec.name]
+      const configuredValue = isPyObject(known)
+        ? known.get(spec.name)
         : undefined;
-      const configured = isPlainRecord(configuredValue) ? configuredValue : {};
-      const registeredValue = isPlainRecord(registry)
-        ? registry[spec.name]
+      const configured = isPyObject(configuredValue)
+        ? configuredValue
+        : new PyObject();
+      const registeredValue = isPyObject(registry)
+        ? registry.get(spec.name)
         : undefined;
-      const registered = isPlainRecord(registeredValue)
+      const registered = isPyObject(registeredValue)
         ? registeredValue
         : undefined;
       const native: NativeMarketplaceInfo | null =
@@ -923,7 +928,7 @@ export class HostApply extends HostSteps {
           spec.name,
         );
         if (
-          Object.keys(found.configured).length > 0 ||
+          found.configured.entries.size > 0 ||
           exists(destination) ||
           isLinked(destination)
         ) {
@@ -959,7 +964,10 @@ export class HostApply extends HostSteps {
         const entries = isPyObject(holder) ? holder : new PyObject();
         const entry = entries.get(spec.name);
         if (
-          !same(plainOf(entry), settings ? configured : (registered ?? null))
+          !exactPyJsonEqual(
+            entry ?? null,
+            settings ? configured : (registered ?? null),
+          )
         ) {
           throw new ConcurrentEditError({
             message: `Native marketplace registration changed: ${spec.name}`,
@@ -1206,8 +1214,10 @@ function pyObject(value: Readonly<Record<string, unknown>>): PyObject {
   return converted instanceof PyObject ? converted : new PyObject();
 }
 
-function readJsonOr(file: string): unknown {
-  return fs.existsSync(file) ? JSON.parse(utf8(fs.readFileSync(file))) : {};
+function readJsonOr(file: string): PyJson {
+  return fs.existsSync(file)
+    ? parsePyJson(decodeJsonBytes(fs.readFileSync(file)))
+    : new PyObject();
 }
 
 function stageSource(source: string, destination: string): void {

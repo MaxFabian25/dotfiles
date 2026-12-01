@@ -439,6 +439,166 @@ function newPair(key: string, valueRaw: string): Pair {
   };
 }
 
+function newDottedPair(key: ReadonlyArray<string>, valueRaw: string): Pair {
+  return {
+    kind: "pair",
+    indent: "",
+    keyRaw: key.map(renderKey).join("."),
+    key: [...key],
+    sep: " = ",
+    valueRaw,
+    rest: "\n",
+  };
+}
+
+function renderAnyValue(value: unknown): string {
+  if (typeof value === "string") {
+    return basicString(value);
+  }
+  if (typeof value === "boolean") {
+    return value ? "true" : "false";
+  }
+  if (typeof value === "number") {
+    return Number.isInteger(value)
+      ? String(value)
+      : renderValue(new TomlFloat(value));
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(renderAnyValue).join(", ")}]`;
+  }
+  if (isTable(value)) {
+    const entries = Object.entries(value).map(
+      ([k, v]) => `${renderKey(k)} = ${renderAnyValue(v)}`,
+    );
+    return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
+  }
+  return refuse(`unsupported TOML value: ${typeof value}`);
+}
+
+function editInlineTable(
+  raw: string,
+  subPath: ReadonlyArray<string>,
+  value: TomlValue,
+): string {
+  const scanner = new Scanner(raw);
+  scanner.spaces();
+  if (scanner.peek() !== "{") {
+    return refuse("expected an inline table");
+  }
+  scanner.at += 1;
+  const skipWsAndComments = () => {
+    while (!scanner.done) {
+      const c = scanner.peek();
+      if (c === " " || c === "\t" || c === "\n" || c === "\r") {
+        scanner.at += 1;
+      } else if (c === "#") {
+        while (!scanner.atLineEnd()) {
+          scanner.at += 1;
+        }
+      } else {
+        break;
+      }
+    }
+  };
+  const scanInlineValue = (): { start: number; end: number; raw: string } => {
+    const start = scanner.at;
+    if (scanner.string()) {
+      const end = scanner.at;
+      return { start, end, raw: raw.slice(start, end) };
+    }
+    if (scanner.peek() === "[" || scanner.peek() === "{") {
+      const val = scanner.value();
+      return { start, end: scanner.at, raw: val };
+    }
+    while (!scanner.done) {
+      const c = scanner.peek();
+      if (c === "," || c === "}" || c === "#" || c === "\n" || c === "\r") {
+        break;
+      }
+      scanner.at += 1;
+    }
+    const trimmed = raw.slice(start, scanner.at).replace(/[ \t]+$/u, "");
+    const end = start + trimmed.length;
+    scanner.at = end;
+    if (trimmed === "") {
+      return scanner.fail("expected a value");
+    }
+    return { start, end, raw: trimmed };
+  };
+
+  interface InlineEntry {
+    readonly key: ReadonlyArray<string>;
+    readonly valStart: number;
+    readonly valEnd: number;
+    readonly valRaw: string;
+  }
+  const entries: Array<InlineEntry> = [];
+  for (;;) {
+    skipWsAndComments();
+    if (scanner.peek() === "}") {
+      break;
+    }
+    const key = scanner.keyParts();
+    skipWsAndComments();
+    if (scanner.peek() !== "=") {
+      return scanner.fail("expected '=' in inline table");
+    }
+    scanner.at += 1;
+    skipWsAndComments();
+    const val = scanInlineValue();
+    entries.push({
+      key,
+      valStart: val.start,
+      valEnd: val.end,
+      valRaw: val.raw,
+    });
+    skipWsAndComments();
+    if (scanner.peek() === ",") {
+      scanner.at += 1;
+      continue;
+    }
+    if (scanner.peek() === "}") {
+      break;
+    }
+    return scanner.fail("expected ',' or '}' in inline table");
+  }
+  const closeAt = scanner.at;
+
+  for (const entry of entries) {
+    if (samePath(entry.key, subPath)) {
+      const replaced = replacementRaw(entry.valRaw, value);
+      return raw.slice(0, entry.valStart) + replaced + raw.slice(entry.valEnd);
+    }
+    if (
+      entry.key.length < subPath.length &&
+      startsWith(subPath, entry.key) &&
+      entry.valRaw.trim().startsWith("{")
+    ) {
+      const replaced = editInlineTable(
+        entry.valRaw,
+        subPath.slice(entry.key.length),
+        value,
+      );
+      return raw.slice(0, entry.valStart) + replaced + raw.slice(entry.valEnd);
+    }
+  }
+
+  const addition = `${subPath.map(renderKey).join(".")} = ${renderValue(value)}`;
+  if (entries.length === 0) {
+    return `{ ${addition} }`;
+  }
+  const lastEnd = entries[entries.length - 1]?.valEnd ?? closeAt;
+  const trailing = raw.slice(lastEnd, closeAt);
+  const comma = trailing.includes(",") ? "" : ", ";
+  return (
+    raw.slice(0, lastEnd) +
+    comma +
+    addition +
+    (trailing.includes(",") ? trailing : trailing) +
+    raw.slice(closeAt)
+  );
+}
+
 const BLANK: () => Other = () => ({ kind: "other", text: "\n", blank: true });
 
 export class TomlDocument {
@@ -744,6 +904,78 @@ export class TomlDocument {
     return undefined;
   }
 
+  private ensureExpectedTable(path: ReadonlyArray<string>): Plain {
+    let table = this.expected;
+    for (const key of path) {
+      const next = table[key];
+      if (next === undefined) {
+        const created: Plain = {};
+        table[key] = created;
+        table = created;
+      } else if (isTable(next)) {
+        table = next;
+      } else {
+        return refuse(`${path.join(".")} is not a table`);
+      }
+    }
+    return table;
+  }
+
+  private findInlineAncestor(
+    path: ReadonlyArray<string>,
+  ):
+    | { readonly pair: Pair; readonly subPath: ReadonlyArray<string> }
+    | undefined {
+    for (let k = path.length - 1; k >= 1; k -= 1) {
+      const prefix = path.slice(0, k);
+      const parent = prefix.slice(0, -1);
+      const leaf = prefix[k - 1] ?? "";
+      const pair =
+        this.bodyOf(parent)?.find(
+          (e): e is Pair => e.kind === "pair" && samePath(e.key, [leaf]),
+        ) ?? this.dottedPair(prefix);
+      if (pair !== undefined && pair.valueRaw.trim().startsWith("{")) {
+        return { pair, subPath: path.slice(k) };
+      }
+    }
+    return undefined;
+  }
+
+  private findDottedScope(
+    tablePath: ReadonlyArray<string>,
+  ):
+    | { readonly owner: Section | null; readonly scope: ReadonlyArray<string> }
+    | undefined {
+    const scopes: Array<
+      readonly [Section | null, ReadonlyArray<string>, ReadonlyArray<Entry>]
+    > = [
+      [null, [], this.root],
+      ...this.sections
+        .filter((s) => !s.aot)
+        .map((s) => [s, s.path, s.body] as const),
+    ];
+    for (const [owner, scope, body] of scopes) {
+      if (!startsWith(tablePath, scope)) {
+        continue;
+      }
+      for (const entry of body) {
+        if (entry.kind !== "pair" || entry.key.length <= 1) {
+          continue;
+        }
+        const fullKey = [...scope, ...entry.key];
+        const keyTable = fullKey.slice(0, -1);
+        if (
+          startsWith(keyTable, tablePath) ||
+          (startsWith(tablePath, [...scope, entry.key[0] ?? ""]) &&
+            !this.sections.some((s) => startsWith(s.path, tablePath)))
+        ) {
+          return { owner, scope };
+        }
+      }
+    }
+    return undefined;
+  }
+
   // table[key] = value: an existing value is replaced where it is, with its comment, and a new one goes
   // into its table, which is created when missing.
   set(path: ReadonlyArray<string>, value: TomlValue): void {
@@ -755,8 +987,29 @@ export class TomlDocument {
       ) ?? this.dottedPair(path);
     if (pair !== undefined) {
       pair.valueRaw = replacementRaw(pair.valueRaw, value);
-      this.tableAt(tablePath)[leaf] = plainValue(value);
+      this.ensureExpectedTable(tablePath)[leaf] = plainValue(value);
       return;
+    }
+    const inline = this.findInlineAncestor(path);
+    if (inline !== undefined) {
+      inline.pair.valueRaw = editInlineTable(
+        inline.pair.valueRaw,
+        inline.subPath,
+        value,
+      );
+      this.ensureExpectedTable(tablePath)[leaf] = plainValue(value);
+      return;
+    }
+    if (tablePath.length > 0 && this.tableSection(tablePath) === undefined) {
+      const dotted = this.findDottedScope(tablePath);
+      if (dotted !== undefined) {
+        this.insertPair(
+          dotted.owner,
+          newDottedPair(path.slice(dotted.scope.length), renderValue(value)),
+        );
+        this.ensureExpectedTable(tablePath)[leaf] = plainValue(value);
+        return;
+      }
     }
     const owner = tablePath.length === 0 ? null : this.ensureSection(tablePath);
     this.insertPair(owner, newPair(leaf, renderValue(value)));
@@ -799,33 +1052,71 @@ export class TomlDocument {
     );
   }
 
-  // The rows of the array of tables at path, which must sit together.
+  // The rows of the array of tables at path, whether contiguous, split by another table, or stored as
+  // an inline array of tables.
   rows(path: ReadonlyArray<string>): Array<TomlRow> {
     const indexes = this.sections.flatMap((s, i) =>
       s.aot && samePath(s.path, path) ? [i] : [],
     );
-    const first = indexes[0];
-    const last = indexes.at(-1);
-    if (first !== undefined && last !== undefined) {
-      for (const section of this.sections.slice(first, last + 1)) {
-        if (!section.aot || !samePath(section.path, path)) {
-          refuse(
-            `the [[${path.join(".")}]] tables are split by another table; put them together`,
-          );
+    const values = this.get(path);
+    if (indexes.length > 0) {
+      return indexes.map((index, i) => {
+        const row: unknown = Array.isArray(values) ? values[i] : undefined;
+        return new TomlRow(
+          this,
+          must(this.sections[index], "a row"),
+          isTable(row)
+            ? row
+            : refuse(`[[${path.join(".")}]] row ${String(i)} is not a table`),
+        );
+      });
+    }
+    if (Array.isArray(values) && values.length > 0 && values.every(isTable)) {
+      return values.map((row) => {
+        const section = this.newSection(path, true, "");
+        for (const [k, v] of Object.entries(row)) {
+          section.body.push(newPair(k, renderAnyValue(v)));
         }
+        return new TomlRow(this, section, row);
+      });
+    }
+    return [];
+  }
+
+  private deleteKey(path: ReadonlyArray<string>): void {
+    const tablePath = path.slice(0, -1);
+    const leaf = must(path.at(-1), "an empty key path");
+    const body = this.bodyOf(tablePath);
+    if (body !== undefined) {
+      const at = body.findIndex(
+        (e) => e.kind === "pair" && samePath(e.key, [leaf]),
+      );
+      if (at >= 0) {
+        body.splice(at, 1);
+        Reflect.deleteProperty(this.tableAt(tablePath), leaf);
+        return;
       }
     }
-    const values = this.get(path);
-    return indexes.map((index, i) => {
-      const row: unknown = Array.isArray(values) ? values[i] : undefined;
-      return new TomlRow(
-        this,
-        must(this.sections[index], "a row"),
-        isTable(row)
-          ? row
-          : refuse(`[[${path.join(".")}]] row ${String(i)} is not a table`),
+    const scopes: Array<readonly [ReadonlyArray<string>, Array<Entry>]> = [
+      [[], this.root],
+      ...this.sections
+        .filter((s) => !s.aot)
+        .map((s) => [s.path, s.body] as const),
+    ];
+    for (const [scope, entries] of scopes) {
+      const at = entries.findIndex(
+        (e) =>
+          e.kind === "pair" &&
+          e.key.length > 1 &&
+          samePath([...scope, ...e.key], path),
       );
-    });
+      if (at >= 0) {
+        entries.splice(at, 1);
+        Reflect.deleteProperty(this.tableAt(tablePath), leaf);
+        return;
+      }
+    }
+    refuse(`${path.join(".")} is not a key of its own table`);
   }
 
   // parent[key] = [kept rows..., new rows...], as _skills assigns skills.config: tomlkit writes the array
@@ -837,7 +1128,9 @@ export class TomlDocument {
   ): void {
     const parentPath = path.slice(0, -1);
     const leaf = must(path.at(-1), "an empty key path");
-    const current = this.rows(path);
+    const aotIndexes = this.sections.flatMap((s, i) =>
+      s.aot && samePath(s.path, path) ? [i] : [],
+    );
     const values = [...kept.map((row) => row.values), ...added.map(plainRow)];
     const built: Array<Section> = [
       ...kept.map((row) => {
@@ -845,7 +1138,7 @@ export class TomlDocument {
         while (isBlank(body.at(-1))) {
           body.pop();
         }
-        return { ...row.section, body };
+        return { ...row.section, indent: "", body };
       }),
       ...added.map((fields) => this.rowSection(path, fields)),
     ];
@@ -854,21 +1147,28 @@ export class TomlDocument {
         section.indent = `\n${section.indent}`;
       }
     }
-    const firstRow = current[0];
-    const lastRow = current.at(-1);
-    if (firstRow !== undefined && lastRow !== undefined) {
-      const start = this.sections.indexOf(firstRow.section);
-      const end = this.sections.indexOf(lastRow.section) + 1;
+    const firstIndex = aotIndexes[0];
+    if (firstIndex !== undefined) {
+      const firstIndent = this.sections[firstIndex]?.indent ?? "";
+      for (let i = aotIndexes.length - 1; i >= 0; i -= 1) {
+        const idx = aotIndexes[i];
+        if (idx !== undefined) {
+          this.sections.splice(idx, 1);
+        }
+      }
       if (built.length > 0) {
-        this.sections.splice(start, end - start, ...built);
+        const head = built[0];
+        if (head !== undefined) {
+          head.indent = firstIndent;
+        }
+        this.sections.splice(firstIndex, 0, ...built);
       } else {
         // The emptied array becomes `config = []` in its table, whose header appears if it had none.
-        this.sections.splice(start, end - start);
         const table = this.tableSection(parentPath);
         if (table === undefined) {
-          const section = this.newSection(parentPath, false, "");
+          const section = this.newSection(parentPath, false, firstIndent);
           section.body.push(newPair(leaf, "[]"));
-          this.sections.splice(start, 0, section);
+          this.sections.splice(firstIndex, 0, section);
         } else {
           this.insertPair(table, newPair(leaf, "[]"));
         }
@@ -878,12 +1178,12 @@ export class TomlDocument {
     }
     const existing = this.get(path);
     if (existing !== undefined) {
-      if (!Array.isArray(existing) || existing.length > 0) {
+      if (!Array.isArray(existing) || !existing.every(isTable)) {
         refuse(
           `${path.join(".")} is written in a TOML layout this engine does not edit`,
         );
       }
-      this.delete(path);
+      this.deleteKey(path);
     }
     if (built.length === 0) {
       this.set(path, []);
@@ -904,8 +1204,8 @@ export class TomlDocument {
   ): void {
     const current = this.rows(path);
     const lastRow = current.at(-1);
-    if (lastRow === undefined) {
-      this.assignRows(path, [], added);
+    if (lastRow === undefined || !this.sections.includes(lastRow.section)) {
+      this.assignRows(path, current, added);
       for (const row of this.rows(path).slice(-added.length)) {
         row.section.body.push(BLANK());
       }

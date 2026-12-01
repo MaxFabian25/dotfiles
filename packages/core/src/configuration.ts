@@ -6,10 +6,11 @@ import type { DeviceRoots, Platform } from "./host-state.ts";
 import {
   PyObject,
   dumpsPyJson,
+  encodeStrictUtf8,
+  equalPyJson,
   isPyObject,
   parsePyJson,
   pyOf,
-  samePyJson,
 } from "./py-json.ts";
 import { patchTomlFields } from "./sync-settings.ts";
 import { editToml } from "./toml-edit.ts";
@@ -316,7 +317,7 @@ export function patchFields(
     const leaf = fieldPath.at(-1) ?? "";
     const desired = pyOf(desiredValue);
     const current = table.get(leaf);
-    if (current === undefined || !samePyJson(current, desired)) {
+    if (current === undefined || !equalPyJson(current, desired)) {
       table.set(leaf, desired);
       changed = true;
     }
@@ -325,7 +326,7 @@ export function patchFields(
     return data;
   }
   return prependBomIfNeeded(
-    new TextEncoder().encode(
+    encodeStrictUtf8(
       `${dumpsPyJson(document, { indent: 2, ensureAscii: false })}\n`,
     ),
     hasBom,
