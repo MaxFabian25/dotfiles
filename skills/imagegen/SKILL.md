@@ -10,7 +10,7 @@ Generate or edit images for the current project (website assets, game assets, UI
 Claude Code has no built-in image tool. This skill generates images two ways:
 
 - **Default — codex CLI bridge (ChatGPT subscription):** shells out to the user's installed `codex` CLI, which runs Codex's built-in image generation on the user's ChatGPT subscription. No `OPENAI_API_KEY`, no per-image API billing. Wrapper: `scripts/imagegen_codex.sh`.
-- **Fallback — OpenAI Image API CLI:** the bundled `scripts/image_gen.py` (gpt-image-2). Use when the codex CLI is unavailable, or when the user explicitly wants API/model controls (masks, `generate-batch`, `input_fidelity`, `gpt-image-1.5` true transparency). Requires `OPENAI_API_KEY` and is **billed per image, separately from the ChatGPT subscription**.
+- **Fallback — OpenAI Image API CLI:** the bundled `scripts/image_gen.mjs` (gpt-image-2), run with Bun. Use when the codex CLI is unavailable, or when the user explicitly wants API/model controls (masks, `generate-batch`, `input_fidelity`, `gpt-image-1.5` true transparency). Requires `OPENAI_API_KEY` and is **billed per image, separately from the ChatGPT subscription**.
 
 Both paths share the same prompt-shaping guidance in `references/prompting.md` and `references/sample-prompts.md`.
 
@@ -18,9 +18,9 @@ Both paths share the same prompt-shaping guidance in `references/prompting.md` a
 
 - Use the **codex bridge** by default for normal generation and editing.
 - Do not silently switch to the API-key fallback. Switch only when the codex CLI is missing, the user asks for explicit CLI/API/model controls, or a confirmed `gpt-image-1.5` true-transparency request requires it — and tell the user it costs per image via `OPENAI_API_KEY`.
-- For transparent images, prefer the bridge with a flat chroma-key background, then remove the key locally with `scripts/remove_chroma_key.py` (see below). Use the API `gpt-image-1.5 --background transparent` path only after the user confirms, because `gpt-image-2` does not support `background=transparent`.
+- For transparent images, prefer the bridge with a flat chroma-key background, then remove the key locally with `scripts/remove_chroma_key.mjs` (see below). Use the API `gpt-image-1.5 --background transparent` path only after the user confirms, because `gpt-image-2` does not support `background=transparent`.
 - Many distinct assets means one bridge call per asset (or one `generate-batch` job in the fallback). `n`/variants is for variations of a single prompt, not for distinct assets.
-- Never modify `scripts/image_gen.py`. If something is missing, ask first.
+- Never modify `scripts/image_gen.mjs`, which is built from `packages/skills/src/imagegen/scripts/image_gen.ts` in the dotfiles repository. If something is missing, ask first.
 
 ## Quick start (codex bridge)
 
@@ -91,7 +91,7 @@ The background must be one uniform color with no shadows, gradients, texture, re
 Keep the subject fully separated with crisp edges and generous padding. Do not use #00ff00 in the subject.
 No cast shadow, no contact shadow, no reflection, no watermark, and no text unless requested."
 
-python "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/remove_chroma_key.py" \
+bun --no-env-file --config=/dev/null "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/remove_chroma_key.mjs" \
   --input tmp/imagegen/source.png --out output/imagegen/final.png \
   --auto-key border --soft-matte --transparent-threshold 12 --opaque-threshold 220 --despill
 ```
@@ -99,7 +99,7 @@ python "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/remove_chrom
 - Choose a key color unlikely to appear in the subject: default `#00ff00`; use `#ff00ff` for green subjects; avoid `#0000ff` for blue subjects.
 - Validate the result has an alpha channel, transparent corners, plausible coverage, and no key-color fringe. If a thin fringe remains, retry with `--edge-contract 1`; use `--edge-feather 0.25` only for visibly stair-stepped edges on non-shiny subjects.
 - Ask before using the API fallback's true transparency (`gpt-image-1.5 --background transparent --output-format png`, needs `OPENAI_API_KEY`) for complex subjects (hair, fur, feathers, smoke, glass, liquids, translucent/reflective materials, soft shadows) or when local removal fails validation.
-- `remove_chroma_key.py` and the API fallback need Pillow: `uv pip install pillow` (or `pip install pillow`).
+- `remove_chroma_key.mjs` and the API fallback need only Bun: each bundle carries its own image code and HTTP client, so there is nothing to install.
 
 ## Prompt augmentation
 
@@ -141,14 +141,15 @@ Edit: `text-localization`, `identity-preserve`, `precise-object-edit`, `lighting
 Only when the bridge is unavailable or explicit CLI/API/model control is needed. Billed per image via `OPENAI_API_KEY`.
 
 ```bash
-IMAGE_GEN="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/image_gen.py"
-uv pip install openai pillow          # once, into the active environment
+IMAGE_GEN="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/image_gen.mjs"
 export OPENAI_API_KEY=...             # never paste the key in chat; set it locally
 
-python "$IMAGE_GEN" generate --prompt "..." --out output/imagegen/asset.png
-python "$IMAGE_GEN" edit --image in.png --prompt "..." --out output/imagegen/edited.png
-python "$IMAGE_GEN" generate-batch --input jobs.jsonl --out-dir output/imagegen/
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate --prompt "..." --out output/imagegen/asset.png
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" edit --image in.png --prompt "..." --out output/imagegen/edited.png
+bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate-batch --input jobs.jsonl --out-dir output/imagegen/
 ```
+
+`--config=/dev/null` keeps Bun from running a `bunfig.toml` preload from the current folder. On Windows, write `--config=NUL`, because Bun there refuses `/dev/null`.
 
 - Defaults to `gpt-image-2`; `quality` is `low|medium|high|auto`; sizes follow gpt-image-2 constraints (max edge ≤ 3840px, edges multiples of 16, ratio ≤ 3:1, 655,360–8,294,400 px). `--dry-run` prints the request.
 - `gpt-image-2` always uses high input fidelity (do not set `input_fidelity`) and does not support `background=transparent` — that needs `gpt-image-1.5`.
@@ -158,8 +159,10 @@ python "$IMAGE_GEN" generate-batch --input jobs.jsonl --out-dir output/imagegen/
 
 - `references/prompting.md` — shared prompting principles for both paths.
 - `references/sample-prompts.md` — copy/paste prompt recipes by asset type (website, game, wireframe, logo, etc.).
-- `references/cli.md` — the API fallback CLI (`scripts/image_gen.py`) usage and examples.
+- `references/cli.md` — the API fallback CLI (`scripts/image_gen.mjs`) usage and examples.
 - `references/image-api.md` — API/CLI parameter reference for the fallback.
 - `scripts/imagegen_codex.sh` — codex CLI bridge (default path; ChatGPT subscription).
-- `scripts/image_gen.py` — API fallback implementation (do not modify).
-- `scripts/remove_chroma_key.py` — local chroma-key → alpha helper for transparent images.
+- `scripts/image_gen.mjs` — API fallback implementation (do not modify).
+- `scripts/remove_chroma_key.mjs` — local chroma-key → alpha helper for transparent images.
+
+Until 30 November 2026 the two helpers were `scripts/image_gen.py` and `scripts/remove_chroma_key.py`, run with Python, the openai package and Pillow. The Bun bundles keep their flags, printed lines and exit statuses, and `--help` and usage errors name the `.mjs` file. A resized copy (`--downscale-max-dim`) can differ from Pillow's by a few levels per channel, because Bun's Lanczos filter and its WebP and JPEG encoders are not Pillow's.

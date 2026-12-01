@@ -20,6 +20,8 @@
     "packages/cli/tests",
     "packages/devtools/src",
     "packages/devtools/tests",
+    "packages/skills/src",
+    "packages/skills/tests",
     "scripts",
     "packages/prose/scripts",
     "packages/prose/eval",

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Predicate, Schema } from "effect";
+import { Context, Duration, Effect, Layer, Predicate, Schema } from "effect";
 
 export class CdpError extends Schema.TaggedError<
   CdpError,
@@ -9,9 +9,11 @@ export class CdpError extends Schema.TaggedError<
 }) {}
 
 export interface CdpSession {
+  // With a sessionId, the call goes to the target that Target.attachToTarget with flatten attached.
   readonly send: (
     method: string,
     params?: Readonly<Record<string, unknown>>,
+    sessionId?: string,
   ) => Effect.Effect<unknown, CdpError>;
   readonly close: Effect.Effect<void>;
 }
@@ -39,6 +41,7 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
     const sendCall = (
       method: string,
       params?: Readonly<Record<string, unknown>>,
+      sessionId?: string,
     ): Effect.Effect<unknown, CdpError> =>
       Effect.callback<unknown, CdpError>((resumeCall) => {
         if (ws.readyState !== WebSocket.OPEN) {
@@ -65,7 +68,12 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
         });
         let payload: string;
         try {
-          payload = JSON.stringify({ id, method, params: params ?? {} });
+          payload = JSON.stringify({
+            id,
+            method,
+            params: params ?? {},
+            ...(sessionId === undefined ? {} : { sessionId }),
+          });
           ws.send(payload);
         } catch (error) {
           pending.delete(id);
@@ -175,21 +183,43 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
     });
   });
 
+export interface CdpSessionOptions {
+  // How long to wait for the socket to open, such as while Chrome asks the user to allow remote debugging.
+  readonly openTimeout?: Duration.Input;
+}
+
+const connect = (wsUrl: string, options: CdpSessionOptions | undefined) => {
+  const limit = options?.openTimeout;
+  return limit === undefined
+    ? connectWebSocket(wsUrl)
+    : Effect.timeoutOrElse(connectWebSocket(wsUrl), {
+        duration: limit,
+        orElse: () =>
+          Effect.fail(
+            new CdpError({
+              method: "connect",
+              message: `${wsUrl} did not open within ${Duration.format(Duration.fromInputUnsafe(limit))}`,
+            }),
+          ),
+      });
+};
+
 export class CdpClient extends Context.Service<
   CdpClient,
   {
     readonly withSession: <A, E, R>(
       wsUrl: string,
       use: (session: CdpSession) => Effect.Effect<A, E, R>,
+      options?: CdpSessionOptions,
     ) => Effect.Effect<A, E | CdpError, R>;
   }
 >()("@dotfiles/platform/cdp-client/CdpClient") {
   static readonly layer = Layer.succeed(
     CdpClient,
     CdpClient.of({
-      withSession: (wsUrl, use) =>
+      withSession: (wsUrl, use, options) =>
         Effect.acquireUseRelease(
-          connectWebSocket(wsUrl),
+          connect(wsUrl, options),
           use,
           (session) => session.close,
         ),

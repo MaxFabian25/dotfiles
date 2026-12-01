@@ -1,5 +1,5 @@
 <#
-Test helper for test_fixtures.py. Runs Read-Refs, Get-Cell and Find-Errors from excel-job.ps1 on stand-in workbooks,
+Test helper for test_fixtures.mjs. Runs Read-Refs, Get-Cell and Find-Errors from excel-job.ps1 on stand-in workbooks,
 with no Excel: some answer as a healthy Excel does, some hand back $null for one property or throw a rejected call, as
 PowerShell does when a busy Excel refused it and the wait ran out, and some sheets answer the error scan's questions
 with something that is no answer. A stand-in range knows how many rectangles it has, and a stand-in name its text.

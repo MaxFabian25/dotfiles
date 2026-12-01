@@ -12,7 +12,7 @@ Read this before writing or debugging PowerShell COM scripts for PowerPoint, ope
   a process ID the job recorded, or by the job's own deck: attach with
   `[Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')` and check that
   its only open presentation's `FullName` lies in the job's folder, such as `pptcom-…` for
-  `powerpoint.py`. A slide show's `MainWindowTitle` that names the job's deck helps you find it,
+  `powerpoint.mjs`. A slide show's `MainWindowTitle` that names the job's deck helps you find it,
   and a start time close to the job's helps too, but neither proves it, because the user may have
   opened PowerPoint since. When the check holds, `Close()` that presentation and `Quit()`. When
   another presentation is open too, close only the job's and leave PowerPoint running. If the

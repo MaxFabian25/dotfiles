@@ -1,5 +1,5 @@
 # Open a deck in desktop PowerPoint without a window and report where PowerPoint put everything.
-# powerpoint.py copies the deck beside this script and runs it. It stops when PowerPoint is already
+# powerpoint.mjs copies the deck beside this script and runs it. It stops when PowerPoint is already
 # running unless -AllowRunning is given, and it quits only a PowerPoint it started.
 param([Parameter(Mandatory = $true)][string]$Name, [switch]$Pdf, [switch]$AllowRunning)
 $ErrorActionPreference = 'Stop'

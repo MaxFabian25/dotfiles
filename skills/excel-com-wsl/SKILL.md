@@ -10,15 +10,17 @@ Desktop Excel on Windows is the authority for workbook repair and calculation re
 ## Check a workbook
 
 ```sh
-python3 -I scripts/excel.py model.xlsx --read Result --read 'Model!B2:B4' --set Growth=0.1 --save baseline.xlsx
+bun --no-env-file --config=/dev/null scripts/excel.mjs model.xlsx --read Result --read 'Model!B2:B4' --set Growth=0.1 --save baseline.xlsx
 ```
+
+Until 30 November 2026 the scripts were `scripts/excel.py` and `scripts/test_fixtures.py`, run with `python3 -I`. The Bun bundles keep their flags, JSON, printed lines and exit statuses, and the dated records in the references name the Python scripts that ran then.
 
 ### Reference syntax and quoting
 
 - `REF` is a workbook-scoped name or a `Sheet!A1` cell/rectangle. Quote sheet names containing characters outside letters (any script/accent, e.g. `Økonomi!A1`), digits, and underscores (e.g. `'My sheet'!A1`), doubling embedded apostrophes (`'It''s'!B2`).
 - In shell scripts and agent shells, wrap a quoted `REF` in double quotes (`--read "'It''s'!B2"`) and omit `$` anchors (`B2` instead of `$B$2`, or escape as `\$`) so double-quoted shells do not expand variables ([incidents](references/incidents.md)); in interactive bash, avoid double-quoted `!` history expansion.
 - `--set REF=VALUE` accepts numbers, `true`, `false`, `null`, or text; `--set REF==0.1` writes formula `=0.1`. `REF` ends at the first `=` outside a leading quoted sheet name (`--set "'a=b'!A1=5"` sets `A1` on sheet `a=b`).
-- Read "How a REF reads now" in [references/ref-parsing.md](references/ref-parsing.md) before copying an `errors` entry or `address` back as a `REF`, using quoted/non-ASCII sheets, sheet-scoped names, multi-area ranges, table columns, or non-range names, or changing `REF` parsing in `excel-job.ps1`/`excel.py`.
+- Read "How a REF reads now" in [references/ref-parsing.md](references/ref-parsing.md) before copying an `errors` entry or `address` back as a `REF`, using quoted/non-ASCII sheets, sheet-scoped names, multi-area ranges, table columns, or non-range names, or changing `REF` parsing in `excel-job.ps1`/`excel.mjs`.
 
 ### Execution and JSON output
 
@@ -27,7 +29,7 @@ The script copies the workbook and `scripts/excel-job.ps1` into a Windows temp j
 - For busy-Excel retries and `Excel gave no answer for …` read errors, read [references/busy-excel.md](references/busy-excel.md).
 - For `errors` scanning and `errors_unscanned` rules (or comparing against pre-refactor `SpecialCells` output), read [references/error-scan-history.md](references/error-scan-history.md).
 
-`excel.py` prints JSON (or writes `--json OUT.json` and prints one line):
+`excel.mjs` prints JSON (or writes `--json OUT.json` and prints one line):
 
 | Field | Holds |
 |---|---|
@@ -55,10 +57,10 @@ The script copies the workbook and `scripts/excel-job.ps1` into a Windows temp j
 ## Prove a change to the scripts
 
 ```sh
-python3 -I scripts/test_fixtures.py EVIDENCE_DIR
+bun --no-env-file --config=/dev/null scripts/test_fixtures.mjs EVIDENCE_DIR
 ```
 
-Requires `openpyxl`, runs real-Excel regression fixtures, and prints PASS/FAIL per check. Read [references/testing.md](references/testing.md) before running it after any script edit. From a sandboxed agent, run the same cases through the file queue served outside the sandbox so the agent route itself is tested.
+Builds its workbooks with the exceljs bundled into it, runs real-Excel regression fixtures, and prints PASS/FAIL per check. Read [references/testing.md](references/testing.md) before running it after any script edit. From a sandboxed agent, run the same cases through the file queue served outside the sandbox so the agent route itself is tested.
 
 ## Rules for your own scripts
 
