@@ -607,6 +607,35 @@ class PinnedBuildTest(unittest.TestCase):
 
 
 class NativeCatalogTest(unittest.TestCase):
+    def test_interrupted_catalog_copy_leaves_no_partial_release(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            operation, paths = self.catalog_operation(root, {}, [])
+            source = root / 'built'
+            source.mkdir()
+            (source / 'first').write_bytes(b'finished')
+            (source / 'second').write_bytes(b'not copied yet')
+            operation.claude = {'kit@codex-aligned': SimpleNamespace(root=source, version='1.0.0')}
+            catalog = paths['codex-aligned']
+            before = catalog.read_bytes()
+            target = catalog.parent.parent / 'plugins/kit/1.0.0'
+
+            def interrupt(source, stage):
+                stage.mkdir(parents=True)
+                (stage / 'first').write_bytes((source / 'first').read_bytes())
+                raise OSError('Catalog copy interrupted')
+
+            with mock.patch('sync_hosts.copy_tree', side_effect=interrupt), self.assertRaisesRegex(OSError, 'interrupted'):
+                operation._catalogs()
+            self.assertFalse(target.exists())
+            self.assertEqual(catalog.read_bytes(), before)
+            self.assertEqual(operation.commands, [])
+            operation._catalogs()
+            self.assertEqual((target / 'first').read_bytes(), b'finished')
+            self.assertEqual((target / 'second').read_bytes(), b'not copied yet')
+            self.assertEqual(json.loads(catalog.read_bytes())['plugins'][0]['version'], '1.0.0')
+
     def test_repository_engine_catalogs_use_the_verified_local_tree(self):
         from description import CodexPlacement, EngineInstall, RepoSource
         from host_state import DeviceRoots, Host
@@ -878,7 +907,7 @@ class NativeGitMarketplaceTest(unittest.TestCase):
                     if change == 'path':
                         record['skills']['installLocation'] = str(self.upstream)
                     else:
-                        record['skills']['source']['ref'] = 'different'
+                        record['skills']['source']['url'] = 'https://github.com/elsewhere/skills.git'
                     self.registry.write_text(json.dumps(record))
                 with patch.object(self.operation.builder.sources, 'checkout') as write:
                     with self.assertRaises(RuntimeError):
@@ -888,6 +917,20 @@ class NativeGitMarketplaceTest(unittest.TestCase):
                 git(self.cache, 'remote', 'set-url', 'origin', self.url)
                 (self.cache / '.claude-plugin/marketplace.json').write_bytes((self.upstream / '.claude-plugin/marketplace.json').read_bytes())
                 self.registry.write_bytes(before[1])
+
+    def test_interrupted_native_pin_between_settings_and_registry_converges_on_retry(self):
+        self.register()
+        settings = json.loads(self.settings.read_bytes())
+        settings['extraKnownMarketplaces']['skills']['source']['ref'] = self.pin
+        settings['extraKnownMarketplaces']['skills']['autoUpdate'] = False
+        self.settings.write_text(json.dumps(settings))
+        self.operation._marketplaces()
+        self.assertEqual(self.commands, [])
+        self.assertEqual(git(self.cache, 'rev-parse', 'HEAD'), self.pin)
+        self.assertEqual((self.cache / '.git/HEAD').read_text().strip(), self.pin)
+        registered = json.loads(self.registry.read_bytes())['skills']
+        self.assertEqual(registered['source'], {'source': 'git', 'url': self.url, 'ref': self.pin})
+        self.assertIs(registered['autoUpdate'], False)
 
 
 class RehearsalTest(unittest.TestCase):

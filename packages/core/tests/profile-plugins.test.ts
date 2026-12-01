@@ -1,18 +1,21 @@
-// Ports of the inspect side of tests/test_profile_plugins.py. Each test names the Python test it ports.
-// The apply side is not ported yet, so where a Python test applies the plan and inspects again,
-// placeCopies leaves what profile_plugins.apply leaves: the accepted copy in place of the home's
-// copies, and the copy receipt profile_plugins._save writes.
-import { describe, expect, test } from "bun:test";
+// Ports of tests/test_profile_plugins.py. Each test names the Python test it ports. Where an inspect test
+// applies the plan and inspects again, placeCopies leaves what profile_plugins.apply leaves: the
+// accepted copy in place of the home's copies, and the copy receipt profile_plugins._save writes. The
+// applyMirrors tests at the end run the apply itself.
+import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect } from "effect";
 import {
   ABSENT,
+  ConcurrentEditError,
   DeviceRoots,
   EntrySource,
+  Files,
   Install,
   UnreadError,
+  applyMirrors,
   image,
   inspectProfilePlugins,
 } from "../src/index.ts";
@@ -24,6 +27,7 @@ import type {
   ProfileInspection,
   Setup,
 } from "../src/index.ts";
+import { deniedText } from "./apply-fixtures.ts";
 
 const VERSION = "2.0.0+explicit.abc";
 const ACCOUNT_HOMES = [".local/share/orca/codex-accounts/*/home"];
@@ -669,4 +673,558 @@ describe("inspectProfilePlugins", () => {
         `${kit.profile}: Native hooks/list timed out`,
       );
     }));
+});
+
+// The apply side of tests/test_profile_plugins.py: what applyMirrors writes into an account home, what it
+// keeps in the sync backup, and what it puts back when a step fails.
+const SAVED =
+  "backup/account-homes/.local/share/orca/codex-accounts/account/home/personal/kit";
+const ATTEMPTS = 3;
+const realRename = fs.renameSync;
+
+function applyTo(
+  kit: Fixture,
+  mirrors: ReadonlyArray<Mirror>,
+  options: {
+    readonly backup?: string;
+    readonly warnings?: Array<string>;
+    readonly retries?: boolean;
+  } = {},
+): Files {
+  const files = new Files(path.join(kit.home, options.backup ?? "backup"));
+  applyMirrors(
+    mirrors,
+    kit.roots,
+    (identity) =>
+      identity === "plugin:codex:kit@personal" ? kit.record : null,
+    files,
+    (line) => options.warnings?.push(line),
+    {
+      retries: options.retries === true,
+      attempts: ATTEMPTS,
+      delaySeconds: 0,
+    },
+  );
+  return files;
+}
+
+function names(folder: string): ReadonlyArray<string> {
+  return fs.readdirSync(folder).sort();
+}
+
+function accessDenied(source: string): Error {
+  return Object.assign(
+    new Error(`EACCES: permission denied, rename '${source}'`),
+    {
+      code: "EACCES",
+      errno: -13,
+      syscall: "rename",
+      path: source,
+    },
+  );
+}
+
+// Renames refused when refuse says so; each refusal is recorded.
+function refusingRenames(refuse: (source: string, target: string) => boolean): {
+  readonly refused: Array<string>;
+  readonly restore: () => void;
+} {
+  const refused: Array<string> = [];
+  const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+    if (refuse(String(source), String(target))) {
+      refused.push(String(source));
+      throw accessDenied(String(source));
+    }
+    realRename(source, target);
+  });
+  return { refused, restore: () => spy.mockRestore() };
+}
+
+describe("applyMirrors", () => {
+  test("test_older_version_becomes_the_accepted_copy_and_moves_to_the_backup", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      write(
+        path.join(old, "my-note.txt"),
+        "an edit in a version Codex no longer loads",
+      );
+      const settings = fs.readFileSync(kit.config);
+      const planned = await kit.inspect();
+      expect([planned.mirrors.length, kinds(planned), planned.notes]).toEqual([
+        1,
+        ["tree"],
+        [],
+      ]);
+      const files = applyTo(kit, planned.mirrors);
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+      expect(fs.existsSync(old)).toBe(false);
+      expect(
+        fs.readFileSync(
+          path.join(kit.home, SAVED, "1.0.0", "my-note.txt"),
+          "utf8",
+        ),
+      ).toBe("an edit in a version Codex no longer loads");
+      expect(fs.readFileSync(kit.config).equals(settings)).toBe(true);
+      expect(names(kit.cache)).toEqual([VERSION]);
+      expect(files.changed).toEqual([kit.target]);
+      expect(await kit.inspect()).toEqual(NOTHING);
+    }));
+
+  test("test_native_refresh_and_partly_overlaid_copies_are_replaced_but_edits_are_preserved (apply side)", async () => {
+    for (const overlaid of [false, true]) {
+      await withKit("off", async (kit) => {
+        const target = kit.install(VERSION);
+        if (overlaid) {
+          fs.copyFileSync(
+            path.join(kit.canonical, "skills", "publish", "SKILL.md"),
+            path.join(target, "skills", "publish", "SKILL.md"),
+          );
+        }
+        applyTo(kit, (await kit.inspect()).mirrors);
+        expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+        expect(await kit.inspect()).toEqual(NOTHING);
+      });
+    }
+  });
+
+  test("test_its_own_earlier_copy_is_replaced_when_the_accepted_copy_changes_at_the_same_version (apply side)", () =>
+    withKit("off", async (kit) => {
+      kit.install("1.0.0");
+      applyTo(kit, (await kit.inspect()).mirrors);
+      write(
+        path.join(kit.canonical, "skills", "publish", "SKILL.md"),
+        "---\nname: publish\ndescription: Readapted.\n---\nBody.\n",
+      );
+      kit.record = kit.accept(kit.canonical);
+      const planned = await kit.inspect();
+      expect(kinds(planned)).toEqual(["tree"]);
+      applyTo(kit, planned.mirrors, { backup: "second-backup" });
+      expect(
+        fs.readFileSync(
+          path.join(kit.target, "skills", "publish", "SKILL.md"),
+          "utf8",
+        ),
+      ).toContain("Readapted.");
+    }));
+
+  test("test_a_home_holds_the_copy_under_the_name_of_the_folder_whose_source_the_catalog_names", async () => {
+    for (const fromRelease of [true, false]) {
+      await withKit("off", async (kit) => {
+        // The folder the engine named in ~/.codex, and the source staged for it, which gives that name as
+        // its version.
+        const folder = path.join(
+          path.dirname(kit.canonical),
+          `${VERSION}.notes.20261117T120000Z.0123456789ab`,
+        );
+        fs.renameSync(kit.canonical, folder);
+        kit.canonical = folder;
+        const source = path.join(
+          kit.roots.agentsHome,
+          "plugins",
+          "sources",
+          "kit",
+          "0".repeat(64),
+        );
+        copyTree(folder, source);
+        write(
+          path.join(source, ".codex-plugin", "plugin.json"),
+          JSON.stringify({ name: "kit", version: path.basename(folder) }),
+        );
+        write(
+          path.join(kit.roots.agentsHome, "plugins", "marketplace.json"),
+          JSON.stringify({
+            name: "personal",
+            plugins: [
+              {
+                name: "kit",
+                source: {
+                  source: "local",
+                  path: `./.agents/plugins/sources/kit/${"0".repeat(64)}`,
+                },
+              },
+            ],
+          }),
+        );
+        kit.record = kit.accept(folder, {
+          source: { path: source, image: image(source) },
+        });
+        if (fromRelease) {
+          kit.install(VERSION);
+        } else {
+          kit.install(path.basename(folder), source);
+        }
+        const planned = await kit.inspect();
+        expect(kinds(planned)).toEqual(["tree"]);
+        applyTo(kit, planned.mirrors);
+        expect(names(kit.cache)).toEqual([path.basename(folder)]);
+        expect<unknown>(
+          image(path.join(kit.cache, path.basename(folder))),
+        ).toEqual(kit.record.image);
+        expect(await kit.inspect()).toEqual(NOTHING);
+      });
+    }
+  });
+
+  test("test_a_kept_current_plugin_a_home_has_off_or_does_not_mention_is_mirrored_there_and_stays_off", async () => {
+    for (const [, switched] of [
+      ["on", SWITCHED_ON] as const,
+      ...SWITCHED_OFF,
+    ]) {
+      await withKit("off", async (kit) => {
+        kit.keepCurrent();
+        kit.setConfig(switched + MARKETPLACE);
+        kit.install("1.0.0");
+        const planned = await kit.inspect();
+        expect([planned.mirrors.length, kinds(planned), planned.notes]).toEqual(
+          [1, ["tree"], []],
+        );
+        applyTo(kit, planned.mirrors);
+        expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+        expect(fs.readFileSync(kit.config, "utf8")).toBe(
+          switched + MARKETPLACE,
+        );
+      });
+    }
+  });
+
+  test("test_changes_after_planning_and_an_unverified_codex_home_copy_stop_before_any_move", async () => {
+    for (const change of ["settings", "home copy", "codex home copy"]) {
+      await withKit("off", async (kit) => {
+        const old = kit.install("1.0.0");
+        const { mirrors } = await kit.inspect();
+        if (change === "settings") {
+          kit.setConfig(
+            `[plugins."kit@personal"]\nenabled = false\n\n${MARKETPLACE}`,
+          );
+        } else if (change === "home copy") {
+          write(path.join(old, "late.txt"), "written during sync");
+        } else {
+          write(
+            path.join(kit.canonical, "skills", "publish", "SKILL.md"),
+            "edited in ~/.codex",
+          );
+        }
+        expect(() => applyTo(kit, mirrors)).toThrow(ConcurrentEditError);
+        expect(fs.statSync(old).isDirectory()).toBe(true);
+        expect(fs.existsSync(kit.target)).toBe(false);
+      });
+    }
+  });
+
+  test("a ~/.codex copy removed after planning stops as unverified before any move", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const { mirrors } = await kit.inspect();
+      fs.rmSync(kit.canonical, { recursive: true });
+      let thrown: unknown;
+      try {
+        applyTo(kit, mirrors);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(ConcurrentEditError);
+      expect(thrown).toMatchObject({
+        message: `~/.codex has no verified copy of kit@personal to share: ${kit.canonical}`,
+      });
+      expect(fs.statSync(old).isDirectory()).toBe(true);
+      expect(fs.existsSync(kit.target)).toBe(false);
+    }));
+
+  test("test_a_copy_that_fails_leaves_no_work_folder_in_the_home", () =>
+    withKit("off", async (kit) => {
+      kit.install("1.0.0");
+      const { mirrors } = await kit.inspect();
+      write(
+        path.join(kit.home, "backup", "account-homes"),
+        "a file where the backup folder goes",
+      );
+      // Bun's mkdir gives ENOTDIR on Windows as well, where Python's gives FileExistsError.
+      expect(() => applyTo(kit, mirrors)).toThrow(/ENOTDIR/u);
+      expect(names(kit.cache)).toEqual(["1.0.0"]);
+    }));
+
+  test("test_a_copy_that_fails_after_the_old_tree_moved_puts_it_back_and_leaves_no_work_folder_in_the_home", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const before = image(old);
+      const { mirrors } = await kit.inspect();
+      const spy = spyOn(fs, "renameSync").mockImplementation(
+        (source, target) => {
+          if (path.basename(String(source)) === "staged") {
+            throw new Error("stopped at the rename");
+          }
+          realRename(source, target);
+        },
+      );
+      try {
+        expect(() => applyTo(kit, mirrors)).toThrow("stopped at the rename");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(names(kit.cache)).toEqual(["1.0.0"]);
+      expect(image(old)).toEqual(before);
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(kit.home, SAVED, "moved.json"), "utf8"),
+        ),
+      ).toEqual([]);
+      expect(fs.existsSync(path.join(kit.home, SAVED, "1.0.0"))).toBe(false);
+      const again = await kit.inspect();
+      expect(kinds(again)).toEqual(["tree"]);
+      applyTo(kit, again.mirrors, { backup: "second-backup" });
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+    }));
+
+  test("test_each_move_windows_refuses_once_succeeds_on_the_retry", () =>
+    withKit("off", async (kit) => {
+      const native = kit.install(VERSION);
+      const old = kit.install("1.0.0");
+      write(
+        path.join(old, "my-note.txt"),
+        "an edit in a version Codex no longer loads",
+      );
+      const images = { [VERSION]: image(native), "1.0.0": image(old) };
+      const { mirrors } = await kit.inspect();
+      const backup = path.join(kit.home, "backup");
+      const seen = new Set<string>();
+      const { refused, restore } = refusingRenames((source, target) => {
+        const once =
+          target.startsWith(backup) || path.basename(source) === "staged";
+        if (!once || seen.has(source)) {
+          return false;
+        }
+        seen.add(source);
+        return true;
+      });
+      try {
+        applyTo(kit, mirrors, { retries: true });
+      } finally {
+        restore();
+      }
+      expect(refused.map((source) => path.basename(source))).toEqual([
+        VERSION,
+        "1.0.0",
+        "staged",
+      ]);
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+      expect(names(kit.cache)).toEqual([VERSION]);
+      expect({
+        [VERSION]: image(path.join(kit.home, SAVED, VERSION)),
+        "1.0.0": image(path.join(kit.home, SAVED, "1.0.0")),
+      }).toEqual(images);
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(kit.home, SAVED, "moved.json"), "utf8"),
+        ),
+      ).toEqual(
+        [native, old].map((from) => ({
+          from,
+          to: path.join(kit.home, SAVED, path.basename(from)),
+        })),
+      );
+    }));
+
+  test("test_an_old_copy_edited_while_windows_refuses_its_move_into_the_backup_stays_in_the_home", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const { mirrors } = await kit.inspect();
+      const backup = path.join(kit.home, "backup");
+      const { restore } = refusingRenames((source, target) => {
+        if (!target.startsWith(backup)) {
+          return false;
+        }
+        if (!fs.existsSync(path.join(source, "late.txt"))) {
+          write(path.join(source, "late.txt"), "written during sync");
+        }
+        return true;
+      });
+      try {
+        expect(() => applyTo(kit, mirrors, { retries: true })).toThrow(
+          `Account home plugin changed during sync: ${old}`,
+        );
+      } finally {
+        restore();
+      }
+      expect(fs.readFileSync(path.join(old, "late.txt"), "utf8")).toBe(
+        "written during sync",
+      );
+      expect(
+        fs.statSync(path.join(old, "skills", "publish", "SKILL.md")).isFile(),
+      ).toBe(true);
+      expect(fs.existsSync(path.join(kit.home, SAVED, "1.0.0"))).toBe(false);
+      expect(fs.existsSync(kit.target)).toBe(false);
+    }));
+
+  test("test_a_staged_copy_edited_while_windows_refuses_the_move_into_place_does_not_reach_the_home", () =>
+    withKit("off", async (kit) => {
+      kit.install("1.0.0");
+      const { mirrors } = await kit.inspect();
+      const { restore } = refusingRenames((source) => {
+        if (path.basename(source) !== "staged") {
+          return false;
+        }
+        write(path.join(source, "late.txt"), "written during sync");
+        return true;
+      });
+      try {
+        expect(() => applyTo(kit, mirrors, { retries: true })).toThrow(
+          /^Staged copy failed verification: .*staged$/u,
+        );
+      } finally {
+        restore();
+      }
+      expect(fs.existsSync(kit.target)).toBe(false);
+    }));
+
+  test("test_a_copy_that_cannot_be_moved_back_stays_whole_in_the_backup_under_its_name", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const before = image(old);
+      const { mirrors } = await kit.inspect();
+      const saved = path.join(kit.home, SAVED, "1.0.0");
+      const warnings: Array<string> = [];
+      const { restore } = refusingRenames((source) => {
+        if (path.basename(source) === "staged") {
+          throw new Error("stopped at the rename");
+        }
+        return source === saved;
+      });
+      try {
+        expect(() =>
+          applyTo(kit, mirrors, { warnings, retries: true }),
+        ).toThrow("stopped at the rename");
+      } finally {
+        restore();
+      }
+      expect(names(kit.cache)).toEqual([]);
+      expect(image(saved)).toEqual(before);
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(kit.home, SAVED, "moved.json"), "utf8"),
+        ),
+      ).toEqual([{ from: old, to: saved }]);
+      expect(warnings).toEqual([
+        `Account home copy left in the sync backup: ${saved}, from ${old}: ${deniedText(saved)}`,
+      ]);
+      expect(await kit.inspect()).toEqual(NOTHING);
+    }));
+
+  test("cross-device backup move verifies copy against isolated source and retains original on failure or mismatch", async () => {
+    // 1. EXDEV success path: moves aside on own volume, copies, verifies, and removes retained source.
+    await withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const before = image(old);
+      const { mirrors } = await kit.inspect();
+      const saved = path.join(kit.home, SAVED, "1.0.0");
+      const realRename = fs.renameSync;
+      const renameSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (from === old && to === saved) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        applyTo(kit, mirrors);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      expect(image(saved)).toEqual(before);
+      expect(fs.existsSync(old)).toBe(false);
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+    });
+
+    // 2. EXDEV mismatch/failure path: retains original at old when copied backup disagrees or copy fails.
+    for (const mode of ["mismatch", "copy-error"] as const) {
+      await withKit("off", async (kit) => {
+        const old = kit.install("1.0.0");
+        const before = image(old);
+        const { mirrors } = await kit.inspect();
+        const saved = path.join(kit.home, SAVED, "1.0.0");
+        const realRename = fs.renameSync;
+        const realCp = fs.cpSync;
+        const renameSpy = spyOn(fs, "renameSync").mockImplementation(
+          (from, to) => {
+            if (from === old && to === saved) {
+              throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+            }
+            return realRename(from, to);
+          },
+        );
+        const cpSpy = spyOn(fs, "cpSync").mockImplementation(
+          (from, to, opts) => {
+            if (to === saved) {
+              if (mode === "copy-error") {
+                throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+              }
+              realCp(from, to, opts);
+              write(path.join(String(to), "corrupt.txt"), "mismatch");
+              return;
+            }
+            return realCp(from, to, opts);
+          },
+        );
+        try {
+          if (mode === "mismatch") {
+            expect(() => applyTo(kit, mirrors)).toThrow(ConcurrentEditError);
+          } else {
+            expect(() => applyTo(kit, mirrors)).toThrow("ENOSPC");
+          }
+        } finally {
+          cpSpy.mockRestore();
+          renameSpy.mockRestore();
+        }
+        expect(image(old)).toEqual(before);
+        expect(fs.existsSync(saved)).toBe(false);
+        expect(fs.existsSync(kit.target)).toBe(false);
+      });
+    }
+  });
+
+  test("cross-device backup move keeps verified destination intact when removing aside work folder throws", async () => {
+    await withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const before = image(old);
+      const { mirrors } = await kit.inspect();
+      const saved = path.join(kit.home, SAVED, "1.0.0");
+      const warnings: Array<string> = [];
+      let removedSaved = false;
+      let threwOnWork = false;
+      const realRename = fs.renameSync;
+      const realRm = fs.rmSync;
+      const renameSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (from === old && to === saved) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      const rmSpy = spyOn(fs, "rmSync").mockImplementation((target, opts) => {
+        const targetStr = String(target);
+        if (targetStr === saved) {
+          removedSaved = true;
+        }
+        if (path.basename(targetStr).startsWith(".move-1.0.0-")) {
+          threwOnWork = true;
+          throw Object.assign(new Error("EACCES: busy"), { code: "EACCES" });
+        }
+        return realRm(target, opts);
+      });
+      try {
+        applyTo(kit, mirrors, { warnings });
+      } finally {
+        rmSpy.mockRestore();
+        renameSpy.mockRestore();
+      }
+      expect(threwOnWork).toBe(true);
+      expect(removedSaved).toBe(false);
+      expect(image(saved)).toEqual(before);
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+      expect(
+        warnings.some((line) => line.includes("Cross-device move remnant")),
+      ).toBe(true);
+    });
+  });
 });

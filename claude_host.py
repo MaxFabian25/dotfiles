@@ -79,8 +79,11 @@ class NativeMarketplace:
 def native_marketplace(roots: DeviceRoots, name: str, configured: dict, registered: dict | None) -> NativeMarketplace | None:
     if registered is None:
         return None
-    source = configured.get('source', {})
-    if source != registered.get('source') or source.get('source') not in ('git', 'github'):
+    source = configured.get('source')
+    registered_source = registered.get('source')
+    if (not isinstance(source, dict) or not isinstance(registered_source, dict)
+            or {k: v for k, v in source.items() if k != 'ref'} != {k: v for k, v in registered_source.items() if k != 'ref'}
+            or source.get('source') not in ('git', 'github')):
         raise Unread(f'Native marketplace source disagrees with settings: {name}')
     url = clone_url(source.get('url' if source['source'] == 'git' else 'repo', ''))
     root = Path(registered.get('installLocation', ''))
@@ -106,7 +109,7 @@ def native_marketplace(roots: DeviceRoots, name: str, configured: dict, register
         detached = portable.read_utf8(root / '.git/HEAD').strip() == commit
     except (OSError, ValueError) as error:
         raise Unread(f'Cannot read native marketplace {name}: {error}') from error
-    pinned = (detached and source.get('ref') == commit
+    pinned = (detached and source.get('ref') == commit and registered_source.get('ref') == commit
               and configured.get('autoUpdate') is False and registered.get('autoUpdate') is False)
     return NativeMarketplace(root, origin, commit, pinned)
 

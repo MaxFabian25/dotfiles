@@ -239,11 +239,20 @@ export function readFieldsImage(
       message: `Managed ${syntax} path is not a file: ${target}`,
     });
   }
+  return fieldsImageOf(contents(target), fields, syntax);
+}
+
+// The image of the managed fields in a file's bytes, null for no file.
+export function fieldsImageOf(
+  data: Uint8Array | null,
+  fields: ReadonlyArray<FieldPath>,
+  syntax: FieldSyntax,
+): Image {
   const unique = new Map<string, FieldPath>();
   for (const fieldPath of fields) {
     unique.set(fieldPath.join("\0"), fieldPath);
   }
-  const read = readFields(contents(target), [...unique.values()], syntax);
+  const read = readFields(data, [...unique.values()], syntax);
   return fieldsImage(
     [...unique.entries()].map(([id, fieldPath]) => {
       const found = read.get(id);

@@ -98,12 +98,33 @@ export function pythonJsonDumps(
   return render(value);
 }
 
-// Python's == on JSON values: dicts compare without regard to key order, and a bool equals the
-// number it stands for.
+// Python's == on JSON values: dicts compare without regard to key order, a bool equals the number
+// it stands for, and arbitrary-precision bigints compare accurately with numbers.
 export function pythonEquals(a: unknown, b: unknown): boolean {
-  const scalar = (v: unknown): unknown =>
-    typeof v === "boolean" ? Number(v) : v;
-  if (scalar(a) === scalar(b)) {
+  const numOf = (v: unknown): number | bigint | null => {
+    if (typeof v === "boolean") {
+      return v ? 1 : 0;
+    }
+    if (typeof v === "number" || typeof v === "bigint") {
+      return v;
+    }
+    return null;
+  };
+  const na = numOf(a);
+  const nb = numOf(b);
+  if (na !== null || nb !== null) {
+    if (na === null || nb === null) {
+      return false;
+    }
+    if (typeof na === "bigint" && typeof nb === "number") {
+      return Number.isFinite(nb) && Number.isInteger(nb) && BigInt(nb) === na;
+    }
+    if (typeof na === "number" && typeof nb === "bigint") {
+      return Number.isFinite(na) && Number.isInteger(na) && BigInt(na) === nb;
+    }
+    return na === nb;
+  }
+  if (a === b) {
     return true;
   }
   if (Array.isArray(a) || Array.isArray(b)) {

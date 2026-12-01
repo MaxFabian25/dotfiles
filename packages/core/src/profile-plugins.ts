@@ -7,9 +7,11 @@
 // home already has installed with the accepted ~/.codex copy. It installs nothing new, enables nothing
 // and approves no hook. This module is the plan's side: which mirrors a sync would make, and what blocks
 // them.
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
+import { copyTree, failureText } from "./accepted-apply.ts";
 import type { AcceptedRecord } from "./accepted-installations.ts";
 import { pluginHookKeys } from "./codex-host.ts";
 import {
@@ -27,8 +29,10 @@ import {
   ABSENT,
   ConcurrentEditError,
   contents,
+  exists,
   image,
   isDirectory,
+  isLinked,
   pathKey,
   physical,
   same,
@@ -36,6 +40,15 @@ import {
   treeEntries,
 } from "./installed-image.ts";
 import type { Image } from "./installed-image.ts";
+import {
+  HELD_RETRIES,
+  errorCodeOf,
+  stagingFolder,
+  textModeLines,
+  whileHeld,
+} from "./portable.ts";
+import type { HeldRetries } from "./portable.ts";
+import { dumpsPyJson, pyOf } from "./py-json.ts";
 import { pythonEquals } from "./python-canonical.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
 
@@ -491,3 +504,271 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
     return { mirrors, differences, notes } satisfies ProfileInspection;
   },
 );
+
+function unchangedCopy(target: string, planned: Image): void {
+  if (!same(image(target), planned)) {
+    throw new ConcurrentEditError({
+      message: `Account home plugin changed during sync: ${target}`,
+    });
+  }
+}
+
+function verifiedCopy(staged: string, expected: unknown): void {
+  if (!same(image(staged), expected)) {
+    throw new ConcurrentEditError({
+      message: `Staged copy failed verification: ${staged}`,
+    });
+  }
+}
+
+// What the plan read of each account home still holds: its settings and each copy a mirror replaces.
+export function preflightMirrors(mirrors: ReadonlyArray<Mirror>): void {
+  for (const mirror of mirrors) {
+    const config = contents(path.join(mirror.profile, "config.toml"));
+    if (config === null || !Buffer.from(config).equals(mirror.config)) {
+      throw new ConcurrentEditError({
+        message: `Account home settings changed during sync: ${mirror.profile}`,
+      });
+    }
+    for (const [target, planned] of [
+      [mirror.target, mirror.before] as const,
+      ...mirror.superseded,
+    ]) {
+      unchangedCopy(target, planned);
+    }
+  }
+}
+
+// A home's copy moved into the sync backup, or back, with one rename, again while Windows refuses it and
+// the copy is still the one planned; across file systems, moved aside on its own volume first, copied,
+// verified against the retained source, and only then removed.
+function moveCopy(
+  from: string,
+  planned: Image,
+  to: string,
+  held: HeldRetries,
+  warn: (line: string) => void,
+): void {
+  try {
+    whileHeld(
+      () => {
+        fs.renameSync(from, to);
+      },
+      () => {
+        unchangedCopy(from, planned);
+      },
+      held,
+    );
+  } catch (error) {
+    if (errorCodeOf(error) !== "EXDEV") {
+      throw error;
+    }
+    const work = stagingFolder(
+      `.move-${path.basename(from)}-`,
+      path.dirname(from),
+    );
+    const aside = path.join(work, "copy");
+    let movedAside = false;
+    try {
+      whileHeld(
+        () => {
+          fs.renameSync(from, aside);
+          movedAside = true;
+        },
+        () => {
+          unchangedCopy(from, planned);
+        },
+        held,
+      );
+      fs.cpSync(aside, to, { recursive: true, verbatimSymlinks: true });
+      if (!same(image(to), image(aside))) {
+        throw new ConcurrentEditError({
+          message: `Cross-device backup copy failed verification: ${to}`,
+        });
+      }
+    } catch (copyError) {
+      fs.rmSync(to, { recursive: true, force: true });
+      if (movedAside) {
+        if (!exists(from) && !isLinked(from)) {
+          try {
+            fs.renameSync(aside, from);
+            fs.rmSync(work, { recursive: true, force: true });
+          } catch {
+            // Retain the isolated copy in work if restoring to from fails.
+          }
+        }
+      } else {
+        fs.rmSync(work, { recursive: true, force: true });
+      }
+      throw copyError;
+    }
+    // Destination `to` is now verified against `aside`. Never delete `to` if removing `work`/`aside` fails.
+    try {
+      fs.rmSync(work, { recursive: true, force: true });
+    } catch (cleanupError) {
+      warn(
+        `Cross-device move remnant left aside: ${work}, from ${from}: ${failureText(cleanupError)}`,
+      );
+    }
+  }
+}
+
+function saveMirror(roots: DeviceRoots, mirror: Mirror, copied: unknown): void {
+  const target = receiptPath(roots, mirror.profile, mirror.subject);
+  const folder = path.dirname(target);
+  fs.mkdirSync(path.dirname(folder), { recursive: true });
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const data = pyOf({
+    schema: 1,
+    profile: mirror.profile,
+    subject: mirror.subject,
+    path: mirror.target,
+    image: copied,
+  });
+  const temporary = path.join(
+    folder,
+    `.receipt-${crypto.randomBytes(6).toString("hex")}`,
+  );
+  try {
+    fs.writeFileSync(temporary, `${dumpsPyJson(data, { sortKeys: true })}\n`, {
+      mode: 0o600,
+      flag: "wx",
+    });
+    fs.chmodSync(temporary, 0o600);
+    whileHeld(() => {
+      fs.renameSync(temporary, target);
+    });
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+export interface MirrorWriter {
+  readonly backup: string;
+  readonly changed: Array<string>;
+}
+
+// profile_plugins.apply: each accepted ~/.codex plugin copied into its account home. The copies it
+// replaces move to the sync backup and move back when a later step fails. A copy that cannot move back
+// stays there, moved.json in the backup names it, and warn says why.
+export function applyMirrors(
+  mirrors: ReadonlyArray<Mirror>,
+  roots: DeviceRoots,
+  accepted: (identity: string) => AcceptedRecord | null,
+  files: MirrorWriter,
+  warn: (line: string) => void,
+  held: HeldRetries = HELD_RETRIES,
+): void {
+  preflightMirrors(mirrors);
+  for (const mirror of mirrors) {
+    const record = accepted(`plugin:codex:${mirror.subject}`);
+    if (
+      record === null ||
+      !samePath(record.path, mirror.canonical) ||
+      !same(image(mirror.canonical), record.image)
+    ) {
+      throw new ConcurrentEditError({
+        message: `~/.codex has no verified copy of ${mirror.subject} to share: ${mirror.canonical}`,
+      });
+    }
+    const work = stagingFolder(
+      `.sync-${path.basename(mirror.target)}-`,
+      path.dirname(mirror.target),
+    );
+    try {
+      const staged = path.join(work, "staged");
+      copyTree(mirror.canonical, staged);
+      verifiedCopy(staged, record.image);
+      preflightMirrors([mirror]);
+      const backup = path.join(
+        files.backup,
+        "account-homes",
+        path.relative(roots.home, mirror.profile),
+        path.relative(
+          path.join(mirror.profile, "plugins", "cache"),
+          path.dirname(mirror.target),
+        ),
+      );
+      fs.mkdirSync(path.dirname(backup), { recursive: true });
+      fs.mkdirSync(backup, { recursive: true, mode: 0o700 });
+      const placeable = () => {
+        unchangedCopy(mirror.target, ABSENT);
+        verifiedCopy(staged, record.image);
+      };
+      // The backup folder is new at every sync, so a copy in it is one this run moved.
+      const copies: ReadonlyArray<readonly [string, Image]> = [
+        [mirror.target, mirror.before],
+        ...mirror.superseded,
+      ];
+      const recordMoves = () => {
+        const names = copies.flatMap(([from]) =>
+          fs.existsSync(path.join(backup, path.basename(from)))
+            ? [{ from, to: path.join(backup, path.basename(from)) }]
+            : [],
+        );
+        fs.writeFileSync(
+          path.join(backup, "moved.json"),
+          textModeLines(`${dumpsPyJson(pyOf(names), { indent: 2 })}\n`),
+        );
+      };
+      try {
+        for (const [from, planned] of copies) {
+          if (fs.existsSync(from)) {
+            unchangedCopy(from, planned);
+            moveCopy(
+              from,
+              planned,
+              path.join(backup, path.basename(from)),
+              held,
+              warn,
+            );
+          }
+        }
+        recordMoves();
+        placeable();
+        whileHeld(
+          () => {
+            fs.renameSync(staged, mirror.target);
+          },
+          placeable,
+          held,
+        );
+      } catch (error) {
+        try {
+          for (const [from, planned] of copies) {
+            const saved = path.join(backup, path.basename(from));
+            if (!fs.existsSync(saved)) {
+              continue;
+            }
+            let reason = "its place in the home is taken";
+            if (!fs.existsSync(from)) {
+              try {
+                // A copy across file systems that stopped part-way left part of one under this name.
+                unchangedCopy(saved, planned);
+                moveCopy(saved, planned, from, held, warn);
+                continue;
+              } catch (failure) {
+                reason = failureText(failure);
+              }
+            }
+            warn(
+              `Account home copy left in the sync backup: ${saved}, from ${from}: ${reason}`,
+            );
+          }
+        } finally {
+          recordMoves();
+        }
+        throw error;
+      }
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+    if (!same(image(mirror.target), record.image)) {
+      throw new ConcurrentEditError({
+        message: `Account home copy failed verification: ${mirror.target}`,
+      });
+    }
+    saveMirror(roots, mirror, record.image);
+    files.changed.push(mirror.target);
+  }
+}

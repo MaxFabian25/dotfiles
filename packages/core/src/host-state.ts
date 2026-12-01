@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { encodeCanonicalJson } from "@dotfiles/platform";
 import type { DigestCache, SnapshotOptions } from "@dotfiles/platform";
 import { Data, Effect, Schema } from "effect";
+import { which } from "./which.ts";
 
 export const COMMIT_PATTERN = /^[0-9a-f]{40}$/u;
 export const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
@@ -1093,6 +1094,5 @@ export function locateCli(
       return candidate;
     }
   }
-  const found = Bun.which(binaryName);
-  return found ?? undefined;
+  return which(binaryName) ?? undefined;
 }

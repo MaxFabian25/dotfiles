@@ -1,0 +1,1255 @@
+// The host steps of a sync's apply, as sync_hosts.py runs them: marketplaces, the Codex runtime, the
+// engine catalogs, each accepted artifact, the plugin and skill switches, hook trust and the account
+// homes' mirrors. HostRehearsal runs the switches against the real settings files and writes nothing,
+// so a --candidate run meets what a pull would meet.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { LockHeldError } from "@dotfiles/platform";
+import type { CommandRunner, ProcessLock } from "@dotfiles/platform";
+import { Effect, Schema } from "effect";
+import {
+  AcceptedApply,
+  ApplyError,
+  HeldMoveError,
+  copyTree,
+  failureText,
+} from "./accepted-apply.ts";
+import type { Prepared } from "./accepted-apply.ts";
+import { AcceptedInstallations } from "./accepted-installations.ts";
+import type { RuntimeValidator } from "./accepted-installations.ts";
+import { inspectNativeMarketplace } from "./claude-host.ts";
+import type { NativeMarketplaceInfo } from "./claude-host.ts";
+import { RUNTIME_KEY, installCodexRuntime } from "./codex-runtime.ts";
+import { EVERY_SKILL } from "./codex-host.ts";
+import {
+  Install,
+  isInstallManaged,
+  installVia,
+  packagePlacement,
+  pluginId,
+  repoMarketplace,
+} from "./description.ts";
+import type { HostMarketplace, Package, Repo, Setup } from "./description.ts";
+import type { RuntimePin } from "./runtime-pin.ts";
+import type { DeviceInfo, Difference } from "./drift.ts";
+import {
+  Detail,
+  FactValue,
+  Pin,
+  cloneUrl,
+  factKeyId,
+  isPlainRecord,
+  nativeCliEnvironment,
+  pinsEqual,
+} from "./host-state.ts";
+import type { DeviceRoots, FactKey, Host, SkillMode } from "./host-state.ts";
+import {
+  ConcurrentEditError,
+  exists,
+  image,
+  isDirectory,
+  isLinked,
+  same,
+  samePath,
+} from "./installed-image.ts";
+import type { HeldRetries } from "./portable.ts";
+import { lockHeldText, stagingFolder, utf8, whileHeld } from "./portable.ts";
+import {
+  applyMirrors,
+  inspectProfilePlugins,
+  preflightMirrors,
+} from "./profile-plugins.ts";
+import type { Mirror } from "./profile-plugins.ts";
+import {
+  PyObject,
+  compareCodePoints,
+  decodeJsonBytes,
+  exactPyJsonEqual,
+  isPyObject,
+  parsePyJson,
+  pyOf,
+} from "./py-json.ts";
+import type { PyJson } from "./py-json.ts";
+import { resolveChildPath } from "./recipe-builder.ts";
+import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
+import { Files, RehearsalFiles, backupDirectory } from "./sync-files.ts";
+import {
+  everySkillOff,
+  mergeCatalog,
+  revokeHookTrust,
+  setClaudePluginEnabled,
+  setClaudeSkillOverride,
+  setPluginEnabled,
+  setSkillRow,
+} from "./sync-settings.ts";
+
+/** A host command that failed, timed out or wrote output that is not UTF-8, with the text Python's sync prints. */
+export class HostCommandError extends Schema.TaggedError<
+  HostCommandError,
+  { readonly brand: unique symbol }
+>()("HostCommandError", { message: Schema.String }) {}
+
+/** A step of the apply that failed, with the text `Sync stopped:` prints after it. */
+export class HostStepError extends Schema.TaggedError<
+  HostStepError,
+  { readonly brand: unique symbol }
+>()("HostStepError", { message: Schema.String }) {}
+
+const TIMEOUT_SECONDS = 180;
+
+type Steps = Effect.Effect<
+  void,
+  HostStepError | HeldMoveError,
+  CommandRunner | ProcessLock
+>;
+
+// The plan the steps act on: its changes and the observations it made.
+export interface HostPlan {
+  readonly changes: ReadonlyArray<Difference>;
+  readonly observations: DeviceObservations;
+  readonly configurations: boolean;
+  readonly profileMirrors: ReadonlyArray<Mirror>;
+}
+
+type DeviceObservations = Parameters<AcceptedInstallations["artifacts"]>[0];
+
+export interface HostStepOptions {
+  readonly warn?: ((line: string) => void) | undefined;
+  readonly held?: HeldRetries | undefined;
+}
+
+export type RuntimeInstaller = (
+  pin: RuntimePin,
+  roots: DeviceRoots,
+) => Effect.Effect<string, Error, ProcessLock>;
+
+export interface HostApplyOptions extends HostStepOptions {
+  // When the backup folder's stamp is taken, as nanoseconds since the epoch.
+  readonly epochNanos: bigint;
+  readonly installTools?: Effect.Effect<void, Error> | undefined;
+  readonly installRuntime?: RuntimeInstaller | undefined;
+}
+
+// The names of the packages a plan changes a plugin, tree, skill or role of.
+export function changedPackages(
+  changes: ReadonlyArray<Difference>,
+): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const difference of changes) {
+    const surface = difference.key?.surface;
+    if (
+      difference.entry !== null &&
+      (surface === "plugin" ||
+        surface === "tree" ||
+        surface === "skill" ||
+        surface === "agent")
+    ) {
+      names.add(difference.entry.name);
+    }
+  }
+  return names;
+}
+
+// Python's repr of a list of strings, as subprocess.TimeoutExpired names its command.
+function pythonList(items: ReadonlyArray<string>): string {
+  const quote = (text: string) => {
+    const single = !text.includes("'") || text.includes('"');
+    const mark = single ? "'" : '"';
+    const body = text
+      .replaceAll("\\", "\\\\")
+      .replaceAll("\n", "\\n")
+      .replaceAll("\r", "\\r")
+      .replaceAll("\t", "\\t");
+    return `${mark}${single ? body.replaceAll("'", "\\'") : body}${mark}`;
+  };
+  return `[${items.map(quote).join(", ")}]`;
+}
+
+function modeOf(difference: Difference): SkillMode | null {
+  return difference.expected !== null &&
+    FactValue.$is("SkillMode")(difference.expected)
+    ? difference.expected.mode
+    : null;
+}
+
+function pluginValue(value: FactValue | null | undefined) {
+  return value !== null &&
+    value !== undefined &&
+    FactValue.$is("PluginValue")(value)
+    ? value
+    : null;
+}
+
+// A catalog plugin the description pins by version, held here at another version.
+function behind(
+  wanted: FactValue | null | undefined,
+  installed: FactValue,
+): boolean {
+  const want = pluginValue(wanted);
+  const have = pluginValue(installed);
+  return (
+    want !== null &&
+    have !== null &&
+    Pin.$is("Released")(want.pin) &&
+    !pinsEqual(have.pin, want.pin)
+  );
+}
+
+function relativePosix(from: string, to: string): string {
+  return path.relative(from, to).split(path.sep).join("/");
+}
+
+function isUnder(target: string, folder: string): boolean {
+  const relative = path.relative(folder, target);
+  return (
+    relative === "" ||
+    (!relative.startsWith("..") && !path.isAbsolute(relative))
+  );
+}
+
+// The switches, skill rows and hook trust both an apply and a rehearsal run.
+class HostSteps {
+  readonly setup: Setup;
+  readonly device: DeviceInfo;
+  readonly current: HostPlan;
+  readonly roots: DeviceRoots;
+  readonly files: Files;
+  // Each engine catalog that differs from what the description wants, with the plugins it must list.
+  readonly catalogs: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly packages: ReadonlySet<string>;
+  protected readonly warn: (line: string) => void;
+
+  constructor(
+    setup: Setup,
+    device: DeviceInfo,
+    current: HostPlan,
+    files: Files,
+    options?: HostStepOptions,
+  ) {
+    this.setup = setup;
+    this.device = device;
+    this.current = current;
+    this.roots = device.roots;
+    this.files = files;
+    this.warn =
+      options?.warn ??
+      ((line) => {
+        process.stderr.write(`${line}\n`);
+      });
+    const catalogs = new Map<string, ReadonlySet<string>>();
+    for (const difference of current.changes) {
+      const expected = difference.expected;
+      if (
+        difference.key !== null &&
+        difference.key.surface === "marketplace" &&
+        expected !== null &&
+        FactValue.$is("EngineMarketplace")(expected)
+      ) {
+        catalogs.set(
+          `${difference.key.host}\0${difference.key.subject}`,
+          expected.plugins,
+        );
+      }
+    }
+    this.catalogs = catalogs;
+    const names = new Set(changedPackages(current.changes));
+    for (const pkg of Object.values(setup.packages)) {
+      for (const host of ["codex", "claude"] as const) {
+        const placement = packagePlacement(pkg, host);
+        if (
+          placement !== null &&
+          placement.installs.some(
+            (install) =>
+              catalogs.has(`${host}\0${installVia(install, host)}`) &&
+              isInstallManaged(install),
+          )
+        ) {
+          names.add(pkg.name);
+        }
+      }
+    }
+    this.packages = new Set(
+      [...names].filter((name) => name in setup.packages),
+    );
+  }
+
+  // The host's own command, run as sync_hosts.Apply.command runs it: the settings it may touch kept
+  // in the backup first, CODEX_HOME and CLAUDE_CONFIG_DIR naming this device's homes, 180 seconds.
+  command(host: Host, ...args: ReadonlyArray<string>): string {
+    const state = this.device.hosts.find((item) => item.host === host);
+    if (state === undefined) {
+      throw new ApplyError({ message: `'${host}' is not installed` });
+    }
+    const protectedFiles =
+      host === "codex"
+        ? [path.join(this.roots.codexHome, "config.toml")]
+        : [
+            path.join(this.roots.claudeHome, "settings.json"),
+            path.join(
+              this.roots.claudeHome,
+              "plugins",
+              "installed_plugins.json",
+            ),
+            path.join(
+              this.roots.claudeHome,
+              "plugins",
+              "known_marketplaces.json",
+            ),
+          ];
+    for (const file of protectedFiles) {
+      this.files.rememberSync(file);
+    }
+    const environment = nativeCliEnvironment();
+    environment["CODEX_HOME"] = this.roots.codexHome;
+    environment["CLAUDE_CONFIG_DIR"] = this.roots.claudeHome;
+    const argv = [...state.cli, ...args];
+    const result = Bun.spawnSync(argv, {
+      cwd: this.roots.home,
+      env: environment,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: TIMEOUT_SECONDS * 1000,
+    });
+    if (result.exitedDueToTimeout === true) {
+      throw new HostCommandError({
+        message: `Command '${pythonList(argv)}' timed out after ${String(TIMEOUT_SECONDS)} seconds`,
+      });
+    }
+    const decode = (bytes: Uint8Array) =>
+      new TextDecoder("utf-8")
+        .decode(bytes)
+        .replaceAll("\r\n", "\n")
+        .replaceAll("\r", "\n");
+    if (result.exitCode !== 0) {
+      const stderr = result.stderr;
+      const said = decode(stderr.byteLength > 0 ? stderr : result.stdout);
+      throw new HostCommandError({
+        message: `${host} ${args.slice(0, 3).join(" ")} failed: ${Array.from(said).slice(-2000).join("")}`,
+      });
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true })
+        .decode(result.stdout)
+        .replaceAll("\r\n", "\n")
+        .replaceAll("\r", "\n");
+    } catch (error) {
+      throw new HostCommandError({
+        message: `its output is not UTF-8 (${failureText(error)}) from ${argv.join(" ")}`,
+      });
+    }
+  }
+
+  protected install(host: Host, identity: string): void {
+    const key: FactKey = { host, surface: "plugin", subject: identity };
+    const existing = this.current.observations[host]?.facts.get(factKeyId(key));
+    // `codex plugin add` and `claude plugin install` switch the plugin on, possibly before they fail.
+    const kept = Object.entries(this.setup.packages).some(([name, pkg]) =>
+      (packagePlacement(pkg, host)?.installs ?? []).some(
+        (install) =>
+          pluginId(name, install, host) === identity &&
+          isInstallManaged(install) &&
+          !install.enabled,
+      ),
+    );
+    try {
+      if (host === "codex") {
+        this.command(host, "plugin", "add", identity, "--json");
+      } else {
+        this.command(
+          host,
+          "plugin",
+          existing === undefined ? "install" : "update",
+          identity,
+          "--scope",
+          "user",
+          "--json",
+        );
+      }
+    } catch (error) {
+      if (kept) {
+        try {
+          if (this.hasSwitch(host, identity)) {
+            this.enabled(host, identity, false);
+          }
+        } catch (failed) {
+          const kind =
+            typeof failed === "object" && failed !== null && "_tag" in failed
+              ? String(failed._tag)
+              : failed instanceof Error
+                ? failed.name
+                : typeof failed;
+          this.warn(
+            `${host}: could not switch ${identity} off after its failed install, so it may still be on: ${kind}: ${failureText(failed)}`,
+          );
+        }
+      }
+      throw error;
+    }
+    if (kept) {
+      this.enabled(host, identity, false);
+    }
+  }
+
+  private hasSwitch(host: Host, identity: string): boolean {
+    const file =
+      host === "codex"
+        ? path.join(this.roots.codexHome, "config.toml")
+        : path.join(this.roots.claudeHome, "settings.json");
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      return false;
+    }
+    const text = utf8(fs.readFileSync(file));
+    const parsed: unknown =
+      host === "codex" ? Bun.TOML.parse(text) : JSON.parse(text);
+    const table = isPlainRecord(parsed)
+      ? parsed[host === "codex" ? "plugins" : "enabledPlugins"]
+      : undefined;
+    return isPlainRecord(table) && identity in table;
+  }
+
+  protected plugins(): void {
+    const wanted = new Map<string, FactValue | null>();
+    for (const difference of this.current.changes) {
+      if (difference.key !== null && difference.key.surface === "plugin") {
+        wanted.set(factKeyId(difference.key), difference.expected);
+      }
+    }
+    for (const state of this.device.hosts) {
+      const host = state.host;
+      const observation = this.current.observations[host];
+      for (const name of [...this.packages].sort(compareCodePoints)) {
+        const pkg: Package | undefined = this.setup.packages[name];
+        const placement =
+          pkg === undefined ? null : packagePlacement(pkg, host);
+        if (pkg === undefined || placement === null) {
+          continue;
+        }
+        for (const install of placement.installs) {
+          const identity = pluginId(name, install, host);
+          const id = factKeyId({ host, surface: "plugin", subject: identity });
+          const existing = observation?.facts.get(id);
+          const value = pluginValue(existing?.value);
+          if (!install.enabled) {
+            if (value !== null && (value.enabled || value.fileOn)) {
+              this.enabled(host, identity, false);
+            }
+            continue;
+          }
+          if (
+            pkg.source === null &&
+            (existing === undefined || behind(wanted.get(id), existing.value))
+          ) {
+            this.install(host, identity);
+          }
+          if (existing === undefined || value === null || !value.enabled) {
+            this.enabled(host, identity, true);
+          }
+        }
+      }
+    }
+  }
+
+  protected enabled(host: Host, identity: string, enabled: boolean): void {
+    if (host === "codex") {
+      this.files.tomlSync(
+        path.join(this.roots.codexHome, "config.toml"),
+        (document) => {
+          setPluginEnabled(document, identity, enabled);
+        },
+      );
+    } else {
+      this.files.jsonSync(
+        path.join(this.roots.claudeHome, "settings.json"),
+        (data) => {
+          setClaudePluginEnabled(data, identity, enabled);
+        },
+      );
+    }
+  }
+
+  protected skills(): void {
+    // Codex applies the last row that matches a skill, so a path row that turns an entry on goes after
+    // the name rows.
+    const late = (difference: Difference) =>
+      difference.key !== null &&
+      difference.key.host === "codex" &&
+      difference.key.subject.startsWith("{") &&
+      modeOf(difference) === "on";
+    const ordered = [
+      ...this.current.changes.filter((difference) => !late(difference)),
+      ...this.current.changes.filter(late),
+    ];
+    for (const difference of ordered) {
+      const key = difference.key;
+      if (key === null || key.surface !== "skill") {
+        continue;
+      }
+      const mode = modeOf(difference);
+      if (key.host === "codex" && key.subject.endsWith(`:${EVERY_SKILL}`)) {
+        const detail = this.current.observations.codex?.details.get(
+          factKeyId(key),
+        );
+        const names =
+          detail !== undefined && Detail.$is("OffRows")(detail)
+            ? detail.names
+            : new Set<string>();
+        this.everySkillOff(names);
+      } else if (key.host === "codex") {
+        const isPath = key.subject.startsWith("{");
+        const name = isPath ? this.expand(key.subject) : key.subject;
+        this.files.tomlSync(
+          path.join(this.roots.codexHome, "config.toml"),
+          (document) => {
+            setSkillRow(document, isPath ? "path" : "name", name, mode);
+          },
+        );
+      } else {
+        let name = key.subject;
+        if (key.subject.includes("@")) {
+          const cut = key.subject.indexOf(":");
+          const identity = cut === -1 ? key.subject : key.subject.slice(0, cut);
+          const skill = cut === -1 ? "" : key.subject.slice(cut + 1);
+          if (identity.endsWith("@codex-aligned")) {
+            continue;
+          }
+          name = `${identity.split("@")[0] ?? ""}:${skill}`;
+        }
+        this.files.jsonSync(
+          path.join(this.roots.claudeHome, "settings.json"),
+          (data) => {
+            setClaudeSkillOverride(data, name, mode);
+          },
+        );
+      }
+    }
+  }
+
+  // Codex's trust taken back from the hooks of each plugin whose hooks the description keeps untrusted.
+  protected hooks(): void {
+    const unwanted = this.current.changes.flatMap((difference) =>
+      difference.key !== null &&
+      difference.key.host === "codex" &&
+      difference.key.surface === "hook" &&
+      difference.expected === null
+        ? [difference.key.subject]
+        : [],
+    );
+    if (unwanted.length === 0) {
+      return;
+    }
+    this.files.tomlSync(
+      path.join(this.roots.codexHome, "config.toml"),
+      (document) => {
+        revokeHookTrust(document, unwanted);
+      },
+    );
+  }
+
+  private everySkillOff(names: ReadonlySet<string>): void {
+    const file = path.join(this.roots.codexHome, "config.toml");
+    this.files.tomlSync(file, (document) => {
+      everySkillOff(document, names);
+      let written: unknown;
+      try {
+        written = Bun.TOML.parse(document.render(file));
+      } catch (error) {
+        throw new HostStepError({
+          message: `${file}: the off rows would leave TOML that does not parse: ${failureText(error)}`,
+        });
+      }
+      const skills = isPlainRecord(written) ? written["skills"] : undefined;
+      const rows =
+        isPlainRecord(skills) && Array.isArray(skills["config"])
+          ? skills["config"]
+          : [];
+      for (const name of names) {
+        const states = new Set(
+          rows.flatMap((row: unknown) =>
+            isPlainRecord(row) && row["name"] === name ? [row["enabled"]] : [],
+          ),
+        );
+        if (states.size !== 1 || !states.has(false)) {
+          throw new HostStepError({
+            message: `${file}: the off rows did not land; put the [[skills.config]] tables together`,
+          });
+        }
+      }
+    });
+  }
+
+  expand(value: string): string {
+    const tokens = [
+      ["home", this.roots.home],
+      ["codex_home", this.roots.codexHome],
+      ["claude_home", this.roots.claudeHome],
+      ["agents_home", this.roots.agentsHome],
+      ["engine", this.roots.engine],
+    ] as const;
+    for (const [token, base] of tokens) {
+      const prefix = `{${token}}`;
+      if (value === prefix || value.startsWith(`${prefix}/`)) {
+        return resolveChildPath(
+          base,
+          value.slice(prefix.length).replace(/^\/+/u, ""),
+        );
+      }
+    }
+    throw new HostStepError({
+      message: `Not a managed device-relative path: ${value}`,
+    });
+  }
+}
+
+/** sync_hosts.Rehearsal: the plugin and skill switches and the hook trust a pull would change, run on this
+ * device's real settings with nothing written and no host command run. */
+export class HostRehearsal extends HostSteps {
+  constructor(
+    setup: Setup,
+    device: DeviceInfo,
+    current: HostPlan,
+    options?: HostStepOptions,
+  ) {
+    super(setup, device, current, new RehearsalFiles(), options);
+  }
+
+  override command(): string {
+    return "";
+  }
+
+  run(): void {
+    this.plugins();
+    this.skills();
+    this.hooks();
+  }
+}
+
+function step<A>(
+  run: () => A,
+): Effect.Effect<A, HostStepError | HeldMoveError> {
+  return Effect.try({
+    try: run,
+    catch: (error) =>
+      error instanceof HeldMoveError
+        ? error
+        : new HostStepError({ message: failureText(error) }),
+  });
+}
+
+/** sync_hosts.Apply: prepare builds and stages what the plan changes, and run puts it in place. */
+export class HostApply extends HostSteps {
+  readonly owner: AcceptedInstallations;
+  readonly writes: AcceptedApply;
+  readonly builder: PackageBuilder;
+  readonly held: Array<HeldMoveError> = [];
+  private readonly options: HostApplyOptions;
+  private prepared: Prepared | null = null;
+
+  constructor(
+    setup: Setup,
+    device: DeviceInfo,
+    current: HostPlan,
+    builder: PackageBuilder,
+    options: HostApplyOptions,
+  ) {
+    super(
+      setup,
+      device,
+      current,
+      new Files(backupDirectory(device.roots, options.epochNanos)),
+      options,
+    );
+    this.builder = builder;
+    this.options = options;
+    this.owner = new AcceptedInstallations(setup, device, {
+      configurations: current.configurations,
+    });
+    this.writes = new AcceptedApply(this.owner, {
+      warn: this.warn,
+      held: options.held,
+    });
+  }
+
+  private get built(): Readonly<Record<string, BuiltTree>> {
+    return this.prepared?.built ?? {};
+  }
+
+  // prepare, with the runtime configuration validated between the builds and the final checks.
+  prepare(validate: RuntimeValidator): Steps {
+    return Effect.gen({ self: this }, function* () {
+      const draft = yield* step(() =>
+        this.writes.draft(
+          this.current.observations,
+          this.builder,
+          this.packages,
+        ),
+      );
+      yield* validate(this.owner.configurations, this.roots).pipe(
+        Effect.mapError(
+          (error) => new HostStepError({ message: failureText(error) }),
+        ),
+      );
+      this.prepared = yield* step(() => this.writes.admit(draft));
+    });
+  }
+
+  run(): Steps {
+    return Effect.gen({ self: this }, function* () {
+      const prepared = this.prepared;
+      if (prepared === null) {
+        return yield* new HostStepError({ message: "prepare has not run" });
+      }
+      yield* step(() => {
+        this.writes.preflight(prepared);
+        preflightMirrors(this.current.profileMirrors);
+      });
+      yield* this.marketplaces();
+      yield* this.runtime();
+      yield* step(() => {
+        this.writes.preflight(prepared);
+        this.catalogSteps(prepared);
+      });
+      for (const token of prepared.artifacts) {
+        yield* step(() => {
+          try {
+            this.writes.apply(
+              token,
+              this.files,
+              (host, identity) => {
+                this.install(host, identity);
+              },
+              (identity, source) => {
+                this.point(identity, source);
+              },
+            );
+          } catch (error) {
+            if (!(error instanceof HeldMoveError)) {
+              throw error;
+            }
+            this.held.push(error);
+          }
+        });
+      }
+      // The loop writes the mise config after its plugin installs, and Codex runs through a launcher
+      // that asks mise for the pinned Node, so the new pins install before the next Codex command.
+      const tools = this.options.installTools;
+      if (tools !== undefined) {
+        yield* tools.pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              this.warn(
+                `Sync: the tools the mise config pins did not install: ${failureText(error)}`,
+              );
+            }),
+          ),
+        );
+      }
+      yield* step(() => {
+        this.plugins();
+        this.skills();
+        this.hooks();
+      });
+      // Planned again, because the steps above can replace the accepted ~/.codex copy the homes mirror.
+      const owner = this.owner;
+      const inspection = yield* inspectProfilePlugins(
+        this.setup,
+        this.roots,
+        this.setup.accountHomes[this.device.deviceList] ?? [],
+        (identity) => owner.accepted(identity),
+        null,
+      ).pipe(
+        Effect.mapError(
+          (error) => new HostStepError({ message: failureText(error) }),
+        ),
+      );
+      yield* step(() => {
+        applyMirrors(
+          inspection.mirrors,
+          this.roots,
+          (identity) => owner.accepted(identity),
+          this.files,
+          this.warn,
+          this.options.held,
+        );
+      });
+    });
+  }
+
+  close(): void {
+    this.writes.close();
+  }
+
+  private marketplaces(): Steps {
+    return Effect.gen({ self: this }, function* () {
+      for (const difference of this.current.changes) {
+        const key = difference.key;
+        if (
+          key === null ||
+          key.surface !== "marketplace" ||
+          difference.expected === null
+        ) {
+          continue;
+        }
+        const entry = difference.entry;
+        const repo = entry === null ? undefined : this.setup.repos[entry.name];
+        if (repo === undefined) {
+          continue;
+        }
+        const spec = repoMarketplace(repo, key.host);
+        if (key.host === "codex") {
+          yield* step(() =>
+            this.command(
+              "codex",
+              "plugin",
+              "marketplace",
+              "add",
+              repo.url,
+              "--ref",
+              repo.commit,
+              "--json",
+            ),
+          );
+        } else if (spec !== null) {
+          yield* this.claudeGitMarketplace(repo, spec);
+        }
+      }
+    });
+  }
+
+  // The bundle, then its catalog, before any plugin from it. The catalog is registered whenever the
+  // runtime changes, and registering it again at the same path is harmless.
+  private runtime(): Steps {
+    return Effect.gen({ self: this }, function* () {
+      const id = factKeyId(RUNTIME_KEY);
+      if (
+        !this.current.changes.some(
+          (difference) =>
+            difference.key !== null && factKeyId(difference.key) === id,
+        )
+      ) {
+        return;
+      }
+      const pin = this.setup.runtime;
+      if (pin === null) {
+        return yield* new HostStepError({
+          message: "The Codex runtime changed, and the description pins none",
+        });
+      }
+      const installer: RuntimeInstaller =
+        this.options.installRuntime ??
+        ((runtime, roots) =>
+          installCodexRuntime(runtime, roots, { say: this.warn }));
+      const catalog = yield* installer(pin, this.roots).pipe(
+        Effect.mapError(
+          (error) =>
+            new HostStepError({
+              message:
+                error instanceof LockHeldError
+                  ? lockHeldText(error.lockPath)
+                  : failureText(error),
+            }),
+        ),
+      );
+      yield* step(() =>
+        this.command(
+          "codex",
+          "plugin",
+          "marketplace",
+          "add",
+          catalog,
+          "--json",
+        ),
+      );
+    });
+  }
+
+  private registration(spec: HostMarketplace, repo: Repo) {
+    const settingsPath = path.join(this.roots.claudeHome, "settings.json");
+    const registryPath = path.join(
+      this.roots.claudeHome,
+      "plugins",
+      "known_marketplaces.json",
+    );
+    return Effect.gen({ self: this }, function* () {
+      const { settings, registry } = yield* step(() => ({
+        settings: readJsonOr(settingsPath),
+        registry: readJsonOr(registryPath),
+      }));
+      const known = isPyObject(settings)
+        ? settings.get("extraKnownMarketplaces")
+        : undefined;
+      const configuredValue = isPyObject(known)
+        ? known.get(spec.name)
+        : undefined;
+      const configured = isPyObject(configuredValue)
+        ? configuredValue
+        : new PyObject();
+      const registeredValue = isPyObject(registry)
+        ? registry.get(spec.name)
+        : undefined;
+      const registered = isPyObject(registeredValue)
+        ? registeredValue
+        : undefined;
+      const native: NativeMarketplaceInfo | null =
+        yield* inspectNativeMarketplace(
+          this.roots,
+          spec.name,
+          configured,
+          registered,
+        ).pipe(
+          Effect.mapError(
+            (error) => new HostStepError({ message: error.message }),
+          ),
+        );
+      if (native !== null && native.url !== cloneUrl(repo.url)) {
+        return yield* new HostStepError({
+          message: `Native marketplace has a different source: ${spec.name}`,
+        });
+      }
+      return { configured, registered: registeredValue, native };
+    });
+  }
+
+  private claudeGitMarketplace(repo: Repo, spec: HostMarketplace): Steps {
+    return Effect.gen({ self: this }, function* () {
+      let found = yield* this.registration(spec, repo);
+      if (
+        found.native !== null &&
+        found.native.pinned &&
+        found.native.commit === repo.commit
+      ) {
+        return;
+      }
+      if (found.native === null) {
+        const destination = path.join(
+          this.roots.claudeHome,
+          "plugins",
+          "marketplaces",
+          spec.name,
+        );
+        if (
+          found.configured.entries.size > 0 ||
+          exists(destination) ||
+          isLinked(destination)
+        ) {
+          return yield* new HostStepError({
+            message: `Unregistered native marketplace state preserved: ${spec.name}`,
+          });
+        }
+        const sparse =
+          spec.sparse.length > 0 ? ["--sparse", ...spec.sparse] : [];
+        yield* step(() =>
+          this.command(
+            "claude",
+            "plugin",
+            "marketplace",
+            "add",
+            repo.url,
+            "--scope",
+            "user",
+            "--json",
+            ...sparse,
+          ),
+        );
+        found = yield* this.registration(spec, repo);
+        if (found.native === null) {
+          return yield* new HostStepError({
+            message: `Native marketplace registration is missing: ${spec.name}`,
+          });
+        }
+      }
+      const { configured, registered } = found;
+      const pinSource = (data: PyObject, settings: boolean) => {
+        const holder = settings ? data.get("extraKnownMarketplaces") : data;
+        const entries = isPyObject(holder) ? holder : new PyObject();
+        const entry = entries.get(spec.name);
+        if (
+          !exactPyJsonEqual(
+            entry ?? null,
+            settings ? configured : (registered ?? null),
+          )
+        ) {
+          throw new ConcurrentEditError({
+            message: `Native marketplace registration changed: ${spec.name}`,
+          });
+        }
+        const source = isPyObject(entry) ? entry.get("source") : undefined;
+        if (!isPyObject(entry) || !isPyObject(source)) {
+          throw new HostStepError({ message: "'source'" });
+        }
+        source.set("ref", repo.commit);
+        entry.set("autoUpdate", false);
+      };
+      yield* step(() => {
+        this.files.jsonSync(
+          path.join(this.roots.claudeHome, "settings.json"),
+          (data) => {
+            pinSource(data, true);
+          },
+        );
+        this.files.jsonSync(
+          path.join(
+            this.roots.claudeHome,
+            "plugins",
+            "known_marketplaces.json",
+          ),
+          (data) => {
+            pinSource(data, false);
+          },
+        );
+      });
+      const pinned = yield* this.registration(spec, repo);
+      const root = pinned.native?.root;
+      if (root === undefined) {
+        return yield* new HostStepError({
+          message: `Native marketplace registration is missing: ${spec.name}`,
+        });
+      }
+      yield* step(() =>
+        this.builder.sources.checkout(repo.url, repo.commit, root),
+      );
+      const actual = (yield* this.registration(spec, repo)).native;
+      if (actual === null || !actual.pinned || actual.commit !== repo.commit) {
+        return yield* new HostStepError({
+          message: `Native marketplace did not retain its exact pin: ${spec.name}`,
+        });
+      }
+    });
+  }
+
+  // Each engine catalog gets the entries of the packages built in this run. One that differs from what
+  // the description wants is rewritten to list exactly its managed plugins.
+  private catalogSteps(prepared: Prepared): void {
+    const entries: Array<PyObject> = [];
+    for (const name of Object.keys(prepared.built)) {
+      const pkg = this.setup.packages[name];
+      const install = pkg?.codex?.installs.find(
+        (item) => Install.$is("EngineInstall")(item) && isInstallManaged(item),
+      );
+      if (install === undefined) {
+        continue;
+      }
+      const identity = `plugin:codex:${pluginId(name, install, "codex")}`;
+      const source = this.writes.catalogSource(identity);
+      if (source === null && this.writes.namesLater(identity)) {
+        continue;
+      }
+      entries.push(this.entry(name, source));
+    }
+    const managed = this.catalogs.get("codex\0personal");
+    if (entries.length > 0 || managed !== undefined) {
+      const changed = this.files.jsonSync(
+        path.join(this.roots.agentsHome, "plugins", "marketplace.json"),
+        (data) => {
+          mergeCatalog(data, "personal", entries, managed);
+        },
+      );
+      if (changed || managed !== undefined) {
+        this.command(
+          "codex",
+          "plugin",
+          "marketplace",
+          "add",
+          path.dirname(this.roots.agentsHome),
+          "--json",
+        );
+      }
+    }
+    const directories: ReadonlyArray<readonly [string, string]> = [
+      [
+        "codex-aligned",
+        path.join(this.roots.claudeHome, "marketplaces", "codex-aligned"),
+      ],
+      ["personal-collections", path.join(this.roots.engine, "claude")],
+    ];
+    const listed = new Map<string, Array<PyObject>>(
+      directories.map(([name]) => [name, []]),
+    );
+    for (const [identity, built] of Object.entries(prepared.claude)) {
+      const cut = identity.indexOf("@");
+      const name = identity.slice(0, cut);
+      const marketplace = identity.slice(cut + 1);
+      const catalog = directories.find(([known]) => known === marketplace)?.[1];
+      if (cut === -1 || catalog === undefined) {
+        continue;
+      }
+      const destination = path.join(catalog, "plugins", name, built.version);
+      if (!samePath(destination, built.root)) {
+        stageSource(built.root, destination);
+      }
+      listed.get(marketplace)?.push(
+        pyObject({
+          name,
+          source: `./${relativePosix(catalog, destination)}`,
+          version: built.version,
+        }),
+      );
+    }
+    for (const [name, directory] of directories) {
+      const catalogEntries = listed.get(name) ?? [];
+      const managedHere = this.catalogs.get(`claude\0${name}`);
+      if (catalogEntries.length === 0 && managedHere === undefined) {
+        continue;
+      }
+      const file = path.join(directory, ".claude-plugin", "marketplace.json");
+      let changed: boolean;
+      if (name === "codex-aligned" && prepared.catalogs.has(file)) {
+        changed = this.files.jsonSinceSync(
+          file,
+          prepared.catalogs.get(file) ?? null,
+          (data) => {
+            mergeCatalog(data, name, catalogEntries, managedHere);
+          },
+        );
+      } else {
+        changed = this.files.jsonSync(file, (data) => {
+          mergeCatalog(data, name, catalogEntries, managedHere);
+        });
+      }
+      if (changed || managedHere !== undefined) {
+        this.command(
+          "claude",
+          "plugin",
+          "marketplace",
+          "add",
+          directory,
+          "--scope",
+          "user",
+          "--json",
+        );
+      }
+    }
+  }
+
+  // A personal catalog entry that names source, or, when null, the release built in this run.
+  private entry(name: string, given: string | null): PyObject {
+    let source = given;
+    if (source === null) {
+      const built = this.built[name];
+      if (built === undefined) {
+        throw new HostStepError({ message: `'${name}'` });
+      }
+      source = built.root;
+      if (!isUnder(source, path.dirname(this.roots.agentsHome))) {
+        source = path.join(
+          this.roots.agentsHome,
+          "plugins",
+          "sources",
+          name,
+          built.digest.replace(/^sha256:/u, ""),
+        );
+        stageSource(built.root, source);
+      }
+    }
+    return pyObject({
+      name,
+      source: {
+        source: "local",
+        path: `./${relativePosix(path.dirname(this.roots.agentsHome), source)}`,
+      },
+      policy: { installation: "AVAILABLE", authentication: "ON_USE" },
+      category: "Developer Tools",
+    });
+  }
+
+  // Name source, or the release when null, as the plugin's source in the personal catalog, once the
+  // plugin's folder is in place. The plugin's other staged sources go.
+  private point(plugin: string, source: string | null): void {
+    const name = plugin.split("@")[0] ?? plugin;
+    const entry = this.entry(name, source);
+    if (
+      this.files.jsonSync(
+        path.join(this.roots.agentsHome, "plugins", "marketplace.json"),
+        (data) => {
+          mergeCatalog(data, "personal", [entry]);
+        },
+      )
+    ) {
+      this.command(
+        "codex",
+        "plugin",
+        "marketplace",
+        "add",
+        path.dirname(this.roots.agentsHome),
+        "--json",
+      );
+    }
+    const location = entry.get("source");
+    const relative = isPyObject(location) ? location.get("path") : undefined;
+    const named = path.join(
+      path.dirname(this.roots.agentsHome),
+      typeof relative === "string" ? relative : "",
+    );
+    const folder = path.join(this.roots.agentsHome, "plugins", "sources", name);
+    if (!isDirectory(folder)) {
+      return;
+    }
+    for (const child of fs.readdirSync(folder).sort(compareCodePoints)) {
+      const held = path.join(folder, child);
+      if (samePath(held, named) || !/^[0-9a-f]{64}$/u.test(child)) {
+        continue;
+      }
+      let reason: string;
+      try {
+        if (
+          isLinked(held) ||
+          !isDirectory(held) ||
+          this.roots.treeDigestSync(held) !== `sha256:${child}`
+        ) {
+          reason = "it is not the tree its name is the digest of";
+        } else {
+          fs.rmSync(held, { recursive: true, force: true });
+          continue;
+        }
+      } catch (error) {
+        reason = failureText(error);
+      }
+      this.warn(`Staged source left in place: ${held}: ${reason}`);
+    }
+  }
+}
+
+function pyObject(value: Readonly<Record<string, unknown>>): PyObject {
+  const converted = pyOf(value);
+  return converted instanceof PyObject ? converted : new PyObject();
+}
+
+function readJsonOr(file: string): PyJson {
+  return fs.existsSync(file)
+    ? parsePyJson(decodeJsonBytes(fs.readFileSync(file)))
+    : new PyObject();
+}
+
+function stageSource(source: string, destination: string): void {
+  const expected = image(source);
+  const published = () => exists(destination) || isLinked(destination);
+  if (!published()) {
+    const parent = path.dirname(destination);
+    fs.mkdirSync(parent, { recursive: true });
+    const work = stagingFolder(".stage-source-", parent);
+    const staged = path.join(work, "tree");
+    try {
+      copyTree(source, staged);
+      whileHeld(() => {
+        if (published()) {
+          throw new ConcurrentEditError({
+            message: `Tree changed during replacement: ${destination}`,
+          });
+        }
+        if (!same(image(staged), expected)) {
+          throw new ConcurrentEditError({
+            message: `Staged source differs from prepared content: ${destination}`,
+          });
+        }
+        fs.renameSync(staged, destination);
+      });
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+  if (!same(image(destination), expected)) {
+    throw new ConcurrentEditError({
+      message: `Cached immutable source was edited: ${destination}`,
+    });
+  }
+}

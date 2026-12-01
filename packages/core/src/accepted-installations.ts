@@ -103,12 +103,12 @@ export interface Artifact {
   readonly loaded: string | null;
 }
 
-function isClaudeCache(artifact: Artifact): boolean {
+export function isClaudeCache(artifact: Artifact): boolean {
   return artifact.kind === "plugin" && artifact.key?.host === "claude";
 }
 
 // A Codex plugin of the engine's personal catalog, whose entry names the source Codex installs it from.
-function isCatalogued(artifact: Artifact): boolean {
+export function isCatalogued(artifact: Artifact): boolean {
   return (
     artifact.kind === "plugin" &&
     artifact.key?.host === "codex" &&
@@ -117,36 +117,44 @@ function isCatalogued(artifact: Artifact): boolean {
 }
 
 const ImageJson = Schema.Unknown;
+// Every other key a record holds, kept, so a record written back holds the bytes either engine wrote.
+const OtherKeys = [Schema.Record(Schema.String, Schema.Unknown)] as const;
 
-const AcceptedRecordSchema = Schema.Struct({
-  path: Schema.String,
-  image: ImageJson,
-  intent: Schema.String,
-  bindings: Schema.Array(Schema.Unknown),
-  provenance: Schema.optional(Schema.Unknown),
-  delivery: Schema.optional(Schema.String),
-  backup: Schema.optional(Schema.String),
-  backup_image: Schema.optional(ImageJson),
-  source: Schema.optional(
-    Schema.NullOr(Schema.Struct({ path: Schema.String, image: ImageJson })),
-  ),
-  legacy: Schema.optional(Schema.Unknown),
-});
+const AcceptedRecordSchema = Schema.StructWithRest(
+  Schema.Struct({
+    path: Schema.String,
+    image: ImageJson,
+    intent: Schema.String,
+    bindings: Schema.Array(Schema.Unknown),
+    provenance: Schema.optional(Schema.Unknown),
+    delivery: Schema.optional(Schema.String),
+    backup: Schema.optional(Schema.String),
+    backup_image: Schema.optional(ImageJson),
+    source: Schema.optional(
+      Schema.NullOr(Schema.Struct({ path: Schema.String, image: ImageJson })),
+    ),
+    legacy: Schema.optional(Schema.Unknown),
+  }),
+  OtherKeys,
+);
 export type AcceptedRecord = typeof AcceptedRecordSchema.Type;
 
 // The in-place replacement an apply records before it moves anything, so the next sync can finish or
 // take it over. Windows refusing a move leaves one behind.
-const PendingSchema = Schema.Struct({
-  target: AcceptedRecordSchema,
-  before: ImageJson,
-  before_path: Schema.String,
-  bindings: Schema.Array(Schema.Unknown),
-  destination_before: ImageJson,
-  staged: Schema.String,
-  displaced: Schema.String,
-  swap_before: ImageJson,
-  pristine: Schema.optional(ImageJson),
-});
+const PendingSchema = Schema.StructWithRest(
+  Schema.Struct({
+    target: AcceptedRecordSchema,
+    before: ImageJson,
+    before_path: Schema.String,
+    bindings: Schema.Array(Schema.Unknown),
+    destination_before: ImageJson,
+    staged: Schema.String,
+    displaced: Schema.String,
+    swap_before: ImageJson,
+    pristine: Schema.optional(ImageJson),
+  }),
+  OtherKeys,
+);
 export type PendingRecord = typeof PendingSchema.Type;
 
 const ReceiptSchema = Schema.Struct({
@@ -158,6 +166,8 @@ const ReceiptSchema = Schema.Struct({
 export interface Receipt {
   readonly accepted: AcceptedRecord | null;
   readonly pending: PendingRecord | null;
+  // The receipt as stored, which an aligned build's first directory receipt keeps as its legacy record.
+  readonly stored: unknown;
 }
 
 const RawReceipt = Schema.Struct({
@@ -173,7 +183,7 @@ class ReadError extends Schema.TaggedError<
 >()("ReadError", { message: Schema.String }) {}
 
 // Where a replacement stopped: swapped in, its old tree moved aside, not started, or with its tree gone.
-type Stop = "swapped" | "aside" | "unstarted" | "lost";
+export type Stop = "swapped" | "aside" | "unstarted" | "lost";
 
 interface Assessment {
   readonly kind: DifferenceKind | null;
@@ -187,7 +197,7 @@ function assessed(kind: DifferenceKind, detail: string): Assessment {
 }
 
 // A recorded image read back from a receipt is stored JSON, compared only with same().
-type Read = (target: string) => unknown;
+export type Read = (target: string) => unknown;
 
 export interface AcceptedInstallationsOptions {
   readonly configurations?: boolean | undefined;
@@ -327,6 +337,7 @@ export class AcceptedInstallations {
     const receipt: Receipt = {
       accepted: decoded.value.accepted,
       pending: decoded.value.pending ?? null,
+      stored: value,
     };
     for (const record of [receipt.accepted, receipt.pending?.target ?? null]) {
       if (record !== null && !same(record.bindings, rebind(record.bindings))) {
@@ -739,7 +750,7 @@ export class AcceptedInstallations {
     );
   }
 
-  private readAsRecorded(
+  readAsRecorded(
     artifact: Artifact,
     pending: PendingRecord,
     target: string,
@@ -751,14 +762,20 @@ export class AcceptedInstallations {
     return readFieldsImage(target, recorded, artifact.syntax);
   }
 
-  private knownPending(artifact: Artifact, pending: PendingRecord): Image {
-    let actual = this.readAsRecorded(artifact, pending, pending.target.path);
+  knownPending(artifact: Artifact, pending: PendingRecord): Image {
+    const bound = resolvePendingWork(artifact.destination, pending);
+    if (bound === null) {
+      throw new ConcurrentEditError({
+        message: `Unknown partial installation preserved: ${artifact.identity}`,
+      });
+    }
+    let actual = this.readAsRecorded(artifact, pending, bound.destination);
     let displacedKnown = false;
     if (truthy(pending.displaced) && same(actual, ABSENT)) {
       if (
-        exists(pending.displaced) &&
+        exists(bound.displaced) &&
         same(
-          this.readAsRecorded(artifact, pending, pending.displaced),
+          this.readAsRecorded(artifact, pending, bound.displaced),
           pending.swap_before,
         )
       ) {
@@ -778,9 +795,13 @@ export class AcceptedInstallations {
     return actual;
   }
 
-  private stopped(artifact: Artifact, pending: PendingRecord): Stop | null {
-    const target = pending.target.path;
-    const displaced = pending.displaced;
+  stopped(artifact: Artifact, pending: PendingRecord): Stop | null {
+    const bound = resolvePendingWork(artifact.destination, pending);
+    if (bound === null) {
+      return null;
+    }
+    const target = bound.destination;
+    const displaced = bound.displaced;
     const actual = this.readAsRecorded(artifact, pending, target);
     if (same(actual, pending.target.image)) {
       return "swapped";
@@ -805,7 +826,7 @@ export class AcceptedInstallations {
     return vacant ? "lost" : null;
   }
 
-  private takenOver(
+  takenOver(
     artifact: Artifact,
     receipt: Receipt,
     pending: PendingRecord,
@@ -830,7 +851,7 @@ export class AcceptedInstallations {
     return { accepted, read, verified };
   }
 
-  private baseline(
+  baseline(
     artifact: Artifact,
     accepted: AcceptedRecord | null,
     read: Read,
@@ -860,13 +881,13 @@ export class AcceptedInstallations {
   // What a replacement starts from, or ConcurrentEditError where prepare refuses to replace it. It
   // starts from the installed content when that is already the release, or else from a verified
   // baseline.
-  private before(
+  before(
     artifact: Artifact,
     target: Image | null,
     accepted: AcceptedRecord | null,
     read: Read,
     verified: ReadonlyArray<readonly [string, unknown]>,
-  ): unknown {
+  ): { readonly start: unknown; readonly atTarget: unknown } {
     const atTarget = read(artifact.destination);
     const start =
       target !== null && same(atTarget, target)
@@ -883,7 +904,7 @@ export class AcceptedInstallations {
         message: `Unowned tree content preserved: ${artifact.destination}`,
       });
     }
-    return start;
+    return { start, atTarget };
   }
 
   // The image prepare installs for artifacts whose release needs no build: files, fields and loose
@@ -1122,11 +1143,14 @@ export class AcceptedInstallations {
     );
   }
 
-  // Throws ConcurrentEditError where the aligned build's earlier accepted content was edited.
-  private directoryEvidence(receipt: Receipt | null): void {
+  // What the aligned build's earlier accepted folder holds now, which apply checks again before it
+  // accepts the build. Throws ConcurrentEditError where that content was edited.
+  directoryEvidence(
+    receipt: Receipt | null,
+  ): ReadonlyArray<readonly [string, Image]> {
     const accepted = receipt?.accepted ?? null;
     if (accepted === null) {
-      return;
+      return [];
     }
     const actual =
       accepted.delivery === "directory"
@@ -1137,6 +1161,7 @@ export class AcceptedInstallations {
         message: `Previously accepted aligned content was edited: ${accepted.path}`,
       });
     }
+    return [[accepted.path, actual]];
   }
 
   // What the plan reports for one artifact: null when it is in step.
@@ -1365,19 +1390,189 @@ function ownedDifference(
   };
 }
 
+function hasTraversalSegment(target: string): boolean {
+  return target.split(/[\\/]/u).some((segment) => segment === "..");
+}
+
+function lstatOrUndefined(target: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve the physical parent directory without following symlinks at the directory itself or at the
+ * first existing ancestor of a missing-parent chain. */
+function physicalParent(dir: string): string | null {
+  const missing: Array<string> = [];
+  let cursor = path.resolve(dir);
+  for (;;) {
+    const stat = lstatOrUndefined(cursor);
+    if (stat !== undefined) {
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        return null;
+      }
+      let real: string;
+      try {
+        real = fs.realpathSync(cursor);
+      } catch {
+        return null;
+      }
+      return missing.length === 0
+        ? real
+        : path.join(real, ...missing.reverse());
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return null;
+    }
+    missing.push(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+export interface ValidatedWork {
+  readonly work: string;
+  readonly held: string;
+}
+
+export interface ValidatedPendingWork {
+  readonly destination: string;
+  readonly work: string;
+  readonly staged: string;
+  readonly displaced: string;
+}
+
+/** Validate held against destination's own work folder and bind to the trusted destination's physical parent. */
+export function resolveOwnWork(
+  destination: string,
+  held: string,
+): ValidatedWork | null {
+  if (
+    !path.isAbsolute(destination) ||
+    !path.isAbsolute(held) ||
+    hasTraversalSegment(destination) ||
+    hasTraversalSegment(held)
+  ) {
+    return null;
+  }
+  const destResolved = path.resolve(destination);
+  const destParent = path.dirname(destResolved);
+  const heldResolved = path.resolve(held);
+  const workResolved = path.dirname(heldResolved);
+  const prefix = `.sync-${path.basename(destResolved)}-`;
+  const name = path.basename(workResolved);
+  const leaf = path.basename(heldResolved);
+  if (
+    !samePath(path.dirname(workResolved), destParent) ||
+    !name.startsWith(prefix) ||
+    !/^[0-9a-f]{32}$/u.test(name.slice(prefix.length)) ||
+    (leaf !== "staged" && leaf !== "displaced")
+  ) {
+    return null;
+  }
+  const boundParent = physicalParent(destParent);
+  if (boundParent === null) {
+    return null;
+  }
+  const physicalWork = path.join(boundParent, name);
+  const physicalHeld = path.join(physicalWork, leaf);
+  if (
+    isLinked(physicalWork) ||
+    !isDirectory(physicalWork) ||
+    isLinked(physicalHeld)
+  ) {
+    return null;
+  }
+  return { work: physicalWork, held: physicalHeld };
+}
+
 // Whether held is the staged tree or the tree moved aside in one of destination's own work folders.
-function ownWork(destination: string, held: string): boolean {
-  const work = path.dirname(held);
-  const prefix = `.sync-${path.basename(destination)}-`;
-  const name = path.basename(work);
-  return (
-    samePath(path.dirname(work), path.dirname(destination)) &&
-    name.startsWith(prefix) &&
-    /^[0-9a-f]{32}$/u.test(name.slice(prefix.length)) &&
-    (path.basename(held) === "staged" || path.basename(held) === "displaced") &&
-    !isLinked(work) &&
-    isDirectory(work)
-  );
+export function ownWork(destination: string, held: string): boolean {
+  return resolveOwnWork(destination, held) !== null;
+}
+
+/** Validate target, staging and displaced paths of a pending receipt as a single unit against destination's
+ * designated swap directory, rejecting parent-traversal segments and binding all paths to destination's
+ * physical parent. */
+export function resolvePendingWork(
+  destination: string,
+  pending: PendingRecord,
+): ValidatedPendingWork | null {
+  const target = pending.target.path;
+  const staged = pending.staged;
+  const displaced = pending.displaced;
+  if (
+    !path.isAbsolute(destination) ||
+    !path.isAbsolute(target) ||
+    !path.isAbsolute(staged) ||
+    !path.isAbsolute(displaced) ||
+    hasTraversalSegment(destination) ||
+    hasTraversalSegment(target) ||
+    hasTraversalSegment(staged) ||
+    hasTraversalSegment(displaced) ||
+    !samePath(target, destination)
+  ) {
+    return null;
+  }
+  const destResolved = path.resolve(destination);
+  const destParent = path.dirname(destResolved);
+  const stagedResolved = path.resolve(staged);
+  const displacedResolved = path.resolve(displaced);
+  const workResolved = path.dirname(stagedResolved);
+  const prefix = `.sync-${path.basename(destResolved)}-`;
+  const name = path.basename(workResolved);
+  if (
+    path.basename(stagedResolved) !== "staged" ||
+    path.basename(displacedResolved) !== "displaced" ||
+    !name.startsWith(prefix) ||
+    !/^[0-9a-f]{32}$/u.test(name.slice(prefix.length))
+  ) {
+    return null;
+  }
+  if (
+    !samePath(stagedResolved, path.join(workResolved, "staged")) ||
+    !samePath(displacedResolved, path.join(workResolved, "displaced")) ||
+    !samePath(path.dirname(displacedResolved), workResolved) ||
+    !samePath(path.dirname(workResolved), destParent)
+  ) {
+    return null;
+  }
+  const boundParent = physicalParent(destParent);
+  if (boundParent === null) {
+    return null;
+  }
+  const physicalWork = path.join(boundParent, name);
+  const physicalStaged = path.join(physicalWork, "staged");
+  const physicalDisplaced = path.join(physicalWork, "displaced");
+  const physicalDest = path.join(boundParent, path.basename(destResolved));
+  if (
+    isLinked(physicalWork) ||
+    isLinked(physicalStaged) ||
+    isLinked(physicalDisplaced)
+  ) {
+    return null;
+  }
+  if (exists(physicalWork) && !isDirectory(physicalWork)) {
+    return null;
+  }
+  return {
+    destination: physicalDest,
+    work: physicalWork,
+    staged: physicalStaged,
+    displaced: physicalDisplaced,
+  };
+}
+
+/** Validate target, staging and displaced paths of a pending receipt as a single unit against destination's
+ * designated swap directory. Permits a genuinely missing work folder on first attempt while validating its
+ * location, naming and existing parent chain independently of existence. */
+export function ownPendingWork(
+  destination: string,
+  pending: PendingRecord,
+): boolean {
+  return resolvePendingWork(destination, pending) !== null;
 }
 
 function rebind(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {
@@ -1419,7 +1614,7 @@ function truthy(value: unknown): boolean {
   return true;
 }
 
-function digestOf(value: FactValue | null): string {
+export function digestOf(value: FactValue | null): string {
   if (
     value !== null &&
     (FactValue.$is("TreeValue")(value) || FactValue.$is("FileValue")(value))

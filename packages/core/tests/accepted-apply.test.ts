@@ -1,0 +1,1765 @@
+// The apply side of tests/test_accepted_installations.py: what a sync writes into the agent homes, the
+// receipts it keeps, the work folders it leaves, and what it refuses to replace. Each sync runs the host
+// steps of the plan made just before it, as device_sync.apply does, with a stand-in for the codex CLI.
+import {
+  afterEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { CommandRunner, ProcessLock } from "@dotfiles/platform";
+import { Effect, Layer, Result } from "effect";
+import {
+  AcceptedApply,
+  AcceptedInstallations,
+  Detail,
+  EntrySource,
+  FactValue,
+  Files,
+  HeldMoveError,
+  Install,
+  PackageBuilder,
+  Pin,
+  applySync,
+  computeIntent,
+  image,
+  planExitCode,
+  projectClaude,
+  setupForPlatform,
+} from "../src/index.ts";
+import type {
+  BuiltTree,
+  Fact,
+  Observation,
+  Package,
+  Plan,
+  Setup,
+} from "../src/index.ts";
+import { lockHeldText } from "../src/portable.ts";
+import { ownPendingWork } from "../src/accepted-installations.ts";
+import {
+  asRecord,
+  check,
+  cleanUp,
+  codexCalls,
+  field,
+  fixture,
+  installed,
+  noValidation,
+  observe,
+  deniedText,
+  plan,
+  read,
+  receipt,
+  receiptPaths,
+  releaseSetting,
+  reviseKit,
+  reviseLoose,
+  stagedImages,
+  stopped,
+  sync,
+  unnamedWorkFolders,
+  write,
+} from "./apply-fixtures.ts";
+import type { Fixture } from "./apply-fixtures.ts";
+
+afterEach(cleanUp);
+// A sync with the codex stand-in takes 3 to 6 s on Windows, over Bun's 5 s default.
+setDefaultTimeout(60_000);
+
+const LOOSE = "codex:LOOSE_SKILL:{codex_home}/skills/loose";
+const ATTEMPTS = 3;
+const realRename = fs.renameSync;
+const realRm = fs.rmSync;
+const realWrite = fs.writeFileSync;
+
+function accessDenied(source: string, target: string): Error {
+  return Object.assign(
+    new Error(`EACCES: permission denied, rename '${source}' -> '${target}'`),
+    {
+      code: "EACCES",
+      errno: -13,
+      syscall: "rename",
+      path: source,
+      dest: target,
+    },
+  );
+}
+
+// Moves refused as Windows refuses them while a program holds the folder, each retried ATTEMPTS times;
+// atLastAttempt runs at each last refused try. Restore with the returned function.
+function refusing(
+  f: Fixture,
+  refuse: (source: string, target: string) => boolean,
+  atLastAttempt?: () => void,
+): { readonly refusals: Array<Error>; readonly restore: () => void } {
+  f.held = { retries: true, attempts: ATTEMPTS, delaySeconds: 0 };
+  const refusals: Array<Error> = [];
+  const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+    if (!refuse(String(source), String(target))) {
+      realRename(source, target);
+      return;
+    }
+    const error = accessDenied(String(source), String(target));
+    refusals.push(error);
+    if (atLastAttempt !== undefined && refusals.length % ATTEMPTS === 0) {
+      atLastAttempt();
+    }
+    throw error;
+  });
+  return {
+    refusals,
+    restore: () => {
+      spy.mockRestore();
+      f.held = undefined;
+    },
+  };
+}
+
+const movingAside = (tree: string) => (source: string, target: string) =>
+  source === tree && path.basename(target) === "displaced";
+const movingIntoPlace = (tree: string) => (source: string, target: string) =>
+  path.basename(source) === "staged" && target === tree;
+
+// Install, then replace the loose skill once; gives the tree that replacement moved aside.
+async function looseBackup(f: Fixture): Promise<string> {
+  expect(planExitCode((await sync(f)).plan)).toBe(0);
+  reviseLoose(f, "A second loose skill.\n");
+  expect(planExitCode((await sync(f)).plan)).toBe(0);
+  const skills = path.dirname(f.loose);
+  const [work, ...others] = fs
+    .readdirSync(skills)
+    .filter((name) => name.startsWith(".sync-loose-"));
+  expect(others).toEqual([]);
+  return path.join(skills, work ?? "", "displaced");
+}
+
+// A sync that exits 0; gives the lines it warned.
+async function applyReporting(f: Fixture): Promise<ReadonlyArray<string>> {
+  f.warnings.length = 0;
+  expect(planExitCode((await sync(f)).plan)).toBe(0);
+  return [...f.warnings];
+}
+
+function editReceipt(
+  f: Fixture,
+  identity: string,
+  change: (value: Record<string, unknown>) => void,
+): void {
+  const value = receipt(f, identity);
+  change(value);
+  write(
+    path.join(f.receipts, path.basename(receiptFile(f, identity))),
+    JSON.stringify(value),
+  );
+}
+
+function receiptFile(f: Fixture, identity: string): string {
+  const found = receiptPaths(f).find((file) => {
+    const value: unknown = JSON.parse(read(file));
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      "identity" in value &&
+      value.identity === identity
+    );
+  });
+  if (found === undefined) {
+    throw new Error(`no receipt for ${identity}`);
+  }
+  return found;
+}
+
+function record(value: Record<string, unknown>, key: string) {
+  const found = value[key];
+  if (typeof found !== "object" || found === null || Array.isArray(found)) {
+    throw new Error(`no ${key} record`);
+  }
+  return Object.fromEntries(Object.entries(found));
+}
+
+function pendingOf(f: Fixture, identity: string): Record<string, unknown> {
+  return record(receipt(f, identity), "pending");
+}
+
+function workFolders(f: Fixture): ReadonlyArray<string> {
+  const skills = path.dirname(f.loose);
+  return fs.existsSync(skills)
+    ? fs
+        .readdirSync(skills)
+        .filter((name) => name.startsWith(".sync-loose-"))
+        .map((name) => path.join(skills, name))
+    : [];
+}
+
+const skillText = (f: Fixture) => read(path.join(f.loose, "SKILL.md"));
+
+describe("a sync", () => {
+  test("installs the plugin, the loose skill and the rules, then leaves nothing to do (test_install_then_strict_noop_and_complete_manifest)", async () => {
+    const f = fixture();
+    const first = await sync(f);
+    expect(planExitCode(first.plan)).toBe(0);
+    expect(skillText(f)).toBe("A loose skill.\n");
+    expect(read(f.rules)).toBe("Managed rules.\n");
+    expect(receiptPaths(f).length).toBe(3);
+    expect(await check(f)).toEqual([]);
+  });
+
+  test("removes the plugin trees it staged (test_a_sync_removes_the_plugin_trees_it_staged)", async () => {
+    const f = fixture();
+    await sync(f);
+    expect(stagedImages(f)).toEqual([]);
+  });
+
+  test("that fails removes the plugin trees it staged (test_a_sync_that_fails_removes_the_plugin_trees_it_staged)", async () => {
+    const f = fixture();
+    write(path.join(f.bin, "fail"), "plugin add");
+    expect(await stopped(f)).toContain(
+      "codex plugin add kit@personal failed: the stand-in was told to fail",
+    );
+    expect(stagedImages(f)).toEqual([]);
+  });
+
+  test("that stops while preparing removes the plugin trees it staged (test_a_sync_that_stops_while_preparing_removes_the_plugin_trees_it_staged)", async () => {
+    const f = fixture();
+    await sync(f);
+    reviseKit(f, { "ordinary.txt": "second release bytes\n" });
+    reviseLoose(f, "A second loose skill.\n");
+    const current = await plan(f);
+    // After the plan, while the sync builds the plugin.
+    write(path.join(f.loose, "SKILL.md"), "My local edit.\n");
+    expect(await stopped(f, current)).toContain(
+      `Unverified existing content preserved: ${LOOSE}`,
+    );
+    expect(stagedImages(f)).toEqual([]);
+  });
+
+  test("replacements leave only the work folder a receipt names (test_replacements_leave_only_the_work_folder_a_receipt_names)", async () => {
+    const f = fixture();
+    await sync(f);
+    expect(unnamedWorkFolders(f)).toEqual([]);
+    for (const text of ["A second loose skill.\n", "A third loose skill.\n"]) {
+      reviseLoose(f, text);
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+      expect(skillText(f)).toBe(text);
+      expect(unnamedWorkFolders(f)).toEqual([]);
+    }
+    expect(
+      workFolders(f).map((work) =>
+        read(path.join(work, "displaced", "SKILL.md")),
+      ),
+    ).toEqual(["A second loose skill.\n"]);
+  });
+
+  test("a replacement stopped after its swap finishes with its backup named (test_a_replacement_stopped_after_its_swap_finishes_with_its_backup_named)", async () => {
+    const f = fixture();
+    await looseBackup(f);
+    reviseLoose(f, "A third loose skill.\n");
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      realRename(source, target);
+      if (path.basename(String(source)) === "staged") {
+        throw new Error("after the swap");
+      }
+    });
+    try {
+      expect(await stopped(f)).toContain("after the swap");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(unnamedWorkFolders(f)).toEqual([]);
+    expect(
+      workFolders(f).map((work) =>
+        read(path.join(work, "displaced", "SKILL.md")),
+      ),
+    ).toEqual(["A second loose skill.\n"]);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "keeps each receipt readable by the user alone",
+    async () => {
+      const f = fixture();
+      await looseBackup(f);
+      const modes = receiptPaths(f).map(
+        (file) => fs.statSync(file).mode & 0o777,
+      );
+      expect(modes).toEqual([0o600, 0o600, 0o600]);
+    },
+  );
+
+  test("stops on an edit made while it prepares, before any host command runs, and keeps the edit", async () => {
+    const f = fixture();
+    const current = await plan(f);
+    const calls = codexCalls(f).length;
+    const edited = path.join(f.loose, "SKILL.md");
+    expect(
+      await stopped(f, current, () => {
+        write(edited, "Written by hand during the sync.\n");
+      }),
+    ).toBe(`Changed after preparation: ${LOOSE}`);
+    expect(codexCalls(f).slice(calls)).toEqual([]);
+    expect(read(edited)).toBe("Written by hand during the sync.\n");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "stops when the skills folder becomes a link while it records the pending replacement, and writes nothing through it",
+    async () => {
+      const f = fixture();
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+      reviseLoose(f, "A second loose skill.\n");
+      const file = receiptFile(f, LOOSE);
+      const skills = path.dirname(f.loose);
+      const moved = path.join(f.roots.codexHome, "skills-moved");
+      let linked = false;
+      const spy = spyOn(fs, "renameSync").mockImplementation(
+        (source, target) => {
+          realRename(source, target);
+          if (!linked && String(target) === file) {
+            linked = true;
+            realRename(skills, moved);
+            fs.symlinkSync(moved, skills);
+          }
+        },
+      );
+      try {
+        expect(await stopped(f)).toBe(
+          `Path binding changed after preparation: ${LOOSE}`,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(linked).toBe(true);
+      expect(read(path.join(moved, "loose", "SKILL.md"))).toBe(
+        "A loose skill.\n",
+      );
+    },
+  );
+
+  test("stops when the tree it moved into place changes before it is checked, and keeps the change", async () => {
+    const f = fixture();
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    reviseLoose(f, "A second loose skill.\n");
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      realRename(source, target);
+      if (
+        path.basename(String(source)) === "staged" &&
+        String(target) === f.loose
+      ) {
+        realWrite(
+          path.join(f.loose, "SKILL.md"),
+          "Written by hand during the sync.\n",
+        );
+      }
+    });
+    try {
+      expect(await stopped(f)).toBe(
+        `Effective output failed verification: ${LOOSE}`,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(skillText(f)).toBe("Written by hand during the sync.\n");
+  });
+});
+
+describe("the backup of the tree before", () => {
+  test("goes when the destination already holds the new release (test_a_destination_that_already_holds_the_new_release_drops_the_backup_of_the_one_before)", async () => {
+    const f = fixture();
+    const backup = await looseBackup(f);
+    reviseLoose(f, "A third loose skill.\n");
+    write(path.join(f.loose, "SKILL.md"), "A third loose skill.\n");
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(fs.existsSync(path.dirname(backup))).toBe(false);
+    expect(unnamedWorkFolders(f)).toEqual([]);
+  });
+
+  test("goes when the destination went missing, which is created again (test_a_destination_that_went_missing_is_created_again_without_the_backup_of_the_tree_before)", async () => {
+    const f = fixture();
+    const backup = await looseBackup(f);
+    fs.rmSync(f.loose, { recursive: true });
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(skillText(f)).toBe("A second loose skill.\n");
+    expect(fs.existsSync(path.dirname(backup))).toBe(false);
+    expect(unnamedWorkFolders(f)).toEqual([]);
+  });
+
+  test("in a work folder that is a link stays with the tree it points to (test_a_work_folder_that_is_a_link_stays_with_the_tree_it_points_to)", async () => {
+    const f = fixture();
+    const work = path.dirname(await looseBackup(f));
+    const outside = path.join(f.dir, "outside");
+    fs.renameSync(work, outside);
+    fs.symlinkSync(outside, work);
+    reviseLoose(f, "A third loose skill.\n");
+    expect(await applyReporting(f)).toEqual([
+      `Work folder left in place: ${work}: it is not one of ${f.loose}'s work folders`,
+    ]);
+    expect(fs.lstatSync(work).isSymbolicLink()).toBe(true);
+    expect(read(path.join(outside, "displaced", "SKILL.md"))).toBe(
+      "A loose skill.\n",
+    );
+  });
+
+  test("in a work folder that holds anything else stays (test_a_work_folder_that_holds_anything_else_stays)", async () => {
+    const f = fixture();
+    const backup = await looseBackup(f);
+    const note = write(path.join(path.dirname(backup), "note.txt"), "mine");
+    reviseLoose(f, "A third loose skill.\n");
+    expect(await applyReporting(f)).toEqual([
+      `Work folder left in place: ${path.dirname(backup)}: it holds more than the tree`,
+    ]);
+    expect(read(note)).toBe("mine");
+    expect(read(path.join(backup, "SKILL.md"))).toBe("A loose skill.\n");
+  });
+
+  test("a receipt names outside its own work folders is not removed (test_a_receipt_that_names_a_backup_outside_its_own_work_folders_removes_nothing)", async () => {
+    const f = fixture();
+    const skills = path.dirname(path.dirname(await looseBackup(f)));
+    const name = `.sync-loose-${"ab".repeat(16)}`;
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      [
+        "under another folder",
+        path.join(f.dir, "elsewhere", name, "displaced"),
+      ],
+      [
+        "of another skill",
+        path.join(skills, `.sync-other-${"ab".repeat(16)}`, "displaced"),
+      ],
+      [
+        "with a short suffix",
+        path.join(skills, ".sync-loose-abcd", "displaced"),
+      ],
+      ["holding another name", path.join(skills, name, "kept")],
+    ];
+    for (const [label, named] of cases) {
+      editReceipt(f, LOOSE, (value) => {
+        const accepted = record(value, "accepted");
+        // A copy of the recorded backup, so that only the folder's place and name keep it.
+        fs.cpSync(String(accepted["backup"]), named, { recursive: true });
+        value["accepted"] = { ...accepted, backup: named };
+      });
+      reviseLoose(f, `A loose skill ${label}.\n`);
+      expect(await applyReporting(f)).toContain(
+        `Work folder left in place: ${path.dirname(named)}: it is not one of ${f.loose}'s work folders`,
+      );
+      expect(fs.existsSync(path.join(named, "SKILL.md"))).toBe(true);
+    }
+  });
+
+  test("edited after its swap stays when its receipt stops naming it (test_a_backup_edited_after_its_swap_stays_when_its_receipt_stops_naming_it)", async () => {
+    const f = fixture();
+    const backup = await looseBackup(f);
+    write(path.join(backup, "SKILL.md"), "My edit in the backup.\n");
+    reviseLoose(f, "A third loose skill.\n");
+    expect(await applyReporting(f)).toEqual([
+      `Work folder left in place: ${path.dirname(backup)}: its tree is not the one its record holds`,
+    ]);
+    expect(skillText(f)).toBe("A third loose skill.\n");
+    expect(read(path.join(backup, "SKILL.md"))).toBe(
+      "My edit in the backup.\n",
+    );
+    expect(unnamedWorkFolders(f)).toEqual([
+      path.relative(f.roots.home, path.dirname(backup)),
+    ]);
+  });
+
+  test("replaced by a file stays and is reported (test_a_file_where_the_backup_was_stays_and_is_reported)", async () => {
+    const f = fixture();
+    const backup = await looseBackup(f);
+    fs.rmSync(backup, { recursive: true });
+    write(backup, "mine");
+    reviseLoose(f, "A third loose skill.\n");
+    expect(await applyReporting(f)).toEqual([
+      `Work folder left in place: ${path.dirname(backup)}: its tree is not the one its record holds`,
+    ]);
+    expect(read(backup)).toBe("mine");
+  });
+
+  test("that gained a file after its swap stays (test_a_backup_that_gained_a_file_after_its_swap_stays)", async () => {
+    const f = fixture();
+    const backup = await looseBackup(f);
+    write(path.join(backup, "mine.txt"), "mine");
+    reviseLoose(f, "A third loose skill.\n");
+    const [line] = await applyReporting(f);
+    expect(line).toStartWith(
+      `Work folder left in place: ${path.dirname(backup)}: `,
+    );
+    expect(read(path.join(backup, "mine.txt"))).toBe("mine");
+  });
+
+  test("named in a work folder holding another tree is not removed (test_a_receipt_that_names_a_work_folder_holding_another_tree_removes_nothing)", async () => {
+    const f = fixture();
+    const skills = path.dirname(path.dirname(await looseBackup(f)));
+    const other = path.join(
+      skills,
+      `.sync-loose-${"ab".repeat(16)}`,
+      "displaced",
+    );
+    write(path.join(other, "SKILL.md"), "mine");
+    editReceipt(f, LOOSE, (value) => {
+      value["accepted"] = { ...record(value, "accepted"), backup: other };
+    });
+    reviseLoose(f, "A third loose skill.\n");
+    const [line] = await applyReporting(f);
+    expect(line).toStartWith(
+      `Work folder left in place: ${path.dirname(other)}: `,
+    );
+    expect(read(path.join(other, "SKILL.md"))).toBe("mine");
+  });
+
+  test("recorded without its image stays and is reported (test_a_backup_recorded_without_its_image_stays_and_is_reported)", async () => {
+    const f = fixture();
+    const backup = await looseBackup(f);
+    editReceipt(f, LOOSE, (value) => {
+      const { backup_image: _dropped, ...rest } = record(value, "accepted");
+      value["accepted"] = rest;
+    });
+    reviseLoose(f, "A third loose skill.\n");
+    expect(await applyReporting(f)).toEqual([
+      `Work folder left in place: ${path.dirname(backup)}: its record holds no image of the tree`,
+    ]);
+    expect(read(path.join(backup, "SKILL.md"))).toBe("A loose skill.\n");
+    expect(unnamedWorkFolders(f)).toEqual([
+      path.relative(f.roots.home, path.dirname(backup)),
+    ]);
+  });
+
+  test("whose recorded image is no image of a tree stays and is reported (test_a_backup_whose_recorded_image_is_no_image_of_a_tree_stays_and_is_reported)", async () => {
+    const f = fixture();
+    let backup = await looseBackup(f);
+    const malformed: ReadonlyArray<unknown> = [
+      {},
+      "x",
+      { entries: {} },
+      { kind: "tree", entries: [] },
+    ];
+    for (const [number, image] of malformed.entries()) {
+      editReceipt(f, LOOSE, (value) => {
+        value["accepted"] = {
+          ...record(value, "accepted"),
+          backup_image: image,
+        };
+      });
+      reviseLoose(f, `Loose skill ${String(number)}.\n`);
+      expect(await applyReporting(f)).toEqual([
+        `Work folder left in place: ${path.dirname(backup)}: its record holds no image of the tree`,
+      ]);
+      expect(fs.existsSync(path.join(backup, "SKILL.md"))).toBe(true);
+      backup = String(record(receipt(f, LOOSE), "accepted")["backup"]);
+    }
+  });
+
+  test("in a work folder that cannot be removed is reported and the rest of the release applies (test_a_work_folder_that_cannot_be_removed_is_reported_and_the_rest_of_the_release_applies)", async () => {
+    const f = fixture();
+    const work = path.dirname(await looseBackup(f));
+    reviseLoose(f, "A third loose skill.\n");
+    f.setup = {
+      ...f.setup,
+      rules: {
+        text: new TextEncoder().encode("Revised rules.\n"),
+        digest: `sha256:${new Bun.CryptoHasher("sha256").update("Revised rules.\n").digest("hex")}`,
+      },
+    };
+    const spy = spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (String(target) === work) {
+        throw Object.assign(new Error("EACCES: permission denied"), {
+          code: "EACCES",
+          errno: -13,
+          syscall: "rmdir",
+          path: work,
+        });
+      }
+      realRm(target, options);
+    });
+    let lines: ReadonlyArray<string>;
+    try {
+      lines = await applyReporting(f);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(skillText(f)).toBe("A third loose skill.\n");
+    expect(read(f.rules)).toBe("Revised rules.\n");
+    expect(read(path.join(work, "displaced", "SKILL.md"))).toBe(
+      "A loose skill.\n",
+    );
+    expect(lines).toEqual([
+      `Work folder left in place: ${work}: ${deniedText(work)}`,
+    ]);
+  });
+
+  test("a run that stops while removing it leaves it for the next run to remove (test_a_run_that_stops_while_removing_the_old_backup_leaves_it_for_the_next_run_to_remove)", async () => {
+    const f = fixture();
+    const work = path.dirname(await looseBackup(f));
+    reviseLoose(f, "A third loose skill.\n");
+    const spy = spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (String(target) === work) {
+        throw new Error("stopped during the removal");
+      }
+      realRm(target, options);
+    });
+    try {
+      expect(await stopped(f)).toContain("stopped during the removal");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(unnamedWorkFolders(f)).toEqual([]);
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(fs.existsSync(work)).toBe(false);
+    expect(unnamedWorkFolders(f)).toEqual([]);
+    expect(
+      workFolders(f).map((folder) =>
+        read(path.join(folder, "displaced", "SKILL.md")),
+      ),
+    ).toEqual(["A second loose skill.\n"]);
+  });
+
+  test("a run that stops while removing the folder of a replacement that moved nothing aside leaves it named (test_a_run_that_stops_while_removing_the_folder_of_a_replacement_that_moved_nothing_aside_leaves_it_named)", async () => {
+    const f = fixture();
+    const spy = spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (path.basename(String(target)).startsWith(".sync-loose-")) {
+        throw new Error("stopped during the removal");
+      }
+      realRm(target, options);
+    });
+    try {
+      expect(await stopped(f)).toContain("stopped during the removal");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(workFolders(f).length).toBe(1);
+    expect(unnamedWorkFolders(f)).toEqual([]);
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(workFolders(f)).toEqual([]);
+  });
+});
+
+// A copy into the stage that stops part-way: each staged SKILL.md gets data, then the copy stops.
+async function copyStoppedInsideAFile(
+  f: Fixture,
+  data: string | null,
+): Promise<string> {
+  expect(planExitCode((await sync(f)).plan)).toBe(0);
+  reviseLoose(f, "A second loose skill.\n");
+  const spy = spyOn(fs, "writeFileSync").mockImplementation(
+    (target, bytes, options) => {
+      const where = String(target);
+      if (
+        path.basename(where) === "SKILL.md" &&
+        path.basename(path.dirname(where)) === "staged"
+      ) {
+        if (data !== null) {
+          realWrite(where, data);
+        }
+        throw new Error("stopped while copying the stage");
+      }
+      realWrite(target, bytes, options);
+    },
+  );
+  try {
+    expect(await stopped(f)).toContain("stopped while copying the stage");
+  } finally {
+    spy.mockRestore();
+  }
+  const [work] = workFolders(f);
+  return path.join(work ?? "", "staged");
+}
+
+describe("a stage", () => {
+  test("whose copy stopped before it wrote a file is built again (test_a_stage_whose_copy_stopped_part_way_is_built_again)", async () => {
+    const f = fixture();
+    await copyStoppedInsideAFile(f, null);
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(skillText(f)).toBe("A second loose skill.\n");
+    expect(unnamedWorkFolders(f)).toEqual([]);
+  });
+
+  test("whose copy stopped with the file empty is built again (test_a_stage_whose_copy_stopped_before_it_wrote_a_file_is_built_again)", async () => {
+    const f = fixture();
+    await copyStoppedInsideAFile(f, "");
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(skillText(f)).toBe("A second loose skill.\n");
+    expect(unnamedWorkFolders(f)).toEqual([]);
+  });
+
+  test("whose copy stopped part-way through a file is built again (test_a_stage_whose_copy_stopped_part_way_through_a_file_is_built_again)", async () => {
+    const f = fixture();
+    await copyStoppedInsideAFile(f, "A second lo");
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(skillText(f)).toBe("A second loose skill.\n");
+    expect(unnamedWorkFolders(f)).toEqual([]);
+  });
+
+  test("file that does not begin as the release's file stops its release and stays (test_a_stage_file_that_does_not_begin_as_the_release_s_file_stops_its_release_and_stays)", async () => {
+    const f = fixture();
+    const stage = await copyStoppedInsideAFile(f, "A second edit");
+    expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
+    expect(read(path.join(stage, "SKILL.md"))).toBe("A second edit");
+  });
+
+  test("that gained a file its release lacks stops its release and stays (test_a_stage_that_gained_a_file_its_release_lacks_stops_its_release_and_stays)", async () => {
+    const f = fixture();
+    const stage = await copyStoppedInsideAFile(f, "");
+    write(path.join(stage, "mine.txt"), "mine");
+    expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
+    expect(read(path.join(stage, "mine.txt"))).toBe("mine");
+  });
+
+  test("that holds a folder where its release has a file stops its release and stays (test_a_stage_that_holds_a_folder_where_its_release_has_a_file_stops_its_release_and_stays)", async () => {
+    const f = fixture();
+    const stage = await copyStoppedInsideAFile(f, "");
+    fs.rmSync(path.join(stage, "SKILL.md"));
+    fs.mkdirSync(path.join(stage, "SKILL.md"));
+    expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
+    expect(fs.statSync(path.join(stage, "SKILL.md")).isDirectory()).toBe(true);
+  });
+
+  test("whose copy came out other than its source stops its release before anything moves", async () => {
+    const f = fixture();
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    reviseLoose(f, "A second loose skill.\n");
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(
+      (target, bytes, options) => {
+        const where = String(target);
+        if (
+          path.basename(where) === "SKILL.md" &&
+          path.basename(path.dirname(where)) === "staged"
+        ) {
+          realWrite(where, "A second lo");
+          return;
+        }
+        realWrite(target, bytes, options);
+      },
+    );
+    let message: string;
+    try {
+      message = await stopped(f);
+    } finally {
+      spy.mockRestore();
+    }
+    const [work] = workFolders(f);
+    expect(message).toBe(
+      `Prepared stage failed verification: ${path.join(work ?? "", "staged")}`,
+    );
+    expect(skillText(f)).toBe("A loose skill.\n");
+  });
+});
+
+// Install, then release a second loose skill, which a sync replaces in place, and a setting it writes
+// after it. Gives the skill's folder and the setting's file.
+async function releaseInPlace(
+  f: Fixture,
+): Promise<{ readonly loose: string; readonly npmrc: string }> {
+  expect(planExitCode((await sync(f)).plan)).toBe(0);
+  reviseLoose(f, "A second loose skill.\n");
+  return { loose: f.loose, npmrc: releaseSetting(f) };
+}
+
+// str() of the PermissionError a refused rename raises.
+function refusalText(error: Error | undefined): string {
+  const from = error !== undefined && "path" in error ? String(error.path) : "";
+  const to = error !== undefined && "dest" in error ? String(error.dest) : "";
+  return deniedText(from, to);
+}
+
+function moveRefused(tree: string, refusal: string): string {
+  return (
+    `Move refused: ${tree}: Windows refused the move on each of ${String(ATTEMPTS)} tries over 0 seconds ` +
+    `(${refusal}), as it does while a program holds a file in the folder being moved open, or while access ` +
+    "rules forbid the move; this change waits, and the next pull tries it again"
+  );
+}
+
+async function assertMoveWaits(
+  f: Fixture,
+  applied: Awaited<ReturnType<typeof sync>>,
+  refusals: ReadonlyArray<Error>,
+  npmrc: string,
+): Promise<void> {
+  expect(planExitCode(applied.plan)).toBe(1);
+  expect(applied.plan.blocked).toEqual([]);
+  expect(applied.plan.changes.map((d) => d.detail)).toEqual([
+    `${LOOSE}: Finish a verified pending replacement`,
+  ]);
+  const [held, ...more] = applied.held;
+  expect(more).toEqual([]);
+  expect(held).toBeInstanceOf(HeldMoveError);
+  expect([held?.path, held?.into, held?.refusal, held?.attempts]).toEqual([
+    f.loose,
+    null,
+    refusalText(refusals.at(-1)),
+    ATTEMPTS,
+  ]);
+  expect(refusals.length).toBe(ATTEMPTS);
+  expect(skillText(f)).toBe("A loose skill.\n");
+  expect(read(npmrc)).toBe("min-release-age=3\n");
+}
+
+describe("a move Windows refuses", () => {
+  test("of the old tree aside waits, and the rest of the release applies (test_an_old_tree_windows_refuses_to_move_aside_waits_and_the_rest_of_the_release_applies)", async () => {
+    const f = fixture();
+    const { loose, npmrc } = await releaseInPlace(f);
+    const refused = refusing(f, movingAside(loose));
+    let applied;
+    try {
+      applied = await sync(f);
+    } finally {
+      refused.restore();
+    }
+    await assertMoveWaits(f, applied, refused.refusals, npmrc);
+    expect(f.warnings).toEqual([]);
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(skillText(f)).toBe("A second loose skill.\n");
+  });
+
+  test("is named in the line a sync prints for it (test_a_sync_names_the_move_windows_refused_and_exits_1)", async () => {
+    const f = fixture();
+    const { loose } = await releaseInPlace(f);
+    const refused = refusing(f, movingAside(loose));
+    let applied;
+    try {
+      applied = await sync(f);
+    } finally {
+      refused.restore();
+    }
+    const [held] = applied.held;
+    expect(held?.notice).toBe(
+      moveRefused(loose, refusalText(refused.refusals.at(-1))),
+    );
+  });
+
+  test("of the new tree into place waits with the old tree put back (test_a_new_tree_windows_refuses_to_move_into_place_waits_with_the_old_tree_put_back)", async () => {
+    const f = fixture();
+    const { loose, npmrc } = await releaseInPlace(f);
+    const refused = refusing(f, movingIntoPlace(loose));
+    let applied;
+    try {
+      applied = await sync(f);
+    } finally {
+      refused.restore();
+    }
+    await assertMoveWaits(f, applied, refused.refusals, npmrc);
+    expect(f.warnings).toEqual([]);
+    const staged = String(pendingOf(f, LOOSE)["staged"]);
+    expect(fs.readdirSync(path.dirname(staged))).toEqual(["staged"]);
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(skillText(f)).toBe("A second loose skill.\n");
+  });
+
+  test("is taken over by a newer release (test_a_newer_release_takes_over_a_replacement_waiting_on_a_refused_move)", async () => {
+    const f = fixture();
+    const { loose, npmrc } = await releaseInPlace(f);
+    const refused = refusing(f, movingAside(loose));
+    try {
+      await assertMoveWaits(f, await sync(f), refused.refusals, npmrc);
+    } finally {
+      refused.restore();
+    }
+    reviseLoose(f, "A third loose skill.\n");
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(skillText(f)).toBe("A third loose skill.\n");
+    expect(unnamedWorkFolders(f)).toEqual([]);
+  });
+
+  test("of the stage, edited during the last try, stops the sync and keeps the edit (test_a_stage_edited_during_the_last_refused_move_aside_stops_the_sync_and_keeps_the_edit)", async () => {
+    for (const refusedMove of [movingAside, movingIntoPlace]) {
+      const f = fixture();
+      const { loose, npmrc } = await releaseInPlace(f);
+      const edit = () => {
+        const [work] = workFolders(f);
+        realWrite(
+          path.join(work ?? "", "staged", "SKILL.md"),
+          "edited during the last attempt\n",
+        );
+      };
+      const refused = refusing(f, refusedMove(loose), edit);
+      try {
+        // The stage changed, so the replacement cannot wait: the sync stops on the refusal itself.
+        expect(await stopped(f)).toBe(refusalText(refused.refusals.at(-1)));
+      } finally {
+        refused.restore();
+      }
+      expect(fs.existsSync(npmrc)).toBe(false);
+      expect(skillText(f)).toBe("A loose skill.\n");
+      const stage = path.join(workFolders(f)[0] ?? "", "staged");
+      expect(read(path.join(stage, "SKILL.md"))).toBe(
+        "edited during the last attempt\n",
+      );
+      expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
+      expect(read(path.join(stage, "SKILL.md"))).toBe(
+        "edited during the last attempt\n",
+      );
+    }
+  });
+
+  test("of the old tree back after a refused move into place stops the sync (test_an_old_tree_windows_refuses_to_put_back_after_a_refused_move_into_place_stops_the_sync)", async () => {
+    const f = fixture();
+    const { loose, npmrc } = await releaseInPlace(f);
+    const refused = refusing(f, (_source, target) => target === loose);
+    let message: string;
+    try {
+      message = await stopped(f);
+    } finally {
+      refused.restore();
+    }
+    const displaced = String(pendingOf(f, LOOSE)["displaced"]);
+    const last = refused.refusals.at(-1);
+    const putBack = deniedText(displaced, loose);
+    expect(String(last && "path" in last ? last.path : "")).toBe(displaced);
+    expect(f.warnings).toEqual([
+      `Old tree left aside: ${displaced}, from ${loose}: ${putBack}`,
+    ]);
+    expect(message).toBe(refusalText(refused.refusals[0]));
+    expect(fs.existsSync(loose)).toBe(false);
+    expect(fs.existsSync(npmrc)).toBe(false);
+  });
+
+  test("tampered staging or displaced paths in a pending receipt are refused without touching outside paths", async () => {
+    for (const fieldName of ["staged", "displaced"] as const) {
+      const f = fixture();
+      const { loose } = await releaseInPlace(f);
+      const refused = refusing(f, (_source, target) => target === loose);
+      try {
+        await stopped(f);
+      } finally {
+        refused.restore();
+      }
+      const file = receiptFile(f, LOOSE);
+      const raw = asRecord(JSON.parse(read(file)));
+      const pending = asRecord(raw["pending"]);
+      const outside = path.join(
+        f.roots.home,
+        `outside-${fieldName}`,
+        "nested",
+        fieldName,
+      );
+      const updated = {
+        ...raw,
+        pending: { ...pending, [fieldName]: outside },
+      };
+      const tampered = `${JSON.stringify(updated, null, 2)}\n`;
+      write(file, tampered);
+
+      const message = await stopped(f);
+      expect(message).toContain(
+        `Unknown partial installation preserved: ${LOOSE}`,
+      );
+      expect(
+        fs.existsSync(path.join(f.roots.home, `outside-${fieldName}`)),
+      ).toBe(false);
+      expect(read(file)).toBe(tampered);
+    }
+  });
+
+  test("pending receipt validation rejects parent-traversal segments and missing parents below a symlinked ancestor", async () => {
+    const f = fixture();
+    const { loose } = await releaseInPlace(f);
+    const refused = refusing(f, (_source, target) => target === loose);
+    try {
+      await stopped(f);
+    } finally {
+      refused.restore();
+    }
+    const file = receiptFile(f, LOOSE);
+    const raw = asRecord(JSON.parse(read(file)));
+    const pending = asRecord(raw["pending"]);
+    const workName = path.basename(path.dirname(String(pending["staged"])));
+    // 1. Parent-traversal (`..`) segments in receipt-supplied paths are rejected and receipt is preserved.
+    const traversalStaged = `${path.dirname(loose)}${path.sep}subdir${path.sep}..${path.sep}${workName}${path.sep}staged`;
+    const traversalUpdated = {
+      ...raw,
+      pending: { ...pending, staged: traversalStaged },
+    };
+    const traversalText = `${JSON.stringify(traversalUpdated, null, 2)}\n`;
+    write(file, traversalText);
+    const message = await stopped(f);
+    expect(message).toContain(
+      `Unknown partial installation preserved: ${LOOSE}`,
+    );
+    expect(read(file)).toBe(traversalText);
+
+    // 2. Missing immediate parent below a symlinked ancestor is rejected by ownPendingWork without creating anything.
+    const outside = path.join(f.roots.home, "outside-real");
+    fs.mkdirSync(outside, { recursive: true });
+    const linkAncestor = path.join(f.roots.home, "linked-ancestor");
+    fs.symlinkSync(outside, linkAncestor, "dir");
+    const missingParent = path.join(linkAncestor, "missing-child");
+    const linkedDest = path.join(missingParent, "loose");
+    const linkedWork = path.join(
+      missingParent,
+      `.sync-loose-${"a".repeat(32)}`,
+    );
+    const syntheticPending: Parameters<typeof ownPendingWork>[1] = {
+      target: {
+        path: linkedDest,
+        image: { kind: "absent" },
+        intent: "sha256:test",
+        bindings: [],
+      },
+      before: { kind: "absent" },
+      before_path: linkedDest,
+      bindings: [],
+      destination_before: { kind: "absent" },
+      staged: path.join(linkedWork, "staged"),
+      displaced: path.join(linkedWork, "displaced"),
+      swap_before: { kind: "absent" },
+    };
+    expect(ownPendingWork(linkedDest, syntheticPending)).toBe(false);
+    expect(fs.existsSync(path.join(outside, "missing-child"))).toBe(false);
+  });
+
+  test("of a receipt save stops the sync, and the next sync finishes (test_a_pending_replacement_whose_first_save_windows_refuses_stops_the_sync_and_the_next_sync_finishes)", async () => {
+    for (const savesAllowed of [0, 1]) {
+      const f = fixture();
+      const { npmrc } = await releaseInPlace(f);
+      const file = receiptFile(f, LOOSE);
+      let saves = 0;
+      const refused = refusing(f, (_source, target) => {
+        if (target !== file) {
+          return false;
+        }
+        saves += 1;
+        return saves > savesAllowed;
+      });
+      let message: string;
+      try {
+        message = await stopped(f);
+      } finally {
+        refused.restore();
+      }
+      expect(message).toBe(refusalText(refused.refusals.at(-1)));
+      expect(refused.refusals.length).toBe(ATTEMPTS);
+      expect(fs.existsSync(npmrc)).toBe(false);
+      expect(skillText(f)).toBe("A loose skill.\n");
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+      expect(skillText(f)).toBe("A second loose skill.\n");
+      expect(read(npmrc)).toBe("min-release-age=3\n");
+    }
+  });
+
+  test("of a settings write stops the sync (test_a_settings_write_windows_refuses_stops_the_sync)", async () => {
+    const f = fixture();
+    const { npmrc } = await releaseInPlace(f);
+    const refused = refusing(f, (_source, target) => target === npmrc);
+    let message: string;
+    try {
+      message = await stopped(f);
+    } finally {
+      refused.restore();
+    }
+    expect(message).toBe(refusalText(refused.refusals.at(-1)));
+    expect(fs.existsSync(npmrc)).toBe(false);
+  });
+
+  test("while its receipt is removed, changed or unreadable stops the sync (test_a_receipt_removed_during_the_last_refused_move_stops_the_sync)", async () => {
+    const changes: ReadonlyArray<(file: string) => void> = [
+      (file) => {
+        fs.unlinkSync(file);
+      },
+      (file) => {
+        const value: unknown = JSON.parse(read(file));
+        const pending =
+          typeof value === "object" && value !== null && "pending" in value
+            ? value.pending
+            : null;
+        if (typeof pending === "object" && pending !== null) {
+          Object.assign(pending, { destination_before: { kind: "absent" } });
+        }
+        realWrite(file, JSON.stringify(value));
+      },
+      (file) => {
+        realWrite(file, "not a receipt");
+      },
+    ];
+    for (const change of changes) {
+      const f = fixture();
+      const { loose, npmrc } = await releaseInPlace(f);
+      const file = receiptFile(f, LOOSE);
+      const refused = refusing(f, movingAside(loose), () => {
+        change(file);
+      });
+      let message: string;
+      try {
+        message = await stopped(f);
+      } finally {
+        refused.restore();
+      }
+      const last = refused.refusals.at(-1);
+      expect(message).toBe(refusalText(last));
+      expect(fs.existsSync(npmrc)).toBe(false);
+      expect(skillText(f)).toBe("A loose skill.\n");
+    }
+  });
+
+  test("of a plugin's new folder waits with the loaded folder kept (test_a_folder_windows_refuses_to_move_into_place_waits_with_the_loaded_folder_kept)", async () => {
+    const f = fixture();
+    await sync(f);
+    const first = installed(f) ?? "";
+    const npmrc = releaseSetting(f);
+    f.setup = {
+      ...f.setup,
+      noteRules: [{ match: "Read", note: "use the reviewed replacement" }],
+    };
+    const refused = refusing(
+      f,
+      (source, target) =>
+        path.basename(source) === "staged" &&
+        path.dirname(target) === path.dirname(first),
+    );
+    let applied;
+    try {
+      applied = await sync(f);
+    } finally {
+      refused.restore();
+    }
+    expect([planExitCode(applied.plan), applied.plan.blocked]).toEqual([1, []]);
+    const [held] = applied.held;
+    const last = refused.refusals.at(-1);
+    const into = String(held?.into);
+    // The stage waits outside the plugin's folder, where neither host reads versions.
+    expect(path.dirname(into)).toBe(path.dirname(first));
+    expect(path.dirname(path.dirname(held?.path ?? ""))).toBe(
+      path.dirname(path.dirname(first)),
+    );
+    expect(held?.refusal).toBe(refusalText(last));
+    expect(refused.refusals.length).toBe(ATTEMPTS);
+    expect(fs.existsSync(into)).toBe(false);
+    expect(installed(f)).toBe(first);
+    expect(
+      fs
+        .readdirSync(path.dirname(path.dirname(first)))
+        .filter((name) => name.startsWith(".sync-")),
+    ).toEqual([]);
+    expect(read(npmrc)).toBe("min-release-age=3\n");
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(
+      read(path.join(installed(f) ?? "", "skills", "one", "SKILL.md")),
+    ).toContain("use the reviewed replacement");
+    expect(read(path.join(first, "skills", "one", "SKILL.md"))).toContain(
+      "use the local reader",
+    );
+    expect(held?.notice).toBe(
+      `Move refused: ${held?.path ?? ""}: Windows refused its move to ${into} on each of ${String(ATTEMPTS)} tries over ` +
+        `0 seconds (${refusalText(last)}), as it does while a program holds a file in the folder being moved open, ` +
+        `or while access rules forbid the move; ${into} was not created, the folder the app loads stays in use, ` +
+        "and the next pull tries again",
+    );
+  });
+});
+
+// Every path under folder with its modification time and, for a file, its bytes.
+function snapshot(folder: string): Readonly<Record<string, string>> {
+  const found: Record<string, string> = {};
+  const walk = (at: string) => {
+    for (const name of fs.readdirSync(at)) {
+      const full = path.join(at, name);
+      const stat = fs.lstatSync(full);
+      found[path.relative(folder, full)] =
+        `${String(stat.mtimeMs)} ${stat.isFile() ? read(full) : ""}`;
+      if (stat.isDirectory()) {
+        walk(full);
+      }
+    }
+  };
+  walk(folder);
+  return found;
+}
+
+// The folder the personal catalog names as the kit's source.
+function catalogSource(f: Fixture): string {
+  const catalog: unknown = JSON.parse(
+    read(path.join(f.roots.agentsHome, "plugins", "marketplace.json")),
+  );
+  return path.join(
+    f.roots.home,
+    String(field(catalog, "plugins", 0, "source", "path")),
+  );
+}
+
+function stagedSources(f: Fixture): ReadonlyArray<string> {
+  const folder = path.join(f.roots.agentsHome, "plugins", "sources", "kit");
+  return fs.existsSync(folder) ? fs.readdirSync(folder).sort() : [];
+}
+
+function manifest(folder: string): unknown {
+  return JSON.parse(read(path.join(folder, ".codex-plugin", "plugin.json")));
+}
+
+// A client's plugin listing leaves Codex loading folder: the catalog names a copy of it whose manifest gives the
+// folder's name as its version, and otherwise holds the folder's bytes (assert_codex_keeps_the_folder).
+function assertCodexKeepsTheFolder(f: Fixture, folder: string): void {
+  const source = catalogSource(f);
+  expect(path.dirname(source)).toBe(
+    path.join(f.roots.agentsHome, "plugins", "sources", "kit"),
+  );
+  expect(manifest(source)).toEqual({
+    ...asRecord(manifest(folder)),
+    version: path.basename(folder),
+  });
+  const entries = (tree: string) =>
+    Object.fromEntries(
+      Object.entries(asRecord(field(image(tree), "entries"))).filter(
+        ([entry]) => entry !== ".codex-plugin/plugin.json",
+      ),
+    );
+  expect(entries(source)).toEqual(entries(folder));
+  expect(installed(f)).toBe(folder);
+}
+
+describe("the personal catalog", () => {
+  test("names the adapted build, and a second sync writes nothing and runs nothing (test_the_catalog_names_the_adapted_build_so_codex_keeps_its_folder)", async () => {
+    const f = fixture();
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    const folder = installed(f) ?? "";
+    expect(path.basename(folder)).toStartWith("1.0.0+notes.");
+    assertCodexKeepsTheFolder(f, folder);
+    expect(stagedSources(f)).toEqual([path.basename(catalogSource(f))]);
+    const calls = codexCalls(f).length;
+    const before = snapshot(f.roots.home);
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(snapshot(f.roots.home)).toEqual(before);
+    expect(codexCalls(f).length).toBe(calls);
+  });
+
+  test("names the source of a new folder and the one before goes (test_a_change_names_the_source_of_its_new_folder_and_removes_the_one_before)", async () => {
+    const f = fixture();
+    await sync(f);
+    const first = installed(f);
+    const before = catalogSource(f);
+    f.setup = {
+      ...f.setup,
+      noteRules: [{ match: "Read", note: "use the reviewed replacement" }],
+    };
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(installed(f)).not.toBe(first);
+    expect(
+      read(path.join(catalogSource(f), "skills", "one", "SKILL.md")),
+    ).toContain("use the reviewed replacement");
+    expect(fs.existsSync(before)).toBe(false);
+    expect(stagedSources(f)).toEqual([path.basename(catalogSource(f))]);
+    assertCodexKeepsTheFolder(f, installed(f) ?? "");
+  });
+
+  test("of an upstream release names the release for the install, then the new folder (test_an_upstream_release_is_installed_from_the_release_and_then_named_by_its_folder)", async () => {
+    const f = fixture();
+    await sync(f);
+    reviseKit(f, { "ordinary.txt": "second release bytes\n" }, "2.0.0");
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(path.basename(installed(f) ?? "")).toStartWith("2.0.0+notes.");
+    assertCodexKeepsTheFolder(f, installed(f) ?? "");
+    expect(stagedSources(f)).toEqual([path.basename(catalogSource(f))]);
+  });
+
+  test("gives the folder's name in each manifest Codex may read (test_the_catalog_source_gives_the_folder_s_name_in_each_manifest_codex_may_read)", async () => {
+    const f = fixture();
+    const manifests: Readonly<Record<string, unknown>> = {
+      "plugin.json": {
+        $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        name: "kit",
+        version: "1.0.0",
+      },
+      ".claude-plugin/plugin.json": { name: "kit", version: "1.0.0" },
+      "package/plugin.json": { name: "kit", version: "1.0.0" },
+    };
+    reviseKit(
+      f,
+      Object.fromEntries(
+        Object.entries(manifests).map(([file, value]) => [
+          file,
+          JSON.stringify(value),
+        ]),
+      ),
+    );
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    const versions = Object.fromEntries(
+      [".codex-plugin/plugin.json", ...Object.keys(manifests)].map((file) => [
+        file,
+        field(
+          JSON.parse(read(path.join(catalogSource(f), ...file.split("/")))),
+          "version",
+        ),
+      ]),
+    );
+    const name = path.basename(installed(f) ?? "");
+    expect(versions).toEqual({
+      ".codex-plugin/plugin.json": name,
+      "plugin.json": name,
+      ".claude-plugin/plugin.json": name,
+      "package/plugin.json": "1.0.0",
+    });
+  });
+
+  test("a folder Codex replaced with its copy of the catalog source is written again (test_a_folder_codex_replaced_with_its_copy_of_the_catalog_source_is_written_again)", async () => {
+    const f = fixture();
+    await sync(f);
+    const folder = installed(f) ?? "";
+    // As Codex's own install of the plugin from its catalog does, to a folder named for the source's version.
+    fs.rmSync(folder, { recursive: true });
+    fs.cpSync(catalogSource(f), folder, { recursive: true });
+    const current = await plan(f);
+    expect([current.blocked, current.changes.map((d) => d.detail)]).toEqual([
+      [],
+      [
+        "plugin:codex:kit@personal: Write the accepted image again in place of the copy Codex made of its catalog source",
+      ],
+    ]);
+    expect(planExitCode((await sync(f, current)).plan)).toBe(0);
+    expect(installed(f)).not.toBe(folder);
+    expect<unknown>(image(installed(f) ?? "")).toEqual(
+      record(receipt(f, "plugin:codex:kit@personal"), "accepted")["image"],
+    );
+    assertCodexKeepsTheFolder(f, installed(f) ?? "");
+  });
+
+  test("an edited catalog source blocks the pull and stays (test_an_edited_catalog_source_blocks_the_pull_and_stays)", async () => {
+    const f = fixture();
+    await sync(f);
+    const edited = write(
+      path.join(catalogSource(f), "ordinary.txt"),
+      "edited in the catalog source\n",
+    );
+    const current = await plan(f);
+    expect(current.blocked.map((d) => d.detail)).toEqual([
+      `plugin:codex:kit@personal: The adapted build the personal catalog names was edited: ${catalogSource(f)}`,
+    ]);
+    expect(read(edited)).toBe("edited in the catalog source\n");
+  });
+
+  test("a catalog source that went missing is staged again", async () => {
+    const f = fixture();
+    await sync(f);
+    const source = catalogSource(f);
+    fs.rmSync(source, { recursive: true });
+    const current = await plan(f);
+    expect(current.changes.map((d) => d.detail)).toEqual([
+      "plugin:codex:kit@personal: Stage the adapted build the personal catalog names again",
+    ]);
+  });
+
+  test("a catalog that names the release beside an adapted folder is pointed at that folder (test_a_device_whose_catalog_names_the_release_beside_an_adapted_folder_is_pointed_at_that_folder)", async () => {
+    const f = fixture();
+    await sync(f);
+    const folder = installed(f) ?? "";
+    const folders = fs.readdirSync(path.dirname(folder)).sort();
+    // What the engine before 17 November 2026 left: a receipt without a source and a catalog naming the release.
+    editReceipt(f, "plugin:codex:kit@personal", (value) => {
+      const { source: _dropped, ...rest } = record(value, "accepted");
+      value["accepted"] = rest;
+    });
+    const release = path.join(
+      f.roots.agentsHome,
+      "plugins",
+      "sources",
+      "kit",
+      f.roots.treeDigestSync(f.kitSource).replace(/^sha256:/u, ""),
+    );
+    fs.cpSync(f.kitSource, release, { recursive: true });
+    fs.rmSync(catalogSource(f), { recursive: true });
+    const catalogFile = path.join(
+      f.roots.agentsHome,
+      "plugins",
+      "marketplace.json",
+    );
+    const catalog = asRecord(JSON.parse(read(catalogFile)));
+    const entry = asRecord(field(catalog, "plugins", 0));
+    write(
+      catalogFile,
+      JSON.stringify({
+        ...catalog,
+        plugins: [
+          {
+            ...entry,
+            source: {
+              ...asRecord(entry["source"]),
+              path: `./${path.relative(f.roots.home, release)}`,
+            },
+          },
+        ],
+      }),
+    );
+    const current = await plan(f);
+    expect([
+      planExitCode(current),
+      current.changes.map((d) => d.detail),
+    ]).toEqual([
+      1,
+      [
+        "plugin:codex:kit@personal: Point the personal catalog at the adapted build, with its folder's name as its version",
+      ],
+    ]);
+    const calls = codexCalls(f).length;
+    expect(planExitCode((await sync(f, current)).plan)).toBe(0);
+    expect(
+      codexCalls(f)
+        .slice(calls)
+        .map((args) => args.slice(0, 2)),
+    ).toEqual([["plugin", "marketplace"]]);
+    expect(fs.readdirSync(path.dirname(folder)).sort()).toEqual(folders);
+    assertCodexKeepsTheFolder(f, folder);
+    expect(stagedSources(f)).toEqual([path.basename(catalogSource(f))]);
+  });
+});
+
+describe("a plugin", () => {
+  test("gets a version folder of its own that Codex loads (test_a_release_gets_a_version_folder_of_its_own_that_codex_loads)", async () => {
+    const f = fixture();
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    const loaded = installed(f) ?? "";
+    const release = path.join(path.dirname(loaded), "1.0.0");
+    expect(path.basename(loaded)).toMatch(
+      /^1\.0\.0\+notes\.\d{8}T\d{6}Z\.[0-9a-f]{12}$/u,
+    );
+    const accepted = record(
+      receipt(f, "plugin:codex:kit@personal"),
+      "accepted",
+    );
+    expect(accepted["path"]).toBe(loaded);
+    expect(read(path.join(loaded, "skills", "one", "SKILL.md"))).toContain(
+      "use the local reader",
+    );
+    expect(read(path.join(release, "skills", "one", "SKILL.md"))).not.toContain(
+      "use the local reader",
+    );
+    expect(
+      fs
+        .readdirSync(path.dirname(path.dirname(loaded)))
+        .filter((name) => name.startsWith(".sync-")),
+    ).toEqual([]);
+  });
+
+  test("whose release changes gets a new folder and leaves the one Codex loaded as it was (test_a_change_leaves_the_folder_codex_loaded_as_it_was)", async () => {
+    const f = fixture();
+    await sync(f);
+    const first = installed(f) ?? "";
+    const before = read(path.join(first, "skills", "one", "SKILL.md"));
+    f.setup = {
+      ...f.setup,
+      noteRules: [{ match: "Read", note: "use the reviewed replacement" }],
+    };
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(installed(f)).not.toBe(first);
+    expect(
+      read(path.join(installed(f) ?? "", "skills", "one", "SKILL.md")),
+    ).toContain("use the reviewed replacement");
+    expect(read(path.join(first, "skills", "one", "SKILL.md"))).toBe(before);
+  });
+
+  test("from an upstream release is installed natively once and gets a folder of its own (test_an_upstream_release_is_installed_natively_once_and_gets_a_folder_of_its_own)", async () => {
+    const f = fixture();
+    await sync(f);
+    const first = installed(f) ?? "";
+    reviseKit(f, { "ordinary.txt": "second release bytes\n" }, "2.0.0");
+    const before = codexCalls(f).length;
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(
+      codexCalls(f)
+        .slice(before)
+        .filter((args) => args[0] === "plugin" && args[1] === "add")
+        .map((args) => args.slice(0, 3)),
+    ).toEqual([["plugin", "add", "kit@personal"]]);
+    const loaded = installed(f) ?? "";
+    expect(path.dirname(loaded)).toBe(path.dirname(first));
+    expect(path.basename(loaded)).toStartWith("2.0.0+notes.");
+    expect(read(path.join(loaded, "ordinary.txt"))).toBe(
+      "second release bytes\n",
+    );
+    expect(fs.readdirSync(path.dirname(first)).sort()).toEqual(
+      ["2.0.0", path.basename(loaded)].sort(),
+    );
+  });
+
+  test("whose folder was edited blocks the next sync (test_preplan_ordinary_edit_is_blocked)", async () => {
+    const f = fixture();
+    await sync(f);
+    write(path.join(installed(f) ?? "", "ordinary.txt"), "my edit\n");
+    const current = await plan(f);
+    expect(planExitCode(current)).toBe(2);
+    expect(current.blocked.map((d) => d.detail)).toEqual([
+      "plugin:codex:kit@personal: Installed bytes differ from the accepted image",
+    ]);
+    const outcome = await Effect.runPromise(
+      Effect.result(applySync(f.setup, f.device, current)).pipe(
+        Effect.provide(Layer.mergeAll(CommandRunner.layer, ProcessLock.layer)),
+      ),
+    );
+    expect(Result.isFailure(outcome) && outcome.failure.message).toStartWith(
+      "Sync is blocked by incomplete reads",
+    );
+    expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).toBe(
+      "my edit\n",
+    );
+  });
+});
+
+// The kit released to Claude Code alone, which runs its release from 1.0.0 in its cache as `claude plugin install`
+// leaves it, the install record naming that folder (test_accepted_installations.py's _claude_kit and claude_install).
+// The builder gives the release as that test's build_claude does, a copy of the Codex build. Gives the owner's apply
+// for Claude Code's observation, the folder Claude Code runs and the install record.
+function claudeKit(f: Fixture): {
+  readonly apply: () => void;
+  readonly loaded: string;
+  readonly record: string;
+} {
+  const roots = f.roots;
+  const pkg: Package = {
+    entryKind: "package",
+    name: "kit",
+    visibility: "public",
+    note: "",
+    source: EntrySource.LocalSource({
+      path: "owned/kit",
+      digest: roots.treeDigestSync(f.kitSource),
+      variants: {},
+    }),
+    modes: {},
+    toolNotes: "apply",
+    codex: null,
+    claude: {
+      installs: [Install.EngineInstall({ enabled: true, keepCurrent: false })],
+      modes: {},
+      windowsReplace: [],
+      replace: [],
+    },
+    platforms: new Set(),
+    forbid: [],
+  };
+  const setup: Setup = {
+    ...f.setup,
+    packages: { kit: pkg },
+    loose: {},
+    rules: null,
+    lock: {
+      kit: {
+        intent: computeIntent(pkg, {}, { pythonCompatAscii: true }),
+        trees: {
+          claude: {
+            version: "1.0.0",
+            digest: roots.treeDigestSync(f.kitSource),
+          },
+        },
+        roles: {},
+        placements: {},
+        hooks: 0,
+      },
+    },
+  };
+  const plugin = "kit@personal-collections";
+  class ClaudeBuilder extends PackageBuilder {
+    override claude(
+      _pkg: Package,
+      codex: BuiltTree,
+    ): Record<string, BuiltTree> {
+      const release = path.join(
+        roots.engine,
+        "claude",
+        "plugins",
+        "kit",
+        "1.0.0",
+      );
+      fs.rmSync(release, { recursive: true, force: true });
+      fs.cpSync(codex.root, release, { recursive: true });
+      return {
+        [plugin]: {
+          name: "kit",
+          root: release,
+          version: "1.0.0",
+          digest: roots.treeDigestSync(release),
+          pristine: null,
+        },
+      };
+    }
+  }
+  const loaded = path.join(
+    roots.claudeHome,
+    "plugins",
+    "cache",
+    "personal-collections",
+    "kit",
+    "1.0.0",
+  );
+  fs.cpSync(f.kitSource, loaded, { recursive: true });
+  const record = write(
+    path.join(roots.claudeHome, "plugins", "installed_plugins.json"),
+    JSON.stringify(
+      {
+        version: 2,
+        plugins: {
+          [plugin]: [
+            {
+              scope: "user",
+              installPath: loaded,
+              version: "1.0.0",
+              installedAt: "2026-11-14T08:00:00.000Z",
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  const projected = setupForPlatform(setup, "linux");
+  const facts = new Map<string, Fact>(projectClaude(projected));
+  const details = new Map<string, Detail>();
+  for (const [id, fact] of facts) {
+    if (fact.key.surface === "plugin") {
+      facts.set(id, {
+        ...fact,
+        value: FactValue.PluginValue({
+          enabled: true,
+          pin: Pin.Released({ version: "1.0.0" }),
+          fileOn: false,
+          keptCurrent: false,
+        }),
+      });
+      details.set(
+        id,
+        Detail.InstallDetail({
+          version: "1.0.0",
+          root: loaded,
+          release: null,
+          url: null,
+          path: null,
+          hooks: 0,
+          loaded: null,
+        }),
+      );
+    } else if (fact.key.surface === "tree") {
+      facts.set(id, {
+        ...fact,
+        value: FactValue.TreeValue({ digest: roots.treeDigestSync(loaded) }),
+      });
+    }
+  }
+  const observation: Observation = {
+    host: "claude",
+    version: "claude 1.0.0",
+    facts,
+    offered: new Set(),
+    notes: [],
+    unknown: [],
+    details,
+  };
+  const device = {
+    ...f.device,
+    hosts: [{ host: "claude" as const, cli: ["claude"] }],
+  };
+  const apply = () => {
+    const writes = new AcceptedApply(
+      new AcceptedInstallations(projected, device, { configurations: false }),
+      {
+        warn: (line) => {
+          f.warnings.push(line);
+        },
+      },
+    );
+    try {
+      const prepared = writes.admit(
+        writes.draft(
+          { claude: observation },
+          new ClaudeBuilder(setup, roots, roots.engine),
+        ),
+      );
+      for (const token of prepared.artifacts) {
+        writes.apply(token, new Files(path.join(f.dir, "backup")));
+      }
+    } finally {
+      writes.close();
+    }
+  };
+  return { apply, loaded, record };
+}
+
+describe("a Claude Code plugin", () => {
+  test("gets a folder of its own, which its install record then names, written as Claude Code writes it", () => {
+    const f = fixture({ plugin: false });
+    const { apply, loaded, record } = claudeKit(f);
+    const before = asRecord(JSON.parse(read(record)));
+    apply();
+    const folders = fs.readdirSync(path.dirname(loaded)).sort();
+    expect(folders.length).toBe(2);
+    const folder = path.join(path.dirname(loaded), folders[1] ?? "");
+    expect(folders[0]).toBe("1.0.0");
+    expect(path.basename(folder)).toStartWith("1.0.0-notes.");
+    const entry = asRecord(
+      field(before, "plugins", "kit@personal-collections", 0),
+    );
+    expect(read(record)).toBe(
+      JSON.stringify(
+        {
+          ...before,
+          plugins: {
+            "kit@personal-collections": [{ ...entry, installPath: folder }],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  });
+});
+
+describe("applySync", () => {
+  // The plans made under the lock observe the stand-in home as plan() does.
+  const applied = (f: Fixture, current: Plan, lockPath?: string) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const attempt = Effect.result(
+          applySync(f.setup, f.device, current, {
+            configurations: f.configurations,
+            validate: noValidation,
+            approvedHooks: null,
+            validateProposed: noValidation,
+            observe: () => ({ codex: observe(f) }),
+            warn: (line) => {
+              f.warnings.push(line);
+            },
+            held: f.held,
+          }),
+        );
+        if (lockPath === undefined) {
+          return yield* attempt;
+        }
+        const lock = yield* ProcessLock;
+        return yield* lock.withLock(lockPath, attempt);
+      }).pipe(
+        Effect.provide(Layer.mergeAll(CommandRunner.layer, ProcessLock.layer)),
+      ),
+    );
+
+  test("stops while another run holds the sync lock Python's sync takes, and writes nothing", async () => {
+    const f = fixture();
+    const current = await plan(f);
+    const lockPath = path.join(f.roots.codexHome, "dotfiles", "sync.lock");
+    const outcome = await applied(f, current, lockPath);
+    expect(Result.isFailure(outcome) && outcome.failure.message).toBe(
+      lockHeldText(lockPath),
+    );
+    expect([installed(f), receiptPaths(f)]).toEqual([null, []]);
+  });
+
+  test("applies the plan it was given when the device still reads as planned", async () => {
+    const f = fixture();
+    const outcome = await applied(f, await plan(f));
+    expect(
+      Result.isSuccess(outcome) && planExitCode(outcome.success.plan),
+    ).toBe(0);
+    expect(installed(f)).not.toBeNull();
+  });
+
+  test("stops when the device changed after its plan was made, and writes nothing", async () => {
+    const f = fixture();
+    const current = await plan(f);
+    write(
+      path.join(f.roots.codexHome, "skills", "loose", "SKILL.md"),
+      "Written by hand after the plan.\n",
+    );
+    const outcome = await applied(f, current);
+    expect(Result.isFailure(outcome) && outcome.failure.message).toBe(
+      "The device changed after planning; run sync again to review its current state",
+    );
+    expect([installed(f), receiptPaths(f)]).toEqual([null, []]);
+  });
+});

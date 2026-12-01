@@ -1,6 +1,10 @@
 // The plan a sync reviews before it applies anything: drift's comparison, with every artifact the engine
 // owns judged against the receipt of what this device accepted instead of against the lock alone.
-import { Effect } from "effect";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { ProcessLock } from "@dotfiles/platform";
+import { Clock, Effect, Schema } from "effect";
+import type { HeldMoveError } from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
 import type {
   AcceptedInstallationsOptions,
@@ -14,6 +18,7 @@ import { setupForPlatform, staleEntries } from "./description.ts";
 import type { Setup } from "./description.ts";
 import {
   diffSetup,
+  toPlainValue,
   driftDifferences,
   expectedUnmanaged,
   verdictOf,
@@ -22,9 +27,15 @@ import type { DeviceInfo, Difference, DiffResult } from "./drift.ts";
 import { factKeyId, requestOf } from "./host-state.ts";
 import type { FactSet, Host, Observation, Surface } from "./host-state.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
+import { encoded } from "./installed-image.ts";
+import { lockHeldText } from "./portable.ts";
+import type { HeldRetries } from "./portable.ts";
 import { inspectProfilePlugins } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
+import { PackageBuilder } from "./recipe-builder.ts";
 import { validateRuntime } from "./runtime-validation.ts";
+import { HostApply } from "./sync-hosts.ts";
+import type { RuntimeInstaller } from "./sync-hosts.ts";
 
 export interface Plan {
   readonly result: DiffResult;
@@ -189,4 +200,153 @@ export const planSync = Effect.fn("planSync")(function* (
     expected: [...known],
     profileMirrors: profile.mirrors,
   } satisfies Plan;
+});
+
+/** A sync that stops before it writes, with the text sync.py prints after `Sync stopped:`. */
+export class SyncApplyError extends Schema.TaggedError<
+  SyncApplyError,
+  { readonly brand: unique symbol }
+>()("SyncApplyError", { message: Schema.String }) {}
+
+export interface ApplyResult {
+  // The plan made again after the apply.
+  readonly plan: Plan;
+  // The run's backup folder, when it kept anything there.
+  readonly backup: string | null;
+  // The moves Windows refused, which the next sync tries again.
+  readonly held: ReadonlyArray<HeldMoveError>;
+}
+
+export interface ApplySyncOptions extends PlanOptions {
+  readonly builder?: PackageBuilder | undefined;
+  readonly installTools?: Effect.Effect<void, Error> | undefined;
+  readonly installRuntime?: RuntimeInstaller | undefined;
+  // The proposed runtime configuration's validation; validateRuntime with proposed by default.
+  readonly validateProposed?: RuntimeValidator | undefined;
+  readonly warn?: ((line: string) => void) | undefined;
+  readonly held?: HeldRetries | undefined;
+  // What the lock's holder note names this run as.
+  readonly command?: string | undefined;
+  // What each plan made under the lock observes, read again for each; the hosts' own CLIs when not given.
+  readonly observe?:
+    (() => Readonly<Partial<Record<Host, Observation>>>) | undefined;
+}
+
+// A difference as Python's dataclass equality compares it: every field, values and causes included.
+function differenceKey(difference: Difference): string {
+  const cause = difference.cause;
+  return encoded({
+    kind: difference.kind,
+    key: difference.key === null ? null : factKeyId(difference.key),
+    expected: toPlainValue(difference.expected),
+    observed: toPlainValue(difference.observed),
+    entry: difference.entry,
+    follows: difference.follows === null ? null : factKeyId(difference.follows),
+    host: difference.host,
+    detail: difference.detail,
+    cause:
+      cause === null
+        ? null
+        : {
+            source: cause.source,
+            reason: cause.reason,
+            surfaces: [...cause.surfaces].sort(),
+            subjects:
+              cause.subjects === null ? null : [...cause.subjects].sort(),
+            missingTree:
+              cause.missingTree === null ? null : factKeyId(cause.missingTree),
+          },
+  });
+}
+
+/** device_sync.apply: under the sync lock, the plan made again and compared with the reviewed one, then each host
+ * step, then the plan once more. */
+export const applySync = Effect.fn("applySync")(function* (
+  setup: Setup,
+  device: DeviceInfo,
+  current: Plan,
+  options?: ApplySyncOptions,
+) {
+  if (current.blocked.length > 0) {
+    return yield* new SyncApplyError({
+      message:
+        "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals or hosts that are not installed; no host files changed, and each attention row names its fix",
+    });
+  }
+  if (current.changes.length === 0) {
+    return { plan: current, backup: null, held: [] } satisfies ApplyResult;
+  }
+  const configurations = options?.configurations ?? current.configurations;
+  if (configurations !== current.configurations) {
+    return yield* new SyncApplyError({
+      message: "The apply configuration scope must match the reviewed plan",
+    });
+  }
+  const planOptions = (): PlanOptions => ({
+    ...options,
+    configurations,
+    observations: options?.observe?.(),
+  });
+  const lockPath = path.join(device.roots.codexHome, "dotfiles", "sync.lock");
+  const lock = yield* ProcessLock;
+  const body = Effect.gen(function* () {
+    const checked = yield* planSync(setup, device, planOptions());
+    const before = current.result.differences.map(differenceKey);
+    const now = checked.result.differences.map(differenceKey);
+    if (
+      before.length !== now.length ||
+      before.some((key, at) => key !== now[at])
+    ) {
+      return yield* new SyncApplyError({
+        message:
+          "The device changed after planning; run sync again to review its current state",
+      });
+    }
+    const builder =
+      options?.builder ??
+      new PackageBuilder(setup, device.roots, device.roots.engine);
+    const epochNanos = yield* Clock.currentTimeNanos;
+    const operation = new HostApply(
+      setupForPlatform(setup, device.platform),
+      device,
+      current,
+      builder,
+      {
+        epochNanos,
+        installTools: options?.installTools,
+        installRuntime: options?.installRuntime,
+        warn: options?.warn,
+        held: options?.held,
+      },
+    );
+    const validate: RuntimeValidator =
+      options?.validateProposed ??
+      ((items, roots) => validateRuntime(items, roots, { proposed: true }));
+    yield* Effect.gen(function* () {
+      yield* operation.prepare(validate);
+      yield* operation.run();
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          operation.close();
+        }),
+      ),
+    );
+    const after = yield* planSync(setup, device, planOptions());
+    const backup = operation.files.backup;
+    return {
+      plan: after,
+      backup: fs.existsSync(backup) ? backup : null,
+      held: [...operation.held],
+    } satisfies ApplyResult;
+  });
+  return yield* lock
+    .withLock(lockPath, body, {
+      record: { command: options?.command ?? "dotfiles sync --apply" },
+    })
+    .pipe(
+      Effect.catchTag("LockHeldError", () =>
+        Effect.fail(new SyncApplyError({ message: lockHeldText(lockPath) })),
+      ),
+    );
 });

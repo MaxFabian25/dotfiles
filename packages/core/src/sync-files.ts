@@ -4,7 +4,23 @@ import * as path from "node:path";
 import { Effect, Schema } from "effect";
 import { escapeJsonNonAscii } from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
-import { errorCodeOf, osErrorText, utcStamp } from "./portable.ts";
+import type { HeldRetries } from "./portable.ts";
+import {
+  errorCodeOf,
+  osErrorText,
+  textModeLines,
+  utcStamp,
+} from "./portable.ts";
+import {
+  PyObject,
+  decodeJsonBytes,
+  dumpsPyJson,
+  encodeStrictUtf8,
+  isPyObject,
+  parsePyJson,
+} from "./py-json.ts";
+import { editToml } from "./toml-edit.ts";
+import type { TomlDocument } from "./toml-edit.ts";
 
 export class FilesError extends Schema.TaggedError<
   FilesError,
@@ -68,58 +84,83 @@ function followed(target: string): string {
     : target;
 }
 
-/** os.replace, again while Windows refuses it because another process holds the file open. */
-function replace(source: string, target: string): void {
+function boundTarget(target: string): string {
+  const resolved = followed(target);
+  const parent = path.dirname(resolved);
+  try {
+    return path.join(fs.realpathSync(parent), path.basename(resolved));
+  } catch {
+    return resolved;
+  }
+}
+
+/** os.replace, again while Windows refuses it because another process holds the file open, re-checking
+ * expected bytes and binding before each retry. */
+function replace(
+  source: string,
+  target: string,
+  beforeRetry: () => void,
+  held?: HeldRetries,
+): void {
+  const retries = held?.retries ?? process.platform === "win32";
+  const maxAttempts = held?.attempts ?? 20;
+  const delayMs = held !== undefined ? held.delaySeconds * 1000 : 250;
   for (let attempt = 1; ; attempt += 1) {
     try {
       fs.renameSync(source, target);
       return;
     } catch (error) {
-      const held = ["EPERM", "EACCES", "EBUSY"].includes(errorCodeOf(error));
-      if (process.platform !== "win32" || !held || attempt === 20) {
+      const refused = ["EPERM", "EACCES", "EBUSY"].includes(errorCodeOf(error));
+      if (!retries || !refused || attempt >= maxAttempts) {
         throw error;
       }
-      Bun.sleepSync(250);
+      Bun.sleepSync(delayMs);
+      beforeRetry();
     }
   }
 }
 
 /** Writes a run's changes and keeps, in its backup folder, each file as it was before its first change, with a
  * files.json receipt naming each copy, as sync_files.Files does. A write names the bytes it expects to replace, and a
- * file that holds other bytes is left as it is. */
+ * file that holds other bytes is left as it is. The *Sync methods throw ChangedDuringWriteError or the file system's
+ * own error, for a sync's apply, which puts a replacement back on either. */
 export class Files {
   readonly saved = new Map<string, Uint8Array | null>();
   readonly changed: Array<string> = [];
   readonly backup: string;
+  readonly held: HeldRetries | undefined;
 
-  constructor(backup: string) {
+  constructor(backup: string, held?: HeldRetries) {
     this.backup = backup;
+    this.held = held;
   }
 
   remember(target: string) {
     return Effect.try({
-      try: () => {
-        const resolved = followed(target);
-        const before = readIfFile(resolved);
-        if (!this.saved.has(resolved)) {
-          this.saved.set(resolved, before);
-          // As Python's mkdir(parents=True, mode=0o700) does, the mode is the backup folder's own, not its parents'.
-          fs.mkdirSync(path.dirname(this.backup), { recursive: true });
-          fs.mkdirSync(this.backup, { recursive: true, mode: 0o700 });
-          if (before !== null) {
-            const copy = path.join(
-              this.backup,
-              `${String(this.saved.size).padStart(4, "0")}-${path.basename(resolved)}`,
-            );
-            fs.writeFileSync(copy, before);
-            fs.chmodSync(copy, 0o600);
-          }
-          this.writeReceipt();
-        }
-        return before;
-      },
+      try: () => this.rememberSync(target),
       catch: failure(target),
     });
+  }
+
+  rememberSync(target: string): Uint8Array | null {
+    const resolved = followed(target);
+    const before = readIfFile(resolved);
+    if (!this.saved.has(resolved)) {
+      this.saved.set(resolved, before);
+      // As Python's mkdir(parents=True, mode=0o700) does, the mode is the backup folder's own, not its parents'.
+      fs.mkdirSync(path.dirname(this.backup), { recursive: true });
+      fs.mkdirSync(this.backup, { recursive: true, mode: 0o700 });
+      if (before !== null) {
+        const copy = path.join(
+          this.backup,
+          `${String(this.saved.size).padStart(4, "0")}-${path.basename(resolved)}`,
+        );
+        fs.writeFileSync(copy, before);
+        fs.chmodSync(copy, 0o600);
+      }
+      this.writeReceipt();
+    }
+    return before;
   }
 
   private writeReceipt(): void {
@@ -139,66 +180,163 @@ export class Files {
     const where = path.join(this.backup, "files.json");
     fs.writeFileSync(
       where,
-      `${escapeJsonNonAscii(JSON.stringify(receipt, null, 2))}\n`,
+      textModeLines(
+        `${escapeJsonNonAscii(JSON.stringify(receipt, null, 2))}\n`,
+      ),
       "utf8",
     );
     fs.chmodSync(where, 0o600);
   }
 
   /** Replace the file with data when it still holds expected (null: no file). False when it already holds data. */
-  write = Effect.fn("Files.write")(function* (
-    this: Files,
+  write(target: string, data: Uint8Array, expected: Uint8Array | null) {
+    return Effect.try({
+      try: () => this.writeSync(target, data, expected),
+      catch: (error) =>
+        error instanceof ChangedDuringWriteError
+          ? error
+          : failure(target)(error),
+    });
+  }
+
+  writeSync(
     target: string,
     data: Uint8Array,
     expected: Uint8Array | null,
-  ) {
-    const resolved = yield* Effect.try({
-      try: () => followed(target),
-      catch: failure(target),
-    });
-    const before = yield* contents(resolved);
+  ): boolean {
+    const resolved = followed(target);
+    const before = readIfFile(resolved);
     const changed = new ChangedDuringWriteError({
       path: resolved,
       message: `Changed during sync: ${resolved}`,
     });
     if (!sameBytes(before, expected)) {
-      return yield* changed;
+      throw changed;
     }
     if (sameBytes(before, data)) {
       return false;
     }
-    yield* this.remember(resolved);
-    const swapped = yield* Effect.try({
-      try: () => {
-        const folder = path.dirname(resolved);
-        fs.mkdirSync(folder, { recursive: true });
-        const temporary = path.join(
-          folder,
-          `.sync-${crypto.randomBytes(6).toString("hex")}`,
-        );
-        try {
-          // Created with its final mode, so that bytes meant for a 0600 file are never readable under a wider one.
-          const found = fs.statSync(resolved, { throwIfNoEntry: false })?.mode;
-          const mode = found === undefined ? 0o600 : found & 0o777;
-          fs.writeFileSync(temporary, data, { mode, flag: "wx" });
-          fs.chmodSync(temporary, mode);
-          if (!sameBytes(readIfFile(resolved), before)) {
-            return false;
-          }
-          replace(temporary, resolved);
-          return true;
-        } finally {
-          fs.rmSync(temporary, { force: true });
-        }
-      },
-      catch: failure(resolved),
-    });
-    if (!swapped) {
-      return yield* changed;
+    this.rememberSync(resolved);
+    const folder = path.dirname(resolved);
+    fs.mkdirSync(folder, { recursive: true });
+    const physicalFolder = fs.realpathSync(folder);
+    const physicalResolved = path.join(physicalFolder, path.basename(resolved));
+    const temporary = path.join(
+      physicalFolder,
+      `.sync-${crypto.randomBytes(6).toString("hex")}`,
+    );
+    const checkUnchanged = () => {
+      if (
+        boundTarget(target) !== physicalResolved ||
+        !sameBytes(readIfFile(physicalResolved), before)
+      ) {
+        throw changed;
+      }
+    };
+    try {
+      const found = fs.statSync(physicalResolved, {
+        throwIfNoEntry: false,
+      })?.mode;
+      const mode = found === undefined ? 0o600 : found & 0o777;
+      fs.writeFileSync(temporary, data, { mode, flag: "wx" });
+      fs.chmodSync(temporary, mode);
+      checkUnchanged();
+      replace(temporary, physicalResolved, checkUnchanged, this.held);
+    } finally {
+      fs.rmSync(temporary, { force: true });
     }
     this.changed.push(resolved);
     return true;
-  });
+  }
+
+  /** Files.json: the parsed object changed in place, and written as json.dumps(indent=2, ensure_ascii=False) only when
+   * that changes it. Whether it wrote. */
+  jsonSync(target: string, change: (data: PyObject) => void): boolean {
+    const before = readIfFile(target);
+    const data =
+      before === null ? new PyObject() : parsePyJson(decodeJsonBytes(before));
+    if (!isPyObject(data)) {
+      throw new FilesError({
+        path: target,
+        message: `${target}: the file holds no JSON object`,
+      });
+    }
+    const original = dumpsPyJson(data, { sortKeys: true });
+    change(data);
+    if (dumpsPyJson(data, { sortKeys: true }) === original) {
+      return false;
+    }
+    return this.writeSync(
+      target,
+      encodeStrictUtf8(
+        `${dumpsPyJson(data, { indent: 2, ensureAscii: false })}\n`,
+      ),
+      before,
+    );
+  }
+
+  /** As jsonSync, from the bytes before read earlier: the edit is written, or, when it changes nothing, the file is
+   * checked to still hold those bytes. */
+  jsonSinceSync(
+    target: string,
+    before: Uint8Array | null,
+    change: (data: PyObject) => void,
+  ): boolean {
+    const data =
+      before === null ? new PyObject() : parsePyJson(decodeJsonBytes(before));
+    if (!isPyObject(data)) {
+      throw new FilesError({
+        path: target,
+        message: `${target}: the file holds no JSON object`,
+      });
+    }
+    const original = dumpsPyJson(data, { sortKeys: true });
+    change(data);
+    const after =
+      before !== null && dumpsPyJson(data, { sortKeys: true }) === original
+        ? before
+        : encodeStrictUtf8(
+            `${dumpsPyJson(data, { indent: 2, ensureAscii: false })}\n`,
+          );
+    return this.writeSync(target, after, before);
+  }
+
+  /** Files.toml: the document changed in place and written back, every byte the change leaves kept. */
+  tomlSync(target: string, change: (document: TomlDocument) => void): boolean {
+    const before = readIfFile(target);
+    const rendered = editToml(
+      before === null ? "" : decoded(before, false),
+      change,
+      target,
+    );
+    return this.writeSync(target, new TextEncoder().encode(rendered), before);
+  }
+}
+
+/** sync_files.RehearsalFiles: each edit run on the real files' contents, with nothing written. */
+export class RehearsalFiles extends Files {
+  constructor() {
+    super("");
+  }
+
+  override rememberSync(target: string): Uint8Array | null {
+    return readIfFile(target);
+  }
+
+  override writeSync(
+    target: string,
+    data: Uint8Array,
+    _expected: Uint8Array | null,
+  ): boolean {
+    return !sameBytes(readIfFile(target), data);
+  }
+}
+
+// bytes.decode('utf-8') for TOML, and json.loads' own detection for JSON, which drops a UTF-8 byte order mark.
+function decoded(data: Uint8Array, dropBom: boolean): string {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: !dropBom }).decode(
+    data,
+  );
 }
 
 /** The backup folder of a run that writes the device's own files: CODEX_HOME/sync-backups/dotfiles/<UTC stamp>. */

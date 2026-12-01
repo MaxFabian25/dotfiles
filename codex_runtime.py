@@ -342,7 +342,14 @@ class _Bundle:
 def _delete(tree: Path) -> None:
     """Delete tree when it exists. A tree this device adopted may hold read-only folders, so every folder is made
     writable first: rmtree's own error hook changed between Python 3.11 and 3.12."""
-    if not tree.exists():
+    try:
+        info = os.lstat(tree)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode):
+        raise RuntimeError(f'{tree} is a symbolic link; refusing to remove an unrecognised entry')
+    if not stat.S_ISDIR(info.st_mode):
+        tree.unlink()
         return
     for folder, _, _ in os.walk(tree):
         os.chmod(folder, 0o700)
@@ -440,6 +447,8 @@ def install(pin: RuntimePin, roots: DeviceRoots, *, fetch: Fetch = _download, sa
         state = bundle.state(pin, receipt)
         if isinstance(state, _Unverified):
             raise ConcurrentEdit(f'{bundle.path}: {state.reason}; move it aside, then pull again')
+        if isinstance(state, _Absent) and (restored := _restore_displaced(bundle, receipt)) is not None:
+            state = _Verified(restored)
         current = state.copy if isinstance(state, _Verified) else None
         if current is not None and current.tree == pin.tree:
             if receipt != _Receipt(current):
@@ -462,6 +471,23 @@ def install(pin: RuntimePin, roots: DeviceRoots, *, fetch: Fetch = _download, sa
         return bundle.catalog
 
 
+def _restore_displaced(bundle: _Bundle, receipt: _Receipt) -> _Copy | None:
+    """Restore a verified displaced copy back to bundle.path if a previous swap crashed between its two renames."""
+    accepted = receipt.accepted
+    if accepted is None or not bundle.displaced.is_dir() or bundle.displaced.is_symlink():
+        return None
+    manifest, stamps = _survey(bundle.displaced, _known(accepted))
+    if digest(manifest) != accepted.tree:
+        return None
+    bundle.displaced.rename(bundle.path)
+    return _Copy(accepted.version, accepted.tree, manifest, stamps)
+
+
+def _remove_empty_dir(folder: Path) -> None:
+    if folder.is_dir() and not any(folder.iterdir()):
+        folder.rmdir()
+
+
 def _reuse(bundle: _Bundle, pin: RuntimePin, receipt: _Receipt) -> _Copy | None:
     """The copy an interrupted install left unpacked and verified for this pin, when the work folder still holds
     it unchanged."""
@@ -474,25 +500,36 @@ def _reuse(bundle: _Bundle, pin: RuntimePin, receipt: _Receipt) -> _Copy | None:
 
 def _prepare(bundle: _Bundle, pin: RuntimePin, fetch: Fetch, say) -> _Copy:
     """Download, check, unpack and survey the pin's archive into the work folder's staged tree."""
-    bundle.clear()
+    archive = bundle.work / 'archive.tar.xz'
+    archive.unlink(missing_ok=True)
     bundle.runtimes.mkdir(parents=True, exist_ok=True)
     needed = pin.archive_bytes + pin.tree_bytes * 125 // 100
     free = shutil.disk_usage(bundle.runtimes).free
     if free < needed:
         raise RuntimeError(f'{bundle.runtimes} has {_megabytes(free)} free, and installing runtime {pin.version} '
                            f'needs {_megabytes(needed)}')
-    bundle.work.mkdir()
+    bundle.work.mkdir(exist_ok=True)
+    if bundle.staged.is_symlink():
+        raise RuntimeError(f'{bundle.staged} is a symbolic link; refusing to overwrite an unrecognised staging entry')
+    touched_staged = False
     try:
-        archive = bundle.work / 'archive.tar.xz'
         say(f'Codex runtime {pin.version}: downloading {_megabytes(pin.archive_bytes)}')
         _fetch(fetch, pin.url, archive, pin.archive_bytes, pin.archive)
+        if bundle.staged.is_symlink():
+            raise RuntimeError(
+                f'{bundle.staged} is a symbolic link; refusing to overwrite an unrecognised staging entry')
+        touched_staged = True
+        _delete(bundle.staged)
         _extract(archive, bundle.staged)
         archive.unlink()
         manifest, stamps = _survey(bundle.staged, {})
         if digest(manifest) != pin.tree or _bundle_version(bundle.staged) != pin.version:
             raise RuntimeError(f'{pin.url} unpacks to another tree than the pin names; a release must fix the pin')
     except BaseException:
-        bundle.clear()
+        archive.unlink(missing_ok=True)
+        if touched_staged:
+            _delete(bundle.staged)
+        _remove_empty_dir(bundle.work)
         raise
     return _Copy(pin.version, pin.tree, manifest, stamps)
 

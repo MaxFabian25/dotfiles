@@ -19,9 +19,56 @@ export type {
   Receipt,
   RuntimeValidator,
 } from "./accepted-installations.ts";
-export { RUNTIME_KEY, inspectCodexRuntime } from "./codex-runtime.ts";
-export { planExitCode, planSummary, planSync } from "./device-sync.ts";
-export type { Plan, PlanOptions } from "./device-sync.ts";
+export {
+  AcceptedApply,
+  ApplyError,
+  HeldMoveError,
+  PreparedToken,
+  copyTree,
+  failureText,
+} from "./accepted-apply.ts";
+export type {
+  CatalogPoint,
+  Draft,
+  NativeInstall,
+  Prepared,
+  PreparedArtifact,
+} from "./accepted-apply.ts";
+export {
+  CodexRuntimeError,
+  RUNTIME_KEY,
+  inspectCodexRuntime,
+  installCodexRuntime,
+} from "./codex-runtime.ts";
+export type {
+  CodexRuntimeFetch,
+  InstallCodexRuntimeError,
+  InstallCodexRuntimeOptions,
+} from "./codex-runtime.ts";
+export {
+  SyncApplyError,
+  applySync,
+  planExitCode,
+  planSummary,
+  planSync,
+} from "./device-sync.ts";
+export type {
+  ApplyResult,
+  ApplySyncOptions,
+  Plan,
+  PlanOptions,
+} from "./device-sync.ts";
+export {
+  HostApply,
+  HostCommandError,
+  HostRehearsal,
+  HostStepError,
+  changedPackages,
+} from "./sync-hosts.ts";
+export type { HostPlan, RuntimeInstaller } from "./sync-hosts.ts";
+export { PyNumber, PyObject, dumpsPyJson, parsePyJson } from "./py-json.ts";
+export type { PyJson } from "./py-json.ts";
+export { TomlDocument, editToml } from "./toml-edit.ts";
 export { which } from "./which.ts";
 export {
   ABSENT,
@@ -33,7 +80,12 @@ export {
   samePath,
 } from "./installed-image.ts";
 export type { Binding, Image } from "./installed-image.ts";
-export { inspectProfilePlugins, profiles } from "./profile-plugins.ts";
+export {
+  applyMirrors,
+  inspectProfilePlugins,
+  preflightMirrors,
+  profiles,
+} from "./profile-plugins.ts";
 export type {
   ApprovedHooks,
   Mirror,
@@ -413,7 +465,15 @@ export {
   sweepOldBuilds,
 } from "./old-builds.ts";
 export type { Sweep } from "./old-builds.ts";
-export { stateFolder, userName } from "./portable.ts";
+export {
+  HELD_RETRIES,
+  StillHeldError,
+  stagingFolder,
+  stateFolder,
+  userName,
+  whileHeld,
+} from "./portable.ts";
+export type { HeldRetries } from "./portable.ts";
 export {
   clean,
   Ending,
@@ -453,6 +513,7 @@ export {
   contents,
   Files,
   FilesError,
+  RehearsalFiles,
 } from "./sync-files.ts";
 export {
   deliverWindowsHooks,

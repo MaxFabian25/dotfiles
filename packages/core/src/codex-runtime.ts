@@ -1,6 +1,10 @@
+import { dlopen, FFIType } from "bun:ffi";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { ProcessLock } from "@dotfiles/platform";
+import type { ProcessLockError } from "@dotfiles/platform";
 import { Data, Effect, Equal, Result, Schema } from "effect";
 import type { Difference, DifferenceKind } from "./drift.ts";
 import {
@@ -12,16 +16,24 @@ import {
   parseDigest,
 } from "./host-state.ts";
 import type { DeviceRoots, Digest, FactKey } from "./host-state.ts";
+import { ConcurrentEditError } from "./installed-image.ts";
+import { osErrorText } from "./portable.ts";
+import { compareCodePoints } from "./py-json.ts";
 import type { RuntimePin } from "./runtime-pin.ts";
 
-// OpenAI's Codex workspace runtime on Linux, as codex_runtime.py inspects it. The bundle's identity is a
-// manifest of its files and links; the receipt records each file's sha256 and lstat stamp, so a survey at
-// the recorded stamps reads no file.
+// OpenAI's Codex workspace runtime on Linux, as codex_runtime.py inspects and installs it. The bundle's
+// identity is a manifest of its files and links; the receipt records each file's sha256 and lstat stamp, so
+// a survey at the recorded stamps reads no file.
 
 const RUNTIME_TARGET = "linux-x64";
 const ROOT = "codex-primary-runtime";
+const CATALOG = `plugins/${PRIMARY_RUNTIME}`;
 const SKIPPED = "__pycache__";
 const HASH_CHUNK = 1 << 20;
+// The archive's links into the folder its Python was built in, which dangle on every other machine. Python's
+// `.` and `$` spelled out: no newline inside, one allowed at the end.
+const BUILD_LINK =
+  /^\/[^\n]*\/codex-primary-runtime-[^/]+\/python-download\/python\/([^\n]+)\n?$/u;
 
 export const RUNTIME_KEY: FactKey = {
   host: "codex",
@@ -29,7 +41,9 @@ export const RUNTIME_KEY: FactKey = {
   subject: PRIMARY_RUNTIME,
 };
 
-class CodexRuntimeError extends Schema.TaggedError<
+/** A failed read, download or check of the runtime, with the text Python's ValueError, RuntimeError or
+ * OSError gives, which sync prints after "Sync stopped: ". */
+export class CodexRuntimeError extends Schema.TaggedError<
   CodexRuntimeError,
   { readonly brand: unique symbol }
 >()("CodexRuntimeError", {
@@ -75,23 +89,33 @@ type State = Data.TaggedEnum<{
 }>;
 const State = Data.taggedEnum<State>();
 
+// Every path derives from the device's home, never from a receipt. The work folder sits beside the bundle,
+// on the same file system, so the swap is two renames.
 interface BundlePaths {
   readonly cache: string;
   readonly runtimes: string;
   readonly bundle: string;
   readonly work: string;
+  readonly staged: string;
+  readonly displaced: string;
   readonly record: string;
+  readonly lock: string;
 }
 
 function bundlePaths(roots: DeviceRoots): BundlePaths {
   const cache = path.join(roots.home, ".cache");
   const runtimes = path.join(cache, "codex-runtimes");
+  const work = path.join(runtimes, `.${ROOT}.dotfiles`);
+  const state = path.join(roots.home, ".local/state/dotfiles");
   return {
     cache,
     runtimes,
     bundle: path.join(runtimes, ROOT),
-    work: path.join(runtimes, `.${ROOT}.dotfiles`),
-    record: path.join(roots.home, ".local/state/dotfiles/codex-runtime.json"),
+    work,
+    staged: path.join(work, "staged"),
+    displaced: path.join(work, "displaced"),
+    record: path.join(state, "codex-runtime.json"),
+    lock: path.join(state, "codex-runtime.lock"),
   };
 }
 
@@ -154,29 +178,19 @@ function parsePythonJson(data: Uint8Array): unknown {
   );
 }
 
-// Python orders str by code point; JavaScript compares UTF-16 code units, which puts a surrogate pair
-// below U+E000..U+FFFF.
-function compareCodePoints(a: string, b: string): number {
-  const length = Math.min(a.length, b.length);
-  for (let index = 0; index < length; index += 1) {
-    const left = a.charCodeAt(index);
-    const right = b.charCodeAt(index);
-    if (left !== right) {
-      return codePointRank(left) - codePointRank(right);
-    }
-  }
-  return a.length - b.length;
+// JSON text as Python's json.dumps with ensure_ascii writes it: DEL and every non-ASCII UTF-16 unit as \uXXXX.
+function asciiJson(json: string): string {
+  return json.replace(/[^\0-~]/gu, (character) =>
+    [...Array(character.length).keys()]
+      .map(
+        (index) =>
+          `\\u${character.charCodeAt(index).toString(16).padStart(4, "0")}`,
+      )
+      .join(""),
+  );
 }
 
-function codePointRank(unit: number): number {
-  if (unit >= 0xe000) {
-    return unit - 0x800;
-  }
-  return unit >= 0xd800 ? unit + 0x2000 : unit;
-}
-
-// sha256 over Python's json.dumps(rows, separators=(',', ':')): ensure_ascii escapes DEL and every
-// non-ASCII UTF-16 unit as \uXXXX.
+// sha256 over Python's json.dumps(rows, separators=(',', ':')).
 function digest(manifest: Manifest): Digest {
   const rows = [...manifest.entries()]
     .sort(([a], [b]) => compareCodePoints(a, b))
@@ -193,15 +207,7 @@ function digest(manifest: Manifest): Digest {
         }),
       ),
     );
-  const json = `[${rows.join(",")}]`.replace(/[^\0-~]/gu, (character) =>
-    [...Array(character.length).keys()]
-      .map(
-        (index) =>
-          `\\u${character.charCodeAt(index).toString(16).padStart(4, "0")}`,
-      )
-      .join(""),
-  );
-  return bytesDigest(json);
+  return bytesDigest(asciiJson(`[${rows.join(",")}]`));
 }
 
 function stampKey(relative: string, stamp: Stamp): string {
@@ -345,9 +351,32 @@ function changes(before: Manifest, after: Manifest): string {
   return `${counts} (${[...changed, ...added, ...removed].slice(0, 5).join(", ")})`;
 }
 
-// Python's repr of a str in the common case, for messages that quote a value from the receipt.
+const REPR_ESCAPES: Readonly<Record<string, string>> = {
+  "\\": "\\\\",
+  "\t": "\\t",
+  "\n": "\\n",
+  "\r": "\\r",
+};
+
+// Python's repr of a str, for messages that quote a path or a value from the receipt: double quotes when only
+// they spare an escape, and control characters as \xNN. Other characters Python counts unprintable stay raw.
 function pythonRepr(text: string): string {
-  return `'${text.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+  const quote = text.includes("'") && !text.includes('"') ? '"' : "'";
+  const escape = (character: string): string => {
+    const named = REPR_ESCAPES[character];
+    if (named !== undefined) {
+      return named;
+    }
+    if (character === quote) {
+      return `\\${character}`;
+    }
+    if (character === "'" || character === '"') {
+      return character;
+    }
+    return `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`;
+  };
+  // oxlint-disable-next-line eslint/no-control-regex -- repr escapes the C0 and C1 control characters.
+  return `${quote}${text.replace(/[\\\0-\x1f\x7f-\x9f'"]/gu, escape)}${quote}`;
 }
 
 function schemaMessage(error: Schema.SchemaError): string {
@@ -647,4 +676,1293 @@ function verifiedProblem(
     receipt.accepted !== null &&
     copiesEqual(receipt.accepted, copy);
   return recorded ? "" : "not recorded by this device";
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Install: download, check, unpack and swap in the pin's tree, as codex_runtime.install does.
+
+/** The archive's bytes in order, as Python's Fetch yields them; the default downloads the URL. */
+export type CodexRuntimeFetch = (
+  url: string,
+  signal?: AbortSignal,
+) => AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+
+export interface InstallCodexRuntimeOptions {
+  readonly fetch?: CodexRuntimeFetch | undefined;
+  /** One progress line; the default writes it to stderr, as Python's _say does. */
+  readonly say?: ((line: string) => void) | undefined;
+}
+
+export type InstallCodexRuntimeError =
+  CodexRuntimeError | ConcurrentEditError | ProcessLockError;
+
+type InstallFailure = CodexRuntimeError | ConcurrentEditError;
+
+function sameCopy(a: Copy | null, b: Copy | null): boolean {
+  return a === null || b === null ? a === b : copiesEqual(a, b);
+}
+
+function sameReceipt(a: Receipt, b: Receipt): boolean {
+  return sameCopy(a.accepted, b.accepted) && sameCopy(a.pending, b.pending);
+}
+
+function sameState(a: State, b: State): boolean {
+  if (State.$is("Verified")(a) && State.$is("Verified")(b)) {
+    return copiesEqual(a.copy, b.copy);
+  }
+  if (State.$is("Unverified")(a) && State.$is("Unverified")(b)) {
+    return a.version === b.version && a.reason === b.reason;
+  }
+  return a._tag === b._tag;
+}
+
+// _Copy.dump in json.dumps' compact form: the manifest's own order, files and then links.
+function dumpCopy(copy: Copy): string {
+  const files: Array<string> = [];
+  const links: Array<string> = [];
+  for (const [relative, entry] of copy.manifest) {
+    const key = JSON.stringify(relative);
+    if (Entry.$is("Link")(entry)) {
+      links.push(`${key}:${JSON.stringify(entry.target)}`);
+      continue;
+    }
+    const stamp = copy.stamps.get(relative);
+    if (stamp === undefined) {
+      throw new Error(`${relative} has no stamp`);
+    }
+    files.push(
+      `${key}:[${JSON.stringify(entry.sha256)},${String(entry.executable)},${stamp.size},${stamp.mtimeNs},${stamp.inode},${stamp.ctimeNs}]`,
+    );
+  }
+  return `{"version":${JSON.stringify(copy.version)},"tree":${JSON.stringify(copy.tree)},"files":{${files.join(",")}},"links":{${links.join(",")}}}`;
+}
+
+const TEMPORARY_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789_";
+
+// _Bundle.save: the receipt's bytes as Python writes them, through a synced owner-only file renamed over the
+// record.
+function saveReceipt(paths: BundlePaths, receipt: Receipt): void {
+  const folder = path.dirname(paths.record);
+  fs.mkdirSync(folder, { recursive: true });
+  const copy = (value: Copy | null) =>
+    value === null ? "null" : dumpCopy(value);
+  const data = asciiJson(
+    `{"schema":1,"accepted":${copy(receipt.accepted)},"pending":${copy(receipt.pending)}}`,
+  );
+  const suffix = Array.from(
+    crypto.randomBytes(8),
+    (byte) => TEMPORARY_LETTERS[byte % TEMPORARY_LETTERS.length],
+  ).join("");
+  const temporary = path.join(folder, `.codex-runtime-${suffix}`);
+  const handle = fs.openSync(temporary, "wx", 0o600);
+  try {
+    writeAll(handle, Buffer.from(data));
+    fs.fsyncSync(handle);
+  } finally {
+    fs.closeSync(handle);
+  }
+  try {
+    fs.chmodSync(temporary, 0o600);
+    fs.renameSync(temporary, paths.record);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+function writeAll(handle: number, bytes: Uint8Array): void {
+  for (let offset = 0; offset < bytes.length;) {
+    offset += fs.writeSync(handle, bytes, offset);
+  }
+}
+
+// _delete: a tree this device adopted may hold read-only folders, so every folder is made writable first.
+function deleteTree(tree: string): void {
+  const root = probe(tree, false);
+  if (root === undefined) {
+    return;
+  }
+  if (root.isSymbolicLink()) {
+    throw new CodexRuntimeError({
+      message: `${tree} is a symbolic link; refusing to remove an unrecognised entry`,
+    });
+  }
+  if (!root.isDirectory()) {
+    fs.unlinkSync(tree);
+    return;
+  }
+  const folders = [tree];
+  for (
+    let folder = folders.pop();
+    folder !== undefined;
+    folder = folders.pop()
+  ) {
+    fs.chmodSync(folder, 0o700);
+    for (const name of fs.readdirSync(folder)) {
+      const child = path.join(folder, name);
+      const childStat = fs.lstatSync(child);
+      if (!childStat.isSymbolicLink() && childStat.isDirectory()) {
+        folders.push(child);
+      }
+    }
+  }
+  fs.rmSync(tree, { recursive: true });
+}
+
+let libc: { readonly symbols: { readonly sync: () => void } } | null = null;
+
+// os.sync: the renames must not reach the disk before the files they move; `wsl --shutdown` is a power cut
+// for WSL.
+function syncDisks(): void {
+  libc ??= dlopen("libc.so.6", {
+    sync: { args: [], returns: FFIType.void },
+  });
+  libc.symbols.sync();
+}
+
+// f'{size / 1e6:.1f} MB'. toFixed rounds an exact tie up where Python's format rounds it to even, and of a whole
+// number of bytes the only tie at one decimal that differs is n.25.
+function megabytes(size: bigint): string {
+  const millions = Number(size) / 1e6;
+  const tie = size % 1_000_000n === 250_000n;
+  return `${(tie ? millions - 0.05 : millions).toFixed(1)} MB`;
+}
+
+const DOWNLOAD_IDLE_MS = 60_000;
+
+// _download. The host answers 403 to a client's default User-Agent. Like urllib's timeout, the limit is on
+// each wait for bytes, not on the whole download.
+async function* download(
+  url: string,
+  signal?: AbortSignal,
+): AsyncGenerator<Uint8Array> {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal !== undefined) {
+    if (signal.aborted) {
+      throw new Interrupted();
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  let timer = setTimeout(() => controller.abort(), DOWNLOAD_IDLE_MS);
+  try {
+    const response = await globalThis
+      .fetch(url, {
+        headers: { "User-Agent": "dotfiles-codex-runtime" },
+        signal: controller.signal,
+      })
+      .catch((error: unknown) => {
+        if (signal?.aborted) {
+          throw new Interrupted();
+        }
+        throw new CodexRuntimeError({
+          message: `<urlopen error ${errorMessage(error)}>`,
+        });
+      });
+    if (!response.ok) {
+      throw new CodexRuntimeError({
+        message: `HTTP Error ${String(response.status)}: ${response.statusText}`,
+      });
+    }
+    if (response.body === null) {
+      return;
+    }
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        const next = await reader.read().catch((error: unknown) => {
+          if (signal?.aborted) {
+            throw new Interrupted();
+          }
+          throw new CodexRuntimeError({
+            message: `${url}: ${errorMessage(error)}`,
+          });
+        });
+        if (next.done) {
+          return;
+        }
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(), DOWNLOAD_IDLE_MS);
+        yield next.value;
+      }
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+function sayToStderr(line: string): void {
+  process.stderr.write(`${line}\n`);
+}
+
+class Interrupted extends Data.TaggedError("Interrupted")<{}> {}
+
+function checkSignal(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new Interrupted();
+  }
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  checkSignal(signal);
+  const deferred = Promise.withResolvers<T>();
+  const onAbort = () => deferred.reject(new Interrupted());
+  signal.addEventListener("abort", onAbort, { once: true });
+  void promise.then(
+    (value) => {
+      signal.removeEventListener("abort", onAbort);
+      deferred.resolve(value);
+    },
+    (error: unknown) => {
+      signal.removeEventListener("abort", onAbort);
+      deferred.reject(error);
+    },
+  );
+  return deferred.promise;
+}
+
+// _fetch: download url to the new file, reading no more than size bytes; an error unless it has exactly that
+// size and digest.
+async function fetchArchive(
+  fetch: CodexRuntimeFetch,
+  pin: RuntimePin,
+  file: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const hasher = new Bun.CryptoHasher("sha256");
+  let total = 0;
+  const handle = fs.openSync(file, "wx");
+  let asyncIterator: AsyncIterator<Uint8Array> | null = null;
+  try {
+    const source = fetch(pin.url, signal);
+    asyncIterator =
+      Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : null;
+    if (asyncIterator !== null) {
+      for (;;) {
+        const next = await raceAbort(asyncIterator.next(), signal);
+        if (next.done) {
+          break;
+        }
+        checkSignal(signal);
+        total += next.value.length;
+        if (total > pin.archiveBytes) {
+          break;
+        }
+        hasher.update(next.value);
+        writeAll(handle, next.value);
+      }
+    } else if (Symbol.iterator in source) {
+      for (const chunk of source) {
+        checkSignal(signal);
+        total += chunk.length;
+        if (total > pin.archiveBytes) {
+          break;
+        }
+        hasher.update(chunk);
+        writeAll(handle, chunk);
+      }
+    }
+  } finally {
+    fs.closeSync(handle);
+    if (asyncIterator !== null) {
+      void asyncIterator.return?.().catch(() => {});
+    }
+  }
+  if (
+    total !== pin.archiveBytes ||
+    `sha256:${hasher.digest("hex")}` !== pin.archive
+  ) {
+    throw new CodexRuntimeError({
+      message: `${pin.url} does not match its pinned size and sha256`,
+    });
+  }
+}
+
+// Restore a verified displaced copy back to paths.bundle if a previous swap crashed between its two renames.
+function restoreDisplaced(paths: BundlePaths, receipt: Receipt): Copy | null {
+  const accepted = receipt.accepted;
+  if (
+    accepted === null ||
+    probe(paths.displaced, true)?.isDirectory() !== true ||
+    probe(paths.displaced, false)?.isSymbolicLink() === true
+  ) {
+    return null;
+  }
+  const { manifest, stamps } = survey(paths.displaced, known([accepted]));
+  if (digest(manifest) !== accepted.tree) {
+    return null;
+  }
+  fs.renameSync(paths.displaced, paths.bundle);
+  return { version: accepted.version, tree: accepted.tree, manifest, stamps };
+}
+
+function removeEmptyDir(dir: string): void {
+  if (
+    probe(dir, true)?.isDirectory() === true &&
+    fs.readdirSync(dir).length === 0
+  ) {
+    fs.rmdirSync(dir);
+  }
+}
+
+// _reuse: the copy an interrupted install left unpacked and verified for this pin, when the work folder still
+// holds it unchanged.
+function reuse(
+  paths: BundlePaths,
+  pin: RuntimePin,
+  receipt: Receipt,
+): Copy | null {
+  const pending = receipt.pending;
+  if (
+    pending === null ||
+    pending.tree !== pin.tree ||
+    probe(paths.staged, true)?.isDirectory() !== true ||
+    probe(paths.staged, false)?.isSymbolicLink() === true
+  ) {
+    return null;
+  }
+  const { manifest, stamps } = survey(paths.staged, known([pending]));
+  return digest(manifest) === pin.tree
+    ? { version: pin.version, tree: pin.tree, manifest, stamps }
+    : null;
+}
+
+// _prepare: download, check, unpack and survey the pin's archive into the work folder's staged tree. A failed
+// or interrupted attempt removes its own archive and staged output without discarding any displaced copy.
+async function prepare(
+  paths: BundlePaths,
+  pin: RuntimePin,
+  fetch: CodexRuntimeFetch,
+  say: (line: string) => void,
+  signal: AbortSignal,
+): Promise<Copy> {
+  const archive = path.join(paths.work, "archive.tar.xz");
+  fs.rmSync(archive, { force: true });
+  fs.mkdirSync(paths.runtimes, { recursive: true });
+  const needed =
+    BigInt(pin.archiveBytes) + (BigInt(pin.treeBytes) * 125n) / 100n;
+  const space = fs.statfsSync(paths.runtimes, { bigint: true });
+  const free = space.bavail * space.bsize;
+  if (free < needed) {
+    throw new CodexRuntimeError({
+      message: `${paths.runtimes} has ${megabytes(free)} free, and installing runtime ${pin.version} needs ${megabytes(needed)}`,
+    });
+  }
+  fs.mkdirSync(paths.work, { recursive: true });
+  const refuseLinkedStage = () => {
+    if (probe(paths.staged, false)?.isSymbolicLink() === true) {
+      throw new CodexRuntimeError({
+        message: `${paths.staged} is a symbolic link; refusing to overwrite an unrecognised staging entry`,
+      });
+    }
+  };
+  refuseLinkedStage();
+  let touchedStaged = false;
+  try {
+    say(
+      `Codex runtime ${pin.version}: downloading ${megabytes(BigInt(pin.archiveBytes))}`,
+    );
+    await fetchArchive(fetch, pin, archive, signal);
+    refuseLinkedStage();
+    touchedStaged = true;
+    deleteTree(paths.staged);
+    await extract(archive, paths.staged, signal);
+    fs.unlinkSync(archive);
+    const { manifest, stamps } = survey(paths.staged, new Map());
+    if (
+      digest(manifest) !== pin.tree ||
+      bundleVersion(paths.staged) !== pin.version
+    ) {
+      throw new CodexRuntimeError({
+        message: `${pin.url} unpacks to another tree than the pin names; a release must fix the pin`,
+      });
+    }
+    return { version: pin.version, tree: pin.tree, manifest, stamps };
+  } catch (error) {
+    fs.rmSync(archive, { force: true });
+    if (touchedStaged) {
+      deleteTree(paths.staged);
+    }
+    removeEmptyDir(paths.work);
+    throw error;
+  }
+}
+
+// The failures Python's install raises as RuntimeError, ValueError or OSError, with str(error)'s text. Anything
+// else is a defect.
+function installFailure(error: unknown): Effect.Effect<never, InstallFailure> {
+  if (
+    error instanceof CodexRuntimeError ||
+    error instanceof ConcurrentEditError
+  ) {
+    return Effect.fail(error);
+  }
+  if (errorCode(error) !== "") {
+    return Effect.fail(new CodexRuntimeError({ message: osErrorText(error) }));
+  }
+  return Effect.die(error);
+}
+
+function guarded<A>(run: () => A): Effect.Effect<A, InstallFailure> {
+  return Effect.suspend(() => {
+    try {
+      return Effect.succeed(run());
+    } catch (error) {
+      return installFailure(error);
+    }
+  });
+}
+
+function guardedAsync<A>(
+  run: (signal: AbortSignal) => Promise<A>,
+): Effect.Effect<A, InstallFailure> {
+  return Effect.callback<A, InstallFailure>((resume) => {
+    const controller = new AbortController();
+    const settled = run(controller.signal).then(
+      (value) => {
+        resume(Effect.succeed(value));
+      },
+      (error: unknown) => {
+        if (error instanceof Interrupted) {
+          return;
+        }
+        resume(installFailure(error));
+      },
+    );
+    return Effect.promise(async () => {
+      controller.abort();
+      await settled;
+    });
+  });
+}
+
+/** Make the bundle hold exactly the pin's tree and return the catalog folder Codex must register, as
+ * codex_runtime.install does, holding the same lock file.
+ *
+ * Idempotent: a rerun at the pin only re-reads stats, and a rerun after a crash, by either engine, finishes from
+ * what the receipt and the disk hold. ConcurrentEditError for anything inspect calls a local edit,
+ * CodexRuntimeError for a failed download, check or file operation, and either way the bundle is untouched.
+ * Off Linux it refuses: the runtime is built for Linux, and the Codex app manages it elsewhere. */
+export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
+  pin: RuntimePin,
+  roots: DeviceRoots,
+  options: InstallCodexRuntimeOptions = {},
+): Effect.fn.Return<string, InstallCodexRuntimeError, ProcessLock> {
+  if (process.platform !== "linux") {
+    return yield* new CodexRuntimeError({
+      message: `the Codex runtime installs only on Linux, and this is ${process.platform}`,
+    });
+  }
+  const fetch = options.fetch ?? download;
+  const say = options.say ?? sayToStderr;
+  const paths = bundlePaths(roots);
+  const catalog = path.join(paths.bundle, CATALOG);
+  const lock = yield* ProcessLock;
+  return yield* lock.withLock(
+    paths.lock,
+    Effect.gen(function* () {
+      const receipt = yield* guarded(() => readReceipt(roots, paths.record));
+      let state = yield* guarded(() => bundleState(pin, roots, paths, receipt));
+      if (State.$is("Unverified")(state)) {
+        return yield* new ConcurrentEditError({
+          message: `${paths.bundle}: ${state.reason}; move it aside, then pull again`,
+        });
+      }
+      if (State.$is("Absent")(state)) {
+        const restored = yield* guarded(() => restoreDisplaced(paths, receipt));
+        if (restored !== null) {
+          state = State.Verified({ copy: restored });
+        }
+      }
+      const current = State.$is("Verified")(state) ? state.copy : null;
+      if (current !== null && current.tree === pin.tree) {
+        yield* guarded(() => {
+          const adopted: Receipt = { accepted: current, pending: null };
+          if (!sameReceipt(receipt, adopted)) {
+            saveReceipt(paths, adopted);
+          }
+          deleteTree(paths.work);
+        });
+        return catalog;
+      }
+      const staged =
+        (yield* guarded(() => reuse(paths, pin, receipt))) ??
+        (yield* guardedAsync((signal) =>
+          prepare(paths, pin, fetch, say, signal),
+        ));
+      const swapping: Receipt = { accepted: current, pending: staged };
+      const again = yield* guarded(() => {
+        syncDisks();
+        saveReceipt(paths, swapping);
+        return bundleState(pin, roots, paths, swapping);
+      });
+      if (!sameState(again, state)) {
+        return yield* new ConcurrentEditError({
+          message: `${paths.bundle}: changed during the install; pull again`,
+        });
+      }
+      yield* guarded(() => {
+        deleteTree(paths.displaced);
+        if (current !== null) {
+          fs.renameSync(paths.bundle, paths.displaced);
+        }
+        fs.renameSync(paths.staged, paths.bundle);
+        saveReceipt(paths, { accepted: staged, pending: null });
+        deleteTree(paths.work);
+      });
+      say(
+        `Codex runtime ${pin.version}: verified and installed at ${roots.tokens(paths.bundle)}`,
+      );
+      return catalog;
+    }),
+  );
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Extraction: xz decompresses, and this module reads the tar stream as Python's tarfile does and writes each
+// member through _member's rules.
+
+const BLOCK = 512;
+
+function blocks(size: number): number {
+  return Math.ceil(size / BLOCK) * BLOCK;
+}
+
+// tarfile's ReadError and HeaderError, which _extract reports as `archive.tar.xz: <text>`.
+class TarError extends Data.TaggedError("TarError")<{
+  readonly message: string;
+}> {}
+
+type HeaderProblem = "empty" | "truncated" | "end" | "invalid" | "subsequent";
+
+class HeaderError extends Data.TaggedError("HeaderError")<{
+  readonly problem: HeaderProblem;
+  readonly message: string;
+}> {}
+
+// Bytes from a stream, taken in exact counts.
+class ByteStream {
+  private head: Uint8Array = new Uint8Array(0);
+  private readonly next: () => Promise<Uint8Array | null>;
+
+  constructor(next: () => Promise<Uint8Array | null>) {
+    this.next = next;
+  }
+
+  // Pass up to count bytes to sink, fewer only at the end; returns how many passed.
+  async pipe(
+    count: number,
+    sink: (bytes: Uint8Array) => void,
+  ): Promise<number> {
+    let passed = 0;
+    while (passed < count) {
+      if (this.head.length === 0) {
+        const chunk = await this.next();
+        if (chunk === null) {
+          break;
+        }
+        this.head = chunk;
+        continue;
+      }
+      const take = Math.min(this.head.length, count - passed);
+      sink(this.head.subarray(0, take));
+      this.head = this.head.subarray(take);
+      passed += take;
+    }
+    return passed;
+  }
+
+  async read(count: number): Promise<Uint8Array> {
+    const parts: Array<Uint8Array> = [];
+    await this.pipe(count, (bytes) => parts.push(bytes));
+    return Buffer.concat(parts);
+  }
+}
+
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+// Python decodes a name that is not UTF-8 with surrogateescape; this engine refuses it.
+function utf8(bytes: Uint8Array): string {
+  try {
+    return UTF8.decode(bytes);
+  } catch {
+    throw new TarError({ message: "a member's name or link is not UTF-8" });
+  }
+}
+
+// nts: the text before the first NUL.
+function nts(bytes: Uint8Array): string {
+  const end = bytes.indexOf(0);
+  return utf8(end < 0 ? bytes : bytes.subarray(0, end));
+}
+
+const OCTAL = /^[+-]?(?:0[oO]_?)?[0-7](?:_?[0-7])*$/u;
+// oxlint-disable-next-line eslint/no-control-regex -- Python's str.strip counts \x1c to \x1f as whitespace.
+const PYTHON_WHITESPACE = /^[\t\n\v\f\r\x1c-\x1f ]+|[\t\n\v\f\r\x1c-\x1f ]+$/gu;
+
+// nti: an octal field, or GNU's base-256 form.
+function nti(bytes: Uint8Array): number {
+  const [first = 0] = bytes;
+  if (first === 0o200 || first === 0o377) {
+    let value = 0n;
+    for (const byte of bytes.subarray(1)) {
+      value = (value << 8n) | BigInt(byte);
+    }
+    return Number(
+      first === 0o377
+        ? -((1n << BigInt(8 * (bytes.length - 1))) - value)
+        : value,
+    );
+  }
+  const end = bytes.indexOf(0);
+  const field = bytes.subarray(0, end < 0 ? bytes.length : end);
+  if (field.some((byte) => byte > 0x7f)) {
+    throw new HeaderError({ problem: "invalid", message: "invalid header" });
+  }
+  const text = Buffer.from(field)
+    .toString("latin1")
+    .replace(PYTHON_WHITESPACE, "");
+  if (text === "") {
+    return 0;
+  }
+  if (!OCTAL.test(text)) {
+    throw new HeaderError({ problem: "invalid", message: "invalid header" });
+  }
+  const digits = text.replace(/^([+-]?)(?:0[oO])?/u, "$1").replaceAll("_", "");
+  return Number.parseInt(digits, 8);
+}
+
+function checksums(header: Uint8Array): readonly [number, number] {
+  let unsigned = 256;
+  let signed = 256;
+  for (let index = 0; index < BLOCK; index += 1) {
+    if (index >= 148 && index < 156) {
+      continue;
+    }
+    const byte = header[index] ?? 0;
+    unsigned += byte;
+    signed += byte > 127 ? byte - 256 : byte;
+  }
+  return [unsigned, signed];
+}
+
+// uid, gid, mtime, devmajor and devminor: read only for the errors tarfile raises on them.
+const NUMBER_FIELDS: ReadonlyArray<readonly [number, number]> = [
+  [108, 116],
+  [116, 124],
+  [136, 148],
+  [329, 337],
+  [337, 345],
+];
+
+const REGULAR = new Set(["0", "\0", "7", "S"]);
+const SUPPORTED = new Set([
+  "0",
+  "\0",
+  "1",
+  "2",
+  "5",
+  "6",
+  "7",
+  "3",
+  "4",
+  "L",
+  "K",
+  "S",
+]);
+const GNU_TYPES = new Set(["L", "K", "S"]);
+
+interface TarMember {
+  readonly name: string;
+  readonly linkname: string;
+  readonly mode: number;
+  readonly type: string;
+  readonly size: number;
+  // The data blocks after the header that the next header waits behind.
+  readonly skip: number;
+}
+
+function isRegular(member: TarMember): boolean {
+  return REGULAR.has(member.type);
+}
+
+function isFolder(member: TarMember): boolean {
+  return member.type === "5";
+}
+
+// The records of a pax header: "%d %s=%s\n".
+function paxRecords(data: Uint8Array): ReadonlyMap<string, string> {
+  const records = new Map<string, string>();
+  let position = 0;
+  while (position < data.length && data[position] !== 0) {
+    const match = /^([0-9]{1,20}) /u.exec(
+      Buffer.from(data.subarray(position, position + 21)).toString("latin1"),
+    );
+    if (match === null) {
+      throw new HeaderError({ problem: "invalid", message: "invalid header" });
+    }
+    const length = Number.parseInt(match[1] ?? "", 10);
+    if (length < 5 || position + length > data.length) {
+      throw new HeaderError({ problem: "invalid", message: "invalid header" });
+    }
+    const end = position + length - 1;
+    const record = data.subarray(position + (match[1] ?? "").length + 1, end);
+    const equals = record.indexOf(0x3d);
+    if (equals <= 0 || data[end] !== 0x0a) {
+      throw new HeaderError({ problem: "invalid", message: "invalid header" });
+    }
+    records.set(
+      nts(record.subarray(0, equals)),
+      utf8(record.subarray(equals + 1)),
+    );
+    position += length;
+  }
+  return records;
+}
+
+const PAX_SIZE =
+  // oxlint-disable-next-line eslint/no-control-regex -- Python's int() strips \x1c to \x1f as whitespace.
+  /^[\t\n\v\f\r\x1c-\x1f ]*[+-]?\d(?:_?\d)*[\t\n\v\f\r\x1c-\x1f ]*$/u;
+
+function withPax(
+  member: TarMember,
+  pax: ReadonlyMap<string, string>,
+): TarMember {
+  if ([...pax.keys()].some((key) => key.startsWith("GNU.sparse."))) {
+    throw new TarError({
+      message: `${member.name} is a sparse file, which this engine does not unpack`,
+    });
+  }
+  const size = pax.get("size");
+  const name = pax.get("path");
+  return {
+    ...member,
+    name: name === undefined ? member.name : name.replace(/\/+$/u, ""),
+    linkname: pax.get("linkpath") ?? member.linkname,
+    size: size === undefined ? member.size : paxNumber(size),
+  };
+}
+
+// int(value), or 0 when Python's int refuses it.
+function paxNumber(value: string): number {
+  return PAX_SIZE.test(value)
+    ? Number.parseInt(value.trim().replaceAll("_", ""), 10)
+    : 0;
+}
+
+// Python's tarfile in stream mode: the first zero block ends the archive, and a header that is bad, short or
+// missing ends it too unless it is the archive's first.
+class TarStream {
+  private skip = 0;
+  private first = true;
+  private readonly global = new Map<string, string>();
+  private readonly bytes: ByteStream;
+
+  constructor(bytes: ByteStream) {
+    this.bytes = bytes;
+  }
+
+  async next(): Promise<TarMember | null> {
+    if (this.skip > 0) {
+      const skipped = await this.bytes.pipe(this.skip, () => {});
+      if (skipped < this.skip) {
+        throw new TarError({ message: "unexpected end of data" });
+      }
+      this.skip = 0;
+    }
+    const first = this.first;
+    this.first = false;
+    try {
+      const member = await this.member(true);
+      this.skip = member.skip;
+      return member;
+    } catch (error) {
+      if (!(error instanceof HeaderError)) {
+        throw error;
+      }
+      if (error.problem === "subsequent") {
+        throw new TarError({ message: error.message });
+      }
+      if (error.problem === "end" || !first) {
+        return null;
+      }
+      throw new TarError({
+        message: error.problem === "empty" ? "empty file" : error.message,
+      });
+    }
+  }
+
+  // A regular member's data, which the next call to next skips past.
+  async data(
+    member: TarMember,
+    sink: (bytes: Uint8Array) => void,
+  ): Promise<void> {
+    const passed = await this.bytes.pipe(member.size, sink);
+    this.skip -= passed;
+    if (passed < member.size) {
+      throw new TarError({ message: "unexpected end of data" });
+    }
+  }
+
+  private async following(): Promise<TarMember> {
+    try {
+      return await this.member(false);
+    } catch (error) {
+      if (error instanceof HeaderError) {
+        throw new HeaderError({
+          problem: "subsequent",
+          message: error.message,
+        });
+      }
+      throw error;
+    }
+  }
+
+  private async member(dircheck: boolean): Promise<TarMember> {
+    const header = await this.header(dircheck);
+    if (header.type === "L" || header.type === "K") {
+      const data = await this.bytes.read(blocks(header.size));
+      const next = await this.following();
+      const text = nts(data);
+      if (header.type === "K") {
+        return { ...next, linkname: text };
+      }
+      return {
+        ...next,
+        name: isFolder(next) ? text.replace(/\/$/u, "") : text,
+      };
+    }
+    if (header.type === "S") {
+      throw new TarError({
+        message: `${header.name} is a sparse file, which this engine does not unpack`,
+      });
+    }
+    if (header.type === "x" || header.type === "X" || header.type === "g") {
+      const records = paxRecords(await this.bytes.read(blocks(header.size)));
+      if (header.type === "g") {
+        for (const [key, value] of records) {
+          this.global.set(key, value);
+        }
+        return await this.following();
+      }
+      const local = new Map([...this.global, ...records]);
+      const next = withPax(await this.following(), local);
+      if (!local.has("size")) {
+        return next;
+      }
+      const skip =
+        isRegular(next) || !SUPPORTED.has(next.type) ? blocks(next.size) : 0;
+      return { ...next, skip };
+    }
+    const skip =
+      isRegular(header) || !SUPPORTED.has(header.type)
+        ? blocks(header.size)
+        : 0;
+    const member = withPax({ ...header, skip }, this.global);
+    return isFolder(member)
+      ? { ...member, name: member.name.replace(/\/+$/u, "") }
+      : member;
+  }
+
+  // frombuf.
+  private async header(dircheck: boolean): Promise<TarMember> {
+    const header = await this.bytes.read(BLOCK);
+    if (header.length === 0) {
+      throw new HeaderError({ problem: "empty", message: "empty header" });
+    }
+    if (header.length !== BLOCK) {
+      throw new HeaderError({
+        problem: "truncated",
+        message: "truncated header",
+      });
+    }
+    if (header.every((byte) => byte === 0)) {
+      throw new HeaderError({ problem: "end", message: "end of file header" });
+    }
+    const field = (start: number, end: number) => header.subarray(start, end);
+    const checksum = nti(field(148, 156));
+    if (!checksums(header).includes(checksum)) {
+      throw new HeaderError({ problem: "invalid", message: "bad checksum" });
+    }
+    let name = nts(field(0, 100));
+    const mode = nti(field(100, 108));
+    for (const [start, end] of NUMBER_FIELDS) {
+      nti(field(start, end));
+    }
+    const size = nti(field(124, 136));
+    let type = String.fromCharCode(header[156] ?? 0);
+    const linkname = nts(field(157, 257));
+    const prefix = nts(field(345, 500));
+    if (dircheck && type === "\0" && name.endsWith("/")) {
+      type = "5";
+    }
+    if (type === "5") {
+      name = name.replace(/\/+$/u, "");
+    }
+    if (prefix !== "" && !GNU_TYPES.has(type)) {
+      name = `${prefix}/${name}`;
+    }
+    return { name, linkname, mode, type, size, skip: 0 };
+  }
+}
+
+// posixpath.normpath.
+function normpath(text: string): string {
+  if (text === "") {
+    return ".";
+  }
+  let initial = text.startsWith("/") ? 1 : 0;
+  if (text.startsWith("//") && !text.startsWith("///")) {
+    initial = 2;
+  }
+  const parts: Array<string> = [];
+  for (const part of text.split("/")) {
+    if (part === "" || part === ".") {
+      continue;
+    }
+    if (
+      part !== ".." ||
+      (initial === 0 && parts.length === 0) ||
+      parts.at(-1) === ".."
+    ) {
+      parts.push(part);
+    } else if (parts.length > 0) {
+      parts.pop();
+    }
+  }
+  return `${"/".repeat(initial)}${parts.join("/")}` || ".";
+}
+
+// posixpath.dirname.
+function dirname(text: string): string {
+  const head = text.slice(0, text.lastIndexOf("/") + 1);
+  return head !== "" && !/^\/+$/u.test(head) ? head.replace(/\/+$/u, "") : head;
+}
+
+// posixpath.join.
+function join(...parts: ReadonlyArray<string>): string {
+  let joined = "";
+  for (const [index, part] of parts.entries()) {
+    if (index === 0 || part.startsWith("/")) {
+      joined = part;
+    } else if (joined === "" || joined.endsWith("/")) {
+      joined += part;
+    } else {
+      joined += `/${part}`;
+    }
+  }
+  return joined;
+}
+
+function abspath(text: string): string {
+  return normpath(text.startsWith("/") ? text : join(process.cwd(), text));
+}
+
+// posixpath.relpath.
+function relpath(target: string, start: string): string {
+  const from = abspath(start)
+    .split("/")
+    .filter((part) => part !== "");
+  const to = abspath(target)
+    .split("/")
+    .filter((part) => part !== "");
+  let common = 0;
+  while (
+    common < from.length &&
+    common < to.length &&
+    from[common] === to[common]
+  ) {
+    common += 1;
+  }
+  const parts = [
+    ...Array<string>(from.length - common).fill(".."),
+    ...to.slice(common),
+  ];
+  return parts.length === 0 ? "." : join(...parts);
+}
+
+function systemError(
+  code: "ENOTDIR" | "ELOOP",
+  errno: number,
+  where: string,
+): Error {
+  return Object.assign(new Error(`${code}: ${where}`), {
+    code,
+    errno: -errno,
+    path: where,
+  });
+}
+
+// posixpath.realpath(strict=ALLOW_MISSING): a part that does not exist is taken as written, a file with
+// more parts after it is ENOTDIR, and a link loop is ELOOP.
+function realpath(filename: string): string {
+  const rest: Array<string | null> = filename.split("/").reverse();
+  let count = rest.length;
+  let resolved = filename.startsWith("/") ? "/" : process.cwd();
+  const seen = new Map<string, string | null>();
+  while (count > 0) {
+    const name = rest.pop();
+    if (name === undefined) {
+      break;
+    }
+    if (name === null) {
+      const link = rest.pop();
+      if (typeof link === "string") {
+        seen.set(link, resolved);
+      }
+      continue;
+    }
+    count -= 1;
+    if (name === "" || name === ".") {
+      continue;
+    }
+    if (name === "..") {
+      resolved = resolved.slice(0, resolved.lastIndexOf("/")) || "/";
+      continue;
+    }
+    const next = resolved === "/" ? `/${name}` : `${resolved}/${name}`;
+    let target: string;
+    try {
+      const info = fs.lstatSync(next);
+      if (!info.isSymbolicLink()) {
+        if (count > 0 && !info.isDirectory()) {
+          throw systemError("ENOTDIR", 20, next);
+        }
+        resolved = next;
+        continue;
+      }
+      if (seen.has(next)) {
+        const cached = seen.get(next);
+        if (typeof cached !== "string") {
+          throw systemError("ELOOP", 40, next);
+        }
+        resolved = cached;
+        continue;
+      }
+      target = fs.readlinkSync(next);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") {
+        throw error;
+      }
+      resolved = next;
+      continue;
+    }
+    if (target.startsWith("/")) {
+      resolved = "/";
+    }
+    seen.set(next, null);
+    rest.push(next, null);
+    const parts = target.split("/").reverse();
+    rest.push(...parts);
+    count += parts.length;
+  }
+  return resolved;
+}
+
+function within(target: string, root: string): boolean {
+  return target === root || target.startsWith(`${root}/`);
+}
+
+class FilterError extends Data.TaggedError("FilterError")<{
+  readonly message: string;
+}> {}
+
+// tarfile.data_filter for a file, folder or link member: the name in the destination, the link's normalised
+// target, and a file's mode with no high bits, no group or other write, and owner read and write.
+function dataFilter(member: TarMember, root: string): TarMember {
+  const quoted = pythonRepr(member.name);
+  let name = member.name.startsWith("/")
+    ? member.name.replace(/^\/+/u, "")
+    : member.name;
+  if (name.split("/").includes("..")) {
+    name = normpath(name);
+  }
+  const target = realpath(join(root, name));
+  if (!within(target, root)) {
+    throw new FilterError({
+      message: `${quoted} would be extracted to ${pythonRepr(target)}, which is outside the destination`,
+    });
+  }
+  let mode = member.mode & 0o755;
+  if (isRegular(member) || member.type === "1") {
+    if ((mode & 0o100) === 0) {
+      mode &= ~0o111;
+    }
+    mode |= 0o600;
+  }
+  if (member.type !== "1" && member.type !== "2") {
+    return { ...member, name, mode };
+  }
+  if (member.linkname.startsWith("/")) {
+    throw new FilterError({
+      message: `${quoted} is a link to an absolute path`,
+    });
+  }
+  if (target === root) {
+    throw new FilterError({
+      message: `${quoted} would be extracted to ${pythonRepr(target)}, which is outside the destination`,
+    });
+  }
+  const linkname = normpath(member.linkname);
+  const linked = realpath(
+    member.type === "2"
+      ? join(root, dirname(name.replace(/\/+$/u, "")), linkname)
+      : join(root, linkname),
+  );
+  if (!within(linked, root)) {
+    throw new FilterError({
+      message: `${quoted} would link to ${pythonRepr(linked)}, which is outside the destination`,
+    });
+  }
+  return { ...member, name, mode, linkname };
+}
+
+// _member: one archive member as the bundle holds it, renamed below ROOT (hard-link targets too), a link into
+// the build folder rewritten to the same file inside the bundle, then checked with tarfile.data_filter. null
+// for the top folder itself.
+function bundleMember(member: TarMember, root: string): TarMember | null {
+  const slash = member.name.indexOf("/");
+  const top = slash < 0 ? member.name : member.name.slice(0, slash);
+  const name = slash < 0 ? "" : member.name.slice(slash + 1);
+  if (top !== ROOT) {
+    throw new CodexRuntimeError({
+      message: `${member.name} is outside ${ROOT}/`,
+    });
+  }
+  if (name === "") {
+    return null;
+  }
+  if (!(isRegular(member) || ["1", "2", "5"].includes(member.type))) {
+    throw new CodexRuntimeError({
+      message: `${member.name} is not a file, folder or link`,
+    });
+  }
+  let linkname = member.linkname;
+  if (member.type === "1") {
+    const cut = linkname.indexOf("/");
+    if ((cut < 0 ? linkname : linkname.slice(0, cut)) !== ROOT) {
+      throw new CodexRuntimeError({
+        message: `${member.name} links to ${member.linkname}, outside ${ROOT}/`,
+      });
+    }
+    linkname = cut < 0 ? "" : linkname.slice(cut + 1);
+  } else if (member.type === "2") {
+    const build = BUILD_LINK.exec(linkname);
+    if (build !== null) {
+      linkname = relpath(
+        `dependencies/python/${build[1] ?? ""}`,
+        dirname(name) || ".",
+      );
+    }
+  }
+  try {
+    return dataFilter({ ...member, name, linkname }, root);
+  } catch (error) {
+    if (error instanceof FilterError) {
+      throw new CodexRuntimeError({
+        message: `${member.name}: ${error.message}`,
+      });
+    }
+    throw error;
+  }
+}
+
+// _extract: unpack the archive into the new folder destination through bundleMember. Each file is written once,
+// never through an existing path, and a hard link becomes a copy of its target, with its own mode.
+async function extract(
+  archive: string,
+  destination: string,
+  signal: AbortSignal,
+): Promise<void> {
+  fs.mkdirSync(destination);
+  const root = fs.realpathSync(destination);
+  const written = new Set<string>();
+  const label = path.basename(archive);
+  const child = Bun.spawn(["xz", "--decompress", "--stdout", "--", archive], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const onAbort = () => child.kill();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const reader = child.stdout.getReader();
+  const tar = new TarStream(
+    new ByteStream(async () => {
+      checkSignal(signal);
+      const next = await raceAbort(reader.read(), signal);
+      if (!next.done) {
+        return next.value;
+      }
+      if ((await child.exited) !== 0) {
+        throw new TarError({ message: "invalid compressed data" });
+      }
+      return null;
+    }),
+  );
+  try {
+    for (let next = await tar.next(); next !== null; next = await tar.next()) {
+      const member = bundleMember(next, root);
+      if (member === null) {
+        continue;
+      }
+      const target = path.join(destination, member.name);
+      if (isFolder(member)) {
+        fs.mkdirSync(target, { recursive: true });
+        continue;
+      }
+      if (written.has(member.name)) {
+        throw new CodexRuntimeError({
+          message: `${member.name} appears twice in the archive`,
+        });
+      }
+      written.add(member.name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      if (member.type === "2") {
+        fs.symlinkSync(member.linkname, target);
+        continue;
+      }
+      const source = isRegular(member)
+        ? null
+        : fs.openSync(path.join(destination, member.linkname), "r");
+      try {
+        const output = fs.openSync(target, "wx");
+        try {
+          if (source === null) {
+            await tar.data(member, (bytes) => writeAll(output, bytes));
+          } else {
+            copyFile(source, output);
+          }
+          fs.fchmodSync(output, member.mode);
+        } finally {
+          fs.closeSync(output);
+        }
+      } finally {
+        if (source !== null) {
+          fs.closeSync(source);
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof TarError) {
+      throw new CodexRuntimeError({ message: `${label}: ${error.message}` });
+    }
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    child.kill();
+    await child.exited;
+  }
+}
+
+function copyFile(source: number, output: number): void {
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK);
+  for (;;) {
+    const read = fs.readSync(source, buffer, 0, HASH_CHUNK, null);
+    if (read === 0) {
+      return;
+    }
+    writeAll(output, buffer.subarray(0, read));
+  }
 }

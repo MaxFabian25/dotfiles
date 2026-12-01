@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -250,9 +251,24 @@ class Apply:
     @staticmethod
     def _stage_source(source, destination):
         expected = image(source)
-        if not destination.exists():
+
+        def published():
+            return destination.exists() or _linked(destination)
+
+        if not published():
             destination.parent.mkdir(parents=True, exist_ok=True)
-            copy_tree(source, destination)
+            with portable.staging_directory(prefix='.stage-source-', dir=destination.parent) as work:
+                staged = Path(work) / 'tree'
+                copy_tree(source, staged)
+
+                def publish():
+                    if published():
+                        raise ConcurrentEdit(f'Tree changed during replacement: {destination}')
+                    if image(staged) != expected:
+                        raise ConcurrentEdit(f'Staged source differs from prepared content: {destination}')
+                    staged.rename(destination)
+
+                portable.while_held(publish)
         if image(destination) != expected:
             raise ConcurrentEdit(f'Cached immutable source was edited: {destination}')
 

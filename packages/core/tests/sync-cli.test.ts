@@ -1,0 +1,182 @@
+// `dotfiles sync --check` as a user runs it, in a home of its own: the text plan, --notes, the summary
+// line, the exit status, and the refusals that stop it before it plans. The expected text is what
+// sync.py --check printed for the same description and home (both compared byte for byte on
+// 2026-11-30); only the device line, which names the machine, is matched loosely.
+import { afterEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
+
+afterEach(cleanUp);
+
+const CLI = path.resolve(import.meta.dir, "../../cli/src/index.ts");
+const GIT = Bun.which("git");
+
+interface Run {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+// A public and a private description with nothing but the shared rules, and an empty home where neither
+// host CLI can be found.
+function device() {
+  const dir = tempDir("dotfiles-sync-cli-");
+  const engine = path.join(dir, "engine");
+  const publicRoot = path.join(engine, "setup");
+  const privateRoot = path.join(dir, "private", "setup");
+  for (const root of [publicRoot, privateRoot]) {
+    for (const folder of ["packages", "repos", "skills"]) {
+      fs.mkdirSync(path.join(root, folder), { recursive: true });
+    }
+  }
+  write(path.join(publicRoot, "setup.toml"), "schema = 1\npublic = true\n");
+  write(path.join(privateRoot, "rules", "AGENTS.md"), "Shared rules.\n");
+  const home = path.join(dir, "home");
+  fs.mkdirSync(home);
+  const run = (
+    args: ReadonlyArray<string>,
+    extra: Readonly<Record<string, string>> = {},
+  ): Run => {
+    const folders = [path.dirname(process.execPath)];
+    if (GIT !== null) {
+      folders.push(path.dirname(GIT));
+    }
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        CLI,
+        "sync",
+        ...args,
+        "--public",
+        publicRoot,
+        "--private",
+        privateRoot,
+      ],
+      {
+        env: {
+          HOME: home,
+          PATH: folders.join(path.delimiter),
+          CODEX_CLI: "",
+          CLAUDE_CLI: "",
+          ...extra,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    return {
+      code: child.exitCode,
+      stdout: child.stdout.toString(),
+      stderr: child.stderr.toString(),
+    };
+  };
+  return { engine, publicRoot, privateRoot, home, run };
+}
+
+const ATTENTION = [
+  "attention",
+  "  -                              host-absent claude  host is not installed here · if its CLI is installed, set CLAUDE_CLI to its path; otherwise ask the user whether this machine should have it",
+  "  -                              host-absent codex  host is not installed here · if its CLI is installed, set CODEX_CLI to its path; otherwise ask the user whether this machine should have it",
+];
+const SUMMARY =
+  "Managed changes: 0; blocking issues: 2; unmanaged differences left untouched: 0.";
+// Each run starts the CLI in a fresh Bun process, which takes seconds on a busy machine.
+const CHILD_RUNS = { timeout: 60_000 };
+
+describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
+  test(
+    "prints the plan, the note count and the summary, and exits 2 for its blockers",
+    () => {
+      const d = device();
+      const out = d.run(["--check"]);
+      const lines = out.stdout.split("\n");
+      expect(lines[2]).toMatch(/^device {7}(linux|wsl|macos) · $/u);
+      expect([
+        out.code,
+        out.stderr,
+        [...lines.slice(0, 2), ...lines.slice(3)],
+      ]).toEqual([
+        2,
+        "",
+        [
+          `description  public  ${d.publicRoot} 0 entries`,
+          `             private ${d.privateRoot} 0 entries`,
+          "compared      · 0 trees verified",
+          "",
+          ...ATTENTION,
+          "",
+          "notes (not differences; --notes lists each)",
+          "  none",
+          SUMMARY,
+          "",
+        ],
+      ]);
+    },
+    CHILD_RUNS,
+  );
+
+  test(
+    "with --notes lists the notes in full under their own heading",
+    () => {
+      const d = device();
+      const out = d.run(["--check", "--notes"]);
+      const lines = out.stdout.split("\n");
+      expect(out.code).toBe(2);
+      expect(lines.slice(-5)).toEqual(["", "notes", "  none", SUMMARY, ""]);
+    },
+    CHILD_RUNS,
+  );
+
+  test(
+    "refuses a device that installs from another checkout, and plans on one that installs from this one",
+    () => {
+      const d = device();
+      const other = path.join(path.dirname(d.engine), "installed");
+      write(
+        path.join(d.home, ".claude", "plugins", "known_marketplaces.json"),
+        JSON.stringify({
+          "personal-collections": {
+            source: { source: "directory", path: path.join(other, "claude") },
+          },
+        }),
+      );
+      const refused = d.run(["--check"]);
+      expect([refused.code, refused.stdout, refused.stderr]).toEqual([
+        3,
+        "",
+        `Sync stopped: this device installs from the checkout at ${other}, whose plugin builds this engine at ${d.engine} cannot see; run sync.py or pull.py from that checkout\n`,
+      ]);
+      write(
+        path.join(d.home, ".claude", "plugins", "known_marketplaces.json"),
+        JSON.stringify({
+          "personal-collections": {
+            source: {
+              source: "directory",
+              path: path.join(d.engine, "claude"),
+            },
+          },
+        }),
+      );
+      expect(d.run(["--check"]).code).toBe(2);
+    },
+    CHILD_RUNS,
+  );
+
+  test(
+    "stops before it plans when CODEX_HOME is a linked shadow profile (test_a_linked_shadow_agent_home_stops_the_sync_with_an_actionable_message)",
+    () => {
+      const d = device();
+      const real = write(path.join(d.home, "real", "config.toml"), "");
+      const shadow = path.join(d.home, "shadow");
+      fs.mkdirSync(shadow);
+      fs.symlinkSync(real, path.join(shadow, "config.toml"));
+      const out = d.run(["--check"], { CODEX_HOME: shadow });
+      expect(out.code).toBe(3);
+      expect(out.stdout).toBe("");
+      expect(out.stderr).toContain("is a linked shadow profile");
+      expect(out.stderr).toContain("env -u CODEX_HOME -u CLAUDE_CONFIG_DIR");
+    },
+    CHILD_RUNS,
+  );
+});
