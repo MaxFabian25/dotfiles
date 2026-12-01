@@ -1181,4 +1181,50 @@ describe("applyMirrors", () => {
       });
     }
   });
+
+  test("cross-device backup move keeps verified destination intact when removing aside work folder throws", async () => {
+    await withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const before = image(old);
+      const { mirrors } = await kit.inspect();
+      const saved = path.join(kit.home, SAVED, "1.0.0");
+      const warnings: Array<string> = [];
+      let removedSaved = false;
+      let threwOnWork = false;
+      const realRename = fs.renameSync;
+      const realRm = fs.rmSync;
+      const renameSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (from === old && to === saved) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      const rmSpy = spyOn(fs, "rmSync").mockImplementation((target, opts) => {
+        const targetStr = String(target);
+        if (targetStr === saved) {
+          removedSaved = true;
+        }
+        if (path.basename(targetStr).startsWith(".move-1.0.0-")) {
+          threwOnWork = true;
+          throw Object.assign(new Error("EACCES: busy"), { code: "EACCES" });
+        }
+        return realRm(target, opts);
+      });
+      try {
+        applyTo(kit, mirrors, { warnings });
+      } finally {
+        rmSpy.mockRestore();
+        renameSpy.mockRestore();
+      }
+      expect(threwOnWork).toBe(true);
+      expect(removedSaved).toBe(false);
+      expect(image(saved)).toEqual(before);
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+      expect(
+        warnings.some((line) => line.includes("Cross-device move remnant")),
+      ).toBe(true);
+    });
+  });
 });

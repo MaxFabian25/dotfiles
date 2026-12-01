@@ -763,18 +763,19 @@ export class AcceptedInstallations {
   }
 
   knownPending(artifact: Artifact, pending: PendingRecord): Image {
-    if (!ownPendingWork(artifact.destination, pending)) {
+    const bound = resolvePendingWork(artifact.destination, pending);
+    if (bound === null) {
       throw new ConcurrentEditError({
         message: `Unknown partial installation preserved: ${artifact.identity}`,
       });
     }
-    let actual = this.readAsRecorded(artifact, pending, pending.target.path);
+    let actual = this.readAsRecorded(artifact, pending, bound.destination);
     let displacedKnown = false;
     if (truthy(pending.displaced) && same(actual, ABSENT)) {
       if (
-        exists(pending.displaced) &&
+        exists(bound.displaced) &&
         same(
-          this.readAsRecorded(artifact, pending, pending.displaced),
+          this.readAsRecorded(artifact, pending, bound.displaced),
           pending.swap_before,
         )
       ) {
@@ -795,11 +796,12 @@ export class AcceptedInstallations {
   }
 
   stopped(artifact: Artifact, pending: PendingRecord): Stop | null {
-    if (!ownPendingWork(artifact.destination, pending)) {
+    const bound = resolvePendingWork(artifact.destination, pending);
+    if (bound === null) {
       return null;
     }
-    const target = pending.target.path;
-    const displaced = pending.displaced;
+    const target = bound.destination;
+    const displaced = bound.displaced;
     const actual = this.readAsRecorded(artifact, pending, target);
     if (same(actual, pending.target.image)) {
       return "swapped";
@@ -1388,19 +1390,179 @@ function ownedDifference(
   };
 }
 
+function hasTraversalSegment(target: string): boolean {
+  return target.split(/[\\/]/u).some((segment) => segment === "..");
+}
+
+function lstatOrUndefined(target: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve the physical parent directory without following symlinks at the directory itself or at the
+ * first existing ancestor of a missing-parent chain. */
+function physicalParent(dir: string): string | null {
+  const missing: Array<string> = [];
+  let cursor = path.resolve(dir);
+  for (;;) {
+    const stat = lstatOrUndefined(cursor);
+    if (stat !== undefined) {
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        return null;
+      }
+      let real: string;
+      try {
+        real = fs.realpathSync(cursor);
+      } catch {
+        return null;
+      }
+      return missing.length === 0
+        ? real
+        : path.join(real, ...missing.reverse());
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return null;
+    }
+    missing.push(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+export interface ValidatedWork {
+  readonly work: string;
+  readonly held: string;
+}
+
+export interface ValidatedPendingWork {
+  readonly destination: string;
+  readonly work: string;
+  readonly staged: string;
+  readonly displaced: string;
+}
+
+/** Validate held against destination's own work folder and bind to the trusted destination's physical parent. */
+export function resolveOwnWork(
+  destination: string,
+  held: string,
+): ValidatedWork | null {
+  if (
+    !path.isAbsolute(destination) ||
+    !path.isAbsolute(held) ||
+    hasTraversalSegment(destination) ||
+    hasTraversalSegment(held)
+  ) {
+    return null;
+  }
+  const destResolved = path.resolve(destination);
+  const destParent = path.dirname(destResolved);
+  const heldResolved = path.resolve(held);
+  const workResolved = path.dirname(heldResolved);
+  const prefix = `.sync-${path.basename(destResolved)}-`;
+  const name = path.basename(workResolved);
+  const leaf = path.basename(heldResolved);
+  if (
+    !samePath(path.dirname(workResolved), destParent) ||
+    !name.startsWith(prefix) ||
+    !/^[0-9a-f]{32}$/u.test(name.slice(prefix.length)) ||
+    (leaf !== "staged" && leaf !== "displaced")
+  ) {
+    return null;
+  }
+  const boundParent = physicalParent(destParent);
+  if (boundParent === null) {
+    return null;
+  }
+  const physicalWork = path.join(boundParent, name);
+  const physicalHeld = path.join(physicalWork, leaf);
+  if (
+    isLinked(physicalWork) ||
+    !isDirectory(physicalWork) ||
+    isLinked(physicalHeld)
+  ) {
+    return null;
+  }
+  return { work: physicalWork, held: physicalHeld };
+}
+
 // Whether held is the staged tree or the tree moved aside in one of destination's own work folders.
 export function ownWork(destination: string, held: string): boolean {
-  const work = path.dirname(held);
-  const prefix = `.sync-${path.basename(destination)}-`;
-  const name = path.basename(work);
-  return (
-    samePath(path.dirname(work), path.dirname(destination)) &&
-    name.startsWith(prefix) &&
-    /^[0-9a-f]{32}$/u.test(name.slice(prefix.length)) &&
-    (path.basename(held) === "staged" || path.basename(held) === "displaced") &&
-    !isLinked(work) &&
-    isDirectory(work)
-  );
+  return resolveOwnWork(destination, held) !== null;
+}
+
+/** Validate target, staging and displaced paths of a pending receipt as a single unit against destination's
+ * designated swap directory, rejecting parent-traversal segments and binding all paths to destination's
+ * physical parent. */
+export function resolvePendingWork(
+  destination: string,
+  pending: PendingRecord,
+): ValidatedPendingWork | null {
+  const target = pending.target.path;
+  const staged = pending.staged;
+  const displaced = pending.displaced;
+  if (
+    !path.isAbsolute(destination) ||
+    !path.isAbsolute(target) ||
+    !path.isAbsolute(staged) ||
+    !path.isAbsolute(displaced) ||
+    hasTraversalSegment(destination) ||
+    hasTraversalSegment(target) ||
+    hasTraversalSegment(staged) ||
+    hasTraversalSegment(displaced) ||
+    !samePath(target, destination)
+  ) {
+    return null;
+  }
+  const destResolved = path.resolve(destination);
+  const destParent = path.dirname(destResolved);
+  const stagedResolved = path.resolve(staged);
+  const displacedResolved = path.resolve(displaced);
+  const workResolved = path.dirname(stagedResolved);
+  const prefix = `.sync-${path.basename(destResolved)}-`;
+  const name = path.basename(workResolved);
+  if (
+    path.basename(stagedResolved) !== "staged" ||
+    path.basename(displacedResolved) !== "displaced" ||
+    !name.startsWith(prefix) ||
+    !/^[0-9a-f]{32}$/u.test(name.slice(prefix.length))
+  ) {
+    return null;
+  }
+  if (
+    !samePath(stagedResolved, path.join(workResolved, "staged")) ||
+    !samePath(displacedResolved, path.join(workResolved, "displaced")) ||
+    !samePath(path.dirname(displacedResolved), workResolved) ||
+    !samePath(path.dirname(workResolved), destParent)
+  ) {
+    return null;
+  }
+  const boundParent = physicalParent(destParent);
+  if (boundParent === null) {
+    return null;
+  }
+  const physicalWork = path.join(boundParent, name);
+  const physicalStaged = path.join(physicalWork, "staged");
+  const physicalDisplaced = path.join(physicalWork, "displaced");
+  const physicalDest = path.join(boundParent, path.basename(destResolved));
+  if (
+    isLinked(physicalWork) ||
+    isLinked(physicalStaged) ||
+    isLinked(physicalDisplaced)
+  ) {
+    return null;
+  }
+  if (exists(physicalWork) && !isDirectory(physicalWork)) {
+    return null;
+  }
+  return {
+    destination: physicalDest,
+    work: physicalWork,
+    staged: physicalStaged,
+    displaced: physicalDisplaced,
+  };
 }
 
 /** Validate target, staging and displaced paths of a pending receipt as a single unit against destination's
@@ -1410,61 +1572,7 @@ export function ownPendingWork(
   destination: string,
   pending: PendingRecord,
 ): boolean {
-  const target = pending.target.path;
-  const staged = pending.staged;
-  const displaced = pending.displaced;
-  if (
-    !path.isAbsolute(target) ||
-    !path.isAbsolute(staged) ||
-    !path.isAbsolute(displaced) ||
-    !samePath(target, destination)
-  ) {
-    return false;
-  }
-  const destResolved = path.resolve(destination);
-  const destParent = path.dirname(destResolved);
-  const work = path.dirname(staged);
-  const workResolved = path.resolve(work);
-  const prefix = `.sync-${path.basename(destResolved)}-`;
-  const name = path.basename(workResolved);
-  if (
-    path.basename(staged) !== "staged" ||
-    path.basename(displaced) !== "displaced" ||
-    !name.startsWith(prefix) ||
-    !/^[0-9a-f]{32}$/u.test(name.slice(prefix.length))
-  ) {
-    return false;
-  }
-  if (
-    path.resolve(staged) !== path.join(workResolved, "staged") ||
-    path.resolve(displaced) !== path.join(workResolved, "displaced") ||
-    path.dirname(workResolved) !== destParent ||
-    !samePath(path.dirname(displaced), work) ||
-    !samePath(path.dirname(work), path.dirname(destination))
-  ) {
-    return false;
-  }
-  if (isLinked(work) || isLinked(staged) || isLinked(displaced)) {
-    return false;
-  }
-  if (exists(work) && !isDirectory(work)) {
-    return false;
-  }
-  let ancestor = destParent;
-  for (;;) {
-    if (exists(ancestor) || isLinked(ancestor)) {
-      if (!isDirectory(ancestor)) {
-        return false;
-      }
-      break;
-    }
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) {
-      break;
-    }
-    ancestor = parent;
-  }
-  return true;
+  return resolvePendingWork(destination, pending) !== null;
 }
 
 function rebind(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {

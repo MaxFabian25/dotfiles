@@ -451,28 +451,117 @@ function newDottedPair(key: ReadonlyArray<string>, valueRaw: string): Pair {
   };
 }
 
-function renderAnyValue(value: unknown): string {
-  if (typeof value === "string") {
-    return basicString(value);
+interface RawInlinePair {
+  readonly key: ReadonlyArray<string>;
+  readonly keyRaw: string;
+  readonly valueRaw: string;
+}
+
+function skipInlineWsAndComments(scanner: Scanner): void {
+  while (!scanner.done) {
+    const c = scanner.peek();
+    if (c === " " || c === "\t" || c === "\n" || c === "\r") {
+      scanner.at += 1;
+    } else if (c === "#") {
+      while (!scanner.atLineEnd()) {
+        scanner.at += 1;
+      }
+    } else {
+      break;
+    }
   }
-  if (typeof value === "boolean") {
-    return value ? "true" : "false";
+}
+
+function scanInlineValue(scanner: Scanner): {
+  readonly start: number;
+  readonly end: number;
+  readonly raw: string;
+} {
+  const start = scanner.at;
+  if (scanner.string()) {
+    const end = scanner.at;
+    return { start, end, raw: scanner.text.slice(start, end) };
   }
-  if (typeof value === "number") {
-    return Number.isInteger(value)
-      ? String(value)
-      : renderValue(new TomlFloat(value));
+  if (scanner.peek() === "[" || scanner.peek() === "{") {
+    const val = scanner.value();
+    return { start, end: scanner.at, raw: val };
   }
-  if (Array.isArray(value)) {
-    return `[${value.map(renderAnyValue).join(", ")}]`;
+  while (!scanner.done) {
+    const c = scanner.peek();
+    if (c === "," || c === "}" || c === "#" || c === "\n" || c === "\r") {
+      break;
+    }
+    scanner.at += 1;
   }
-  if (isTable(value)) {
-    const entries = Object.entries(value).map(
-      ([k, v]) => `${renderKey(k)} = ${renderAnyValue(v)}`,
-    );
-    return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
+  const trimmed = scanner.text.slice(start, scanner.at).replace(/[ \t]+$/u, "");
+  const end = start + trimmed.length;
+  scanner.at = end;
+  if (trimmed === "") {
+    return scanner.fail("expected a value");
   }
-  return refuse(`unsupported TOML value: ${typeof value}`);
+  return { start, end, raw: trimmed };
+}
+
+function parseInlineArrayOfTables(raw: string): Array<Array<RawInlinePair>> {
+  const scanner = new Scanner(raw);
+  skipInlineWsAndComments(scanner);
+  if (scanner.peek() !== "[") {
+    return refuse("expected an inline array of tables");
+  }
+  scanner.at += 1;
+  const rows: Array<Array<RawInlinePair>> = [];
+  for (;;) {
+    skipInlineWsAndComments(scanner);
+    if (scanner.peek() === "]") {
+      scanner.at += 1;
+      break;
+    }
+    if (scanner.peek() !== "{") {
+      return scanner.fail("expected '{' for inline table element");
+    }
+    scanner.at += 1;
+    const pairs: Array<RawInlinePair> = [];
+    for (;;) {
+      skipInlineWsAndComments(scanner);
+      if (scanner.peek() === "}") {
+        scanner.at += 1;
+        break;
+      }
+      const keyStart = scanner.at;
+      const key = scanner.keyParts();
+      const keyRaw = raw.slice(keyStart, scanner.at);
+      skipInlineWsAndComments(scanner);
+      if (scanner.peek() !== "=") {
+        return scanner.fail("expected '=' in inline table");
+      }
+      scanner.at += 1;
+      skipInlineWsAndComments(scanner);
+      const val = scanInlineValue(scanner);
+      pairs.push({ key, keyRaw, valueRaw: val.raw });
+      skipInlineWsAndComments(scanner);
+      if (scanner.peek() === ",") {
+        scanner.at += 1;
+        continue;
+      }
+      if (scanner.peek() === "}") {
+        scanner.at += 1;
+        break;
+      }
+      return scanner.fail("expected ',' or '}' in inline table");
+    }
+    rows.push(pairs);
+    skipInlineWsAndComments(scanner);
+    if (scanner.peek() === ",") {
+      scanner.at += 1;
+      continue;
+    }
+    if (scanner.peek() === "]") {
+      scanner.at += 1;
+      break;
+    }
+    return scanner.fail("expected ',' or ']' in inline array");
+  }
+  return rows;
 }
 
 function editInlineTable(
@@ -486,45 +575,6 @@ function editInlineTable(
     return refuse("expected an inline table");
   }
   scanner.at += 1;
-  const skipWsAndComments = () => {
-    while (!scanner.done) {
-      const c = scanner.peek();
-      if (c === " " || c === "\t" || c === "\n" || c === "\r") {
-        scanner.at += 1;
-      } else if (c === "#") {
-        while (!scanner.atLineEnd()) {
-          scanner.at += 1;
-        }
-      } else {
-        break;
-      }
-    }
-  };
-  const scanInlineValue = (): { start: number; end: number; raw: string } => {
-    const start = scanner.at;
-    if (scanner.string()) {
-      const end = scanner.at;
-      return { start, end, raw: raw.slice(start, end) };
-    }
-    if (scanner.peek() === "[" || scanner.peek() === "{") {
-      const val = scanner.value();
-      return { start, end: scanner.at, raw: val };
-    }
-    while (!scanner.done) {
-      const c = scanner.peek();
-      if (c === "," || c === "}" || c === "#" || c === "\n" || c === "\r") {
-        break;
-      }
-      scanner.at += 1;
-    }
-    const trimmed = raw.slice(start, scanner.at).replace(/[ \t]+$/u, "");
-    const end = start + trimmed.length;
-    scanner.at = end;
-    if (trimmed === "") {
-      return scanner.fail("expected a value");
-    }
-    return { start, end, raw: trimmed };
-  };
 
   interface InlineEntry {
     readonly key: ReadonlyArray<string>;
@@ -534,25 +584,25 @@ function editInlineTable(
   }
   const entries: Array<InlineEntry> = [];
   for (;;) {
-    skipWsAndComments();
+    skipInlineWsAndComments(scanner);
     if (scanner.peek() === "}") {
       break;
     }
     const key = scanner.keyParts();
-    skipWsAndComments();
+    skipInlineWsAndComments(scanner);
     if (scanner.peek() !== "=") {
       return scanner.fail("expected '=' in inline table");
     }
     scanner.at += 1;
-    skipWsAndComments();
-    const val = scanInlineValue();
+    skipInlineWsAndComments(scanner);
+    const val = scanInlineValue(scanner);
     entries.push({
       key,
       valStart: val.start,
       valEnd: val.end,
       valRaw: val.raw,
     });
-    skipWsAndComments();
+    skipInlineWsAndComments(scanner);
     if (scanner.peek() === ",") {
       scanner.at += 1;
       continue;
@@ -1052,6 +1102,42 @@ export class TomlDocument {
     );
   }
 
+  hasRowSections(path: ReadonlyArray<string>): boolean {
+    return this.sections.some((s) => s.aot && samePath(s.path, path));
+  }
+
+  private findRawValue(path: ReadonlyArray<string>): string | null {
+    const tablePath = path.slice(0, -1);
+    const leaf = must(path.at(-1), "an empty key path");
+    const body = this.bodyOf(tablePath);
+    if (body !== undefined) {
+      const pair = body.find(
+        (e): e is Pair => e.kind === "pair" && samePath(e.key, [leaf]),
+      );
+      if (pair !== undefined) {
+        return pair.valueRaw;
+      }
+    }
+    const scopes: Array<readonly [ReadonlyArray<string>, Array<Entry>]> = [
+      [[], this.root],
+      ...this.sections
+        .filter((s) => !s.aot)
+        .map((s) => [s.path, s.body] as const),
+    ];
+    for (const [scope, entries] of scopes) {
+      const pair = entries.find(
+        (e): e is Pair =>
+          e.kind === "pair" &&
+          e.key.length > 1 &&
+          samePath([...scope, ...e.key], path),
+      );
+      if (pair !== undefined) {
+        return pair.valueRaw;
+      }
+    }
+    return null;
+  }
+
   // The rows of the array of tables at path, whether contiguous, split by another table, or stored as
   // an inline array of tables.
   rows(path: ReadonlyArray<string>): Array<TomlRow> {
@@ -1072,10 +1158,31 @@ export class TomlDocument {
       });
     }
     if (Array.isArray(values) && values.length > 0 && values.every(isTable)) {
-      return values.map((row) => {
+      const rawArray = this.findRawValue(path);
+      if (rawArray === null) {
+        refuse(
+          `${path.join(".")} is written in a TOML layout this engine does not edit`,
+        );
+      }
+      const rawTables = parseInlineArrayOfTables(rawArray);
+      if (rawTables.length !== values.length) {
+        refuse(
+          `${path.join(".")} is written in a TOML layout this engine does not edit`,
+        );
+      }
+      return values.map((row, index) => {
         const section = this.newSection(path, true, "");
-        for (const [k, v] of Object.entries(row)) {
-          section.body.push(newPair(k, renderAnyValue(v)));
+        const pairs = rawTables[index] ?? [];
+        for (const entry of pairs) {
+          section.body.push({
+            kind: "pair",
+            indent: "",
+            keyRaw: entry.keyRaw,
+            key: [...entry.key],
+            sep: " = ",
+            valueRaw: entry.valueRaw,
+            rest: "\n",
+          });
         }
         return new TomlRow(this, section, row);
       });
@@ -1201,8 +1308,9 @@ export class TomlDocument {
   appendRows(
     path: ReadonlyArray<string>,
     added: ReadonlyArray<TomlFields>,
+    kept?: ReadonlyArray<TomlRow>,
   ): void {
-    const current = this.rows(path);
+    const current = kept ?? this.rows(path);
     const lastRow = current.at(-1);
     if (lastRow === undefined || !this.sections.includes(lastRow.section)) {
       this.assignRows(path, current, added);

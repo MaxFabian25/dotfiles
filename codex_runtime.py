@@ -342,7 +342,14 @@ class _Bundle:
 def _delete(tree: Path) -> None:
     """Delete tree when it exists. A tree this device adopted may hold read-only folders, so every folder is made
     writable first: rmtree's own error hook changed between Python 3.11 and 3.12."""
-    if not tree.exists():
+    try:
+        info = os.lstat(tree)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode):
+        raise RuntimeError(f'{tree} is a symbolic link; refusing to remove an unrecognised entry')
+    if not stat.S_ISDIR(info.st_mode):
+        tree.unlink()
         return
     for folder, _, _ in os.walk(tree):
         os.chmod(folder, 0o700)
@@ -502,10 +509,15 @@ def _prepare(bundle: _Bundle, pin: RuntimePin, fetch: Fetch, say) -> _Copy:
         raise RuntimeError(f'{bundle.runtimes} has {_megabytes(free)} free, and installing runtime {pin.version} '
                            f'needs {_megabytes(needed)}')
     bundle.work.mkdir(exist_ok=True)
+    if bundle.staged.is_symlink():
+        raise RuntimeError(f'{bundle.staged} is a symbolic link; refusing to overwrite an unrecognised staging entry')
     touched_staged = False
     try:
         say(f'Codex runtime {pin.version}: downloading {_megabytes(pin.archive_bytes)}')
         _fetch(fetch, pin.url, archive, pin.archive_bytes, pin.archive)
+        if bundle.staged.is_symlink():
+            raise RuntimeError(
+                f'{bundle.staged} is a symbolic link; refusing to overwrite an unrecognised staging entry')
         touched_staged = True
         _delete(bundle.staged)
         _extract(archive, bundle.staged)

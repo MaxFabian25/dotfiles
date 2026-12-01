@@ -9,9 +9,11 @@ import {
   RehearsalFiles,
   installTools,
 } from "../src/index.ts";
-import { patchFields } from "../src/configuration.ts";
+import { patchFields, readFields } from "../src/configuration.ts";
+import { fieldsImageOf, same } from "../src/installed-image.ts";
 import { PyJsonError } from "../src/py-json.ts";
 import {
+  everySkillOff,
   setClaudePluginEnabled,
   setPluginEnabled,
   setSkillRow,
@@ -418,7 +420,7 @@ describe("Files edits", () => {
     ).toThrow(PyJsonError);
   });
 
-  test("managed JSON uses Python-compatible numeric equality without equating booleans to numbers", () => {
+  test("managed JSON matches Python value equality and preserves lossless large integers across reads and writes", () => {
     const sole = bytes('{"number":1.0, "other" : "kept"}');
     const unchanged = patchFields(sole, [[["number"], 1]], "json");
     expect(Buffer.from(unchanged).equals(Buffer.from(sole))).toBe(true);
@@ -436,9 +438,41 @@ describe("Files edits", () => {
       '{\n  "count": 1.0,\n  "enabled": true\n}\n',
     );
 
-    const boolVsNum = bytes('{"flag":true}');
-    const updated = patchFields(boolVsNum, [[["flag"], 1]], "json");
-    expect(new TextDecoder().decode(updated)).toBe('{\n  "flag": 1\n}\n');
+    // Python value equality: True == 1, False == 0, including inside arrays.
+    const boolVsNum = bytes('{"flag":true,"items":[true,false]}');
+    const boolUnchanged = patchFields(
+      boolVsNum,
+      [
+        [["flag"], 1],
+        [["items"], [1, 0]],
+      ],
+      "json",
+    );
+    expect(Buffer.from(boolUnchanged).equals(Buffer.from(boolVsNum))).toBe(
+      true,
+    );
+
+    // Lossless large integers: 9007199254740992 vs 9007199254740993 do not collide in reads, images, or writes.
+    const lowBytes = bytes('{"id":9007199254740992}');
+    const highBytes = bytes('{"id":9007199254740993}');
+    const lowRead = readFields(lowBytes, [["id"]], "json").get("id");
+    const highRead = readFields(highBytes, [["id"]], "json").get("id");
+    expect(lowRead).toEqual({ present: true, value: 9007199254740992n });
+    expect(highRead).toEqual({ present: true, value: 9007199254740993n });
+    expect(
+      same(
+        fieldsImageOf(lowBytes, [["id"]], "json"),
+        fieldsImageOf(highBytes, [["id"]], "json"),
+      ),
+    ).toBe(false);
+    const updatedLarge = patchFields(
+      lowBytes,
+      [[["id"], 9007199254740993n]],
+      "json",
+    );
+    expect(new TextDecoder().decode(updatedLarge)).toBe(
+      '{\n  "id": 9007199254740993\n}\n',
+    );
   });
 
   test("JSON settings writes accept UTF-8 BOM and UTF-16LE BOM inputs", () => {
@@ -563,6 +597,121 @@ describe("Files edits", () => {
         );
       }
     }
+  });
+
+  test("inline skill row rewrite preserves untouched raw TOML date and float spellings in candidate and apply", () => {
+    const dir = root();
+    const target = path.join(dir, "config.toml");
+    const before =
+      '[skills]\nconfig = [{name="demo", enabled=true}, {name="other", enabled=true, day=2026-01-19, weight=1.0}]\n';
+    fs.writeFileSync(target, before);
+
+    const rehearsal = new RehearsalFiles();
+    expect(
+      rehearsal.tomlSync(target, (doc) =>
+        setSkillRow(doc, "name", "demo", "off"),
+      ),
+    ).toBe(true);
+    expect(fs.readFileSync(target, "utf8")).toBe(before);
+
+    const files = new Files(path.join(dir, "backups"));
+    expect(
+      files.tomlSync(target, (doc) => setSkillRow(doc, "name", "demo", "off")),
+    ).toBe(true);
+    const after = fs.readFileSync(target, "utf8");
+    expect(after).toContain("day = 2026-01-19");
+    expect(after).toContain("weight = 1.0");
+    expect<unknown>(Bun.TOML.parse(after)).toEqual(
+      Bun.TOML.parse(
+        '[[skills.config]]\nname = "other"\nenabled = true\nday = 2026-01-19\nweight = 1.0\n\n[[skills.config]]\nname = "demo"\nenabled = false\n',
+      ),
+    );
+  });
+
+  test("everySkillOff updates existing enabled inline skill rows in both rehearsal and apply", () => {
+    const dir = root();
+    const cases: ReadonlyArray<
+      readonly [string, ReadonlyArray<string>, string]
+    > = [
+      [
+        "existing-only",
+        ["demo"],
+        '[[skills.config]]\nname = "demo"\nenabled = false\n\n[[skills.config]]\nname = "other"\nenabled = true\nday = 2026-01-19\n',
+      ],
+      [
+        "existing-plus-added",
+        ["demo", "extra"],
+        '[[skills.config]]\nname = "demo"\nenabled = false\n\n[[skills.config]]\nname = "other"\nenabled = true\nday = 2026-01-19\n\n[[skills.config]]\nname = "extra"\nenabled = false\n',
+      ],
+    ];
+    for (const [label, names, expectedToml] of cases) {
+      const target = path.join(dir, `${label}.toml`);
+      const before =
+        '[skills]\nconfig = [{name="demo", enabled=true}, {name="other", enabled=true, day=2026-01-19}]\n';
+      fs.writeFileSync(target, before);
+
+      const rehearsal = new RehearsalFiles();
+      expect(
+        rehearsal.tomlSync(target, (doc) => everySkillOff(doc, names)),
+      ).toBe(true);
+      expect(fs.readFileSync(target, "utf8")).toBe(before);
+
+      const files = new Files(path.join(dir, `backups-${label}`));
+      expect(files.tomlSync(target, (doc) => everySkillOff(doc, names))).toBe(
+        true,
+      );
+      const after = fs.readFileSync(target, "utf8");
+      expect(after).toContain("day = 2026-01-19");
+      expect<unknown>(Bun.TOML.parse(after)).toEqual(
+        Bun.TOML.parse(expectedToml),
+      );
+    }
+  });
+
+  test("held-file retry detects parent-directory symlink rebinding and cleans up its physical temp file", () => {
+    const dir = root();
+    const realA = path.join(dir, "real-a");
+    const realB = path.join(dir, "real-b");
+    fs.mkdirSync(realA, { recursive: true });
+    fs.mkdirSync(realB, { recursive: true });
+    fs.writeFileSync(path.join(realA, "settings.json"), '{"v":1}\n');
+    fs.writeFileSync(path.join(realB, "settings.json"), '{"v":1}\n');
+    const linkParent = path.join(dir, "linked-parent");
+    fs.symlinkSync(realA, linkParent, "dir");
+    const target = path.join(linkParent, "settings.json");
+
+    const files = new Files(path.join(dir, "backups"), {
+      retries: true,
+      attempts: 3,
+      delaySeconds: 0,
+    });
+    const realRename = fs.renameSync;
+    let calls = 0;
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      calls += 1;
+      if (calls === 1 && String(to).endsWith("settings.json")) {
+        fs.unlinkSync(linkParent);
+        fs.symlinkSync(realB, linkParent, "dir");
+        throw Object.assign(new Error("Access is denied"), { code: "EACCES" });
+      }
+      return realRename(from, to);
+    });
+    try {
+      expect(() =>
+        files.writeSync(target, bytes('{"v":2}\n'), bytes('{"v":1}\n')),
+      ).toThrow(ChangedDuringWriteError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(calls).toBe(1);
+    expect(fs.readFileSync(path.join(realA, "settings.json"), "utf8")).toBe(
+      '{"v":1}\n',
+    );
+    expect(fs.readFileSync(path.join(realB, "settings.json"), "utf8")).toBe(
+      '{"v":1}\n',
+    );
+    expect(fs.readdirSync(realA)).toEqual(["settings.json"]);
+    expect(fs.readdirSync(realB)).toEqual(["settings.json"]);
   });
 });
 

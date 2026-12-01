@@ -11,8 +11,9 @@ import {
   digestOf,
   isCatalogued,
   isClaudeCache,
-  ownPendingWork,
   ownWork,
+  resolveOwnWork,
+  resolvePendingWork,
 } from "./accepted-installations.ts";
 import type {
   AcceptedInstallations,
@@ -1139,20 +1140,24 @@ export class AcceptedApply {
     held: string,
     expected: unknown,
   ): void {
-    const work = path.dirname(held);
-    if (!ownWork(destination, held)) {
-      if (exists(work)) {
+    const rawWork = path.dirname(held);
+    const bound = resolveOwnWork(destination, held);
+    if (bound === null) {
+      if (exists(rawWork)) {
         this.warn(
-          `Work folder left in place: ${work}: it is not one of ${destination}'s work folders`,
+          `Work folder left in place: ${rawWork}: it is not one of ${destination}'s work folders`,
         );
       }
       return;
     }
+    const { work, held: boundHeld } = bound;
     const kept = (): string | null => {
-      if (fs.readdirSync(work).some((name) => name !== path.basename(held))) {
+      if (
+        fs.readdirSync(work).some((name) => name !== path.basename(boundHeld))
+      ) {
         return "it holds more than the tree";
       }
-      if (!exists(held)) {
+      if (!exists(boundHeld)) {
         return null;
       }
       if (!(
@@ -1162,7 +1167,7 @@ export class AcceptedApply {
       )) {
         return "its record holds no image of the tree";
       }
-      if (!remnant(image(held), expected)) {
+      if (!remnant(image(boundHeld), expected)) {
         return "its tree is not the one its record holds";
       }
       return null;
@@ -1194,10 +1199,14 @@ export class AcceptedApply {
       if (receipt === null || !same(receipt.pending, pending)) {
         return false;
       }
+      const bound = resolvePendingWork(artifact.destination, pending);
+      if (bound === null) {
+        return false;
+      }
       this.owner.knownPending(artifact, pending);
       return (
         this.owner.stopped(artifact, pending) === "unstarted" &&
-        same(image(pending.staged), target)
+        same(image(bound.staged), target)
       );
     } catch {
       return false;
@@ -1234,13 +1243,14 @@ export class AcceptedApply {
   }
 
   private putBack(artifact: Artifact, pending: PendingRecord): void {
-    if (!ownPendingWork(artifact.destination, pending)) {
+    const bound = resolvePendingWork(artifact.destination, pending);
+    if (bound === null) {
       throw new ConcurrentEditError({
         message: `Unknown partial installation preserved: ${artifact.identity}`,
       });
     }
-    const destination = pending.target.path;
-    const displaced = pending.displaced;
+    const destination = bound.destination;
+    const displaced = bound.displaced;
     if (!exists(displaced)) {
       return;
     }
@@ -1287,20 +1297,21 @@ export class AcceptedApply {
     actual: Image,
   ): void {
     const artifact = prepared.artifact;
-    const destination = artifact.destination;
-    const staged = pending.staged;
-    const displaced = pending.displaced;
-    if (!ownPendingWork(destination, pending)) {
+    const bound = resolvePendingWork(artifact.destination, pending);
+    if (bound === null) {
       throw new ConcurrentEditError({
         message: `Unknown partial installation preserved: ${artifact.identity}`,
       });
     }
+    const destination = bound.destination;
+    const staged = bound.staged;
+    const displaced = bound.displaced;
     if (hasUnowned(actual)) {
       throw new ConcurrentEditError({
         message: `Unowned tree content preserved: ${destination}`,
       });
     }
-    fs.mkdirSync(path.dirname(staged), { recursive: true });
+    fs.mkdirSync(bound.work, { recursive: true });
     if (exists(staged)) {
       const found = image(staged);
       if (!(

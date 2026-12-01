@@ -355,29 +355,46 @@ function equalPyNumber(
   return BigInt(fltVal) === BigInt(intNum.lexeme);
 }
 
-function comparePyJson(
-  a: PyJson,
-  b: PyJson,
-  strictNumberType: boolean,
-): boolean {
+function asNumeric(value: PyJson): PyNumber | null {
+  if (value instanceof PyNumber) {
+    return value;
+  }
+  if (typeof value === "boolean") {
+    return new PyNumber(value ? "1" : "0");
+  }
+  return null;
+}
+
+function comparePyJson(a: PyJson, b: PyJson, strictTypes: boolean): boolean {
   if (a === b) {
     return true;
   }
   if (a === null || b === null) {
     return false;
   }
-  if (typeof a === "boolean" || typeof b === "boolean") {
-    return false;
-  }
   if (typeof a === "string" || typeof b === "string") {
     return false;
   }
-  if (a instanceof PyNumber || b instanceof PyNumber) {
-    return (
-      a instanceof PyNumber &&
-      b instanceof PyNumber &&
-      equalPyNumber(a, b, strictNumberType)
-    );
+  if (strictTypes) {
+    if (typeof a === "boolean" || typeof b === "boolean") {
+      return false;
+    }
+    if (a instanceof PyNumber || b instanceof PyNumber) {
+      return (
+        a instanceof PyNumber &&
+        b instanceof PyNumber &&
+        equalPyNumber(a, b, true)
+      );
+    }
+  } else if (
+    typeof a === "boolean" ||
+    typeof b === "boolean" ||
+    a instanceof PyNumber ||
+    b instanceof PyNumber
+  ) {
+    const na = asNumeric(a);
+    const nb = asNumeric(b);
+    return na !== null && nb !== null && equalPyNumber(na, nb, false);
   }
   if (Array.isArray(a) || Array.isArray(b)) {
     return (
@@ -385,7 +402,7 @@ function comparePyJson(
       Array.isArray(b) &&
       a.length === b.length &&
       a.every((item, index) =>
-        comparePyJson(item, b[index] ?? null, strictNumberType),
+        comparePyJson(item, b[index] ?? null, strictTypes),
       )
     );
   }
@@ -396,15 +413,15 @@ function comparePyJson(
     if (!b.has(key)) {
       return false;
     }
-    if (!comparePyJson(value, b.get(key) ?? null, strictNumberType)) {
+    if (!comparePyJson(value, b.get(key) ?? null, strictTypes)) {
       return false;
     }
   }
   return true;
 }
 
-/** Value equality for managed JSON fields: 1.0 equals 1, while true does not equal 1, and large integers compare
- * with arbitrary precision. */
+/** Python value equality for managed JSON fields: True == 1 == 1.0, False == 0 == 0.0, and large integers
+ * compare with arbitrary precision. */
 export function equalPyJson(a: PyJson, b: PyJson): boolean {
   return comparePyJson(a, b, false);
 }
@@ -511,6 +528,9 @@ export function pyOf(value: unknown): PyJson {
     return Number.isInteger(value)
       ? new PyNumber(String(value))
       : new PyNumber(floatRepr(value));
+  }
+  if (typeof value === "bigint") {
+    return new PyNumber(value.toString());
   }
   if (value instanceof PyNumber || value instanceof PyObject) {
     return value;

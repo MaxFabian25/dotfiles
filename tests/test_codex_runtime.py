@@ -431,6 +431,23 @@ class InstallTest(unittest.TestCase):
         with Runtime() as runtime:
             self.assertEqual(runtime.inspect(None), ())
 
+    def test_symlinked_staged_root_is_refused_without_changing_target_permissions(self):
+        with Runtime() as runtime:
+            pin = runtime.publish('26.1.1')
+            target_dir = runtime.roots.home / 'protected-target'
+            target_dir.mkdir()
+            os.chmod(target_dir, 0o500)
+            try:
+                runtime.work.mkdir(parents=True, exist_ok=True)
+                staged = runtime.work / 'staged'
+                staged.symlink_to(target_dir, target_is_directory=True)
+                with self.assertRaisesRegex(RuntimeError, 'symbolic link'):
+                    runtime.install(pin)
+                self.assertTrue(staged.is_symlink())
+                self.assertEqual(os.stat(target_dir).st_mode & 0o777, 0o500)
+            finally:
+                os.chmod(target_dir, 0o700)
+
 
 class PinTest(unittest.TestCase):
     PIN = rp.RuntimePin('26.1025.11240', f'{rp.ORIGIN}26.1025.11240/codex-primary-runtime-linux-x64-26.1025.11240.tar.xz',

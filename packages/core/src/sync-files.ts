@@ -84,6 +84,16 @@ function followed(target: string): string {
     : target;
 }
 
+function boundTarget(target: string): string {
+  const resolved = followed(target);
+  const parent = path.dirname(resolved);
+  try {
+    return path.join(fs.realpathSync(parent), path.basename(resolved));
+  } catch {
+    return resolved;
+  }
+}
+
 /** os.replace, again while Windows refuses it because another process holds the file open, re-checking
  * expected bytes and binding before each retry. */
 function replace(
@@ -209,25 +219,29 @@ export class Files {
     this.rememberSync(resolved);
     const folder = path.dirname(resolved);
     fs.mkdirSync(folder, { recursive: true });
+    const physicalFolder = fs.realpathSync(folder);
+    const physicalResolved = path.join(physicalFolder, path.basename(resolved));
     const temporary = path.join(
-      folder,
+      physicalFolder,
       `.sync-${crypto.randomBytes(6).toString("hex")}`,
     );
     const checkUnchanged = () => {
       if (
-        followed(target) !== resolved ||
-        !sameBytes(readIfFile(resolved), before)
+        boundTarget(target) !== physicalResolved ||
+        !sameBytes(readIfFile(physicalResolved), before)
       ) {
         throw changed;
       }
     };
     try {
-      const found = fs.statSync(resolved, { throwIfNoEntry: false })?.mode;
+      const found = fs.statSync(physicalResolved, {
+        throwIfNoEntry: false,
+      })?.mode;
       const mode = found === undefined ? 0o600 : found & 0o777;
       fs.writeFileSync(temporary, data, { mode, flag: "wx" });
       fs.chmodSync(temporary, mode);
       checkUnchanged();
-      replace(temporary, resolved, checkUnchanged, this.held);
+      replace(temporary, physicalResolved, checkUnchanged, this.held);
     } finally {
       fs.rmSync(temporary, { force: true });
     }

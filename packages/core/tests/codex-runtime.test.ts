@@ -8,6 +8,7 @@ import { Effect, Result } from "effect";
 import { DeviceRoots, FactValue, bytesDigest } from "../src/index.ts";
 import type { Difference, RuntimePin } from "../src/index.ts";
 import {
+  CodexRuntimeError,
   inspectCodexRuntime,
   installCodexRuntime,
 } from "../src/codex-runtime.ts";
@@ -1600,6 +1601,66 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
       const home = makeHome();
       await installed_(home, pin, server);
       expect(await inspect(home, pin)).toEqual([]);
+    }
+  });
+
+  test("refuses a symlinked staged root without changing target permissions", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const pin = server.publish("26.1.1");
+    const targetDir = path.join(home.roots.home, "protected-target");
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.chmodSync(targetDir, 0o500);
+    try {
+      fs.mkdirSync(home.work, { recursive: true });
+      const staged = path.join(home.work, "staged");
+      fs.symlinkSync(targetDir, staged);
+      const error = await refused(home, pin, server);
+      expect(error.tag).toBe("CodexRuntimeError");
+      expect(error.message).toContain("symbolic link");
+      expect(fs.lstatSync(staged).isSymbolicLink()).toBe(true);
+      expect(fs.statSync(targetDir).mode & 0o777).toBe(0o500);
+    } finally {
+      fs.chmodSync(targetDir, 0o700);
+    }
+  });
+
+  test("closes the archive file descriptor if a synchronous byte-source callback throws", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const pin = server.publish("26.1.1");
+    const openFds = new Set<number>();
+    const realOpen = fs.openSync;
+    const realClose = fs.closeSync;
+    const openSpy = spyOn(fs, "openSync").mockImplementation(
+      (target, flags, mode) => {
+        const fd = realOpen(target, flags, mode);
+        if (String(target).endsWith("archive.tar.xz")) {
+          openFds.add(fd);
+        }
+        return fd;
+      },
+    );
+    const closeSpy = spyOn(fs, "closeSync").mockImplementation((fd) => {
+      openFds.delete(fd);
+      return realClose(fd);
+    });
+    try {
+      const result = await Effect.runPromise(
+        Effect.result(
+          installCodexRuntime(pin, home.roots, {
+            fetch: () => {
+              throw new CodexRuntimeError({ message: "sync fetch boom" });
+            },
+            say: () => {},
+          }).pipe(Effect.provide(ProcessLock.layer)),
+        ),
+      );
+      expect(Result.isFailure(result)).toBe(true);
+      expect([...openFds]).toEqual([]);
+    } finally {
+      closeSpy.mockRestore();
+      openSpy.mockRestore();
     }
   });
 });

@@ -40,6 +40,7 @@ import type {
   Setup,
 } from "../src/index.ts";
 import { lockHeldText } from "../src/portable.ts";
+import { ownPendingWork } from "../src/accepted-installations.ts";
 import {
   asRecord,
   check,
@@ -950,6 +951,63 @@ describe("a move Windows refuses", () => {
       ).toBe(false);
       expect(read(file)).toBe(tampered);
     }
+  });
+
+  test("pending receipt validation rejects parent-traversal segments and missing parents below a symlinked ancestor", async () => {
+    const f = fixture();
+    const { loose } = await releaseInPlace(f);
+    const refused = refusing(f, (_source, target) => target === loose);
+    try {
+      await stopped(f);
+    } finally {
+      refused.restore();
+    }
+    const file = receiptFile(f, LOOSE);
+    const raw = asRecord(JSON.parse(read(file)));
+    const pending = asRecord(raw["pending"]);
+    const workName = path.basename(path.dirname(String(pending["staged"])));
+    // 1. Parent-traversal (`..`) segments in receipt-supplied paths are rejected and receipt is preserved.
+    const traversalStaged = `${path.dirname(loose)}${path.sep}subdir${path.sep}..${path.sep}${workName}${path.sep}staged`;
+    const traversalUpdated = {
+      ...raw,
+      pending: { ...pending, staged: traversalStaged },
+    };
+    const traversalText = `${JSON.stringify(traversalUpdated, null, 2)}\n`;
+    write(file, traversalText);
+    const message = await stopped(f);
+    expect(message).toContain(
+      `Unknown partial installation preserved: ${LOOSE}`,
+    );
+    expect(read(file)).toBe(traversalText);
+
+    // 2. Missing immediate parent below a symlinked ancestor is rejected by ownPendingWork without creating anything.
+    const outside = path.join(f.roots.home, "outside-real");
+    fs.mkdirSync(outside, { recursive: true });
+    const linkAncestor = path.join(f.roots.home, "linked-ancestor");
+    fs.symlinkSync(outside, linkAncestor, "dir");
+    const missingParent = path.join(linkAncestor, "missing-child");
+    const linkedDest = path.join(missingParent, "loose");
+    const linkedWork = path.join(
+      missingParent,
+      `.sync-loose-${"a".repeat(32)}`,
+    );
+    const syntheticPending: Parameters<typeof ownPendingWork>[1] = {
+      target: {
+        path: linkedDest,
+        image: { kind: "absent" },
+        intent: "sha256:test",
+        bindings: [],
+      },
+      before: { kind: "absent" },
+      before_path: linkedDest,
+      bindings: [],
+      destination_before: { kind: "absent" },
+      staged: path.join(linkedWork, "staged"),
+      displaced: path.join(linkedWork, "displaced"),
+      swap_before: { kind: "absent" },
+    };
+    expect(ownPendingWork(linkedDest, syntheticPending)).toBe(false);
+    expect(fs.existsSync(path.join(outside, "missing-child"))).toBe(false);
   });
 
   test("of a receipt save stops the sync, and the next sync finishes (test_a_pending_replacement_whose_first_save_windows_refuses_stops_the_sync_and_the_next_sync_finishes)", async () => {

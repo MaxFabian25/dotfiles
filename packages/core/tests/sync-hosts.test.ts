@@ -15,6 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
 import { inspectNativeMarketplace } from "../src/claude-host.ts";
+import { GIT_BASE_ARGS } from "../src/host-state.ts";
 import {
   ApplyError,
   FactValue,
@@ -577,8 +578,9 @@ describe("marketplaces", () => {
 
   test("claude native marketplace converges after interruption between settings.json and known_marketplaces.json", async () => {
     const f = bare();
+    const [gitBin, ...gitBase] = GIT_BASE_ARGS;
     const runGit = (cwd: string, ...args: ReadonlyArray<string>): string =>
-      execFileSync("git", args, {
+      execFileSync(gitBin ?? "git", [...gitBase, ...args], {
         cwd,
         encoding: "utf8",
         env: {

@@ -4,6 +4,7 @@ import { Data, Schema } from "effect";
 import { isPlainRecord } from "./host-state.ts";
 import type { DeviceRoots, Platform } from "./host-state.ts";
 import {
+  PyNumber,
   PyObject,
   dumpsPyJson,
   encodeStrictUtf8,
@@ -12,6 +13,7 @@ import {
   parsePyJson,
   pyOf,
 } from "./py-json.ts";
+import type { PyJson } from "./py-json.ts";
 import { patchTomlFields } from "./sync-settings.ts";
 import { editToml } from "./toml-edit.ts";
 
@@ -106,6 +108,36 @@ function stripBom(data: Uint8Array): {
   return { text: decoded, hasBom };
 }
 
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
+function pyToPlain(value: PyJson): unknown {
+  if (
+    value === null ||
+    typeof value === "boolean" ||
+    typeof value === "string"
+  ) {
+    return value;
+  }
+  if (value instanceof PyNumber) {
+    if (value.isInt) {
+      const big = BigInt(value.lexeme);
+      return big >= MIN_SAFE_BIGINT && big <= MAX_SAFE_BIGINT
+        ? Number(big)
+        : big;
+    }
+    return Number(value.lexeme);
+  }
+  if (Array.isArray(value)) {
+    return value.map(pyToPlain);
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of value.entries) {
+    out[k] = pyToPlain(v);
+  }
+  return out;
+}
+
 function parseDocument(
   data: Uint8Array | null,
   syntax: "json" | "toml",
@@ -126,13 +158,26 @@ function parseDocument(
   if (text.trim().length === 0) {
     return {};
   }
-  const parsed: unknown = JSON.parse(text);
-  if (!isPlainRecord(parsed)) {
+  let parsed: PyJson;
+  try {
+    parsed = parsePyJson(text);
+  } catch (error) {
+    throw new ConfigurationError({
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+  if (!isPyObject(parsed)) {
     throw new ConfigurationError({
       message: "A managed JSON file must hold an object",
     });
   }
-  return parsed;
+  const plain = pyToPlain(parsed);
+  if (!isPlainRecord(plain)) {
+    throw new ConfigurationError({
+      message: "A managed JSON file must hold an object",
+    });
+  }
+  return plain;
 }
 
 function npmrcLines(text: string): {

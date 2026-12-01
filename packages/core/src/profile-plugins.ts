@@ -547,6 +547,7 @@ function moveCopy(
   planned: Image,
   to: string,
   held: HeldRetries,
+  warn: (line: string) => void,
 ): void {
   try {
     whileHeld(
@@ -585,7 +586,6 @@ function moveCopy(
           message: `Cross-device backup copy failed verification: ${to}`,
         });
       }
-      fs.rmSync(work, { recursive: true, force: true });
     } catch (copyError) {
       fs.rmSync(to, { recursive: true, force: true });
       if (movedAside) {
@@ -601,6 +601,14 @@ function moveCopy(
         fs.rmSync(work, { recursive: true, force: true });
       }
       throw copyError;
+    }
+    // Destination `to` is now verified against `aside`. Never delete `to` if removing `work`/`aside` fails.
+    try {
+      fs.rmSync(work, { recursive: true, force: true });
+    } catch (cleanupError) {
+      warn(
+        `Cross-device move remnant left aside: ${work}, from ${from}: ${failureText(cleanupError)}`,
+      );
     }
   }
 }
@@ -712,6 +720,7 @@ export function applyMirrors(
               planned,
               path.join(backup, path.basename(from)),
               held,
+              warn,
             );
           }
         }
@@ -736,7 +745,7 @@ export function applyMirrors(
               try {
                 // A copy across file systems that stopped part-way left part of one under this name.
                 unchangedCopy(saved, planned);
-                moveCopy(saved, planned, from, held);
+                moveCopy(saved, planned, from, held, warn);
                 continue;
               } catch (failure) {
                 reason = failureText(failure);

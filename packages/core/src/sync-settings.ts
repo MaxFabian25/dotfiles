@@ -65,11 +65,13 @@ export function everySkillOff(
 ): void {
   const rows = document.rows(SKILL_ROWS);
   const added: Array<TomlFields> = [];
+  let changed = false;
   for (const name of [...new Set(names)].sort(compareCodePoints)) {
     const matching = rows.filter((row) => row.get("name") === name);
     for (const row of matching) {
       if (row.get("enabled") !== false) {
         row.set("enabled", false);
+        changed = true;
       }
     }
     if (matching.length === 0) {
@@ -80,7 +82,9 @@ export function everySkillOff(
     }
   }
   if (added.length > 0) {
-    document.appendRows(SKILL_ROWS, added);
+    document.appendRows(SKILL_ROWS, added, rows);
+  } else if (changed && !document.hasRowSections(SKILL_ROWS)) {
+    document.assignRows(SKILL_ROWS, rows, []);
   }
 }
 

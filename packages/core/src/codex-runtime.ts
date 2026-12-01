@@ -777,7 +777,17 @@ function writeAll(handle: number, bytes: Uint8Array): void {
 
 // _delete: a tree this device adopted may hold read-only folders, so every folder is made writable first.
 function deleteTree(tree: string): void {
-  if (probe(tree, true) === undefined) {
+  const root = probe(tree, false);
+  if (root === undefined) {
+    return;
+  }
+  if (root.isSymbolicLink()) {
+    throw new CodexRuntimeError({
+      message: `${tree} is a symbolic link; refusing to remove an unrecognised entry`,
+    });
+  }
+  if (!root.isDirectory()) {
+    fs.unlinkSync(tree);
     return;
   }
   const folders = [tree];
@@ -789,7 +799,8 @@ function deleteTree(tree: string): void {
     fs.chmodSync(folder, 0o700);
     for (const name of fs.readdirSync(folder)) {
       const child = path.join(folder, name);
-      if (fs.lstatSync(child).isDirectory()) {
+      const childStat = fs.lstatSync(child);
+      if (!childStat.isSymbolicLink() && childStat.isDirectory()) {
         folders.push(child);
       }
     }
@@ -923,10 +934,11 @@ async function fetchArchive(
   const hasher = new Bun.CryptoHasher("sha256");
   let total = 0;
   const handle = fs.openSync(file, "wx");
-  const source = fetch(pin.url, signal);
-  const asyncIterator =
-    Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : null;
+  let asyncIterator: AsyncIterator<Uint8Array> | null = null;
   try {
+    const source = fetch(pin.url, signal);
+    asyncIterator =
+      Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : null;
     if (asyncIterator !== null) {
       for (;;) {
         const next = await raceAbort(asyncIterator.next(), signal);
@@ -1039,12 +1051,21 @@ async function prepare(
     });
   }
   fs.mkdirSync(paths.work, { recursive: true });
+  const refuseLinkedStage = () => {
+    if (probe(paths.staged, false)?.isSymbolicLink() === true) {
+      throw new CodexRuntimeError({
+        message: `${paths.staged} is a symbolic link; refusing to overwrite an unrecognised staging entry`,
+      });
+    }
+  };
+  refuseLinkedStage();
   let touchedStaged = false;
   try {
     say(
       `Codex runtime ${pin.version}: downloading ${megabytes(BigInt(pin.archiveBytes))}`,
     );
     await fetchArchive(fetch, pin, archive, signal);
+    refuseLinkedStage();
     touchedStaged = true;
     deleteTree(paths.staged);
     await extract(archive, paths.staged, signal);
