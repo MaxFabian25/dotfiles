@@ -3,10 +3,10 @@
 # ~/.cache/codex-runtimes/codex-primary-runtime and registers its catalog with Codex.
 # `codex_runtime.py review --write` writes this file from LATEST.json and the archive. Do not edit it by hand.
 public = true
-version = "26.1123.11515"
-url = "https://persistent.oaistatic.com/codex-primary-runtime/26.1123.11515/codex-primary-runtime-linux-x64-26.1123.11515.tar.xz"
-archive = "sha256:20e243f791cf0aa87380ba7c7ac7977100d113adc197edf65e2944a765d00b89"
-archive_bytes = 353956132
-tree = "sha256:cb426436ab8b4ca7276a986513cf66b521f12f4d7322a130ff2c6339a1f470cc"
-tree_bytes = 1471684333
+version = "26.1130.11929"
+url = "https://persistent.oaistatic.com/codex-primary-runtime/26.1130.11929/codex-primary-runtime-linux-x64-26.1130.11929.tar.xz"
+archive = "sha256:5c214bc8abe6661f58dac8f184cfde8b9c2d02f91cd20fe3463bdfda7ec59bb9"
+archive_bytes = 352198152
+tree = "sha256:4d9dd6e824c70fbb1440937f0771aaa7a5fc7c38d255b4ac677a313a17694c82"
+tree_bytes = 1451927242
 plugins = ["documents", "pdf", "presentations", "spreadsheets", "template-creator"]
