@@ -437,6 +437,7 @@ class InstallTest(unittest.TestCase):
             target_dir = runtime.roots.home / 'protected-target'
             target_dir.mkdir()
             os.chmod(target_dir, 0o500)
+            before_mode = os.stat(target_dir).st_mode & 0o777
             try:
                 runtime.work.mkdir(parents=True, exist_ok=True)
                 staged = runtime.work / 'staged'
@@ -444,7 +445,7 @@ class InstallTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'symbolic link'):
                     runtime.install(pin)
                 self.assertTrue(staged.is_symlink())
-                self.assertEqual(os.stat(target_dir).st_mode & 0o777, 0o500)
+                self.assertEqual(os.stat(target_dir).st_mode & 0o777, before_mode)
             finally:
                 os.chmod(target_dir, 0o700)
 
