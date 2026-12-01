@@ -38,6 +38,9 @@ _FETCHED = '.codex-marketplace-install.json'
 # A listing with no warm cache downloads Codex's whole remote catalog. On 2026-11-10 that took 167 to 200 seconds on
 # two machines, and at the general limit every Codex fact came back unread, which stopped each pull and release.
 PLUGIN_LISTING_SECONDS = 300
+# A cold `codex app-server --stdio` initialize + `hooks/list` round-trip took 32.1 seconds on Windows on 2026-12-01
+# (warm took 8.6 seconds), exceeding the 30-second default and leaving Codex hook facts unread.
+HOOKS_LIST_SECONDS = 120
 # The catalog of the plugins Codex installs through the user's account.
 ACCOUNT = 'openai-curated-remote'
 # The subject `<plugin>:*`, a SKILL fact for an account plugin turned off: an off row for every skill Codex lists from
@@ -119,7 +122,7 @@ def _stray_approvals(names, defined: set[str]) -> tuple[int, dict[str, str]]:
     return stray, {source: keys for source, keys in files.items() if isinstance(keys, str)}
 
 
-def _approved_hooks(cli: Sequence[str], home: Path, timeout: float = 30, *, codex_home: Path | None = None) -> frozenset[str]:
+def _approved_hooks(cli: Sequence[str], home: Path, timeout: float = HOOKS_LIST_SECONDS, *, codex_home: Path | None = None) -> frozenset[str]:
     environment = portable.native_cli_environment()
     if codex_home is not None:
         environment['CODEX_HOME'] = str(codex_home)
