@@ -58,6 +58,7 @@ const CODEX_CATALOGS = CATALOGS.codex;
 const ENGINE_MP = ENGINE_MARKETPLACE.codex;
 const FETCHED_RECORD = ".codex-marketplace-install.json";
 const PLUGIN_LISTING_TIMEOUT_MS = 300_000;
+const HOOKS_LIST_TIMEOUT_MS = 120_000;
 const ACCOUNT_CATALOG = "openai-curated-remote";
 const EVERY_SKILL = "*";
 
@@ -232,7 +233,7 @@ export const readApprovedHooks = (
       }),
   }).pipe(
     Effect.timeoutOrElse({
-      duration: 30_000,
+      duration: HOOKS_LIST_TIMEOUT_MS,
       orElse: () =>
         Effect.fail(
           new UnreadError({ message: "Native hooks/list timed out" }),
@@ -1692,7 +1693,7 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
           message: `Native hook state is unreadable: ${errorMessage(error)}`,
         }),
     }).pipe(
-      Effect.timeout(30_000),
+      Effect.timeout(HOOKS_LIST_TIMEOUT_MS),
       Effect.match({
         onSuccess: (approved) => ({ ok: true as const, approved }),
         onFailure: (error) => ({ ok: false as const, error }),
