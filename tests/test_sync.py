@@ -907,7 +907,7 @@ class NativeGitMarketplaceTest(unittest.TestCase):
                     if change == 'path':
                         record['skills']['installLocation'] = str(self.upstream)
                     else:
-                        record['skills']['source']['ref'] = 'different'
+                        record['skills']['source']['url'] = 'https://github.com/elsewhere/skills.git'
                     self.registry.write_text(json.dumps(record))
                 with patch.object(self.operation.builder.sources, 'checkout') as write:
                     with self.assertRaises(RuntimeError):
@@ -917,6 +917,20 @@ class NativeGitMarketplaceTest(unittest.TestCase):
                 git(self.cache, 'remote', 'set-url', 'origin', self.url)
                 (self.cache / '.claude-plugin/marketplace.json').write_bytes((self.upstream / '.claude-plugin/marketplace.json').read_bytes())
                 self.registry.write_bytes(before[1])
+
+    def test_interrupted_native_pin_between_settings_and_registry_converges_on_retry(self):
+        self.register()
+        settings = json.loads(self.settings.read_bytes())
+        settings['extraKnownMarketplaces']['skills']['source']['ref'] = self.pin
+        settings['extraKnownMarketplaces']['skills']['autoUpdate'] = False
+        self.settings.write_text(json.dumps(settings))
+        self.operation._marketplaces()
+        self.assertEqual(self.commands, [])
+        self.assertEqual(git(self.cache, 'rev-parse', 'HEAD'), self.pin)
+        self.assertEqual((self.cache / '.git/HEAD').read_text().strip(), self.pin)
+        registered = json.loads(self.registry.read_bytes())['skills']
+        self.assertEqual(registered['source'], {'source': 'git', 'url': self.url, 'ref': self.pin})
+        self.assertIs(registered['autoUpdate'], False)
 
 
 class RehearsalTest(unittest.TestCase):

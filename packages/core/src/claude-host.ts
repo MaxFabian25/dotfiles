@@ -144,6 +144,11 @@ function shallowEqualJson(a: unknown, b: unknown): boolean {
   return false;
 }
 
+function withoutRef(source: Record<string, unknown>): Record<string, unknown> {
+  const { ref: _ref, ...rest } = source;
+  return rest;
+}
+
 export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
   function* (
     roots: DeviceRoots,
@@ -156,11 +161,15 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
     }
     const source = isPlainRecord(configured["source"])
       ? configured["source"]
-      : {};
-    const regSource = registered["source"];
-    const kind = source["source"];
+      : null;
+    const regSource = isPlainRecord(registered["source"])
+      ? registered["source"]
+      : null;
+    const kind = source?.["source"];
     if (
-      !shallowEqualJson(source, regSource) ||
+      source === null ||
+      regSource === null ||
+      !shallowEqualJson(withoutRef(source), withoutRef(regSource)) ||
       (kind !== "git" && kind !== "github")
     ) {
       return yield* new UnreadError({
@@ -252,6 +261,7 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
     const pinned =
       detached &&
       source["ref"] === found.head &&
+      regSource["ref"] === found.head &&
       configured["autoUpdate"] === false &&
       registered["autoUpdate"] === false;
     return {

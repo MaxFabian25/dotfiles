@@ -10,9 +10,11 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
+import { inspectNativeMarketplace } from "../src/claude-host.ts";
 import {
   ApplyError,
   FactValue,
@@ -569,6 +571,169 @@ describe("marketplaces", () => {
     );
     expect(logged(f)).toEqual([]);
     expect(read(skill)).toBe("Written by hand during the sync.\n");
+  });
+
+  test("claude native marketplace converges after interruption between settings.json and known_marketplaces.json", async () => {
+    const f = bare();
+    const runGit = (cwd: string, ...args: ReadonlyArray<string>): string =>
+      execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      }).trim();
+
+    const upstream = path.join(f.dir, "upstream");
+    fs.mkdirSync(path.join(upstream, ".claude-plugin"), { recursive: true });
+    runGit(upstream, "init", "-b", "main");
+    write(
+      path.join(upstream, ".claude-plugin", "marketplace.json"),
+      JSON.stringify({ name: "skills" }),
+    );
+    write(path.join(upstream, "source"), "Release 1\n");
+    runGit(upstream, "add", ".");
+    runGit(upstream, "commit", "-m", "v1");
+    const oldCommit = runGit(upstream, "rev-parse", "HEAD");
+
+    write(path.join(upstream, "source"), "Release 2\n");
+    runGit(upstream, "add", ".");
+    runGit(upstream, "commit", "-m", "v2");
+    const newCommit = runGit(upstream, "rev-parse", "HEAD");
+
+    const cache = path.join(
+      f.roots.claudeHome,
+      "plugins",
+      "marketplaces",
+      "skills",
+    );
+    fs.mkdirSync(path.dirname(cache), { recursive: true });
+    runGit(f.dir, "clone", upstream, cache);
+    runGit(cache, "checkout", "--detach", oldCommit);
+
+    const settingsPath = path.join(f.roots.claudeHome, "settings.json");
+    const registryPath = path.join(
+      f.roots.claudeHome,
+      "plugins",
+      "known_marketplaces.json",
+    );
+    // Simulate a kill after settings.json switched to newCommit and before known_marketplaces.json updated.
+    write(
+      settingsPath,
+      JSON.stringify({
+        extraKnownMarketplaces: {
+          skills: {
+            source: { source: "git", url: upstream, ref: newCommit },
+            autoUpdate: false,
+          },
+        },
+      }),
+    );
+    write(
+      registryPath,
+      JSON.stringify({
+        skills: {
+          source: { source: "git", url: upstream, ref: oldCommit },
+          installLocation: cache,
+          autoUpdate: false,
+        },
+      }),
+    );
+
+    const before = await Effect.runPromise(
+      inspectNativeMarketplace(
+        f.roots,
+        "skills",
+        {
+          source: { source: "git", url: upstream, ref: newCommit },
+          autoUpdate: false,
+        },
+        {
+          source: { source: "git", url: upstream, ref: oldCommit },
+          installLocation: cache,
+          autoUpdate: false,
+        },
+      ).pipe(Effect.provide(HOST_LAYERS)),
+    );
+    expect(before?.pinned).toBe(false);
+    expect(before?.commit).toBe(oldCommit);
+
+    f.setup = {
+      ...f.setup,
+      repos: {
+        skills: {
+          entryKind: "repo",
+          name: "skills",
+          visibility: "public",
+          note: "",
+          url: upstream,
+          commit: newCommit,
+          codex: null,
+          claude: { name: "skills", sparse: [] },
+        },
+      },
+    };
+
+    await runSteps(
+      operation(
+        f,
+        hostPlan([
+          difference(
+            { host: "claude", surface: "marketplace", subject: "skills" },
+            FactValue.GitMarketplace({ url: upstream, commit: newCommit }),
+            "skills",
+          ),
+        ]),
+      ),
+    );
+
+    expect(logged(f)).toEqual([]);
+    expect(runGit(cache, "rev-parse", "HEAD")).toBe(newCommit);
+    expect(read(path.join(cache, ".git", "HEAD")).trim()).toBe(newCommit);
+    const registryAfter: unknown = JSON.parse(read(registryPath));
+    expect(registryAfter).toEqual({
+      skills: {
+        source: {
+          source: "git",
+          url: upstream,
+          ref: newCommit,
+        },
+        installLocation: cache,
+        autoUpdate: false,
+      },
+    });
+
+    // A non-ref source disagreement (e.g. different URL) is still rejected as Unread.
+    const urlMismatch = await Effect.runPromise(
+      inspectNativeMarketplace(
+        f.roots,
+        "skills",
+        {
+          source: { source: "git", url: upstream, ref: newCommit },
+          autoUpdate: false,
+        },
+        {
+          source: {
+            source: "git",
+            url: "https://github.com/elsewhere/skills.git",
+            ref: newCommit,
+          },
+          installLocation: cache,
+          autoUpdate: false,
+        },
+      ).pipe(Effect.provide(HOST_LAYERS)),
+    ).then(
+      () => "ok",
+      (error: unknown) =>
+        String(error instanceof Error ? error.message : error),
+    );
+    expect(urlMismatch).toContain(
+      "Native marketplace source disagrees with settings: skills",
+    );
   });
 });
 

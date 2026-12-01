@@ -330,6 +330,32 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(observation.facts[key(S.MARKETPLACE, 'interfaces')].value,
                          hs.GitMarketplace('https://github.com/example/interfaces.git', None))
 
+    def test_native_git_ref_disagreement_between_settings_and_registry_is_unpinned_not_unknown(self):
+        for filename, nested in (('settings.json', True), ('plugins/known_marketplaces.json', False)):
+            with self.subTest(filename=filename), Device() as device:
+                device.native_git_marketplace()
+                path = device.roots.claude_home / filename
+                data = json.loads(path.read_text())
+                entries = data['extraKnownMarketplaces'] if nested else data
+                entries['interfaces']['source']['ref'] = OLD
+                path.write_text(json.dumps(data))
+                observation = device.state().observe(hs.Request())
+                self.assertEqual(observation.facts[key(S.MARKETPLACE, 'interfaces')].value,
+                                 hs.GitMarketplace('https://github.com/example/interfaces.git', None))
+                self.assertFalse(any(u.subjects == frozenset({'interfaces'}) for u in observation.unknown))
+
+    def test_native_git_url_disagreement_between_settings_and_registry_is_unknown(self):
+        with Device() as device:
+            device.native_git_marketplace()
+            path = device.roots.claude_home / 'plugins/known_marketplaces.json'
+            data = json.loads(path.read_text())
+            data['interfaces']['source']['url'] = 'https://github.com/other/interfaces.git'
+            path.write_text(json.dumps(data))
+            observation = device.state().observe(hs.Request())
+        self.assertNotIn(key(S.MARKETPLACE, 'interfaces'), observation.facts)
+        self.assertTrue(any(u.subjects == frozenset({'interfaces'}) and 'source disagrees' in u.reason
+                            for u in observation.unknown))
+
     def test_dirty_native_git_cache_is_unknown_instead_of_pinned(self):
         with Device() as device:
             native, _ = device.native_git_marketplace()
