@@ -119,6 +119,14 @@ export function revokeHookTrust(
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function tomlValueOf(value: unknown, where: string): TomlValue {
   if (
     typeof value === "string" ||
@@ -133,12 +141,22 @@ function tomlValueOf(value: unknown, where: string): TomlValue {
   if (Array.isArray(value)) {
     return value.map((item) => tomlValueOf(item, where));
   }
+  if (isPlainObject(value)) {
+    const out: Record<string, TomlValue> = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[key] = tomlValueOf(item, `${where}.${key}`);
+    }
+    return out;
+  }
   throw new TomlEditError({
-    message: `${where}: this engine writes only strings, numbers, booleans and arrays of them`,
+    message: `${where}: this engine writes only strings, numbers, booleans, arrays and inline tables of them`,
   });
 }
 
 function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b || (Number.isNaN(a) && Number.isNaN(b))) {
+    return true;
+  }
   if (Array.isArray(a) || Array.isArray(b)) {
     return (
       Array.isArray(a) &&
@@ -147,7 +165,14 @@ function sameValue(a: unknown, b: unknown): boolean {
       a.every((item, i) => sameValue(item, b[i]))
     );
   }
-  return a === b;
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => Object.hasOwn(b, key) && sameValue(a[key], b[key]))
+    );
+  }
+  return false;
 }
 
 // The TOML half of configuration.patch_fields: each managed key set where it differs, with the tables on
