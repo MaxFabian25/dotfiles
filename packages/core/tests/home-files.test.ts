@@ -819,6 +819,28 @@ describe("Windows hooks", () => {
     }
   });
 
+  test("the Windows-hooks settings backup folder stamp carries microsecond precision", async () => {
+    const stamps: Array<string> = [];
+    for (let i = 0; i < 5; i += 1) {
+      const w = new HooksFixture();
+      w.write(".claude/settings.json", { model: `run-${String(i)}` });
+      await w.delivered();
+      const backups = path.join(w.state, "home-file-backups");
+      const settingsFolders = fs
+        .readdirSync(backups)
+        .filter((stamp) =>
+          fs
+            .readdirSync(path.join(backups, stamp))
+            .includes("0001-settings.json"),
+        );
+      expect(settingsFolders).toHaveLength(1);
+      const stamp = settingsFolders[0] ?? "";
+      expect(stamp).toMatch(/^\d{8}T\d{12}Z$/u);
+      stamps.push(stamp);
+    }
+    expect(stamps.every((stamp) => stamp.endsWith("000Z"))).toBe(false);
+  });
+
   test("a manifest's other keys are ignored", async () => {
     const w = new HooksFixture();
     fs.writeFileSync(w.manifest, JSON.stringify({ ...w.document, version: 1 }));
