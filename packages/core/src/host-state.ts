@@ -222,6 +222,26 @@ export function bytesDigest(data: Uint8Array | string): Digest {
   return `sha256:${hasher.digest("hex")}`;
 }
 
+// JSON.stringify escapes lone surrogates and emits valid pairs as Unicode. An
+// even number of backslashes before "u" spells literal text, not an escape.
+const LONE_SURROGATE_ESCAPE =
+  /(?<!\\)(?:\\\\)*\\u[dD][89a-fA-F][0-9a-fA-F]{2}/u;
+
+/** RFC 8785 serialization at the lock and installation receipt boundary. */
+export function stringifyCanonicalJson(value: unknown): string {
+  const json = Effect.runSync(encodeCanonicalJson(value));
+  if (LONE_SURROGATE_ESCAPE.test(json)) {
+    throw new TypeError(
+      "Lone surrogate cannot be serialized as canonical JSON",
+    );
+  }
+  return json;
+}
+
+export function canonicalJsonDigest(value: unknown): Digest {
+  return bytesDigest(stringifyCanonicalJson(value));
+}
+
 export function cloneUrl(raw: string): string {
   const text = raw.trim().replace(/\/+$/u, "");
   const match =
@@ -441,9 +461,8 @@ function collectTreeFiles(
   return out;
 }
 
-// Temporary Wave 1 shadow-parity helper matching Python's json.dumps(..., ensure_ascii=True)
-// for non-ASCII paths in tree_digest until Wave 3 performs the one-time RFC 8785 re-lock.
-// ensure_ascii escapes all but space to tilde, so DEL (0x7f) as well, which JSON.stringify leaves as it is.
+// The historical spelling of paths in backup indexes, home-file delivery records,
+// and the runtime pin's TOML. These serialized strings are not hashed.
 export function escapeJsonNonAscii(jsonText: string): string {
   let out = "";
   for (let i = 0; i < jsonText.length; i += 1) {
@@ -550,12 +569,10 @@ function computeTreeDigest(
       digests[entry.relative] = hasher.digest("hex");
     }
 
-    const canonical = yield* encodeCanonicalJson(digests).pipe(
-      Effect.mapError(
-        (error) => new HostStateError({ message: error.message }),
-      ),
-    );
-    return bytesDigest(escapeJsonNonAscii(canonical));
+    return yield* Effect.try({
+      try: () => canonicalJsonDigest(digests),
+      catch: (error) => new HostStateError({ message: errorMessage(error) }),
+    });
   });
 }
 
@@ -786,8 +803,7 @@ export class DeviceRoots {
       hasher.update(finalBytes);
       digests[file.relative] = hasher.digest("hex");
     }
-    const canonical = Effect.runSync(encodeCanonicalJson(digests));
-    return bytesDigest(escapeJsonNonAscii(canonical));
+    return canonicalJsonDigest(digests);
   }
 }
 

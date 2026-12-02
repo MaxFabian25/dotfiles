@@ -2,55 +2,32 @@ import { compareCodeUnits, isPlainRecord } from "./host-state.ts";
 import { canonicalizeEntry } from "./description.ts";
 import type { Lock, LooseSkill, NoteRule, Package } from "./description.ts";
 
-// Receipts and projection intents that the Python engine wrote hold digests of Python's
-// json.dumps(..., sort_keys=True, ensure_ascii=False), so the plan reproduces those bytes: compact
-// separators without an indent, and Python's ", "/": " layout with one. JSON.stringify escapes strings
-// as Python does with ensure_ascii=False. A whole-number float such as 3.0 reads back as 3 here, so a
-// value Python spells "3.0" digests differently; no managed value holds one.
-export function pythonJson(
-  value: unknown,
-  options?: { readonly indent?: number | undefined },
-): string {
-  const indent = options?.indent;
-  const render = (item: unknown, depth: number): string => {
-    if (item === null || item === undefined) {
-      return "null";
-    }
-    if (typeof item === "boolean") {
-      return item ? "true" : "false";
-    }
-    if (typeof item === "number" || typeof item === "bigint") {
-      return String(item);
-    }
-    if (typeof item === "string") {
-      return JSON.stringify(item);
-    }
-    const open =
-      indent === undefined ? "" : `\n${" ".repeat(indent * (depth + 1))}`;
-    const close = indent === undefined ? "" : `\n${" ".repeat(indent * depth)}`;
-    const keySep = indent === undefined ? ":" : ": ";
-    if (Array.isArray(item)) {
-      if (item.length === 0) {
-        return "[]";
-      }
-      const parts = item.map((elem: unknown) => render(elem, depth + 1));
-      return `[${open}${parts.join(`,${open}`)}${close}]`;
-    }
-    if (isPlainRecord(item)) {
-      const entries = Object.entries(item)
-        .filter(([, v]) => v !== undefined)
-        .sort(([a], [b]) => compareCodeUnits(a, b));
-      if (entries.length === 0) {
-        return "{}";
-      }
-      const parts = entries.map(
-        ([k, v]) => `${JSON.stringify(k)}${keySep}${render(v, depth + 1)}`,
-      );
-      return `{${open}${parts.join(`,${open}`)}${close}}`;
-    }
-    throw new TypeError(`Unsupported JSON value: ${typeof item}`);
-  };
-  return render(value, 0);
+// Comparison of local evidence preserves the values a config reader can return, including
+// integers beyond JSON's interoperable range. Lock and receipt hashes use JCS instead.
+export function comparisonKey(value: unknown): string {
+  if (value === null || value === undefined) {
+    return "null";
+  }
+  if (
+    typeof value === "boolean" ||
+    typeof value === "number" ||
+    typeof value === "bigint"
+  ) {
+    return String(value);
+  }
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(comparisonKey).join(",")}]`;
+  }
+  if (isPlainRecord(value)) {
+    const entries = Object.entries(value)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => compareCodeUnits(a, b));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${comparisonKey(item)}`).join(",")}}`;
+  }
+  throw new TypeError(`Unsupported JSON value: ${typeof value}`);
 }
 
 // Python's json.dumps(value) with its defaults, which rendered plugin templates embed: ", " and ": "

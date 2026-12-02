@@ -26,6 +26,7 @@ import {
   FactValue,
   Pin,
   bytesDigest,
+  canonicalJsonDigest,
   errorMessage,
   factKeyId,
   isPlainRecord,
@@ -41,7 +42,6 @@ import {
   compareFieldPaths,
   contents,
   desiredFieldsImage,
-  encoded,
   exists,
   image,
   imageDigest,
@@ -444,9 +444,11 @@ export class AcceptedInstallations {
           const digest = digestOf(fact.value);
           const intent =
             key.surface === "agent"
-              ? bytesDigest(
-                  encoded({ digest, paths: devicePaths, renderer: RENDERER }),
-                )
+              ? canonicalJsonDigest({
+                  digest,
+                  paths: devicePaths,
+                  renderer: RENDERER,
+                })
               : digest;
           units.push(
             this.artifact({
@@ -523,20 +525,21 @@ export class AcceptedInstallations {
         : ConfigurationItem.$is("JsonConfiguration")(config)
           ? "json"
           : "toml";
-      const fingerprint =
-        data ??
-        encoded(
-          [...(fields ?? [])]
-            .sort(([a], [b]) => compareFieldPaths(a, b))
-            .map(([fieldPath, value]) => [[...fieldPath], value]),
-        );
+      const intent =
+        data !== null
+          ? bytesDigest(data)
+          : canonicalJsonDigest(
+              [...(fields ?? [])]
+                .sort(([a], [b]) => compareFieldPaths(a, b))
+                .map(([fieldPath, value]) => [[...fieldPath], value]),
+            );
       units.push(
         this.artifact({
           identity: `configuration:${config.name}`,
           destination: config.destination,
           current: config.destination,
           aliases: [config.destination],
-          intent: bytesDigest(fingerprint),
+          intent,
           kind: fields !== null ? "fields" : "file",
           data,
           fields,
@@ -681,7 +684,7 @@ export class AcceptedInstallations {
       destination,
       current,
       aliases: [destination],
-      intent: bytesDigest(encoded(fingerprint)),
+      intent: canonicalJsonDigest(fingerprint),
       kind: directory ? "directory" : "plugin",
       expected,
       native: needsNative && !directory,
@@ -869,7 +872,9 @@ export class AcceptedInstallations {
       ) ||
       // A folder named for the image it holds is one the engine wrote and nobody edited, also when the
       // sync that wrote it stopped before its receipt.
-      namedFor(path.basename(artifact.current), imageDigest(actual))
+      (isPlainRecord(actual) &&
+        actual["kind"] === "tree" &&
+        namedFor(path.basename(artifact.current), imageDigest(actual)))
     ) {
       return actual;
     }

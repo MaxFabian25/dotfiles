@@ -193,7 +193,7 @@ function aligned() {
     rules: null,
     lock: {
       kit: {
-        intent: computeIntent(pkg, {}, { pythonCompatAscii: true }),
+        intent: computeIntent(pkg, {}),
         trees: {
           claude: { version: "1.0.0", digest: f.roots.treeDigestSync(build) },
         },

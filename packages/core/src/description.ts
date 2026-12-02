@@ -1,11 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { encodeCanonicalJson } from "@dotfiles/platform";
-import { Data, Effect, Schema } from "effect";
+import { Data, Schema } from "effect";
 import {
   ALIGNED_MARKETPLACE,
   ENGINE_MARKETPLACE,
-  bytesDigest,
+  canonicalJsonDigest,
   compareCodeUnits,
 } from "./host-state.ts";
 import type {
@@ -756,25 +755,9 @@ export function canonicalizeEntry(
   return out;
 }
 
-// Temporary Wave 1 shadow-parity helper matching Python's json.dumps(..., ensure_ascii=True)
-// on the 4 existing lock.toml entries containing non-ASCII intent text. Removed at Wave 3 re-lock.
-function escapeNonAscii(jsonText: string): string {
-  let out = "";
-  for (let i = 0; i < jsonText.length; i += 1) {
-    const code = jsonText.charCodeAt(i);
-    if (code >= 0x80) {
-      out += `\\u${code.toString(16).padStart(4, "0")}`;
-    } else {
-      out += jsonText[i] ?? "";
-    }
-  }
-  return out;
-}
-
 export function computeIntent(
   entry: Package | LooseSkill,
   repos: Readonly<Record<RepoName, Repo>>,
-  options?: { readonly pythonCompatAscii?: boolean | undefined },
 ): Digest {
   const plain = canonicalizeEntry(entry);
   const repo =
@@ -785,17 +768,10 @@ export function computeIntent(
       : undefined;
   plain["resolved"] =
     repo !== undefined ? { url: repo.url, commit: repo.commit } : null;
-  const canonical = Effect.runSync(encodeCanonicalJson(plain));
-  const payload =
-    options?.pythonCompatAscii === true ? escapeNonAscii(canonical) : canonical;
-  return bytesDigest(payload);
+  return canonicalJsonDigest(plain);
 }
 
-export function staleEntries(
-  setup: Setup,
-  options?: { readonly pythonCompatAscii?: boolean | undefined },
-): ReadonlySet<EntryName> {
-  const compat = options?.pythonCompatAscii ?? true;
+export function staleEntries(setup: Setup): ReadonlySet<EntryName> {
   const stale = new Set<EntryName>();
   const entries: Array<readonly [EntryName, Package | LooseSkill]> = [
     ...Object.entries(setup.packages).filter(([, pkg]) => pkg.source !== null),
@@ -805,8 +781,7 @@ export function staleEntries(
     const lock = setup.lock[name];
     if (
       lock === undefined ||
-      lock.intent !==
-        computeIntent(entry, setup.repos, { pythonCompatAscii: compat }) ||
+      lock.intent !== computeIntent(entry, setup.repos) ||
       !isLockComplete(entry, lock)
     ) {
       stale.add(name);

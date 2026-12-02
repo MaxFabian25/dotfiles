@@ -255,7 +255,7 @@ export function fixture(options?: { readonly plugin?: boolean }): Fixture {
   return f;
 }
 
-/** A new release of the loose skill, locked as lock_setup.py locks it. */
+/** A new release of the loose skill with its intent and tree digest. */
 export function reviseLoose(f: Fixture, text: string): void {
   write(path.join(f.looseSource, "SKILL.md"), text);
   const skill = looseEntry(f.roots, f.looseSource);
@@ -265,7 +265,7 @@ export function reviseLoose(f: Fixture, text: string): void {
     lock: {
       ...f.setup.lock,
       loose: {
-        intent: computeIntent(skill, {}, { pythonCompatAscii: true }),
+        intent: computeIntent(skill, {}),
         trees: {},
         roles: {},
         placements: { codex: f.roots.treeDigestSync(f.looseSource) },
@@ -302,7 +302,7 @@ export function reviseKit(
     lock: {
       ...f.setup.lock,
       kit: {
-        intent: computeIntent(pkg, {}, { pythonCompatAscii: true }),
+        intent: computeIntent(pkg, {}),
         trees: { codex: { version: built.version, digest: built.digest } },
         roles: {},
         placements: {},
