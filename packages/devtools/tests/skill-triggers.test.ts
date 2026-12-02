@@ -120,7 +120,16 @@ async function runWithStandIn(
       }),
     );
   } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tempDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+      });
+    } catch {
+      // Windows may briefly hold the stand-in directory open after process exit.
+    }
   }
 }
 
