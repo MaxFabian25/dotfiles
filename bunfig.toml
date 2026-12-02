@@ -14,7 +14,7 @@ ignorePatterns = [
   "packages/prose/node_modules/**",
   "packages/prose/*.json",
   "packages/prose/*.jsonc",
-  "packages/visual/**",
+  "packages/visual/plugin/**",
   "skills/**",
   "tests/**",
   "config/**",

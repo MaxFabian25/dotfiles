@@ -2,8 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
-const VISUAL_ROOT = path.join(REPO_ROOT, "packages", "visual");
+const VISUAL_ROOT = path.resolve(import.meta.dir, "..");
 const PLUGIN_DIR = path.join(VISUAL_ROOT, "plugin");
 
 function asRecord(value: unknown): Record<string, unknown> {

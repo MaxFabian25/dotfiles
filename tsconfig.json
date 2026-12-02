@@ -22,6 +22,7 @@
     "packages/devtools/tests",
     "packages/skills/src",
     "packages/skills/tests",
+    "packages/visual/tests",
     "scripts",
     "packages/prose/scripts",
     "packages/prose/eval",
