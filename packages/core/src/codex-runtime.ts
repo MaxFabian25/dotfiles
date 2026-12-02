@@ -6,19 +6,30 @@ import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
 import type { ProcessLockError } from "@dotfiles/platform";
 import { Data, Effect, Equal, Result, Schema } from "effect";
+import type { Roots } from "./description.ts";
+import { loadSetup } from "./description-toml.ts";
 import type { Difference, DifferenceKind } from "./drift.ts";
 import {
   FactValue,
+  GIT_BASE_ARGS,
   PRIMARY_RUNTIME,
   bytesDigest,
   errorCode,
   errorMessage,
+  isPlainRecord,
   parseDigest,
 } from "./host-state.ts";
 import type { DeviceRoots, Digest, FactKey } from "./host-state.ts";
 import { ConcurrentEditError } from "./installed-image.ts";
 import { osErrorText } from "./portable.ts";
 import { compareCodePoints } from "./py-json.ts";
+import {
+  RUNTIME_PIN_FILE,
+  RUNTIME_VERSION_PATTERN,
+  readRuntimePin,
+  renderRuntimePin,
+  runtimeUrlProblem,
+} from "./runtime-pin.ts";
 import type { RuntimePin } from "./runtime-pin.ts";
 
 // OpenAI's Codex workspace runtime on Linux, as codex_runtime.py inspects and installs it. The bundle's
@@ -26,6 +37,7 @@ import type { RuntimePin } from "./runtime-pin.ts";
 // a survey at the recorded stamps reads no file.
 
 const RUNTIME_TARGET = "linux-x64";
+export const RUNTIME_LATEST_URL = `https://persistent.oaistatic.com/codex-primary-runtime/latest/${RUNTIME_TARGET}/LATEST.json`;
 const ROOT = "codex-primary-runtime";
 const CATALOG = `plugins/${PRIMARY_RUNTIME}`;
 const SKIPPED = "__pycache__";
@@ -897,6 +909,10 @@ function sayToStderr(line: string): void {
   process.stderr.write(`${line}\n`);
 }
 
+function sayToStdout(line: string): void {
+  process.stdout.write(`${line}\n`);
+}
+
 class Interrupted extends Data.TaggedError("Interrupted")<{}> {}
 
 function checkSignal(signal: AbortSignal): void {
@@ -927,7 +943,7 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 // size and digest.
 async function fetchArchive(
   fetch: CodexRuntimeFetch,
-  pin: RuntimePin,
+  pin: Pick<RuntimePin, "url" | "archive" | "archiveBytes">,
   file: string,
   signal: AbortSignal,
 ): Promise<void> {
@@ -1218,6 +1234,537 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
       return catalog;
     }),
   );
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Verify and review: re-hash the bundle on disk, or compare and refresh setup/codex-runtime.toml from LATEST.json.
+
+export interface VerifyCodexRuntimeOptions {
+  /** One output line; the default writes it to stdout, as Python's print does. */
+  readonly say?: ((line: string) => void) | undefined;
+}
+
+/** Re-hash the whole bundle, ignoring the recorded stamps: 0 when it is the pin's tree, 2 otherwise, naming up to
+ * 20 paths that differ from this device's recorded copy of the pin. */
+export const verifyCodexRuntime = Effect.fn("verifyCodexRuntime")(function* (
+  pin: RuntimePin,
+  roots: DeviceRoots,
+  options: VerifyCodexRuntimeOptions = {},
+): Effect.fn.Return<0 | 2, CodexRuntimeError> {
+  const say = options.say ?? sayToStdout;
+  const paths = bundlePaths(roots);
+  return yield* attempt((): 0 | 2 => {
+    const where = roots.tokens(paths.bundle);
+    const link = linked(paths);
+    if (
+      link !== undefined ||
+      probe(paths.bundle, true)?.isDirectory() !== true
+    ) {
+      say(
+        `${ROOT} at ${where}: ${link === undefined ? "absent" : `${roots.tokens(link)} is a link`}`,
+      );
+      return 2;
+    }
+    const { manifest } = survey(paths.bundle, new Map());
+    let files = 0;
+    for (const entry of manifest.values()) {
+      if (Entry.$is("File")(entry)) {
+        files += 1;
+      }
+    }
+    if (digest(manifest) === pin.tree) {
+      say(
+        `${ROOT} ${pin.version} at ${where}: matches the pin (${files} files, ${manifest.size - files} links)`,
+      );
+      return 0;
+    }
+    const accepted = readReceipt(roots, paths.record).accepted;
+    if (accepted === null || accepted.tree !== pin.tree) {
+      say(
+        `${ROOT} at ${where}: differs from the pin ${pin.version}, and this device has no record of its files`,
+      );
+      return 2;
+    }
+    const allPaths = new Set([...manifest.keys(), ...accepted.manifest.keys()]);
+    const differing = [...allPaths]
+      .filter(
+        (relative) =>
+          !Equal.equals(
+            manifest.get(relative),
+            accepted.manifest.get(relative),
+          ),
+      )
+      .sort(compareCodePoints);
+    say(
+      `${ROOT} at ${where}: ${differing.length} paths differ from the pin ${pin.version}`,
+    );
+    for (const relative of differing.slice(0, 20)) {
+      say(`  ${relative}`);
+    }
+    return 2;
+  });
+});
+
+interface UpstreamRuntime {
+  readonly version: string;
+  readonly url: string;
+  readonly archive: Digest;
+  readonly archiveBytes: number;
+}
+
+function pythonStr(value: unknown): string {
+  if (value === null || value === undefined) {
+    return "None";
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "boolean") {
+    return value ? "True" : "False";
+  }
+  if (typeof value === "bigint" || typeof value === "number") {
+    return String(value);
+  }
+  return JSON.stringify(value);
+}
+
+function pythonValueRepr(value: unknown): string {
+  if (typeof value === "string") {
+    return pythonRepr(value);
+  }
+  return pythonStr(value);
+}
+
+const EXPECTED_UPSTREAM_FIELDS: ReadonlyArray<readonly [string, string]> = [
+  ["format", "tar.xz"],
+  ["runtimeRootDirectoryName", ROOT],
+  ["targetPlatform", "linux"],
+  ["targetArch", "x64"],
+];
+
+function parseUpstream(data: Uint8Array): UpstreamRuntime {
+  let latest: unknown;
+  try {
+    latest = parsePythonJson(data);
+  } catch (error) {
+    throw new CodexRuntimeError({ message: errorMessage(error) });
+  }
+  if (!isPlainRecord(latest)) {
+    throw new CodexRuntimeError({ message: "expected a JSON object" });
+  }
+  const version = latest["bundleVersion"];
+  if (typeof version !== "string" || !RUNTIME_VERSION_PATTERN.test(version)) {
+    throw new CodexRuntimeError({
+      message: `bundleVersion is not a bundle version: ${pythonValueRepr(version)}`,
+    });
+  }
+  for (const [key, expectedValue] of EXPECTED_UPSTREAM_FIELDS) {
+    if (latest[key] !== expectedValue) {
+      throw new CodexRuntimeError({
+        message: `${key} is ${pythonValueRepr(latest[key])}, not ${pythonRepr(expectedValue)}`,
+      });
+    }
+  }
+  const url = latest["archiveUrl"];
+  const size = latest["archiveSizeBytes"];
+  if (typeof url !== "string") {
+    throw new CodexRuntimeError({
+      message: `archiveUrl is not a string: ${pythonValueRepr(url)}`,
+    });
+  }
+  const problem = runtimeUrlProblem(url, version);
+  if (problem !== undefined) {
+    throw new CodexRuntimeError({
+      message: `archiveUrl ${pythonRepr(url)}: ${problem}`,
+    });
+  }
+  if (
+    typeof size !== "bigint" ||
+    size <= 0n ||
+    size > BigInt(Number.MAX_SAFE_INTEGER)
+  ) {
+    throw new CodexRuntimeError({
+      message: `archiveSizeBytes is not a positive size: ${pythonValueRepr(size)}`,
+    });
+  }
+  const shaText = `sha256:${pythonStr(latest["archiveSha256"])}`;
+  const archive = parseDigest(shaText);
+  if (archive === undefined) {
+    throw new CodexRuntimeError({
+      message: `not a sha256 digest: ${pythonRepr(shaText)}`,
+    });
+  }
+  return { version, url, archive, archiveBytes: Number(size) };
+}
+
+/** Whether git places folder in a linked worktree, such as a release's, rather than in a main checkout like the
+ * canonical one every pull runs in. False whenever git cannot say. */
+export function isLinkedWorktree(
+  folder: string,
+  gitCommand: ReadonlyArray<string> = GIT_BASE_ARGS,
+): boolean {
+  const result = Bun.spawnSync(
+    [
+      ...gitCommand,
+      "-C",
+      folder,
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-dir",
+      "--git-common-dir",
+    ],
+    {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  if (result.exitCode !== 0) {
+    return false;
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
+  } catch {
+    throw new CodexRuntimeError({
+      message: "git rev-parse output is not UTF-8",
+    });
+  }
+  const lines =
+    text.length === 0
+      ? []
+      : text.replace(/(?:\r\n|\r|\n)$/u, "").split(/\r\n|\r|\n/u);
+  if (lines.length < 2) {
+    throw new CodexRuntimeError({
+      message: `not enough values to unpack (expected 2, got ${lines.length})`,
+    });
+  }
+  if (lines.length > 2) {
+    throw new CodexRuntimeError({
+      message: "too many values to unpack (expected 2)",
+    });
+  }
+  return path.resolve(lines[0] ?? "") !== path.resolve(lines[1] ?? "");
+}
+
+function inspectExtractedContents(
+  tree: string,
+  version: string,
+): {
+  readonly runtime: Record<string, unknown>;
+  readonly plugins: ReadonlyArray<string>;
+} {
+  const runtimeRaw = parsePythonJson(
+    fs.readFileSync(path.join(tree, "runtime.json")),
+  );
+  if (!isPlainRecord(runtimeRaw)) {
+    throw new CodexRuntimeError({
+      message: "runtime.json is not a JSON object",
+    });
+  }
+  const found = {
+    bundleVersion: runtimeRaw["bundleVersion"],
+    targetPlatform: runtimeRaw["targetPlatform"],
+    targetArch: runtimeRaw["targetArch"],
+  };
+  if (
+    found.bundleVersion !== version ||
+    found.targetPlatform !== "linux" ||
+    found.targetArch !== "x64"
+  ) {
+    throw new CodexRuntimeError({
+      message: `runtime.json describes ${JSON.stringify(found)}`,
+    });
+  }
+  const catalog = path.join(tree, CATALOG);
+  const listingRaw = parsePythonJson(
+    fs.readFileSync(path.join(catalog, ".agents/plugins/marketplace.json")),
+  );
+  if (!isPlainRecord(listingRaw)) {
+    throw new CodexRuntimeError({
+      message: "marketplace.json is not a JSON object",
+    });
+  }
+  if (listingRaw["name"] !== PRIMARY_RUNTIME) {
+    throw new CodexRuntimeError({
+      message: `the catalog is named ${pythonValueRepr(listingRaw["name"])}, not ${PRIMARY_RUNTIME}`,
+    });
+  }
+  const rawPlugins = listingRaw["plugins"];
+  if (!Array.isArray(rawPlugins)) {
+    throw new CodexRuntimeError({
+      message: "marketplace.json plugins is not a list",
+    });
+  }
+  const resolvedCatalog = fs.realpathSync(catalog);
+  const plugins: Array<string> = [];
+  for (const entry of rawPlugins) {
+    if (!isPlainRecord(entry)) {
+      throw new CodexRuntimeError({
+        message: "marketplace.json plugin entry is not an object",
+      });
+    }
+    const name = entry["name"];
+    const source = entry["source"];
+    if (
+      typeof name !== "string" ||
+      !isPlainRecord(source) ||
+      typeof source["path"] !== "string"
+    ) {
+      throw new CodexRuntimeError({
+        message: "marketplace.json plugin entry is missing name or source.path",
+      });
+    }
+    const folder = realpath(path.resolve(catalog, source["path"]));
+    if (!within(folder, resolvedCatalog)) {
+      throw new CodexRuntimeError({
+        message: `plugin ${name} sits outside the catalog`,
+      });
+    }
+    const pluginJson = parsePythonJson(
+      fs.readFileSync(path.join(folder, ".codex-plugin/plugin.json")),
+    );
+    if (!isPlainRecord(pluginJson)) {
+      throw new CodexRuntimeError({
+        message: `plugin ${name} plugin.json is not a JSON object`,
+      });
+    }
+    const pluginVersion = pluginJson["version"];
+    if (pluginVersion !== version) {
+      throw new CodexRuntimeError({
+        message: `plugin ${name} is at ${pythonStr(pluginVersion)}, not the bundle version ${version}`,
+      });
+    }
+    plugins.push(name);
+  }
+  plugins.sort(compareCodePoints);
+  return { runtime: runtimeRaw, plugins };
+}
+
+async function fetchBytes(
+  fetch: CodexRuntimeFetch,
+  url: string,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const parts: Array<Uint8Array> = [];
+  const source = fetch(url, signal);
+  const asyncIterator =
+    Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : null;
+  try {
+    if (asyncIterator !== null) {
+      for (;;) {
+        const next = await raceAbort(asyncIterator.next(), signal);
+        if (next.done) {
+          break;
+        }
+        checkSignal(signal);
+        parts.push(next.value);
+      }
+    } else if (Symbol.iterator in source) {
+      for (const chunk of source) {
+        checkSignal(signal);
+        parts.push(chunk);
+      }
+    }
+  } finally {
+    if (asyncIterator !== null) {
+      void asyncIterator.return?.().catch(() => {});
+    }
+  }
+  return Buffer.concat(parts);
+}
+
+function reviewGuardedAsync<A>(
+  run: (signal: AbortSignal) => Promise<A>,
+): Effect.Effect<A, CodexRuntimeError> {
+  return Effect.callback<A, CodexRuntimeError>((resume) => {
+    const controller = new AbortController();
+    const settled = run(controller.signal).then(
+      (value) => {
+        resume(Effect.succeed(value));
+      },
+      (error: unknown) => {
+        if (error instanceof Interrupted) {
+          return;
+        }
+        if (error instanceof CodexRuntimeError) {
+          resume(Effect.fail(error));
+          return;
+        }
+        if (errorCode(error) !== "") {
+          resume(
+            Effect.fail(new CodexRuntimeError({ message: osErrorText(error) })),
+          );
+          return;
+        }
+        resume(
+          Effect.fail(new CodexRuntimeError({ message: errorMessage(error) })),
+        );
+      },
+    );
+    return Effect.promise(async () => {
+      controller.abort();
+      await settled;
+    });
+  });
+}
+
+export interface ReviewCodexRuntimeOptions {
+  readonly write: boolean;
+  readonly fetch?: CodexRuntimeFetch | undefined;
+  /** One output line; the default writes it to stdout, as Python's print does. */
+  readonly say?: ((line: string) => void) | undefined;
+  /** Override for process.platform (used in tests). */
+  readonly platform?: NodeJS.Platform | undefined;
+  /** Override for the git command (used in tests). */
+  readonly gitCommand?: ReadonlyArray<string> | undefined;
+}
+
+/** Compare the pin with LATEST.json: 0 when they agree, 1 when upstream differs or --write rewrote the pin,
+ * 3 when something could not be read or failed a check, in which case nothing is written.
+ *
+ * With write, on Linux and in a linked worktree: download and check the archive, unpack it into a temporary
+ * folder through the extraction install uses, derive the pin from that folder, write it, and reload the
+ * description so that checkReferences holds enabled packages to the new plugins. A failed reload restores the old
+ * file. */
+export const reviewCodexRuntime = Effect.fn("reviewCodexRuntime")(function* (
+  roots: Roots,
+  options: ReviewCodexRuntimeOptions,
+): Effect.fn.Return<0 | 1 | 3> {
+  const fetch = options.fetch ?? download;
+  const say = options.say ?? sayToStdout;
+  const platform = options.platform ?? process.platform;
+  const gitCommand = options.gitCommand ?? GIT_BASE_ARGS;
+  const pinPath = path.join(roots.publicRoot, RUNTIME_PIN_FILE);
+  const errors: Array<string> = [];
+  const pinned = readRuntimePin(pinPath, errors);
+  const upstreamResult = yield* Effect.result(
+    reviewGuardedAsync(async (signal) =>
+      parseUpstream(await fetchBytes(fetch, RUNTIME_LATEST_URL, signal)),
+    ),
+  );
+  if (Result.isFailure(upstreamResult)) {
+    errors.push(`${RUNTIME_LATEST_URL}: ${upstreamResult.failure.message}`);
+  }
+  if (errors.length > 0 || Result.isFailure(upstreamResult)) {
+    say(errors.join("\n"));
+    return 3;
+  }
+  const upstream = upstreamResult.success;
+  say(`${ROOT} ${RUNTIME_TARGET}`);
+  say(
+    pinned !== undefined
+      ? `  pinned    ${pinned.version}  ${pinned.archive.slice(0, 19)}…  ${megabytes(BigInt(pinned.archiveBytes))}   ${pinPath}`
+      : `  pinned    none   ${pinPath}`,
+  );
+  say(
+    `  upstream  ${upstream.version}  ${upstream.archive.slice(0, 19)}…  ${megabytes(BigInt(upstream.archiveBytes))}   LATEST.json`,
+  );
+  const current =
+    pinned !== undefined &&
+    pinned.url === upstream.url &&
+    pinned.archive === upstream.archive;
+  if (!options.write) {
+    if (!current) {
+      say(
+        "Upstream differs from the pin. To pin it, start a release, then run on WSL from its public worktree:\n" +
+          "  dotfiles codex-runtime review --write --public ~/worktrees/NAME/public/setup " +
+          "--private ~/worktrees/NAME/private/setup",
+      );
+    }
+    return current ? 0 : 1;
+  }
+  const unpackedResult = yield* Effect.result(
+    reviewGuardedAsync(async (signal) => {
+      if (platform !== "linux") {
+        throw new CodexRuntimeError({
+          message:
+            "review --write runs only on Linux, such as WSL, because the archive holds paths that differ only in case",
+        });
+      }
+      if (!isLinkedWorktree(roots.publicRoot, gitCommand)) {
+        throw new CodexRuntimeError({
+          message: `${roots.publicRoot} is not in a linked worktree, and a change in a main checkout stops every pull; run review --write in a release worktree`,
+        });
+      }
+      const temporary = fs.mkdtempSync(
+        path.join(os.tmpdir(), "codex-runtime-review-"),
+      );
+      try {
+        const archive = path.join(temporary, "archive.tar.xz");
+        const tree = path.join(temporary, ROOT);
+        say(`Downloading ${megabytes(BigInt(upstream.archiveBytes))}`);
+        await fetchArchive(fetch, upstream, archive, signal);
+        say("Its size and sha256 match LATEST.json.");
+        await extract(archive, tree, signal);
+        const { manifest, stamps } = survey(tree, new Map());
+        const { runtime, plugins } = inspectExtractedContents(
+          tree,
+          upstream.version,
+        );
+        return { manifest, stamps, runtime, plugins };
+      } finally {
+        fs.rmSync(temporary, { recursive: true, force: true });
+      }
+    }),
+  );
+  if (Result.isFailure(unpackedResult)) {
+    say(`${unpackedResult.failure.message}; nothing was written`);
+    return 3;
+  }
+  const { manifest, stamps, runtime, plugins } = unpackedResult.success;
+  let treeBytes = 0n;
+  for (const stamp of stamps.values()) {
+    treeBytes += stamp.size;
+  }
+  const pin: RuntimePin = {
+    version: upstream.version,
+    url: upstream.url,
+    archive: upstream.archive,
+    archiveBytes: upstream.archiveBytes,
+    tree: digest(manifest),
+    treeBytes: Number(treeBytes),
+    plugins,
+    platform: "linux",
+  };
+  const files = stamps.size;
+  say(
+    `Unpacked tree ${pin.tree.slice(0, 19)}…: ${files} files and ${manifest.size - files} links, ` +
+      `${(pin.treeBytes / 1e9).toFixed(2)} GB; no member leaves the bundle.`,
+  );
+  const runtimeInfo: ReadonlyArray<readonly [string, string]> = [
+    ["node", "nodeVersion"],
+    ["python", "pythonVersion"],
+    ["libreoffice", "libreOfficeVersion"],
+  ];
+  for (const [label, key] of runtimeInfo) {
+    say(`  ${label.padEnd(12)} ${pythonStr(runtime[key])}`);
+  }
+  say(
+    `  ${"plugins".padEnd(12)} ${plugins.join(", ")}, each at ${pin.version}`,
+  );
+  const before =
+    probe(pinPath, true)?.isFile() === true ? fs.readFileSync(pinPath) : null;
+  const text = Buffer.from(renderRuntimePin(pin), "utf8");
+  if (before !== null && before.equals(text)) {
+    say(`${pinPath} already holds this pin.`);
+    return 0;
+  }
+  fs.writeFileSync(pinPath, text);
+  const loaded = yield* Effect.result(loadSetup(roots));
+  if (Result.isFailure(loaded)) {
+    if (before === null) {
+      fs.rmSync(pinPath, { force: true });
+    } else {
+      fs.writeFileSync(pinPath, before);
+    }
+    say(
+      `${loaded.failure.message}\nThe description does not load with this pin, so ${pinPath} was left as it was.`,
+    );
+    return 3;
+  }
+  say(`Wrote ${pinPath}.`);
+  return 1;
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

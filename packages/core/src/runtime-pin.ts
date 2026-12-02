@@ -12,7 +12,7 @@ export const RUNTIME_ORIGIN =
   "https://persistent.oaistatic.com/codex-primary-runtime/";
 export const RUNTIME_PIN_FILE = "codex-runtime.toml";
 
-const VERSION_PATTERN = /^\d+(?:\.\d+)+$/u;
+export const RUNTIME_VERSION_PATTERN = /^\d+(?:\.\d+)+$/u;
 const KNOWN_KEYS = new Set([
   "public",
   "version",
@@ -118,7 +118,7 @@ export function readRuntimePin(
 
   const version = getString("version");
   const url = getString("url");
-  if (version !== undefined && !VERSION_PATTERN.test(version)) {
+  if (version !== undefined && !RUNTIME_VERSION_PATTERN.test(version)) {
     problem("version", `not a bundle version: ${JSON.stringify(version)}`);
   }
   if (url !== undefined && version !== undefined) {

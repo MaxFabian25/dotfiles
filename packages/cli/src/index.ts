@@ -7,11 +7,15 @@ import {
   BuildError,
   DeviceRoots,
   HostRehearsal,
+  RUNTIME_PIN_FILE,
   applySync,
   failureText,
   installTools,
+  readRuntimePin,
+  reviewCodexRuntime,
   stateFolder,
   validateRuntime,
+  verifyCodexRuntime,
   Install,
   LeakScanError,
   PackageBuilder,
@@ -1193,6 +1197,127 @@ const runSchedule = Effect.fn("runSchedule")(function* (
   return yield* finish(ending, json);
 });
 
+const CODEX_RUNTIME_HELP = [
+  "usage: dotfiles codex-runtime [-h] {review,verify} ...",
+  "",
+  "OpenAI's Codex workspace runtime on Linux, and the openai-primary-runtime plugin catalog inside it.",
+  "",
+  "positional arguments:",
+  "  {review,verify}",
+  "    review        compare the pin with LATEST.json; --write rewrites it",
+  "    verify        re-hash this device's bundle and compare it with the pin",
+  "",
+  "options:",
+  "  -h, --help      show this help message and exit",
+].join("\n");
+
+const CODEX_RUNTIME_REVIEW_FLAGS: ScriptFlags = {
+  values: ["--public", "--private"],
+  booleans: ["--write"],
+  required: [],
+  help: [
+    "usage: dotfiles codex-runtime review [-h] [--write] [--public PUBLIC] [--private PRIVATE]",
+    "",
+    "options:",
+    "  -h, --help         show this help message and exit",
+    "  --write            download, verify and rewrite setup/codex-runtime.toml",
+    "  --public PUBLIC",
+    "  --private PRIVATE",
+  ].join("\n"),
+};
+
+const CODEX_RUNTIME_VERIFY_FLAGS: ScriptFlags = {
+  values: ["--public"],
+  booleans: [],
+  required: [],
+  help: [
+    "usage: dotfiles codex-runtime verify [-h] [--public PUBLIC]",
+    "",
+    "options:",
+    "  -h, --help         show this help message and exit",
+    "  --public PUBLIC",
+  ].join("\n"),
+};
+
+const runCodexRuntime = Effect.fn("runCodexRuntime")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const sub = args[0];
+  if (sub === undefined) {
+    yield* Console.error(
+      "usage: dotfiles codex-runtime [-h] {review,verify} ...\n" +
+        "dotfiles codex-runtime: error: the following arguments are required: command",
+    );
+    return 2;
+  }
+  if (sub === "-h" || sub === "--help") {
+    yield* Console.log(CODEX_RUNTIME_HELP);
+    return 0;
+  }
+  const rest = args.slice(1);
+  if (sub === "review") {
+    const parsed = parseScriptArgs(rest, CODEX_RUNTIME_REVIEW_FLAGS);
+    if (parsed.kind === "help") {
+      yield* Console.log(CODEX_RUNTIME_REVIEW_FLAGS.help);
+      return 0;
+    }
+    if (parsed.kind === "usage") {
+      yield* Console.error(
+        `dotfiles codex-runtime review: error: ${parsed.message}`,
+      );
+      return 2;
+    }
+    const roots = resolveRoots({
+      publicRoot: parsed.values.get("--public"),
+      privateRoot: parsed.values.get("--private"),
+      env,
+    });
+    return yield* reviewCodexRuntime(roots, {
+      write: parsed.booleans.has("--write"),
+    });
+  }
+  if (sub === "verify") {
+    const parsed = parseScriptArgs(rest, CODEX_RUNTIME_VERIFY_FLAGS);
+    if (parsed.kind === "help") {
+      yield* Console.log(CODEX_RUNTIME_VERIFY_FLAGS.help);
+      return 0;
+    }
+    if (parsed.kind === "usage") {
+      yield* Console.error(
+        `dotfiles codex-runtime verify: error: ${parsed.message}`,
+      );
+      return 2;
+    }
+    const roots = resolveRoots({
+      publicRoot: parsed.values.get("--public"),
+      env,
+    });
+    const pinPath = path.join(roots.publicRoot, RUNTIME_PIN_FILE);
+    const errors: Array<string> = [];
+    const pin = readRuntimePin(pinPath, errors);
+    if (pin === undefined) {
+      yield* Console.error(
+        errors.length > 0 ? errors.join("\n") : `${pinPath}: no runtime pin`,
+      );
+      return 3;
+    }
+    const home = env["HOME"] ?? env["USERPROFILE"];
+    const deviceRoots = DeviceRoots.current({
+      ...(home !== undefined && home !== "" ? { home } : {}),
+      env,
+    });
+    const verified = yield* Effect.result(verifyCodexRuntime(pin, deviceRoots));
+    if (Result.isFailure(verified)) {
+      yield* Console.error(verified.failure.message);
+      return 3;
+    }
+    return verified.success;
+  }
+  yield* Console.error(`Unknown codex-runtime subcommand: ${sub}`);
+  return 2;
+});
+
 export const runCli = Effect.fn("runCli")(function* (
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -1231,6 +1356,9 @@ export const runCli = Effect.fn("runCli")(function* (
   }
   if (command === "schedule") {
     return yield* runSchedule(rest, env);
+  }
+  if (command === "codex-runtime") {
+    return yield* runCodexRuntime(rest, env);
   }
   yield* Console.error(`Unknown dotfiles command: ${command}`);
   return 2;
