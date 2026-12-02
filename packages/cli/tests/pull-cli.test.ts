@@ -304,16 +304,52 @@ describe("dotfiles pull end to end", () => {
         },
       );
       const ending = decodeEnding(JSON.parse(child.stdout.toString()));
-      if (Bun.which("uv") === null) {
+      if (Bun.which("bun") === null) {
         expect([child.exitCode, ending.stop]).toEqual([
           3,
-          "Install uv before scheduling dotfiles",
+          "Install bun before scheduling dotfiles",
         ]);
         return;
       }
       expect([child.exitCode, ending.status]).toEqual([0, "in-step"]);
       expect(child.stderr.toString()).toContain("would install ");
       expect(fs.existsSync(path.join(pair.home, ".config"))).toBe(false);
+    } finally {
+      pair.dispose();
+    }
+  });
+
+  test("schedule stops with exit 3 when bun is not on PATH", async () => {
+    const pair = new Pair();
+    try {
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          CLI,
+          "schedule",
+          "--root",
+          pair.public,
+          "--private",
+          pair.private,
+          "--json",
+        ],
+        {
+          env: {
+            ...ENV,
+            HOME: pair.home,
+            USERPROFILE: pair.home,
+            PATH: "",
+            NODEFAULTCURRENTDIRECTORYINEXEPATH: "1",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const ending = decodeEnding(JSON.parse(child.stdout.toString()));
+      expect([child.exitCode, ending.stop]).toEqual([
+        3,
+        "Install bun before scheduling dotfiles",
+      ]);
     } finally {
       pair.dispose();
     }

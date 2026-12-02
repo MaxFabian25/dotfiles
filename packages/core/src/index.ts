@@ -496,6 +496,7 @@ export {
 export type { GitOptions, PullOptions, Say, SyncRequest } from "./pull.ts";
 export {
   renderSchedule,
+  resolveBun,
   schedule,
   SCHEDULE_LABEL,
   scheduledCommand,
