@@ -923,6 +923,102 @@ describe("Windows hooks", () => {
     expect(fs.readFileSync(hooks)).toEqual(before);
   });
 
+  test("Bun cutover waits for a verified runtime, then removes only the named legacy commands", async () => {
+    const w = new HooksFixture();
+    const old = 'python3 -I "{home}/.claude/bin/old-guard.py"';
+    const advisory = "keep-notification";
+    const bunCommand =
+      '"{home}/.local/lib/agent/runtime/bun.exe" guard fixture';
+    const wanted = {
+      type: "command",
+      timeout: 10,
+      command: bunCommand,
+      onFailure: "block",
+    };
+    const document = {
+      ...w.document,
+      requiresAgentBundle: true,
+      replaces: { claude: [old] },
+      registrations: {
+        claude: { hooks: { PreToolUse: [{ hooks: [wanted] }] } },
+        codex: { hooks: {} },
+      },
+    };
+    fs.writeFileSync(w.manifest, JSON.stringify(document));
+    const settings = w.write(
+      ".claude/settings.json",
+      renderRegistrations(
+        {
+          permissions: { deny: ["keep"] },
+          hooks: {
+            PreToolUse: [
+              {
+                matcher: "Bash",
+                hooks: [{ command: old }, { command: advisory }],
+              },
+            ],
+          },
+        },
+        w.home,
+      ),
+    );
+    const original = fs.readFileSync(settings);
+    const config = path.join(w.home, ".local/lib/agent/runtime/bunfig.toml");
+    const runtime = path.join(path.dirname(config), "bun.exe");
+    const bundle = path.join(w.home, ".local/lib/agent/current/agent.js");
+    for (const file of [runtime, bundle])
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+    const check = async (reason: string) => {
+      const outcome = await w.hooks();
+      expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
+        reason,
+      );
+      expect(fs.readFileSync(settings)).toEqual(original);
+    };
+    await check("deliver the Windows agent bundle");
+    try {
+      fs.linkSync(process.execPath, runtime);
+    } catch {
+      fs.copyFileSync(process.execPath, runtime);
+    }
+    fs.writeFileSync(config, 'preload = ["./unexpected.js"]\n');
+    fs.writeFileSync(
+      bundle,
+      "console.log(JSON.stringify({ok:true,securityGuardChecked:true}));\n",
+    );
+    await check("must hold only comments");
+    fs.writeFileSync(config, "# empty\n");
+    fs.writeFileSync(
+      bundle,
+      'console.error("fixture self-test failed"); process.exitCode = 1;\n',
+    );
+    await check("fixture self-test failed");
+    fs.writeFileSync(
+      bundle,
+      "console.log(JSON.stringify({ok:true,securityGuardChecked:false}));\n",
+    );
+    await check("did not verify the security guard");
+    fs.writeFileSync(
+      bundle,
+      'if (process.argv[2] !== "self-test") process.exit(1); console.log(JSON.stringify({ok:true,securityGuardChecked:true}));\n',
+    );
+    const codex = w.write(".codex/hooks.json", { hooks: [] });
+    await check("invalid Windows hook settings");
+    fs.writeFileSync(codex, "{}");
+    expect((await w.delivered(false)).written).toContain(
+      ".claude/settings.json",
+    );
+    expect(fs.readFileSync(settings)).toEqual(original);
+    await w.delivered();
+    const applied: unknown = JSON.parse(fs.readFileSync(settings, "utf8"));
+    expect(dig(applied, "hooks", "PreToolUse")).toEqual([
+      { matcher: "Bash", hooks: [{ command: advisory }] },
+      { hooks: [renderRegistrations(wanted, w.home)] },
+    ]);
+    expect(dig(applied, "permissions")).toEqual({ deny: ["keep"] });
+    expect((await w.delivered()).written).toEqual([]);
+  });
+
   test("invalid settings are left and the pull reports a failure", async () => {
     const w = new HooksFixture();
     const settings = w.write(".claude/settings.json", { hooks: [] });
