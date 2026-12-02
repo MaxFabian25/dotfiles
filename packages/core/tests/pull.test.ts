@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { LockHeldError, ProcessLock } from "@dotfiles/platform";
+import { LockHeldError, ProcessLock, processStart } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
 import {
   clean,
@@ -9,6 +9,7 @@ import {
   fetchOrigin,
   git,
   MiseInstallError,
+  PullRunId,
   SyncStep,
   update,
   withPullLock,
@@ -22,6 +23,7 @@ import {
   gitIn,
   listener,
   Pair,
+  readPullRun,
   recordingBunSync,
   runPull,
   tempRoot,
@@ -57,6 +59,9 @@ function failure<A, E extends { readonly message: string }>(
 }
 
 const bun = process.execPath;
+const runIdOf = Schema.decodeUnknownSync(PullRunId, {
+  onExcessProperty: "error",
+});
 /** A stand-in git that runs code under Bun, in place of git with the engine's settings. */
 const fakeGit = (code: string) => [bun, "-e", code, "--"];
 
@@ -528,20 +533,36 @@ describe("pull", () => {
     }
   });
 
-  test("a repeated success does not rewrite the release receipt", async () => {
+  test("a legacy receipt gains the tool marker once, and a repeated success keeps its timestamp", async () => {
     const p = pair();
-    commit(p.publicOrigin, "content", "second");
+    fs.mkdirSync(p.state, { recursive: true });
+    const legacyAt = "2000-01-01T00:00:00+00:00";
+    fs.writeFileSync(
+      p.receipt,
+      JSON.stringify({
+        at: legacyAt,
+        public: p.initial,
+        private: p.privateInitial,
+      }),
+    );
     expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
     const receipt: unknown = JSON.parse(fs.readFileSync(p.receipt, "utf8"));
     expect(receipt).toMatchObject({
       public: p.head(p.public),
       private: p.head(p.private),
+      toolsInstalled: true,
     });
-    expect(Object.keys(receipt ?? {})).toEqual(["at", "public", "private"]);
+    expect(Object.keys(receipt ?? {})).toEqual([
+      "at",
+      "public",
+      "private",
+      "toolsInstalled",
+    ]);
     // As datetime.now(timezone.utc).isoformat() writes it, to the microsecond.
     expect(dig(receipt, "at")).toMatch(
       /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?\+00:00$/u,
     );
+    expect(dig(receipt, "at")).not.toBe(legacyAt);
     const before = [fs.readFileSync(p.receipt), fs.statSync(p.receipt).mtimeMs];
     expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
     expect([
@@ -686,6 +707,190 @@ describe("pull", () => {
     expect(installs).toBe(2);
   });
 
+  test("a failed final mise install leaves the previous release receipt intact", async () => {
+    const p = pair();
+    expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+    const previous = fs.readFileSync(p.receipt);
+    const publicCommit = commit(p.publicOrigin, "content", "second");
+    const privateCommit = commit(p.privateOrigin, "note", "new private half");
+    const sync = fakeSync(0);
+    const message = "mise install exited 17; the next pull retries it";
+    let installs = 0;
+    const ending = await runPull(p, {
+      update: true,
+      apply: true,
+      sync: sync.layer,
+      installTools: () =>
+        ++installs === 2
+          ? Effect.fail(new MiseInstallError({ message }))
+          : Effect.void,
+    });
+
+    expect(ending).toMatchObject({ exitCode: 3, stop: message });
+    expect(sync.requests).toHaveLength(1);
+    expect(p.head(p.public)).toBe(publicCommit);
+    expect(p.head(p.private)).toBe(privateCommit);
+    expect(fs.readFileSync(p.receipt)).toEqual(previous);
+    expect(fs.existsSync(p.runs)).toBe(false);
+  });
+
+  test("a failed final mise install records applied config, and a later run completes the release", async () => {
+    const p = pair();
+    expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+    const previous = fs.readFileSync(p.receipt);
+    const commits = {
+      public: commit(p.publicOrigin, "content", "second"),
+      private: commit(p.privateOrigin, "note", "new private half"),
+    };
+    const failed = runIdOf("failed-install");
+    const message = "mise install exited 17; the next pull retries it";
+    let installs = 0;
+    const ending = await runPull(p, {
+      runId: failed,
+      update: true,
+      apply: true,
+      installTools: () =>
+        Effect.gen(function* () {
+          installs += 1;
+          if (installs === 2) {
+            expect(fs.readFileSync(p.receipt)).toEqual(previous);
+            expect(readPullRun(p, failed)).toMatchObject({
+              status: "running",
+              ...commits,
+            });
+            return yield* new MiseInstallError({ message });
+          }
+        }),
+    });
+    expect(ending).toMatchObject({ exitCode: 3, stop: message });
+    expect(fs.readFileSync(p.receipt)).toEqual(previous);
+    expect(readPullRun(p, failed)).toMatchObject({
+      ...commits,
+      status: "failed",
+      exitCode: 3,
+      stage: "tools",
+      configApplied: true,
+      toolsInstalled: false,
+      summary: message,
+      attention: [{ step: "tools", kind: "failed", detail: message }],
+    });
+
+    const retried = runIdOf("retry-install");
+    expect((await runPull(p, { runId: retried, apply: true })).exitCode).toBe(
+      0,
+    );
+    expect(readPullRun(p, retried)).toMatchObject({
+      ...commits,
+      status: "done",
+      stage: "complete",
+      configApplied: true,
+      toolsInstalled: true,
+    });
+    expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+      ...commits,
+      toolsInstalled: true,
+    });
+  });
+
+  test("each run keeps its own receipt and prunes the oldest history without removing a running pull", async () => {
+    const p = pair();
+    const live = runIdOf("live");
+    const current = runIdOf("current");
+    fs.mkdirSync(p.runs, { recursive: true });
+    const held = path.join(p.runs, "live.json");
+    const date = new Date("2000-01-01T00:00:00Z");
+    fs.writeFileSync(
+      held,
+      JSON.stringify({
+        runId: live,
+        status: "running",
+        pid: process.pid,
+        procStart: processStart(),
+        startedAt: date.toISOString(),
+        public: null,
+        private: null,
+      }),
+    );
+    fs.utimesSync(held, date, date);
+    const oldRuns = Array.from({ length: 51 }, (_, index) => {
+      const name = `old-${String(index)}.json`;
+      const file = path.join(p.runs, name);
+      fs.writeFileSync(file, '{"status":"done"}');
+      const at = new Date(date.getTime() + (index + 1) * 1000);
+      fs.utimesSync(file, at, at);
+      return name;
+    });
+    fs.writeFileSync(path.join(p.runs, ".receipt.tmp"), '{"status":');
+
+    expect((await runPull(p, { runId: current })).exitCode).toBe(0);
+    expect(fs.readdirSync(p.runs).sort()).toEqual(
+      ["current.json", "live.json", ...oldRuns.slice(3)].sort(),
+    );
+    const receipt = readPullRun(p, current);
+    expect(receipt.status).toBe("done");
+    const duplicate = await runPull(p, { runId: current, apply: true });
+    expect(duplicate.exitCode).toBe(3);
+    expect(duplicate.stop).toContain("already has a receipt");
+    expect(readPullRun(p, current)).toEqual(receipt);
+    expect(fs.existsSync(p.receipt)).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "publishes the finished receipt by replacing the file readers already opened",
+    async () => {
+      const p = pair();
+      const runId = runIdOf("atomic");
+      let installs = 0;
+      let opened: number | undefined;
+      try {
+        const ending = await runPull(p, {
+          runId,
+          apply: true,
+          installTools: () =>
+            Effect.sync(() => {
+              installs += 1;
+              if (installs === 2) {
+                opened = fs.openSync(path.join(p.runs, "atomic.json"), "r");
+                expect(fs.existsSync(p.receipt)).toBe(false);
+              }
+            }),
+        });
+        expect(ending.exitCode).toBe(0);
+        expect(readPullRun(p, runId).status).toBe("done");
+        if (opened === undefined) {
+          throw new Error("the final install never opened the running receipt");
+        }
+        expect(JSON.parse(fs.readFileSync(opened, "utf8"))).toMatchObject({
+          runId,
+          status: "running",
+          public: p.initial,
+          private: p.privateInitial,
+        });
+        expect(fs.readdirSync(p.runs)).toEqual(["atomic.json"]);
+      } finally {
+        if (opened !== undefined) {
+          fs.closeSync(opened);
+        }
+      }
+    },
+  );
+
+  test("stops before config changes when the requested receipt cannot be created", async () => {
+    const p = pair();
+    const sync = fakeSync(0);
+    fs.mkdirSync(p.state, { recursive: true });
+    fs.writeFileSync(p.runs, "an ordinary file, in the way");
+    const ending = await runPull(p, {
+      runId: runIdOf("cannot-create"),
+      apply: true,
+      sync: sync.layer,
+    });
+    expect(ending.exitCode).toBe(3);
+    expect(ending.stop).toContain(p.runs);
+    expect(sync.requests).toEqual([]);
+    expect(fs.existsSync(p.receipt)).toBe(false);
+  });
+
   test("a sync that did not end with a status stops the pull with 3 and changes nothing after it", async () => {
     const p = pair();
     fs.mkdirSync(path.join(p.private, "config/agent-env/home/.local/bin"), {
@@ -704,6 +909,7 @@ describe("pull", () => {
       const ending = await runPull(p, {
         apply: true,
         heard,
+        runId: runIdOf(kind),
         sync: fakeSync(kind).layer,
         installTools: counting,
       });
@@ -715,6 +921,14 @@ describe("pull", () => {
         expect(ending.stop).toContain("'list' object has no attribute 'get'");
       }
       expect(heard.err.join("\n")).not.toContain("managed changes remain");
+      expect(readPullRun(p, kind)).toMatchObject({
+        status: "failed",
+        stage: "sync",
+        exitCode: 3,
+        configApplied: false,
+        toolsInstalled: false,
+        summary: ending.stop,
+      });
       expect(fs.readFileSync(p.receipt)).toEqual(before);
       expect(
         fs.readFileSync(path.join(p.home, ".local/bin/tool"), "utf8"),
@@ -879,9 +1093,13 @@ describe("the Bun sync step", () => {
     const root = tempRoot();
     for (const status of [0, 1, 2, 3] as const) {
       expect(await sync(root, recordingBunSync(status))).toEqual(
-        Result.succeed(status),
+        Result.succeed({ status }),
       );
     }
+    const newer = { stop: "reason from the sync", addedLater: true };
+    expect(await sync(root, recordingBunSync(3, "", newer))).toEqual(
+      Result.succeed({ status: 3, stop: newer.stop }),
+    );
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -978,7 +1196,9 @@ describe("the Bun sync step", () => {
       const then = Date.now() / 1000 - ageSeconds;
       fs.utimesSync(path.join(records, name), then, then);
     }
-    expect(await sync(root, recordingBunSync(2))).toEqual(Result.succeed(2));
+    expect(await sync(root, recordingBunSync(2))).toEqual(
+      Result.succeed({ status: 2 }),
+    );
     await sync(root, recordingBunSync(2, "process.exit(1);"));
     expect(fs.readdirSync(records)).toEqual(["sync-young"]);
     fs.rmSync(root, { recursive: true, force: true });

@@ -1,18 +1,19 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ProcessLock, runTree } from "@dotfiles/platform";
+import { ProcessLock, processStart, runTree } from "@dotfiles/platform";
 import type { TreeOutput } from "@dotfiles/platform";
 import {
   Cause,
   Clock,
   Context,
+  DateTime,
   Effect,
+  Exit,
   Layer,
   Option,
   Runtime,
   Schema,
 } from "effect";
-import type { Exit } from "effect";
 import { reconcileMcpServers, mcpLines } from "./cua-mcp.ts";
 import { deliverHomeFiles, deliveryLines } from "./home-files.ts";
 import type { Delivery } from "./home-files.ts";
@@ -27,6 +28,8 @@ import { installTools } from "./mise-tools.ts";
 import type { MiseInstallError } from "./mise-tools.ts";
 import { machineStarted, sweepOldBuilds } from "./old-builds.ts";
 import { osErrorText, stateFolder, utf8, wallClockNanos } from "./portable.ts";
+import { PullAttention, RunCount, writePullRun } from "./pull-runs.ts";
+import type { FinishedPull, PullRunId, RunningPull } from "./pull-runs.ts";
 import { Files, contents } from "./sync-files.ts";
 import { deliverWindowsHooks } from "./windows-hooks.ts";
 
@@ -142,6 +145,24 @@ export interface SyncRequest {
   readonly stdout: TreeOutput;
 }
 
+const SyncEnding = Schema.Struct({
+  status: Status,
+  stop: Schema.optional(Schema.String),
+  report: Schema.optional(
+    Schema.Struct({
+      managedChanges: RunCount,
+      blockingIssues: RunCount,
+      summary: Schema.String,
+      attention: Schema.Array(PullAttention),
+    }),
+  ),
+});
+export type SyncEnding = typeof SyncEnding.Type;
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- A self-updating pull can read additive fields from a newer sync.
+const readSyncEnding = Schema.decodeSync(Schema.fromJsonString(SyncEnding), {
+  onExcessProperty: "ignore",
+});
+
 export class SyncStepError extends Schema.TaggedError<
   SyncStepError,
   { readonly brand: unique symbol }
@@ -152,10 +173,10 @@ export class SyncStepError extends Schema.TaggedError<
 export class SyncStep extends Context.Service<
   SyncStep,
   {
-    /** The status the sync ended with, or a stop when it did not end by giving one. */
+    /** The sync's ending, or a failure when the subprocess did not report one. */
     readonly run: (
       request: SyncRequest,
-    ) => Effect.Effect<Status, SyncStepError>;
+    ) => Effect.Effect<SyncEnding, SyncStepError>;
   }
 >()("@dotfiles/core/pull/SyncStep") {
   /** The Bun/Effect TS sync CLI of the release checkout, run in a subprocess so a self-updating pull runs the newly
@@ -170,15 +191,6 @@ export class SyncStep extends Context.Service<
       SyncStep.of({ run: (request) => runBunSync(request, runtime) }),
     );
   }
-}
-
-function parseStatus(text: string): Status {
-  const data: unknown = JSON.parse(text);
-  const status = isPlainRecord(data) ? data["status"] : undefined;
-  if (status !== 0 && status !== 1 && status !== 2 && status !== 3) {
-    throw new Error(`'${text}' holds no status from 0 to 3`);
-  }
-  return status;
 }
 
 function removeLeftovers(records: string, now: number): void {
@@ -285,19 +297,19 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
       }),
     );
     const code = result.exitCode;
-    const status = yield* Effect.try({
+    const recorded = yield* Effect.try({
       try: () => {
         if (!fs.existsSync(ending)) {
           return null;
         }
-        return parseStatus(utf8(new Uint8Array(fs.readFileSync(ending))));
+        return readSyncEnding(utf8(new Uint8Array(fs.readFileSync(ending))));
       },
       catch: (error) =>
         new SyncStepError({
           message: `${label} exited ${String(code)}, and its record of how it ended cannot be read: ${osErrorText(error)}; ${LOOK}`,
         }),
     });
-    if (status === null) {
+    if (recorded === null) {
       const crash = code === 0 ? "" : ", as after a crash or a kill";
       return yield* new SyncStepError({
         message: `${label} exited ${String(code)} without recording how it ended${crash}; ${LOOK}`,
@@ -305,10 +317,10 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
     }
     if (code !== 0) {
       return yield* new SyncStepError({
-        message: `${label} recorded status ${String(status)} and then exited ${String(code)}; ${LOOK}`,
+        message: `${label} recorded status ${String(recorded.status)} and then exited ${String(code)}; ${LOOK}`,
       });
     }
-    return status;
+    return recorded;
   }).pipe(
     Effect.ensuring(
       Effect.sync(() => {
@@ -711,6 +723,7 @@ export interface PullOptions {
   readonly say: Say;
   /** Where the sync's own report goes: this process's stdout, or with --json its stderr. */
   readonly syncStdout: TreeOutput;
+  readonly runId?: PullRunId | undefined;
   readonly git?: ReadonlyArray<string> | undefined;
   readonly installTools?:
     | ((home: string, state: string) => Effect.Effect<void, MiseInstallError>)
@@ -752,9 +765,15 @@ const deliverHome = Effect.fn("deliverHome")(function* (
   ).pipe(Effect.catch((error) => Effect.succeed(error.message)));
   if (typeof delivery === "string") {
     yield* options.say.err(`Home files not delivered: ${delivery}`);
-    return { outcome: "failed", detail: delivery, left: true } as const;
+    return {
+      outcome: "failed",
+      detail: delivery,
+      left: true,
+      attention: [delivery],
+    } as const;
   }
-  for (const line of deliveryLines(delivery, options.apply)) {
+  const lines = deliveryLines(delivery, options.apply);
+  for (const line of lines) {
     yield* (
       line.startsWith("Home file left") ? options.say.err : options.say.out
     )(line);
@@ -770,6 +789,7 @@ const deliverHome = Effect.fn("deliverHome")(function* (
           : "done",
     detail: `${String(delivery.written.length)} written, ${String(delivery.left.length)} left`,
     left,
+    attention: options.apply ? lines.slice(delivery.written.length) : lines,
   } as const;
 });
 
@@ -788,12 +808,18 @@ const pointMcpServers = Effect.fn("pointMcpServers")(function* (
   }).pipe(Effect.catch((error) => Effect.succeed(error.message)));
   if (typeof outcome === "string") {
     yield* options.say.err(`MCP servers not pointed: ${outcome}`);
-    return { outcome: "failed", detail: outcome, left: true } as const;
+    return {
+      outcome: "failed",
+      detail: outcome,
+      left: true,
+      attention: [outcome],
+    } as const;
   }
   if (outcome === null) {
     return null;
   }
-  for (const line of mcpLines(outcome, options.apply)) {
+  const lines = mcpLines(outcome, options.apply);
+  for (const line of lines) {
     yield* (
       line.startsWith("MCP server left") ? options.say.err : options.say.out
     )(line);
@@ -808,16 +834,50 @@ const pointMcpServers = Effect.fn("pointMcpServers")(function* (
     detail: `${String(outcome.changed.length)} changed, ${String(outcome.left.length)} left`,
     left:
       outcome.left.length > 0 || (!options.apply && outcome.changed.length > 0),
+    attention: options.apply ? lines.slice(outcome.changed.length) : lines,
   } as const;
 });
 
+const RUN_STATUSES = ["done", "changes_remain", "failed", "stopped"] as const;
+type PullOutcome = {
+  readonly status: FinishedPull["status"];
+  readonly ending: Ending;
+};
+
+function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
+  if (Exit.isSuccess(exit)) {
+    const { status, ending } = exit.value;
+    return { status, exitCode: ending.exitCode, stop: ending.stop };
+  }
+  if (!Cause.hasInterruptsOnly(exit.cause)) {
+    return {
+      status: "failed",
+      exitCode: 3,
+      stop: Cause.pretty(exit.cause),
+    } as const;
+  }
+  let exitCode = 130;
+  Runtime.defaultTeardown(exit, (code) => {
+    exitCode = code;
+  });
+  return {
+    status: "stopped",
+    exitCode,
+    stop: `Pull interrupted (exit ${String(exitCode)})`,
+  } as const;
+}
+
 /** Pull reviewed dotfiles releases and reconcile this device, in pull.py's order: the lock, the update, the clean
  * check, the tools before an applying sync, the sync, the home files and MCP servers after a sync that nothing blocked,
- * and after an applied sync the receipt, the tools and the sweep of old plugin builds. Never fails: a stop is an
+ * and after an applied sync the tools, the release receipt and the sweep of old plugin builds. Never fails: a stop is an
  * ending with status 3 that names its reason. */
 export const pull = (options: PullOptions) =>
   Effect.gen(function* () {
     const steps: Array<StepRecord> = [];
+    const attention: Array<PullAttention> = [];
+    let stage: FinishedPull["stage"] = "fetch";
+    let running: RunningPull | undefined;
+    let syncEnding: SyncEnding | undefined;
     const record = (
       step: string,
       outcome: StepRecord["outcome"],
@@ -832,7 +892,33 @@ export const pull = (options: PullOptions) =>
       ((home: string, state: string) =>
         installTools(home, state, { stdout: options.syncStdout }));
     const state = stateFolder(options.home);
+    const { runId } = options;
+    const stop = (
+      status: "stopped" | "failed",
+      reason: string,
+    ): Effect.Effect<PullOutcome> =>
+      Effect.as(options.say.err(`Dotfiles pull stopped: ${reason}`), {
+        status,
+        ending: endingOf("pull", 3, steps, reason),
+      });
     const run = Effect.gen(function* () {
+      if (runId !== undefined) {
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const receipt: RunningPull = {
+              runId,
+              status: "running",
+              pid: process.pid,
+              procStart: processStart(),
+              startedAt: DateTime.formatIso(yield* DateTime.now),
+              public: null,
+              private: null,
+            };
+            yield* writePullRun(state, receipt, "start");
+            running = receipt;
+          }),
+        );
+      }
       yield* refuseLinkedAgentHomes(options.env).pipe(
         Effect.mapError((error) => new PullError({ message: error.message })),
       );
@@ -852,6 +938,15 @@ export const pull = (options: PullOptions) =>
           }
           yield* clean(options.root, options.privateRoot, gitOptions);
           record("clean", "done");
+          const release =
+            options.apply || running !== undefined
+              ? yield* releaseCommits(options, gitOptions)
+              : null;
+          if (running !== undefined && release !== null) {
+            running = { ...running, ...release };
+            yield* writePullRun(state, running, "replace");
+          }
+          stage = "sync";
           if (options.apply) {
             // A sync that wrote the mise config and stopped before its tools installed leaves Codex's launcher asking
             // mise for a Node that is not there, and every later sync then stops while reading Codex.
@@ -872,7 +967,7 @@ export const pull = (options: PullOptions) =>
           }
           const sync = yield* SyncStep;
           // Windows gets an hour: there the first open of each of the sync's 15,400 files waits on Defender's scan.
-          const status = yield* sync.run({
+          syncEnding = yield* sync.run({
             root: options.root,
             privateRoot: options.privateRoot,
             state,
@@ -881,6 +976,7 @@ export const pull = (options: PullOptions) =>
             timeoutSeconds: options.platform === "win32" ? 3600 : 1200,
             stdout: options.syncStdout,
           });
+          const { status } = syncEnding;
           record("sync", SYNC_OUTCOMES[status], STATUS_NAMES[status]);
           let left = false;
           if (status === 0 || status === 1) {
@@ -888,12 +984,26 @@ export const pull = (options: PullOptions) =>
             const home = yield* deliverHome(options, state);
             if (home !== null) {
               record("home-files", home.outcome, home.detail);
+              for (const detail of home.attention) {
+                attention.push({
+                  step: "home-files",
+                  kind: home.outcome,
+                  detail,
+                });
+              }
               left = home.left;
             }
             // After the home files, which bring the wrapper it points the servers at.
             const servers = yield* pointMcpServers(options, state);
             if (servers !== null) {
               record("mcp-servers", servers.outcome, servers.detail);
+              for (const detail of servers.attention) {
+                attention.push({
+                  step: "mcp-servers",
+                  kind: servers.outcome,
+                  detail,
+                });
+              }
               left = servers.left || left;
             }
           }
@@ -901,14 +1011,15 @@ export const pull = (options: PullOptions) =>
             yield* options.say.err(
               "Dotfiles pull: managed changes remain after applying, listed above under drift; the pair is not recorded as applied, and the next pull retries them",
             );
+          }
+          if ((status === 0 || status === 1) && options.apply) {
+            stage = "tools";
             yield* install(options.home, state);
             record("tools-after-sync", "done");
           }
-          if (status === 0 && options.apply) {
-            yield* writeReceipt(options, state, gitOptions);
+          if (status === 0 && options.apply && release !== null) {
+            yield* writeAppliedReceipt(state, release);
             record("receipt", "done");
-            yield* install(options.home, state);
-            record("tools-after-sync", "done");
             const roots = DeviceRoots.current({
               home: options.home,
               env: options.env,
@@ -937,42 +1048,102 @@ export const pull = (options: PullOptions) =>
           }
           // 1 from a pair that is applied and recorded says that a home file or an MCP server still differs from it.
           const exit: Status = status === 0 && left ? 1 : status;
-          return endingOf("pull", exit, steps, null);
+          if (exit === 0) {
+            stage = "complete";
+          }
+          return {
+            ending: endingOf("pull", exit, steps, null),
+            status: RUN_STATUSES[exit],
+          };
         }),
       );
-    });
-    return yield* interruptOnStopSignals(
-      run.pipe(
-        Effect.catch((error) =>
-          Effect.gen(function* () {
-            yield* options.say.err(`Dotfiles pull stopped: ${error.message}`);
-            return endingOf("pull", 3, steps, error.message);
-          }),
+    }).pipe(
+      Effect.catch((error) =>
+        stop(
+          error instanceof PullError && stage === "fetch"
+            ? "stopped"
+            : "failed",
+          error.message,
         ),
-        Effect.catchDefect((defect) =>
-          Effect.gen(function* () {
-            const reason = `dotfiles pull crashed with ${Cause.pretty(Cause.die(defect))}`;
-            yield* options.say.err(`Dotfiles pull stopped: ${reason}`);
-            return endingOf("pull", 3, steps, reason);
-          }),
+      ),
+      Effect.catchDefect((defect) =>
+        stop(
+          "failed",
+          `dotfiles pull crashed with ${Cause.pretty(Cause.die(defect))}`,
         ),
       ),
     );
+    return yield* interruptOnStopSignals(run).pipe(
+      Effect.onExit(
+        Effect.fnUntraced(function* (exit) {
+          if (running === undefined) {
+            return;
+          }
+          const outcome = outcomeFromExit(exit);
+          const report = syncEnding?.report;
+          const reason = outcome.stop ?? syncEnding?.stop;
+          const observed = syncEnding?.status;
+          yield* writePullRun(
+            state,
+            {
+              ...running,
+              status: outcome.status,
+              exitCode: outcome.exitCode,
+              finishedAt: DateTime.formatIso(yield* DateTime.now),
+              stage,
+              configApplied: options.apply && observed === 0,
+              toolsInstalled: steps.some(
+                ({ step, outcome }) =>
+                  step === "tools-after-sync" && outcome === "done",
+              ),
+              managedChanges:
+                report?.managedChanges ?? (observed === 0 ? 0 : null),
+              blockingIssues:
+                report?.blockingIssues ??
+                (observed === 0 || observed === 1 ? 0 : null),
+              summary:
+                reason ?? report?.summary ?? outcome.status.replace("_", " "),
+              attention: [
+                ...(report?.attention ?? []),
+                ...attention,
+                ...(reason === undefined
+                  ? []
+                  : [{ step: stage, kind: outcome.status, detail: reason }]),
+              ],
+            },
+            "replace",
+          ).pipe(
+            Effect.catch((error) =>
+              Exit.isSuccess(exit)
+                ? Effect.fail(error)
+                : options.say.err(`Dotfiles pull stopped: ${error.message}`),
+            ),
+          );
+        }),
+      ),
+      Effect.catch((error) => stop("failed", error.message)),
+      Effect.map(({ ending }) => ending),
+    );
   });
 
-const writeReceipt = Effect.fn("writeReceipt")(function* (
+const releaseCommits = Effect.fnUntraced(function* (
   options: PullOptions,
-  state: string,
   gitOptions: GitOptions,
 ) {
-  const receipt = path.join(state, "last-applied.json");
-  const commits = {
+  return {
     public: yield* git(options.root, ["rev-parse", "HEAD"], gitOptions),
     private:
       options.privateRoot === null
         ? null
         : yield* git(options.privateRoot, ["rev-parse", "HEAD"], gitOptions),
   };
+});
+
+const writeAppliedReceipt = Effect.fn("writeAppliedReceipt")(function* (
+  state: string,
+  commits: { readonly public: string; readonly private: string | null },
+) {
+  const receipt = path.join(state, "last-applied.json");
   const before = yield* contents(receipt);
   const previous = yield* Effect.try({
     try: (): unknown => (before === null ? {} : JSON.parse(utf8(before))),
@@ -986,7 +1157,8 @@ const writeReceipt = Effect.fn("writeReceipt")(function* (
   }
   if (
     previous["public"] === commits.public &&
-    previous["private"] === commits.private
+    previous["private"] === commits.private &&
+    previous["toolsInstalled"] === true
   ) {
     return;
   }
@@ -994,7 +1166,7 @@ const writeReceipt = Effect.fn("writeReceipt")(function* (
   yield* new Files(path.join(state, "receipt-backups")).write(
     receipt,
     new TextEncoder().encode(
-      `${JSON.stringify({ at, ...commits }, null, 2)}\n`,
+      `${JSON.stringify({ at, ...commits, toolsInstalled: true }, null, 2)}\n`,
     ),
     before,
   );
