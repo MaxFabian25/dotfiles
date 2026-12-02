@@ -37,13 +37,19 @@ export type {
 export {
   CodexRuntimeError,
   RUNTIME_KEY,
+  RUNTIME_LATEST_URL,
   inspectCodexRuntime,
   installCodexRuntime,
+  isLinkedWorktree,
+  reviewCodexRuntime,
+  verifyCodexRuntime,
 } from "./codex-runtime.ts";
 export type {
   CodexRuntimeFetch,
   InstallCodexRuntimeError,
   InstallCodexRuntimeOptions,
+  ReviewCodexRuntimeOptions,
+  VerifyCodexRuntimeOptions,
 } from "./codex-runtime.ts";
 export {
   SyncApplyError,

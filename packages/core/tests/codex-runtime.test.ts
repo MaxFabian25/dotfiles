@@ -5,12 +5,22 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
 import { Effect, Result } from "effect";
-import { DeviceRoots, FactValue, bytesDigest } from "../src/index.ts";
-import type { Difference, RuntimePin } from "../src/index.ts";
+import {
+  DeviceRoots,
+  FactValue,
+  RUNTIME_PIN_FILE,
+  bytesDigest,
+  readRuntimePin,
+} from "../src/index.ts";
+import type { Difference, Roots, RuntimePin } from "../src/index.ts";
 import {
   CodexRuntimeError,
+  RUNTIME_LATEST_URL,
   inspectCodexRuntime,
   installCodexRuntime,
+  isLinkedWorktree,
+  reviewCodexRuntime,
+  verifyCodexRuntime,
 } from "../src/codex-runtime.ts";
 import type { CodexRuntimeFetch } from "../src/codex-runtime.ts";
 
@@ -1677,3 +1687,651 @@ test.skipIf(onLinux)(
     expect(server.calls).toEqual([]);
   },
 );
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Verify, isLinkedWorktree, and review
+
+const TEST_GIT = [
+  "git",
+  "-c",
+  "user.name=Runtime Test",
+  "-c",
+  "user.email=runtime-test@example.invalid",
+  "-c",
+  "commit.gpgsign=false",
+  "-c",
+  "maintenance.auto=false",
+];
+
+interface ReviewFixture {
+  readonly base: string;
+  readonly checkout: string;
+  readonly setup: Roots;
+  readonly server: Server;
+  readonly publishLatest: (
+    version: string,
+    options?: {
+      readonly plugins?: ReadonlyArray<string>;
+      readonly pluginVersion?: string;
+      readonly extra?: ReadonlyArray<Member>;
+    },
+  ) => { readonly url: string; readonly data: Uint8Array };
+  readonly downloads: () => ReadonlyArray<string>;
+}
+
+function makeReviewFixture(): ReviewFixture {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "codex-runtime-review-"));
+  homes.push(base);
+  const checkout = path.join(base, "checkout");
+  const publicRepo = path.join(base, "public");
+  const publicRoot = path.join(publicRepo, "setup");
+  const privateRoot = path.join(base, "private", "setup");
+  const run = (args: ReadonlyArray<string>) => {
+    const res = spawnSync(
+      TEST_GIT[0] ?? "git",
+      [...TEST_GIT.slice(1), ...args],
+      {
+        env: {
+          ...process.env,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+        },
+      },
+    );
+    if (res.status !== 0) {
+      throw new Error(
+        `git ${args.join(" ")} failed: ${res.stderr.toString("utf8")}`,
+      );
+    }
+  };
+  run(["init", "-q", checkout]);
+  run(["-C", checkout, "commit", "-q", "--allow-empty", "-m", "Fixture"]);
+  run(["-C", checkout, "worktree", "add", "-q", "--detach", publicRepo]);
+  write(path.join(publicRoot, "setup.toml"), "schema = 1\npublic = true\n");
+  fs.mkdirSync(privateRoot, { recursive: true });
+  const server = new Server();
+  const publishLatest = (
+    version: string,
+    options?: {
+      readonly plugins?: ReadonlyArray<string>;
+      readonly pluginVersion?: string;
+      readonly extra?: ReadonlyArray<Member>;
+    },
+  ) => {
+    const plugins = options?.plugins ?? ["documents", "pdf"];
+    const members = bundleMembers(version, plugins).map((member) => {
+      if (
+        options?.pluginVersion !== undefined &&
+        member.name.endsWith("/.codex-plugin/plugin.json")
+      ) {
+        const parsed: unknown = JSON.parse(member.value);
+        const pluginName =
+          typeof parsed === "object" &&
+          parsed !== null &&
+          "name" in parsed &&
+          typeof parsed.name === "string"
+            ? parsed.name
+            : "";
+        return {
+          ...member,
+          value: JSON.stringify({
+            name: pluginName,
+            version: options.pluginVersion,
+          }),
+        };
+      }
+      if (member.name === `${ROOT}/runtime.json`) {
+        return {
+          ...member,
+          value: JSON.stringify({
+            bundleVersion: version,
+            targetPlatform: "linux",
+            targetArch: "x64",
+            nodeVersion: "v24.0.0",
+            pythonVersion: "3.12.14",
+            libreOfficeVersion: "25.2-headless",
+          }),
+        };
+      }
+      return member;
+    });
+    const data = pack([...members, ...(options?.extra ?? [])]);
+    const url = `${ORIGIN}${version}/codex-primary-runtime-linux-x64-${version}.tar.xz`;
+    server.files.set(url, data);
+    server.files.set(
+      RUNTIME_LATEST_URL,
+      Buffer.from(
+        JSON.stringify({
+          archiveUrl: url,
+          archiveSha256: bytesDigest(data).slice(7),
+          archiveSizeBytes: data.length,
+          bundleVersion: version,
+          format: "tar.xz",
+          runtimeRootDirectoryName: ROOT,
+          targetArch: "x64",
+          targetPlatform: "linux",
+        }),
+        "utf8",
+      ),
+    );
+    return { url, data };
+  };
+  return {
+    base,
+    checkout,
+    setup: { publicRoot, privateRoot },
+    server,
+    publishLatest,
+    downloads: () => server.calls.filter((url) => url !== RUNTIME_LATEST_URL),
+  };
+}
+
+function makeFakeGit(
+  dir: string,
+  name: string,
+  stdout: Buffer,
+  status: number,
+  stderr: Buffer = Buffer.alloc(0),
+): ReadonlyArray<string> {
+  const script = path.join(dir, name);
+  const outHex = stdout.toString("hex");
+  const errHex = stderr.toString("hex");
+  write(
+    script,
+    `process.stdout.write(Buffer.from(${JSON.stringify(outHex)}, "hex"));\n` +
+      `process.stderr.write(Buffer.from(${JSON.stringify(errHex)}, "hex"));\n` +
+      `process.exit(${status});\n`,
+  );
+  return [process.execPath, script];
+}
+
+describe("verifyCodexRuntime", () => {
+  test("returns 2 when the bundle is absent or behind a symlink", async () => {
+    const home = makeHome();
+    const pin = pinAt("26.1.1", PYTHON_TREE_26_1_1);
+    const absentLines: Array<string> = [];
+    expect(
+      await Effect.runPromise(
+        verifyCodexRuntime(pin, home.roots, {
+          say: (line) => absentLines.push(line),
+        }),
+      ),
+    ).toBe(2);
+    expect(absentLines[0]).toContain("absent");
+
+    const elsewhere = path.join(home.home, "elsewhere");
+    fs.mkdirSync(elsewhere, { recursive: true });
+    fs.mkdirSync(path.dirname(home.bundle), { recursive: true });
+    fs.symlinkSync(elsewhere, home.bundle);
+    const linkLines: Array<string> = [];
+    expect(
+      await Effect.runPromise(
+        verifyCodexRuntime(pin, home.roots, {
+          say: (line) => linkLines.push(line),
+        }),
+      ),
+    ).toBe(2);
+    expect(linkLines[0]).toContain("is a link");
+  });
+
+  test.skipIf(!onLinux)(
+    "returns 0 when matching and 2 with differing paths when edited",
+    async () => {
+      const home = makeHome();
+      const server = new Server();
+      const pin = server.publish("26.1.1");
+      await installed_(home, pin, server);
+
+      const okLines: Array<string> = [];
+      expect(
+        await Effect.runPromise(
+          verifyCodexRuntime(pin, home.roots, {
+            say: (line) => okLines.push(line),
+          }),
+        ),
+      ).toBe(0);
+      expect(okLines[0]).toContain("matches the pin");
+
+      // Edit a file while preserving mtime — verify re-hashes all files regardless of stamps
+      const target = path.join(
+        home.bundle,
+        "dependencies/node/node_modules/x/index.js",
+      );
+      const before = fs.statSync(target);
+      fs.writeFileSync(target, "module.exports = 2\n");
+      fs.utimesSync(target, before.atime, before.mtime);
+
+      const diffLines: Array<string> = [];
+      expect(
+        await Effect.runPromise(
+          verifyCodexRuntime(pin, home.roots, {
+            say: (line) => diffLines.push(line),
+          }),
+        ),
+      ).toBe(2);
+      expect(diffLines[0]).toContain("1 paths differ from the pin 26.1.1");
+      expect(diffLines[1]).toBe("  dependencies/node/node_modules/x/index.js");
+
+      // Without a receipt, still returns 2 and notes no record
+      fs.rmSync(home.record);
+      const noRecordLines: Array<string> = [];
+      expect(
+        await Effect.runPromise(
+          verifyCodexRuntime(pin, home.roots, {
+            say: (line) => noRecordLines.push(line),
+          }),
+        ),
+      ).toBe(2);
+      expect(noRecordLines[0]).toContain(
+        "this device has no record of its files",
+      );
+
+      // Unreadable receipt fails with CodexRuntimeError
+      write(home.record, "{not json");
+      const errResult = await Effect.runPromise(
+        Effect.result(verifyCodexRuntime(pin, home.roots, { say: () => {} })),
+      );
+      expect(Result.isFailure(errResult)).toBe(true);
+    },
+  );
+});
+
+describe("isLinkedWorktree", () => {
+  test("keeps its boolean contract with CRLF byte output and invalid UTF-8 stderr", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-wt-"));
+    homes.push(dir);
+    const common = path.join(dir, ".git");
+    const own = path.join(common, "worktrees", "release");
+    const badStderr = Buffer.from([
+      ...Buffer.from("fatal: caf"),
+      0xe9,
+      ...Buffer.from("\r\nhint\r\n"),
+    ]);
+
+    const linkedGit = makeFakeGit(
+      dir,
+      "git-linked.js",
+      Buffer.from(`${own}\r\n${common}\r`),
+      0,
+      badStderr,
+    );
+    expect(isLinkedWorktree(dir, linkedGit)).toBe(true);
+
+    const mainGit = makeFakeGit(
+      dir,
+      "git-main.js",
+      Buffer.from(`${common}\r\n${common}\r\n`),
+      0,
+      badStderr,
+    );
+    expect(isLinkedWorktree(dir, mainGit)).toBe(false);
+
+    const failGit = makeFakeGit(
+      dir,
+      "git-fail.js",
+      Buffer.from([0x62, 0x61, 0x64, 0x20, 0xff]),
+      128,
+      badStderr,
+    );
+    expect(isLinkedWorktree(dir, failGit)).toBe(false);
+
+    const badUtf8Git = makeFakeGit(
+      dir,
+      "git-utf8.js",
+      Buffer.from([0x62, 0x61, 0x64, 0x20, 0xff]),
+      0,
+    );
+    expect(() => isLinkedWorktree(dir, badUtf8Git)).toThrow("not UTF-8");
+
+    const oneLineGit = makeFakeGit(
+      dir,
+      "git-one.js",
+      Buffer.from("one path\r\n"),
+      0,
+    );
+    expect(() => isLinkedWorktree(dir, oneLineGit)).toThrow(
+      "not enough values to unpack",
+    );
+  });
+});
+
+describe("reviewCodexRuntime", () => {
+  test.skipIf(!onLinux)(
+    "pins the archive, reports status without --write, and returns 0 when unchanged",
+    async () => {
+      const fixture = makeReviewFixture();
+      const { data } = fixture.publishLatest("26.1.1");
+      const said: Array<string> = [];
+      const code = await Effect.runPromise(
+        reviewCodexRuntime(fixture.setup, {
+          write: true,
+          fetch: fixture.server.fetch,
+          say: (line) => said.push(line),
+          platform: "linux",
+        }),
+      );
+      expect(code).toBe(1);
+      const pinPath = path.join(fixture.setup.publicRoot, RUNTIME_PIN_FILE);
+      const errors: Array<string> = [];
+      const pin = readRuntimePin(pinPath, errors);
+      expect(errors).toEqual([]);
+      if (pin === undefined) {
+        throw new Error("expected pin to be written");
+      }
+      expect(pin.version).toBe("26.1.1");
+      expect(pin.archive).toBe(bytesDigest(data));
+      expect(pin.archiveBytes).toBe(data.length);
+      expect(pin.plugins).toEqual(["documents", "pdf"]);
+
+      // Installing and verifying the pin derived by review succeeds
+      const home = makeHome();
+      await installed_(home, pin, fixture.server);
+      expect(
+        await Effect.runPromise(
+          verifyCodexRuntime(pin, home.roots, { say: () => {} }),
+        ),
+      ).toBe(0);
+
+      // Re-running review --write with same upstream returns 0
+      const rerunLines: Array<string> = [];
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: true,
+            fetch: fixture.server.fetch,
+            say: (line) => rerunLines.push(line),
+            platform: "linux",
+          }),
+        ),
+      ).toBe(0);
+      expect(rerunLines.at(-1)).toContain("already holds this pin");
+
+      // review without --write reports 0 when current, 1 when upstream moved, without downloading
+      const before = fs.readFileSync(pinPath);
+      fixture.server.calls.length = 0;
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: false,
+            fetch: fixture.server.fetch,
+            say: () => {},
+          }),
+        ),
+      ).toBe(0);
+      fixture.publishLatest("26.2.1");
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: false,
+            fetch: fixture.server.fetch,
+            say: () => {},
+          }),
+        ),
+      ).toBe(1);
+      expect(fs.readFileSync(pinPath).equals(before)).toBe(true);
+      expect(fixture.server.calls).toEqual([
+        RUNTIME_LATEST_URL,
+        RUNTIME_LATEST_URL,
+      ]);
+    },
+  );
+
+  test.skipIf(!onLinux)(
+    "refuses off-Linux, non-linked worktrees, bad plugin versions, and unsafe archive members",
+    async () => {
+      const fixture = makeReviewFixture();
+      fixture.publishLatest("26.1.1");
+      const pinPath = path.join(fixture.setup.publicRoot, RUNTIME_PIN_FILE);
+
+      // Off Linux refuses --write with WSL hint, while write: false still compares
+      for (const plat of ["darwin", "win32"] as const) {
+        const lines: Array<string> = [];
+        expect(
+          await Effect.runPromise(
+            reviewCodexRuntime(fixture.setup, {
+              write: true,
+              fetch: fixture.server.fetch,
+              say: (line) => lines.push(line),
+              platform: plat,
+            }),
+          ),
+        ).toBe(3);
+        expect(lines.at(-1)).toContain("WSL");
+        expect(
+          await Effect.runPromise(
+            reviewCodexRuntime(fixture.setup, {
+              write: false,
+              fetch: fixture.server.fetch,
+              say: () => {},
+              platform: plat,
+            }),
+          ),
+        ).toBe(1);
+      }
+      expect(fixture.downloads()).toEqual([]);
+
+      // Main checkout and loose folder refuse --write without downloading
+      const mainSetup = path.join(fixture.checkout, "setup");
+      write(path.join(mainSetup, "setup.toml"), "schema = 1\npublic = true\n");
+      const looseSetup = path.join(fixture.base, "loose", "setup");
+      write(path.join(looseSetup, "setup.toml"), "schema = 1\npublic = true\n");
+      for (const pub of [mainSetup, looseSetup]) {
+        expect(
+          await Effect.runPromise(
+            reviewCodexRuntime(
+              { publicRoot: pub, privateRoot: fixture.setup.privateRoot },
+              {
+                write: true,
+                fetch: fixture.server.fetch,
+                say: () => {},
+                platform: "linux",
+              },
+            ),
+          ),
+        ).toBe(3);
+        expect(fs.existsSync(path.join(pub, RUNTIME_PIN_FILE))).toBe(false);
+      }
+      expect(fixture.downloads()).toEqual([]);
+
+      // Plugin at wrong version refuses and writes nothing
+      fixture.publishLatest("26.1.1", { pluginVersion: "26.1.0" });
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: true,
+            fetch: fixture.server.fetch,
+            say: () => {},
+            platform: "linux",
+          }),
+        ),
+      ).toBe(3);
+      expect(fs.existsSync(pinPath)).toBe(false);
+
+      // Unsafe member in archive refuses and writes nothing
+      fixture.publishLatest("26.1.1", {
+        extra: [
+          {
+            name: `${ROOT}/dependencies/passwd`,
+            kind: "link",
+            value: "/etc/passwd",
+          },
+        ],
+      });
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: true,
+            fetch: fixture.server.fetch,
+            say: () => {},
+            platform: "linux",
+          }),
+        ),
+      ).toBe(3);
+      expect(fs.existsSync(pinPath)).toBe(false);
+    },
+  );
+
+  test.skipIf(!onLinux)(
+    "preserves the pin and skips download when worktree discovery is unreadable, and accepts bad stderr",
+    async () => {
+      const fixture = makeReviewFixture();
+      fixture.publishLatest("26.1.1");
+      const common = path.join(fixture.checkout, ".git");
+      const cases: ReadonlyArray<readonly [Buffer, number, string]> = [
+        [
+          Buffer.from([0x62, 0x61, 0x64, 0x20, 0xff]),
+          128,
+          "not in a linked worktree",
+        ],
+        [Buffer.from([0x62, 0x61, 0x64, 0x20, 0xff]), 0, "not UTF-8"],
+        [
+          Buffer.from(`${common}\r\n${common}\r\n`),
+          0,
+          "not in a linked worktree",
+        ],
+        [Buffer.from("one path\r\n"), 0, "not enough values to unpack"],
+      ];
+      for (const [index, [stdout, status, reason]] of cases.entries()) {
+        const fakeGit = makeFakeGit(
+          fixture.base,
+          `git-case-${index}.js`,
+          stdout,
+          status,
+        );
+        fixture.server.calls.length = 0;
+        const said: Array<string> = [];
+        expect(
+          await Effect.runPromise(
+            reviewCodexRuntime(fixture.setup, {
+              write: true,
+              fetch: fixture.server.fetch,
+              say: (line) => said.push(line),
+              platform: "linux",
+              gitCommand: fakeGit,
+            }),
+          ),
+        ).toBe(3);
+        expect(fixture.server.calls).toEqual([RUNTIME_LATEST_URL]);
+        expect(said.at(-1)).toContain(reason);
+        expect(said.at(-1)).toContain("nothing was written");
+      }
+
+      // Accepts linked worktree despite unreadable stderr
+      const badStderr = Buffer.from([
+        ...Buffer.from("warning: caf"),
+        0xe9,
+        ...Buffer.from("\r\n"),
+      ]);
+      const goodGit = makeFakeGit(
+        fixture.base,
+        "git-good.js",
+        Buffer.from(
+          `${path.join(common, "worktrees/public")}\r\n${common}\r\n`,
+        ),
+        0,
+        badStderr,
+      );
+      fixture.server.calls.length = 0;
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: true,
+            fetch: fixture.server.fetch,
+            say: () => {},
+            platform: "linux",
+            gitCommand: goodGit,
+          }),
+        ),
+      ).toBe(1);
+      expect(fixture.downloads().length).toBe(1);
+    },
+  );
+
+  test("rejects malformed LATEST.json fields without writing", async () => {
+    const fixture = makeReviewFixture();
+    fixture.publishLatest("26.1.1");
+    const rawLatest = fixture.server.files.get(RUNTIME_LATEST_URL);
+    if (rawLatest === undefined) {
+      throw new Error("expected LATEST.json in server");
+    }
+    const parsedLatest: unknown = JSON.parse(
+      Buffer.from(rawLatest).toString("utf8"),
+    );
+    if (typeof parsedLatest !== "object" || parsedLatest === null) {
+      throw new Error("expected LATEST.json object");
+    }
+    const baseLatest: Record<string, unknown> = Object.fromEntries(
+      Object.entries(parsedLatest),
+    );
+    const withoutUrl = { ...baseLatest };
+    delete withoutUrl["archiveUrl"];
+
+    const badPayloads: ReadonlyArray<Record<string, unknown>> = [
+      withoutUrl,
+      { ...withoutUrl, archiveUrl: null },
+      { ...withoutUrl, archiveUrl: 7 },
+      { ...baseLatest, bundleVersion: "not-a-version" },
+      { ...baseLatest, targetPlatform: "darwin" },
+      { ...baseLatest, archiveSizeBytes: 0 },
+      { ...baseLatest, archiveSha256: "short" },
+    ];
+    for (const payload of badPayloads) {
+      fixture.server.files.set(
+        RUNTIME_LATEST_URL,
+        Buffer.from(JSON.stringify(payload), "utf8"),
+      );
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: false,
+            fetch: fixture.server.fetch,
+            say: () => {},
+          }),
+        ),
+      ).toBe(3);
+    }
+  });
+
+  test.skipIf(!onLinux)(
+    "restores the prior pin when an enabled package would lose its plugin",
+    async () => {
+      const fixture = makeReviewFixture();
+      const privateRoot = fixture.setup.privateRoot;
+      if (privateRoot === null) {
+        throw new Error("expected privateRoot");
+      }
+      write(
+        path.join(privateRoot, "packages/documents.toml"),
+        '[codex]\ninstall = [{ via = "openai-primary-runtime", enabled = true }]\n',
+      );
+      fixture.publishLatest("26.1.1", { plugins: ["documents", "pdf"] });
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: true,
+            fetch: fixture.server.fetch,
+            say: () => {},
+            platform: "linux",
+          }),
+        ),
+      ).toBe(1);
+      const pinPath = path.join(fixture.setup.publicRoot, RUNTIME_PIN_FILE);
+      const before = fs.readFileSync(pinPath);
+
+      fixture.publishLatest("26.2.1", { plugins: ["pdf"] });
+      const lines: Array<string> = [];
+      expect(
+        await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: true,
+            fetch: fixture.server.fetch,
+            say: (line) => lines.push(line),
+            platform: "linux",
+          }),
+        ),
+      ).toBe(3);
+      expect(fs.readFileSync(pinPath).equals(before)).toBe(true);
+      expect(lines.at(-1)).toContain("was left as it was");
+    },
+  );
+});
