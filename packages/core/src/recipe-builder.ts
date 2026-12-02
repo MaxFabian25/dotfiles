@@ -175,8 +175,28 @@ function readJsonRecord(filePath: string): Record<string, unknown> {
   return parsed;
 }
 
-function writeJsonPretty(filePath: string, value: unknown): void {
-  writeUtf8(filePath, `${JSON.stringify(value, null, 2)}\n`);
+function escapeNonAscii(text: string): string {
+  let out = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    out +=
+      unit > 0x7e
+        ? `\\u${unit.toString(16).padStart(4, "0")}`
+        : text.charAt(index);
+  }
+  return out;
+}
+
+function writeJsonPretty(
+  filePath: string,
+  value: unknown,
+  options?: { readonly ensureAscii?: boolean | undefined },
+): void {
+  const rendered = `${JSON.stringify(value, null, 2)}\n`;
+  writeUtf8(
+    filePath,
+    options?.ensureAscii === false ? rendered : escapeNonAscii(rendered),
+  );
 }
 
 // As align_with_codex.write_json: through a temporary file that replaces the old one, keeping its mode, or 0o600.
@@ -1416,7 +1436,7 @@ export function composePackage(options: {
           ...resolvedImports.map((item) => `./skills/${item.name}`),
         ];
       }
-      writeJsonPretty(manifestPath, data);
+      writeJsonPretty(manifestPath, data, { ensureAscii: false });
     }
 
     const expected = treeDigestSync(roots, staged);
@@ -1567,7 +1587,7 @@ export function exportCodexPolicy(options: {
       }
       const data = readJsonRecord(manifestPath);
       data["version"] = version;
-      writeJsonPretty(manifestPath, data);
+      writeJsonPretty(manifestPath, data, { ensureAscii: false });
     }
 
     const expected = treeDigestSync(roots, staged);
