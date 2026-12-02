@@ -12,6 +12,7 @@ import {
 import { patchFields, readFields } from "../src/configuration.ts";
 import { fieldsImageOf, same } from "../src/installed-image.ts";
 import { PyJsonError } from "../src/py-json.ts";
+import { TomlEditError } from "../src/toml-edit.ts";
 import {
   everySkillOff,
   setClaudePluginEnabled,
@@ -666,6 +667,77 @@ describe("Files edits", () => {
         Bun.TOML.parse(expectedToml),
       );
     }
+  });
+
+  test("managed TOML fields support object-valued entries without false drift and round-trip cleanly", () => {
+    const actionlint = { version: "1.7.12", os: ["linux", "macos"] };
+    const appium = { version: "3.9.0", os: ["macos"] };
+    const fields = [
+      [["tools", "actionlint"], actionlint] as const,
+      [["tools", "npm:appium"], appium] as const,
+    ];
+
+    // Equal object-valued entries (including different key order) report no drift and keep bytes unchanged.
+    const unchangedInput = bytes(
+      '[tools]\nactionlint = { os = ["linux", "macos"], version = "1.7.12" } # keep\n"npm:appium" = { version = "3.9.0", os = ["macos"] }\n',
+    );
+    const unchanged = patchFields(unchangedInput, fields, "toml");
+    expect(Buffer.from(unchanged).equals(Buffer.from(unchangedInput))).toBe(
+      true,
+    );
+
+    // Missing entries write inline tables and report no drift on a second pass.
+    const added = patchFields(
+      bytes('[tools]\ngo = "1.27.4"\n'),
+      fields,
+      "toml",
+    );
+    const addedText = new TextDecoder().decode(added);
+    expect(addedText).toBe(
+      '[tools]\ngo = "1.27.4"\nactionlint = { version = "1.7.12", os = ["linux", "macos"] }\n"npm:appium" = { version = "3.9.0", os = ["macos"] }\n',
+    );
+    expect<unknown>(Bun.TOML.parse(addedText)).toEqual({
+      tools: {
+        go: "1.27.4",
+        actionlint,
+        "npm:appium": appium,
+      },
+    });
+    expect(
+      Buffer.from(patchFields(added, fields, "toml")).equals(
+        Buffer.from(added),
+      ),
+    ).toBe(true);
+
+    // Changed inline tables, string-to-table updates, and [tools.<name>] section headers update cleanly.
+    const changedInput = bytes(
+      '[tools]\nactionlint = "1.7.11" # keep\n\n[tools."npm:appium"]\nversion = "3.8.0"\nos = ["macos"]\n',
+    );
+    const changed = patchFields(changedInput, fields, "toml");
+    const changedText = new TextDecoder().decode(changed);
+    expect(changedText).toContain(
+      'actionlint = { version = "1.7.12", os = ["linux", "macos"] } # keep\n',
+    );
+    expect<unknown>(Bun.TOML.parse(changedText)).toEqual({
+      tools: {
+        actionlint,
+        "npm:appium": appium,
+      },
+    });
+    expect(
+      Buffer.from(patchFields(changed, fields, "toml")).equals(
+        Buffer.from(changed),
+      ),
+    ).toBe(true);
+
+    // Unsupported nested values still fail closed with the dotted path.
+    expect(() =>
+      patchFields(
+        bytes("[tools]\n"),
+        [[["tools", "actionlint"], { version: null }]],
+        "toml",
+      ),
+    ).toThrow(TomlEditError);
   });
 
   test("held-file retry detects parent-directory symlink rebinding and cleans up its physical temp file", () => {

@@ -21,8 +21,10 @@ export class TomlFloat {
   }
 }
 
+export type TomlTable = { readonly [key: string]: TomlValue };
+
 export type TomlValue =
-  string | number | boolean | TomlFloat | ReadonlyArray<TomlValue>;
+  string | number | boolean | TomlFloat | ReadonlyArray<TomlValue> | TomlTable;
 
 export type TomlFields = ReadonlyArray<readonly [string, TomlValue]>;
 
@@ -124,15 +126,26 @@ export function renderValue(value: TomlValue): string {
     const repr = floatRepr(value.value);
     return SPECIAL_FLOATS[repr] ?? repr;
   }
-  return `[${value.map(renderValue).join(", ")}]`;
+  if (Array.isArray(value)) {
+    return `[${value.map(renderValue).join(", ")}]`;
+  }
+  const entries = Object.entries(value).map(
+    ([key, item]) => `${renderKey(key)} = ${renderValue(item)}`,
+  );
+  return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
 }
 
 function plainValue(value: TomlValue): unknown {
   if (value instanceof TomlFloat) {
     return value.value;
   }
-  if (typeof value === "object") {
+  if (Array.isArray(value)) {
     return value.map(plainValue);
+  }
+  if (typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, plainValue(item)]),
+    );
   }
   return value;
 }
@@ -1062,6 +1075,14 @@ export class TomlDocument {
       }
     }
     const owner = tablePath.length === 0 ? null : this.ensureSection(tablePath);
+    if (
+      this.tableSection(path) !== undefined &&
+      !this.sections.some(
+        (s) => s.path.length > path.length && startsWith(s.path, path),
+      )
+    ) {
+      this.deleteTable(path);
+    }
     this.insertPair(owner, newPair(leaf, renderValue(value)));
     this.tableAt(tablePath)[leaf] = plainValue(value);
   }
