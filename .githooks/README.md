@@ -1,6 +1,6 @@
 # Check public pushes
 
-The native Git `pre-push` hook runs `leaks.py --pre-push` with the private denylist before Git sends a push.
+The native Git `pre-push` hook runs `bun --no-env-file packages/cli/src/index.ts leaks --pre-push` with the private denylist before Git sends a push.
 It checks every non-deletion ref in Git's push input, including branches other than `HEAD` and annotated tag
 messages. A private string removed by a later commit still blocks the push. A ref held by another remote does
 not exempt that history. The scanner reads the destination's advertised refs and excludes the published
@@ -10,7 +10,7 @@ read of the destination to each push. A destination with no refs requires a scan
 ## Install in a canonical checkout
 
 Keep the public checkout at `dotfiles` and the private one at its sibling `dotfiles-private`.
-Run `uv sync --locked` in the public checkout to create its Python environment.
+Run `bun install --frozen-lockfile` in the public checkout to install its Bun dependencies.
 
 First inspect the existing hook setting with `git config --show-origin --get-all core.hooksPath`.
 Exit 1 with no output means that Git uses its default hooks directory. Inspect that directory with
@@ -25,7 +25,7 @@ git config --local core.hooksPath "$(pwd -P)/.githooks"
 ```
 
 The absolute path keeps linked worktrees on the canonical hook. The hook finds that checkout through
-Git's common directory, then uses its `.venv/bin/python` or native Windows `.venv/Scripts/python.exe`.
+Git's common directory, then runs `bun` against its `packages/cli/src/index.ts` and `node_modules`.
 It reads the scanner from the canonical checkout and checks the refs being pushed from the current worktree.
 It stops the push when the runtime or required private input is missing or unreadable. Deletion-only pushes
 need no denylist because they publish no new objects. Uncommitted files are outside the push scan.
@@ -36,7 +36,7 @@ The hook cannot read a pull request's future title or description. Scan that tex
 or editing the pull request:
 
 ```sh
-python -B leaks.py --private ../dotfiles-private --message PR_TEXT_FILE
+bun packages/cli/src/index.ts leaks --private ../dotfiles-private --message PR_TEXT_FILE
 ```
 
 Keep GitHub push protection enabled. It catches supported credential patterns, while this hook uses the

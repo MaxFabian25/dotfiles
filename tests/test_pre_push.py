@@ -1,10 +1,10 @@
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-import venv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -12,6 +12,25 @@ from homes import isolate_git
 from leaks import DENYLIST
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def link_dir(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        if os.name != 'nt':
+            raise
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)],
+                       check=True, capture_output=True, text=True)
+
+
+def unlink_dir_link(link: Path) -> None:
+    if not (link.exists() or link.is_symlink()):
+        return
+    if os.name == 'nt' and not link.is_symlink():
+        link.rmdir()
+    else:
+        link.unlink()
 
 
 def setUpModule():
@@ -29,11 +48,13 @@ class PrePushTest(unittest.TestCase):
         self.denylist = self.private / DENYLIST
         self.denylist.parent.mkdir(parents=True)
         self.denylist.write_text('secret-host\n', encoding='utf-8')
-        for name in ('leaks.py', 'portable.py'):
-            shutil.copyfile(ROOT / name, self.public / name)
+        shutil.copyfile(ROOT / 'package.json', self.public / 'package.json')
+        for name in ('packages', 'node_modules'):
+            link = self.public / name
+            link_dir(link, ROOT / name)
+            self.addCleanup(unlink_dir_link, link)
         shutil.copytree(ROOT / '.githooks', self.public / '.githooks')
-        venv.EnvBuilder().create(self.public / '.venv')
-        (self.public / '.gitignore').write_text('.venv/\n', encoding='utf-8')
+        (self.public / '.gitignore').write_text('node_modules/\npackages/\npackage.json\n', encoding='utf-8')
         self.git('init', '-q', '-b', 'main')
         self.git('config', 'user.name', 'Test')
         self.git('config', 'user.email', 'test@example.invalid')
@@ -43,10 +64,10 @@ class PrePushTest(unittest.TestCase):
         self.git('init', '-q', '--bare', str(self.remote))
         self.git('remote', 'add', 'origin', str(self.remote))
 
-    def git(self, *arguments, cwd=None, check=True):
+    def git(self, *arguments, cwd=None, check=True, env=None):
         return subprocess.run(['git', '-C', str(cwd or self.public), *arguments], check=check,
                               capture_output=True, text=True, encoding='utf-8', errors='replace',
-                              timeout=120)
+                              env=env, timeout=120)
 
     def commit(self, root, message):
         self.git('add', '-A', cwd=root)
@@ -162,9 +183,9 @@ class PrePushTest(unittest.TestCase):
         self.assert_rejected(done, 'Leak check stopped:')
 
     def test_missing_runtime_fails_closed(self):
-        (self.public / '.venv').rename(self.public / 'absent-venv')
+        unlink_dir_link(self.public / 'node_modules')
         done = self.git('push', '-q', 'origin', 'main', check=False)
-        self.assert_rejected(done, 'uv sync --locked')
+        self.assert_rejected(done, 'bun install --frozen-lockfile')
 
     def test_deleting_a_ref_can_remove_already_published_private_history(self):
         self.git('push', '-q', 'origin', 'main')

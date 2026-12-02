@@ -667,7 +667,7 @@ describe("planSync", () => {
     const p = await plan(f);
     expect(planExitCode(p)).toBe(2);
     expect(rows(p.blocked)).toEqual([
-      "stale-lock loose its lock is missing or no longer matches the entry; run lock_setup.py --entry loose --write",
+      "stale-lock loose its lock is missing or no longer matches the entry; run bun packages/cli/src/index.ts lock --entry loose --write",
     ]);
   });
 

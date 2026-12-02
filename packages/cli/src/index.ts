@@ -281,7 +281,7 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
       !candidate
     ) {
       return yield* new SyncRefused({
-        message: `this device installs from the checkout at ${installed}, whose plugin builds this engine at ${engineDir} cannot see; run sync.py or pull.py from that checkout`,
+        message: `this device installs from the checkout at ${installed}, whose plugin builds this engine at ${engineDir} cannot see; run bun packages/cli/src/index.ts sync or bun packages/cli/src/index.ts pull from that checkout`,
       });
     }
     const device = detectCurrentDevice({ roots: deviceRoots });
