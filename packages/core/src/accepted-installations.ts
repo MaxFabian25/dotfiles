@@ -288,6 +288,7 @@ export class AcceptedInstallations {
   private readReceipt(
     identity: string,
     aliases: ReadonlyArray<string>,
+    skipCompletedRetirement = false,
   ): Receipt | null {
     const file = this.receiptPath(identity);
     if (!exists(file)) {
@@ -341,6 +342,15 @@ export class AcceptedInstallations {
       pending: decoded.value.pending ?? null,
       stored: value,
     };
+    // A completed retirement owns no file, so its historical bindings no longer apply.
+    if (
+      skipCompletedRetirement &&
+      receipt.pending === null &&
+      receipt.accepted !== null &&
+      same(receipt.accepted.image, ABSENT)
+    ) {
+      return null;
+    }
     for (const record of [receipt.accepted, receipt.pending?.target ?? null]) {
       if (record !== null && !same(record.bindings, rebind(record.bindings))) {
         throw new ConcurrentEditError({
@@ -395,7 +405,11 @@ export class AcceptedInstallations {
   }
 
   receipt(artifact: Artifact): Receipt | null {
-    return this.readReceipt(artifact.identity, artifact.aliases);
+    return this.readReceipt(
+      artifact.identity,
+      artifact.aliases,
+      artifact.kind === "retired-file",
+    );
   }
 
   artifacts(
@@ -561,21 +575,8 @@ export class AcceptedInstallations {
         path.dirname(replacement.destination),
         filename,
       );
-      if (isLinked(destination)) {
-        continue;
-      }
       const identity = `configuration:${name}`;
-      const receipt = this.readReceipt(identity, []);
-      if (receipt === null) {
-        continue;
-      }
-      const record = receipt.pending?.target ?? receipt.accepted;
-      if (
-        record === null ||
-        !samePath(record.path, destination) ||
-        (receipt.pending === null &&
-          (!isFile(destination) || !same(image(destination), record.image)))
-      ) {
+      if (!exists(this.receiptPath(identity))) {
         continue;
       }
       units.push(
@@ -1219,8 +1220,25 @@ export class AcceptedInstallations {
 
   // What the plan reports for one artifact: null when it is in step.
   assess(artifact: Artifact): Assessment {
+    const retiring = artifact.kind === "retired-file";
+    if (retiring && isLinked(artifact.destination)) {
+      return NONE;
+    }
     const receipt = this.receipt(artifact);
     const pending = receipt?.pending ?? null;
+    const accepted = receipt?.accepted ?? null;
+    if (retiring) {
+      const record = pending?.target ?? accepted;
+      if (
+        record === null ||
+        !samePath(record.path, artifact.destination) ||
+        (pending === null &&
+          (!isFile(artifact.destination) ||
+            !same(this.read(artifact), record.image)))
+      ) {
+        return NONE;
+      }
+    }
     if (
       pending !== null &&
       (artifact.kind === "plugin" || artifact.kind === "directory")
@@ -1285,7 +1303,6 @@ export class AcceptedInstallations {
         "Take over a stopped replacement for the newer release",
       );
     }
-    const accepted = receipt?.accepted ?? null;
     const outcome = this.step(artifact, accepted);
     if (outcome.kind === "changed") {
       const target = this.desired(artifact);

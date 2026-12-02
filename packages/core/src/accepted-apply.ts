@@ -71,7 +71,7 @@ import {
 } from "./py-json.ts";
 import { BuildError } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
-import { ChangedDuringWriteError, FilesError } from "./sync-files.ts";
+import { ChangedDuringWriteError, FilesError, followed } from "./sync-files.ts";
 import type { Files } from "./sync-files.ts";
 
 const PYTHON_CACHE = "__pycache__";
@@ -1043,10 +1043,11 @@ export class AcceptedApply {
         }
       };
       checkUnchanged();
-      files.rememberSync(destination);
+      const resolved = followed(destination);
+      files.rememberSync(resolved);
       checkUnchanged();
       whileHeld(() => fs.unlinkSync(destination), checkUnchanged, this.held);
-      files.changed.push(destination);
+      files.changed.push(resolved);
       return;
     }
     if (!same(this.read(artifact, destination), actual)) {

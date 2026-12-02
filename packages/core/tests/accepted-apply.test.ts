@@ -160,7 +160,7 @@ function editReceipt(
   );
 }
 
-test("projection cutover retires receipted helpers and preserves unowned or edited files", () => {
+function projectionRetirementFixture() {
   const f = fixture({ plugin: false });
   const privateRoot = path.join(f.dir, "private", "setup");
   const config = path.join(path.dirname(privateRoot), "config");
@@ -198,6 +198,7 @@ test("projection cutover retires receipted helpers and preserves unowned or edit
     rules: null,
   };
   const device = { ...f.device, hosts: [] };
+  const owner = () => new AcceptedInstallations(setup, device);
   const old = [
     [
       "configuration:antigravity-hook-adapter",
@@ -216,7 +217,7 @@ test("projection cutover retires receipted helpers and preserves unowned or edit
   const acceptLegacy = (identity: string, destination: string) => {
     write(destination, legacy);
     write(
-      new AcceptedInstallations(setup, device).receiptPath(identity),
+      owner().receiptPath(identity),
       JSON.stringify({
         schema: 1,
         identity,
@@ -230,7 +231,7 @@ test("projection cutover retires receipted helpers and preserves unowned or edit
     );
   };
   const apply = () => {
-    const writes = new AcceptedApply(new AcceptedInstallations(setup, device));
+    const writes = new AcceptedApply(owner());
     const files = new Files(
       fs.mkdtempSync(path.join(f.dir, "projection-backup-")),
     );
@@ -246,6 +247,11 @@ test("projection cutover retires receipted helpers and preserves unowned or edit
     }
     return files;
   };
+  return { f, old, legacy, owner, acceptLegacy, apply };
+}
+
+test("projection cutover retires receipted helpers and preserves unowned or edited files", () => {
+  const { old, legacy, acceptLegacy, apply } = projectionRetirementFixture();
   acceptLegacy(...old[0]);
   acceptLegacy(...old[1]);
   write(old[1][1], "# local edit\n");
@@ -254,6 +260,7 @@ test("projection cutover retires receipted helpers and preserves unowned or edit
   const first = apply();
   expect(fs.existsSync(old[0][1])).toBe(false);
   expect(first.saved.get(old[0][1])).toEqual(new TextEncoder().encode(legacy));
+  expect(first.changed).toContain(old[0][1]);
   expect(read(old[1][1])).toBe("# local edit\n");
   expect(read(old[2][1])).toBe(legacy);
 
@@ -267,6 +274,55 @@ test("projection cutover retires receipted helpers and preserves unowned or edit
   expect(fs.existsSync(old[2][1])).toBe(false);
   expect(apply().changed).toEqual([]);
 });
+
+test("projection retirement reports a corrupt legacy receipt as incomplete", () => {
+  const { old, legacy, owner, acceptLegacy } = projectionRetirementFixture();
+  const [identity, destination] = old[0];
+  acceptLegacy(identity, destination);
+  const installations = owner();
+  const receiptPath = installations.receiptPath(identity);
+  write(receiptPath, "{broken");
+
+  const { differences } = Effect.runSync(
+    installations.inspect({}, noValidation),
+  );
+  const difference = differences.find((row) =>
+    row.detail?.startsWith(`${identity}: `),
+  );
+  expect(difference).toMatchObject({ kind: "incomplete", key: null });
+  expect(difference?.detail).toContain(receiptPath);
+  expect(read(destination)).toBe(legacy);
+});
+
+test.each(["active", "retired"] as const)(
+  "projection retirement handles a parent binding change when the helper is %s",
+  (state) => {
+    const { f, old, owner, acceptLegacy, apply } =
+      projectionRetirementFixture();
+    const [identity, destination] = old[0];
+    acceptLegacy(identity, destination);
+    if (state === "retired") {
+      apply();
+      expect(fs.existsSync(destination)).toBe(false);
+      expect(owner().accepted(identity)?.image).toEqual({ kind: "absent" });
+    }
+
+    const parent = path.dirname(destination);
+    const moved = path.join(f.dir, "moved-antigravity-config");
+    fs.renameSync(parent, moved);
+    fs.symlinkSync(moved, parent, "junction");
+
+    const { differences } = Effect.runSync(owner().inspect({}, noValidation));
+    const difference = differences.find((row) =>
+      row.detail?.startsWith(`${identity}: `),
+    );
+    if (state === "active") {
+      expect(difference).toMatchObject({ kind: "local-edit", key: null });
+    } else {
+      expect(difference).toBeUndefined();
+    }
+  },
+);
 
 function receiptFile(f: Fixture, identity: string): string {
   const found = receiptPaths(f).find((file) => {

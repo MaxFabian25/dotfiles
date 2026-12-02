@@ -341,7 +341,7 @@ function readHiddenMcpTools(
 }
 
 const POSIX_SHELL_SENSITIVE_RE = /["'$`\\\r\n\0]/u;
-const WINDOWS_SHELL_SENSITIVE_RE = /["%!&<>|^\r\n\0]/u;
+const WINDOWS_SHELL_SENSITIVE_RE = /["%!&<>|^,;=()\r\n\0]/u;
 
 function posixPathForHost(value: string): string {
   return process.platform === "win32" ? toPosixPath(value) : value;
@@ -362,23 +362,36 @@ function validateLauncherPath(pathText: string, platform: Platform): string {
 
 // Older templates include the Python prefix. Both forms name the same adapter mode.
 const HOOK_ADAPTER_CMD_RE = /^(?:\{python\} -I )?"\{adapter\}" ([a-z-]+)$/u;
+const HOOK_TEMPLATE_TOKEN_RE = /\{(?:adapter|python)\}/u;
 
 function renderAntigravityHooks(value: unknown, launcher: string): unknown {
-  if (typeof value === "string") {
-    return value.replace(
-      HOOK_ADAPTER_CMD_RE,
-      (_command, mode: string) => `${launcher} ${mode}`,
-    );
+  if (typeof value === "string" && HOOK_TEMPLATE_TOKEN_RE.test(value)) {
+    throw new ProjectionError({
+      message:
+        "Antigravity hooks.json uses a hook template token outside a command",
+    });
   }
   if (Array.isArray(value)) {
     return value.map((entry) => renderAntigravityHooks(entry, launcher));
   }
   if (isPlainRecord(value)) {
     return Object.fromEntries(
-      Object.entries(value).map(([name, entry]) => [
-        name,
-        renderAntigravityHooks(entry, launcher),
-      ]),
+      Object.entries(value).map(([name, entry]) => {
+        if (name !== "command") {
+          return [name, renderAntigravityHooks(entry, launcher)];
+        }
+        const mode =
+          typeof entry === "string"
+            ? HOOK_ADAPTER_CMD_RE.exec(entry)?.[1]
+            : undefined;
+        if (mode === undefined) {
+          throw new ProjectionError({
+            message:
+              'Antigravity hooks.json command must use "{adapter}" <mode>, optionally prefixed with {python} -I',
+          });
+        }
+        return [name, `${launcher} ${mode}`];
+      }),
     );
   }
   return value;
