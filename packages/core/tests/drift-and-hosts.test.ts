@@ -941,6 +941,77 @@ process.exit(1);
           }),
         ),
       ));
+
+    test("still blocks non-directory parent paths, broken symlinks, and unreadable parents", () =>
+      Effect.runPromise(
+        withTempDir("dotfiles-remote-cache-fs-errors-", (dir) =>
+          Effect.gen(function* () {
+            const nonDirRoot = path.join(dir, "non-dir");
+            fs.mkdirSync(nonDirRoot, { recursive: true });
+            const fNonDir = fixture(nonDirRoot);
+            const marketDir = path.dirname(
+              path.dirname(fNonDir.cache(marketplace)),
+            );
+            fs.mkdirSync(path.dirname(marketDir), { recursive: true });
+            fs.writeFileSync(marketDir, "not a directory", "utf8");
+            const nonDirPlan = yield* fNonDir.plan();
+            expect(nonDirPlan.blocked).toMatchObject([
+              { key: wildcard, kind: "incomplete" },
+            ]);
+
+            if (process.platform !== "win32") {
+              const leafLinkRoot = path.join(dir, "broken-leaf");
+              fs.mkdirSync(leafLinkRoot, { recursive: true });
+              const fLeaf = fixture(leafLinkRoot);
+              const leafCache = fLeaf.cache(marketplace);
+              fs.mkdirSync(path.dirname(leafCache), { recursive: true });
+              fs.symlinkSync(path.join(dir, "missing-leaf-target"), leafCache);
+              const leafPlan = yield* fLeaf.plan();
+              expect(leafPlan.blocked).toMatchObject([
+                { key: wildcard, kind: "incomplete" },
+              ]);
+
+              const ancestorLinkRoot = path.join(dir, "broken-ancestor");
+              fs.mkdirSync(ancestorLinkRoot, { recursive: true });
+              const fAncestor = fixture(ancestorLinkRoot);
+              const ancestorDir = path.dirname(
+                path.dirname(fAncestor.cache(marketplace)),
+              );
+              fs.mkdirSync(path.dirname(ancestorDir), { recursive: true });
+              fs.symlinkSync(
+                path.join(dir, "missing-ancestor-target"),
+                ancestorDir,
+              );
+              const ancestorPlan = yield* fAncestor.plan();
+              expect(ancestorPlan.blocked).toMatchObject([
+                { key: wildcard, kind: "incomplete" },
+              ]);
+
+              if (
+                typeof process.getuid === "function" &&
+                process.getuid() !== 0
+              ) {
+                const permRoot = path.join(dir, "perm-denied");
+                fs.mkdirSync(permRoot, { recursive: true });
+                const fPerm = fixture(permRoot);
+                const permParent = path.dirname(
+                  path.dirname(fPerm.cache(marketplace)),
+                );
+                fs.mkdirSync(permParent, { recursive: true });
+                fs.chmodSync(permParent, 0o000);
+                try {
+                  const permPlan = yield* fPerm.plan();
+                  expect(permPlan.blocked).toMatchObject([
+                    { key: wildcard, kind: "incomplete" },
+                  ]);
+                } finally {
+                  fs.chmodSync(permParent, 0o700);
+                }
+              }
+            }
+          }),
+        ),
+      ));
   });
 
   // A Codex in WSL writes approvals for /home/... and /mnt/c/... hooks files into the Windows config. As

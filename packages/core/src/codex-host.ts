@@ -812,17 +812,48 @@ function readPluginHooksSafe(
   }
 }
 
+function isUnmaterializedCacheDir(baseDir: string, cacheDir: string): boolean {
+  const rel = path.relative(baseDir, cacheDir);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return false;
+  }
+  const baseStat = fs.statSync(baseDir, { throwIfNoEntry: false });
+  if (baseStat === undefined) {
+    return fs.lstatSync(baseDir, { throwIfNoEntry: false }) === undefined;
+  }
+  if (!baseStat.isDirectory()) {
+    return false;
+  }
+  let current = baseDir;
+  for (const segment of rel.split(/[\\/]+/)) {
+    current = path.join(current, segment);
+    const lstat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (lstat === undefined) {
+      return true;
+    }
+    if (lstat.isSymbolicLink()) {
+      const target = fs.statSync(current);
+      if (!target.isDirectory()) {
+        return false;
+      }
+      continue;
+    }
+    if (!lstat.isDirectory()) {
+      return false;
+    }
+  }
+  return false;
+}
+
 function readSkillNamesSafe(
+  baseDir: string,
   cacheDir: string,
   allowMissingRoot: boolean,
 ):
   | { readonly ok: true; readonly names: ReadonlyArray<string> }
   | { readonly ok: false; readonly error: unknown } {
   try {
-    if (
-      allowMissingRoot &&
-      fs.lstatSync(cacheDir, { throwIfNoEntry: false }) === undefined
-    ) {
+    if (allowMissingRoot && isUnmaterializedCacheDir(baseDir, cacheDir)) {
       return { ok: true, names: [] };
     }
     return { ok: true, names: [...skillPaths(cacheDir).keys()] };
@@ -1527,6 +1558,7 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     for (const copy of listingSkills.filter((p) => p.name === pluginName)) {
       const cacheDir = cachePathOf(roots, copy);
       const res = readSkillNamesSafe(
+        roots.codexHome,
         cacheDir,
         copy.source["source"] === "remote",
       );
