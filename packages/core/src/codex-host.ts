@@ -812,13 +812,50 @@ function readPluginHooksSafe(
   }
 }
 
-function readSkillNamesSafe(cacheDir: string):
+function isUnmaterializedCacheDir(baseDir: string, cacheDir: string): boolean {
+  const rel = path.relative(baseDir, cacheDir);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return false;
+  }
+  const baseStat = fs.statSync(baseDir, { throwIfNoEntry: false });
+  if (baseStat === undefined) {
+    return fs.lstatSync(baseDir, { throwIfNoEntry: false }) === undefined;
+  }
+  if (!baseStat.isDirectory()) {
+    return false;
+  }
+  let current = baseDir;
+  for (const segment of rel.split(/[\\/]+/)) {
+    current = path.join(current, segment);
+    const lstat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (lstat === undefined) {
+      return true;
+    }
+    if (lstat.isSymbolicLink()) {
+      const target = fs.statSync(current);
+      if (!target.isDirectory()) {
+        return false;
+      }
+      continue;
+    }
+    if (!lstat.isDirectory()) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function readSkillNamesSafe(
+  baseDir: string,
+  cacheDir: string,
+  allowMissingRoot: boolean,
+):
   | { readonly ok: true; readonly names: ReadonlyArray<string> }
-  | {
-      readonly ok: false;
-      readonly error: unknown;
-    } {
+  | { readonly ok: false; readonly error: unknown } {
   try {
+    if (allowMissingRoot && isUnmaterializedCacheDir(baseDir, cacheDir)) {
+      return { ok: true, names: [] };
+    }
     return { ok: true, names: [...skillPaths(cacheDir).keys()] };
   } catch (error) {
     return { ok: false, error };
@@ -1519,14 +1556,19 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     const needed = new Set<string>();
     let failed = false;
     for (const copy of listingSkills.filter((p) => p.name === pluginName)) {
-      const res = readSkillNamesSafe(cachePathOf(roots, copy));
+      const cacheDir = cachePathOf(roots, copy);
+      const res = readSkillNamesSafe(
+        roots.codexHome,
+        cacheDir,
+        copy.source["source"] === "remote",
+      );
       if (!res.ok) {
-        seen.unread(cachePathOf(roots, copy), res.error, ["skill"], [subject]);
+        seen.unread(cacheDir, res.error, ["skill"], [subject]);
         failed = true;
         break;
       }
-      for (const s of res.names) {
-        needed.add(s);
+      for (const skill of res.names) {
+        needed.add(skill);
       }
     }
     if (!failed) {
