@@ -510,6 +510,408 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     }
   });
 
+  test("Antigravity hooks deploy platform launcher when present and keep python3 fallback when absent", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-agy-hooks-"));
+    try {
+      const agyDir = path.join(tmp, "priv", "config", "antigravity");
+      fs.mkdirSync(agyDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "pub", "setup"), { recursive: true });
+      fs.writeFileSync(
+        path.join(agyDir, "setup.toml"),
+        'enabled = true\nbaseline = "codex"\nhooks = true\n',
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agyDir, "hooks.json"),
+        JSON.stringify({
+          "credential-guard": {
+            PreToolUse: [
+              {
+                matcher: "*",
+                hooks: [
+                  {
+                    type: "command",
+                    command: '{python} -I "{adapter}" pre-tool-use',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agyDir, "hook_adapter.py"),
+        'print("{}")\n',
+        "utf8",
+      );
+      const profileName = "b".repeat(64);
+      const home = path.join(tmp, "home");
+      fs.mkdirSync(
+        path.join(
+          home,
+          ".t3",
+          "userdata",
+          "providers",
+          "antigravity",
+          profileName,
+          "config",
+        ),
+        { recursive: true },
+      );
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(tmp, "pub", "setup"),
+          privateRoot: path.join(tmp, "priv", "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+      const roots = DeviceRoots.current({
+        home,
+        engine: path.join(tmp, "engine"),
+      });
+      const configDir = path.join(home, ".gemini", "config");
+      const hookCommand = (
+        plan: NonNullable<ReturnType<typeof planProjection>>,
+        name: string,
+      ) => {
+        const item = plan.configurations.find((cfg) => cfg.name === name);
+        expect(item?._tag).toBe("JsonConfiguration");
+        if (item?._tag !== "JsonConfiguration") {
+          return undefined;
+        }
+        const entry = item.fields.find(([fp]) => fp[0] === "credential-guard");
+        const spec = entry?.[1];
+        if (!isPlainRecord(spec) || !Array.isArray(spec["PreToolUse"])) {
+          return undefined;
+        }
+        const first: unknown = spec["PreToolUse"][0];
+        if (!isPlainRecord(first) || !Array.isArray(first["hooks"])) {
+          return undefined;
+        }
+        const hook: unknown = first["hooks"][0];
+        return isPlainRecord(hook) ? hook["command"] : undefined;
+      };
+
+      for (const platform of ["linux", "windows"] as const) {
+        const plan = planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform,
+          adopted: true,
+        });
+        expect(plan).not.toBeNull();
+        if (plan === null) {
+          continue;
+        }
+        expect(
+          plan.configurations.some(
+            (cfg) => cfg.name === "antigravity-hook-launcher",
+          ),
+        ).toBe(false);
+        const adapterDest = path.join(configDir, "hook-adapter.py");
+        const expected = `python3 -I "${adapterDest.replaceAll("\\", "/")}" pre-tool-use`;
+        expect(hookCommand(plan, "antigravity-hooks")).toBe(expected);
+        expect(hookCommand(plan, `antigravity-t3-hooks-${profileName}`)).toBe(
+          expected,
+        );
+      }
+
+      const shBytes = '#!/bin/sh\nexec bun run hook-adapter "$@"\n';
+      const cmdBytes = "@echo off\r\nbun run hook-adapter %*\r\n";
+      fs.writeFileSync(path.join(agyDir, "hook-adapter.sh"), shBytes, "utf8");
+      fs.writeFileSync(path.join(agyDir, "hook-adapter.cmd"), cmdBytes, "utf8");
+
+      for (const { platform, filename, content } of [
+        {
+          platform: "linux" as const,
+          filename: "hook-adapter.sh",
+          content: shBytes,
+        },
+        {
+          platform: "macos" as const,
+          filename: "hook-adapter.sh",
+          content: shBytes,
+        },
+        {
+          platform: "windows" as const,
+          filename: "hook-adapter.cmd",
+          content: cmdBytes,
+        },
+      ]) {
+        const plan = planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform,
+          adopted: true,
+        });
+        expect(plan).not.toBeNull();
+        if (plan === null) {
+          continue;
+        }
+        expect(
+          plan.configurations.some(
+            (cfg) => cfg.name === "antigravity-hook-adapter",
+          ),
+        ).toBe(true);
+        const launcher = plan.configurations.find(
+          (cfg) => cfg.name === "antigravity-hook-launcher",
+        );
+        expect(launcher?._tag).toBe("FileConfiguration");
+        const launcherDest = path.join(configDir, filename);
+        if (launcher?._tag === "FileConfiguration") {
+          expect(launcher.destination).toBe(launcherDest);
+          expect(new TextDecoder().decode(launcher.data)).toBe(content);
+        }
+        const expected =
+          platform === "windows"
+            ? `cmd /d /c call "${launcherDest}" pre-tool-use`
+            : `sh "${launcherDest.replaceAll("\\", "/")}" pre-tool-use`;
+        expect(hookCommand(plan, "antigravity-hooks")).toBe(expected);
+        expect(hookCommand(plan, `antigravity-t3-hooks-${profileName}`)).toBe(
+          expected,
+        );
+      }
+
+      // Partial launcher presence: only hook-adapter.sh present.
+      fs.unlinkSync(path.join(agyDir, "hook-adapter.cmd"));
+      const fallbackCmd = `python3 -I "${path.join(configDir, "hook-adapter.py").replaceAll("\\", "/")}" pre-tool-use`;
+      const shCmd = `sh "${path.join(configDir, "hook-adapter.sh").replaceAll("\\", "/")}" pre-tool-use`;
+      for (const { platform, hasLauncher, expected } of [
+        { platform: "linux" as const, hasLauncher: true, expected: shCmd },
+        { platform: "macos" as const, hasLauncher: true, expected: shCmd },
+        {
+          platform: "windows" as const,
+          hasLauncher: false,
+          expected: fallbackCmd,
+        },
+      ]) {
+        const plan = planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform,
+          adopted: true,
+        });
+        expect(plan).not.toBeNull();
+        if (plan !== null) {
+          expect(
+            plan.configurations.some(
+              (cfg) => cfg.name === "antigravity-hook-launcher",
+            ),
+          ).toBe(hasLauncher);
+          expect(hookCommand(plan, "antigravity-hooks")).toBe(expected);
+        }
+      }
+
+      // Partial launcher presence: only hook-adapter.cmd present.
+      fs.unlinkSync(path.join(agyDir, "hook-adapter.sh"));
+      fs.writeFileSync(path.join(agyDir, "hook-adapter.cmd"), cmdBytes, "utf8");
+      const cmdCmd = `cmd /d /c call "${path.join(configDir, "hook-adapter.cmd")}" pre-tool-use`;
+      for (const { platform, hasLauncher, expected } of [
+        {
+          platform: "linux" as const,
+          hasLauncher: false,
+          expected: fallbackCmd,
+        },
+        {
+          platform: "macos" as const,
+          hasLauncher: false,
+          expected: fallbackCmd,
+        },
+        { platform: "windows" as const, hasLauncher: true, expected: cmdCmd },
+      ]) {
+        const plan = planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform,
+          adopted: true,
+        });
+        expect(plan).not.toBeNull();
+        if (plan !== null) {
+          expect(
+            plan.configurations.some(
+              (cfg) => cfg.name === "antigravity-hook-launcher",
+            ),
+          ).toBe(hasLauncher);
+          expect(hookCommand(plan, "antigravity-hooks")).toBe(expected);
+        }
+      }
+
+      // Directory at launcher path is ignored cleanly (keeps python3 fallback).
+      fs.unlinkSync(path.join(agyDir, "hook-adapter.cmd"));
+      fs.mkdirSync(path.join(agyDir, "hook-adapter.sh"));
+      fs.mkdirSync(path.join(agyDir, "hook-adapter.cmd"));
+      for (const platform of ["linux", "macos", "windows"] as const) {
+        const plan = planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform,
+          adopted: true,
+        });
+        expect(plan).not.toBeNull();
+        if (plan !== null) {
+          expect(
+            plan.configurations.some(
+              (cfg) => cfg.name === "antigravity-hook-launcher",
+            ),
+          ).toBe(false);
+          expect(hookCommand(plan, "antigravity-hooks")).toBe(fallbackCmd);
+        }
+      }
+      fs.rmdirSync(path.join(agyDir, "hook-adapter.sh"));
+      fs.rmdirSync(path.join(agyDir, "hook-adapter.cmd"));
+
+      // Broken symlink at launcher path is ignored cleanly (keeps python3 fallback).
+      let symlinksSupported = true;
+      try {
+        fs.symlinkSync(
+          path.join(agyDir, "missing-sh"),
+          path.join(agyDir, "hook-adapter.sh"),
+        );
+        fs.symlinkSync(
+          path.join(agyDir, "missing-cmd"),
+          path.join(agyDir, "hook-adapter.cmd"),
+        );
+      } catch {
+        symlinksSupported = false;
+      }
+      if (symlinksSupported) {
+        for (const platform of ["linux", "macos", "windows"] as const) {
+          const plan = planProjection({
+            kind: "antigravity",
+            setup,
+            roots,
+            platform,
+            adopted: true,
+          });
+          expect(plan).not.toBeNull();
+          if (plan !== null) {
+            expect(
+              plan.configurations.some(
+                (cfg) => cfg.name === "antigravity-hook-launcher",
+              ),
+            ).toBe(false);
+            expect(hookCommand(plan, "antigravity-hooks")).toBe(fallbackCmd);
+          }
+        }
+        fs.unlinkSync(path.join(agyDir, "hook-adapter.sh"));
+        fs.unlinkSync(path.join(agyDir, "hook-adapter.cmd"));
+      }
+
+      // Restore both launchers for path validation and single-pass replacement checks.
+      fs.writeFileSync(path.join(agyDir, "hook-adapter.sh"), shBytes, "utf8");
+      fs.writeFileSync(path.join(agyDir, "hook-adapter.cmd"), cmdBytes, "utf8");
+
+      // Paths with spaces are allowed.
+      const spacedHome = path.join(tmp, "user with spaces");
+      const spacedRoots = DeviceRoots.current({
+        home: spacedHome,
+        engine: path.join(tmp, "engine"),
+      });
+      for (const platform of ["linux", "macos", "windows"] as const) {
+        const plan = planProjection({
+          kind: "antigravity",
+          setup,
+          roots: spacedRoots,
+          platform,
+          adopted: true,
+        });
+        expect(plan).not.toBeNull();
+        if (plan !== null) {
+          const expected =
+            platform === "windows"
+              ? `cmd /d /c call "${path.join(spacedHome, ".gemini", "config", "hook-adapter.cmd")}" pre-tool-use`
+              : `sh "${path.join(spacedHome, ".gemini", "config", "hook-adapter.sh").replaceAll("\\", "/")}" pre-tool-use`;
+          expect(hookCommand(plan, "antigravity-hooks")).toBe(expected);
+        }
+      }
+
+      // Single-pass replacement never re-substitutes tokens appearing literally in the path.
+      for (const literal of ["{adapter}", "{python}"]) {
+        const literalHome = path.join(tmp, `dir-${literal}`);
+        const literalRoots = DeviceRoots.current({
+          home: literalHome,
+          engine: path.join(tmp, "engine"),
+        });
+        for (const platform of ["linux", "windows"] as const) {
+          const plan = planProjection({
+            kind: "antigravity",
+            setup,
+            roots: literalRoots,
+            platform,
+            adopted: true,
+          });
+          expect(plan).not.toBeNull();
+          if (plan !== null) {
+            const expected =
+              platform === "windows"
+                ? `cmd /d /c call "${path.join(literalHome, ".gemini", "config", "hook-adapter.cmd")}" pre-tool-use`
+                : `sh "${path.join(literalHome, ".gemini", "config", "hook-adapter.sh").replaceAll("\\", "/")}" pre-tool-use`;
+            expect(hookCommand(plan, "antigravity-hooks")).toBe(expected);
+          }
+        }
+      }
+
+      // Shell-sensitive characters are rejected at plan time on POSIX.
+      const posixBad = ["$", "`", '"', "'"];
+      if (process.platform !== "win32") {
+        posixBad.push("\\");
+      }
+      for (const ch of posixBad) {
+        const badRoots = DeviceRoots.current({
+          home: path.join(tmp, `bad${ch}home`),
+          engine: path.join(tmp, "engine"),
+        });
+        for (const platform of ["linux", "macos"] as const) {
+          expect(() =>
+            planProjection({
+              kind: "antigravity",
+              setup,
+              roots: badRoots,
+              platform,
+              adopted: true,
+            }),
+          ).toThrow(/shell-sensitive/u);
+        }
+      }
+
+      // Shell-sensitive characters are rejected at plan time on Windows.
+      for (const ch of ["%", "!", "&", "<", ">", "|", "^", '"']) {
+        const badRoots = DeviceRoots.current({
+          home: path.join(tmp, `bad${ch}home`),
+          engine: path.join(tmp, "engine"),
+        });
+        expect(() =>
+          planProjection({
+            kind: "antigravity",
+            setup,
+            roots: badRoots,
+            platform: "windows",
+            adopted: true,
+          }),
+        ).toThrow(/shell-sensitive/u);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   // Python's shutil.which spells the extension as PATHEXT does, and the receipts on Windows devices hold
   // that spelling, so the plan must too.
   test.skipIf(process.platform !== "win32")(

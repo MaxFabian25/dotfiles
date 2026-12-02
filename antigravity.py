@@ -74,16 +74,32 @@ def _leaf_fields(table: dict, prefix: tuple[str, ...]) -> dict[tuple[str, ...], 
     return result
 
 
-def _render_hooks(value, replacements: dict[str, str]):
+_POSIX_SHELL_SENSITIVE = re.compile(r'["\'$`\\\r\n\x00]')
+_WINDOWS_SHELL_SENSITIVE = re.compile(r'["%!&<>|^\r\n\x00]')
+
+
+def _validate_hook_path(path_text: str, platform: Platform) -> str:
+    pattern = _WINDOWS_SHELL_SENSITIVE if platform == Platform.WINDOWS else _POSIX_SHELL_SENSITIVE
+    if pattern.search(path_text):
+        raise ValueError(f'Antigravity hook path contains shell-sensitive characters: {path_text!r}')
+    return path_text
+
+
+def _replace_hooks(value, pattern: re.Pattern[str], replacements: dict[str, str]):
     if isinstance(value, str):
-        for token, replacement in replacements.items():
-            value = value.replace(token, replacement)
-        return value
+        return pattern.sub(lambda match: replacements[match.group(0)], value)
     if isinstance(value, list):
-        return [_render_hooks(item, replacements) for item in value]
+        return [_replace_hooks(item, pattern, replacements) for item in value]
     if isinstance(value, dict):
-        return {key: _render_hooks(item, replacements) for key, item in value.items()}
+        return {key: _replace_hooks(item, pattern, replacements) for key, item in value.items()}
     return value
+
+
+def _render_hooks(value, replacements: dict[str, str]):
+    if not replacements:
+        return value
+    pattern = re.compile('|'.join(re.escape(token) for token in sorted(replacements, key=len, reverse=True)))
+    return _replace_hooks(value, pattern, replacements)
 
 
 def plan(setup: Setup, roots: DeviceRoots, platform: Platform, *, adopted: bool = False) -> AntigravityPlan | None:
@@ -195,12 +211,30 @@ def plan(setup: Setup, roots: DeviceRoots, platform: Platform, *, adopted: bool 
                        for name, spec in raw_hooks.items())):
             raise ValueError('Antigravity hooks.json must be a non-empty object mapping hook names to objects')
         adapter_dest = config_dir / 'hook-adapter.py'
-        replacements = {'{adapter}': adapter_dest.as_posix(), '{python}': 'python3'}
+        adapter_text = _validate_hook_path(adapter_dest.as_posix(), platform)
+        replacements = {'{adapter}': adapter_text, '{python}': 'python3'}
+        launcher_name = 'hook-adapter.cmd' if platform == Platform.WINDOWS else 'hook-adapter.sh'
+        launcher_path = source.parent / launcher_name
+        has_launcher = launcher_path.is_file()
+        launcher_dest = config_dir / launcher_name
+        if has_launcher:
+            if platform == Platform.WINDOWS:
+                launcher_text = _validate_hook_path(str(launcher_dest), platform)
+                launcher_cmd = f'cmd /d /c call "{launcher_text}"'
+            else:
+                # FileConfiguration writes files with mode 0o600 (not executable), so POSIX invokes sh explicitly.
+                launcher_text = _validate_hook_path(launcher_dest.as_posix(), platform)
+                launcher_cmd = f'sh "{launcher_text}"'
+            replacements = {'{python} -I "{adapter}"': launcher_cmd, **replacements}
         rendered_hooks = {
             (name,): _render_hooks(spec, replacements)
             for name, spec in sorted(raw_hooks.items())
         }
         configurations.append(FileConfiguration('antigravity-hook-adapter', adapter_dest, adapter_path.read_bytes()))
+        if has_launcher:
+            configurations.append(
+                FileConfiguration('antigravity-hook-launcher', launcher_dest, launcher_path.read_bytes())
+            )
         configurations.append(JsonConfiguration('antigravity-hooks', config_dir / 'hooks.json', rendered_hooks))
         profile_configurations.extend(
             JsonConfiguration(f'antigravity-t3-hooks-{profile.parent.name}', profile / 'hooks.json', rendered_hooks)

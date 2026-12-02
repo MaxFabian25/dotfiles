@@ -117,6 +117,41 @@ class AntigravityInstallerTests(unittest.TestCase):
         self.assertEqual(again.artifacts, ())
         self.assertEqual(second.inspect({})[1], ())
 
+    def test_hook_launcher_is_written_beside_adapter_and_used_in_hooks_and_t3_profiles(self):
+        home = self.enterContext(Home())
+        setup, _, _ = test_antigravity.AntigravityTests().fixture(home)
+        source = setup.roots.private.parent / 'config/antigravity'
+        home.write(source / 'setup.toml', 'enabled = true\nbaseline = "codex"\nhooks = true\n')
+        home.write(source / 'hooks.json', json.dumps({
+            'credential-guard': {
+                'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': '{python} -I "{adapter}" pre-tool-use'}]}]
+            }
+        }))
+        home.write(source / 'hook_adapter.py', 'print("{}")\n')
+        home.write(source / 'hook-adapter.sh', '#!/bin/sh\nexec bun run hook-adapter "$@"\n')
+        profile = home.roots.home / '.t3/userdata/providers/antigravity' / ('c' * 64) / 'config'
+        profile.mkdir(parents=True)
+        owner, _ = self.apply(setup, home)
+        gemini = home.roots.home / '.gemini/config'
+        self.assertEqual((gemini / 'hook-adapter.py').read_bytes(), b'print("{}")\n')
+        self.assertEqual((gemini / 'hook-adapter.sh').read_bytes(), b'#!/bin/sh\nexec bun run hook-adapter "$@"\n')
+        expected = f'sh "{(gemini / "hook-adapter.sh").as_posix()}" pre-tool-use'
+        for hooks_file in (gemini / 'hooks.json', profile / 'hooks.json'):
+            rendered = json.loads(hooks_file.read_bytes())
+            self.assertEqual(rendered['credential-guard']['PreToolUse'][0]['hooks'][0]['command'], expected)
+        second, again = self.apply(setup, home)
+        self.assertEqual(again.artifacts, ())
+        self.assertEqual(second.inspect({})[1], ())
+        # Removing the launcher and re-applying reverts hooks.json cleanly back to python3.
+        (source / 'hook-adapter.sh').unlink()
+        reverted, reverted_prepared = self.apply(setup, home)
+        self.assertGreater(len(reverted_prepared.artifacts), 0)
+        fallback = f'python3 -I "{(gemini / "hook-adapter.py").as_posix()}" pre-tool-use'
+        for hooks_file in (gemini / 'hooks.json', profile / 'hooks.json'):
+            rendered = json.loads(hooks_file.read_bytes())
+            self.assertEqual(rendered['credential-guard']['PreToolUse'][0]['hooks'][0]['command'], fallback)
+        self.assertEqual(reverted.inspect({})[1], ())
+
     def test_local_edit_blocks_sync_and_selection_changes_update_projection(self):
         home = self.enterContext(Home())
         setup, _, _ = test_antigravity.AntigravityTests().fixture(home)

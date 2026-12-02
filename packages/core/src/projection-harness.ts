@@ -339,28 +339,59 @@ function readHiddenMcpTools(
   return out;
 }
 
+const POSIX_SHELL_SENSITIVE_RE = /["'$`\\\r\n\0]/u;
+const WINDOWS_SHELL_SENSITIVE_RE = /["%!&<>|^\r\n\0]/u;
+
+function posixPathForHost(value: string): string {
+  return process.platform === "win32" ? toPosixPath(value) : value;
+}
+
+function validateAntigravityHookPath(
+  pathText: string,
+  platform: Platform,
+): string {
+  const pattern =
+    platform === "windows"
+      ? WINDOWS_SHELL_SENSITIVE_RE
+      : POSIX_SHELL_SENSITIVE_RE;
+  if (pattern.test(pathText)) {
+    throw new ProjectionError({
+      message: `Antigravity hook path contains shell-sensitive characters: ${JSON.stringify(pathText)}`,
+    });
+  }
+  return pathText;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
 function renderTemplateStrings(
   value: unknown,
   replacements: Readonly<Record<string, string>>,
 ): unknown {
-  if (typeof value === "string") {
-    let out = value;
-    for (const [token, repl] of Object.entries(replacements)) {
-      out = replaceLiteral(out, token, repl);
+  const tokens = Object.keys(replacements).sort((a, b) => b.length - a.length);
+  if (tokens.length === 0) {
+    return value;
+  }
+  const pattern = new RegExp(tokens.map(escapeRegExp).join("|"), "gu");
+  const render = (node: unknown): unknown => {
+    if (typeof node === "string") {
+      return node.replace(pattern, (match) => replacements[match] ?? match);
     }
-    return out;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => renderTemplateStrings(item, replacements));
-  }
-  if (isPlainRecord(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = renderTemplateStrings(v, replacements);
+    if (Array.isArray(node)) {
+      return node.map(render);
     }
-    return out;
-  }
-  return value;
+    if (isPlainRecord(node)) {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node)) {
+        out[k] = render(v);
+      }
+      return out;
+    }
+    return node;
+  };
+  return render(value);
 }
 
 function selectBaselineItems(
@@ -1458,10 +1489,41 @@ export function planProjection(options: {
       });
     }
     const adapterDest = path.join(configDir, "hook-adapter.py");
-    const replacements = {
-      "{adapter}": toPosixPath(adapterDest),
+    const adapterText = validateAntigravityHookPath(
+      posixPathForHost(adapterDest),
+      platform,
+    );
+    const launcherName =
+      platform === "windows" ? "hook-adapter.cmd" : "hook-adapter.sh";
+    const launcherPath = path.join(configRoot, launcherName);
+    const hasLauncher = statKind(launcherPath) === "file";
+    const launcherDest = path.join(configDir, launcherName);
+    const baseReplacements = {
+      "{adapter}": adapterText,
       "{python}": "python3",
     };
+    let replacements: Record<string, string> = baseReplacements;
+    if (hasLauncher) {
+      let launcherCmd: string;
+      if (platform === "windows") {
+        const launcherText = validateAntigravityHookPath(
+          launcherDest,
+          platform,
+        );
+        launcherCmd = `cmd /d /c call "${launcherText}"`;
+      } else {
+        // FileConfiguration writes files with mode 0o600 (not executable), so POSIX invokes sh explicitly.
+        const launcherText = validateAntigravityHookPath(
+          posixPathForHost(launcherDest),
+          platform,
+        );
+        launcherCmd = `sh "${launcherText}"`;
+      }
+      replacements = {
+        '{python} -I "{adapter}"': launcherCmd,
+        ...baseReplacements,
+      };
+    }
     const renderedFields: Array<FieldEntry> = Object.keys(rawHooks)
       .sort()
       .map((name) => [
@@ -1474,6 +1536,17 @@ export function planProjection(options: {
         destination: adapterDest,
         data: fs.readFileSync(adapterPath),
       }),
+    );
+    if (hasLauncher) {
+      configurations.push(
+        ConfigurationItem.FileConfiguration({
+          name: "antigravity-hook-launcher",
+          destination: launcherDest,
+          data: fs.readFileSync(launcherPath),
+        }),
+      );
+    }
+    configurations.push(
       ConfigurationItem.JsonConfiguration({
         name: "antigravity-hooks",
         destination: path.join(configDir, "hooks.json"),

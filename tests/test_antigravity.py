@@ -196,6 +196,193 @@ class AntigravityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'installed cua-driver'):
                     antigravity.plan(setup, home.roots, Platform.LINUX)
 
+    def test_hook_launcher_deploys_platform_script_and_rewrites_hook_commands(self):
+        with Home() as home:
+            setup, _, _ = self.fixture(home)
+            private_ag = setup.roots.private.parent / 'config/antigravity'
+            home.write(private_ag / 'setup.toml', 'enabled = true\nbaseline = "codex"\nhooks = true\n')
+            home.write(private_ag / 'hooks.json', json.dumps({
+                'credential-guard': {
+                    'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': '{python} -I "{adapter}" pre-tool-use'}]}]
+                }
+            }))
+            home.write(private_ag / 'hook_adapter.py', 'print("{}")\n')
+            profile_name = 'b' * 64
+            profile = home.roots.home / '.t3/userdata/providers/antigravity' / profile_name / 'config'
+            profile.mkdir(parents=True)
+            # Without launcher files, existing python3 -I rendering is preserved.
+            for platform in (Platform.LINUX, Platform.WINDOWS):
+                with self.subTest(phase='fallback', platform=platform):
+                    plan = antigravity.plan(setup, home.roots, platform)
+                    by_name = {item.name: item for item in plan.configurations}
+                    self.assertNotIn('antigravity-hook-launcher', by_name)
+                    adapter = by_name['antigravity-hook-adapter']
+                    expected = f'python3 -I "{adapter.destination.as_posix()}" pre-tool-use'
+                    for key in ('antigravity-hooks', f'antigravity-t3-hooks-{profile_name}'):
+                        cmd = by_name[key].fields[('credential-guard',)]['PreToolUse'][0]['hooks'][0]['command']
+                        self.assertEqual(cmd, expected)
+            # With platform launcher files present, deploy the platform launcher and invoke it.
+            home.write(private_ag / 'hook-adapter.sh', '#!/bin/sh\nexec bun run hook-adapter "$@"\n')
+            home.write(private_ag / 'hook-adapter.cmd', '@echo off\r\nbun run hook-adapter %*\r\n')
+            for platform, filename, content in (
+                (Platform.LINUX, 'hook-adapter.sh', b'#!/bin/sh\nexec bun run hook-adapter "$@"\n'),
+                (Platform.MACOS, 'hook-adapter.sh', b'#!/bin/sh\nexec bun run hook-adapter "$@"\n'),
+                (Platform.WINDOWS, 'hook-adapter.cmd', b'@echo off\r\nbun run hook-adapter %*\r\n'),
+            ):
+                with self.subTest(phase='launcher', platform=platform):
+                    plan = antigravity.plan(setup, home.roots, platform)
+                    by_name = {item.name: item for item in plan.configurations}
+                    self.assertIn('antigravity-hook-adapter', by_name)
+                    launcher = by_name['antigravity-hook-launcher']
+                    self.assertEqual(launcher.destination, home.roots.home / '.gemini/config' / filename)
+                    self.assertEqual(launcher.data, content)
+                    expected = (
+                        f'cmd /d /c call "{launcher.destination}" pre-tool-use'
+                        if platform == Platform.WINDOWS
+                        else f'sh "{launcher.destination.as_posix()}" pre-tool-use'
+                    )
+                    for key in ('antigravity-hooks', f'antigravity-t3-hooks-{profile_name}'):
+                        cmd = by_name[key].fields[('credential-guard',)]['PreToolUse'][0]['hooks'][0]['command']
+                        self.assertEqual(cmd, expected)
+
+    def test_hook_launcher_partial_presence_and_non_file_entries(self):
+        with Home() as home:
+            setup, _, _ = self.fixture(home)
+            private_ag = setup.roots.private.parent / 'config/antigravity'
+            home.write(private_ag / 'setup.toml', 'enabled = true\nbaseline = "codex"\nhooks = true\n')
+            home.write(private_ag / 'hooks.json', json.dumps({
+                'credential-guard': {
+                    'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': '{python} -I "{adapter}" pre-tool-use'}]}]
+                }
+            }))
+            home.write(private_ag / 'hook_adapter.py', 'print("{}")\n')
+            adapter_dest = home.roots.home / '.gemini/config/hook-adapter.py'
+            fallback = f'python3 -I "{adapter_dest.as_posix()}" pre-tool-use'
+            sh_dest = home.roots.home / '.gemini/config/hook-adapter.sh'
+            cmd_dest = home.roots.home / '.gemini/config/hook-adapter.cmd'
+
+            # Only hook-adapter.sh present: POSIX uses sh, Windows keeps python3 fallback.
+            sh_src = home.write(private_ag / 'hook-adapter.sh', '#!/bin/sh\nexec bun run hook-adapter "$@"\n')
+            for platform, expected_launcher, expected_cmd in (
+                (Platform.LINUX, True, f'sh "{sh_dest.as_posix()}" pre-tool-use'),
+                (Platform.MACOS, True, f'sh "{sh_dest.as_posix()}" pre-tool-use'),
+                (Platform.WINDOWS, False, fallback),
+            ):
+                with self.subTest(case='only-sh', platform=platform):
+                    plan = antigravity.plan(setup, home.roots, platform)
+                    by_name = {item.name: item for item in plan.configurations}
+                    self.assertEqual('antigravity-hook-launcher' in by_name, expected_launcher)
+                    cmd = by_name['antigravity-hooks'].fields[('credential-guard',)]['PreToolUse'][0]['hooks'][0]['command']
+                    self.assertEqual(cmd, expected_cmd)
+            sh_src.unlink()
+
+            # Only hook-adapter.cmd present: Windows uses cmd /d /c call, POSIX keeps python3 fallback.
+            cmd_src = home.write(private_ag / 'hook-adapter.cmd', '@echo off\r\nbun run hook-adapter %*\r\n')
+            for platform, expected_launcher, expected_cmd in (
+                (Platform.LINUX, False, fallback),
+                (Platform.MACOS, False, fallback),
+                (Platform.WINDOWS, True, f'cmd /d /c call "{cmd_dest}" pre-tool-use'),
+            ):
+                with self.subTest(case='only-cmd', platform=platform):
+                    plan = antigravity.plan(setup, home.roots, platform)
+                    by_name = {item.name: item for item in plan.configurations}
+                    self.assertEqual('antigravity-hook-launcher' in by_name, expected_launcher)
+                    cmd = by_name['antigravity-hooks'].fields[('credential-guard',)]['PreToolUse'][0]['hooks'][0]['command']
+                    self.assertEqual(cmd, expected_cmd)
+            cmd_src.unlink()
+
+            # Directory at launcher path is ignored cleanly (keeps python3 fallback).
+            (private_ag / 'hook-adapter.sh').mkdir()
+            (private_ag / 'hook-adapter.cmd').mkdir()
+            for platform in (Platform.LINUX, Platform.MACOS, Platform.WINDOWS):
+                with self.subTest(case='directory', platform=platform):
+                    plan = antigravity.plan(setup, home.roots, platform)
+                    by_name = {item.name: item for item in plan.configurations}
+                    self.assertNotIn('antigravity-hook-launcher', by_name)
+                    cmd = by_name['antigravity-hooks'].fields[('credential-guard',)]['PreToolUse'][0]['hooks'][0]['command']
+                    self.assertEqual(cmd, fallback)
+            (private_ag / 'hook-adapter.sh').rmdir()
+            (private_ag / 'hook-adapter.cmd').rmdir()
+
+            # Broken symlink at launcher path is ignored cleanly (keeps python3 fallback).
+            try:
+                (private_ag / 'hook-adapter.sh').symlink_to(private_ag / 'missing-sh')
+                (private_ag / 'hook-adapter.cmd').symlink_to(private_ag / 'missing-cmd')
+            except OSError:
+                self.skipTest('This platform cannot create symlinks')
+            for platform in (Platform.LINUX, Platform.MACOS, Platform.WINDOWS):
+                with self.subTest(case='broken-symlink', platform=platform):
+                    plan = antigravity.plan(setup, home.roots, platform)
+                    by_name = {item.name: item for item in plan.configurations}
+                    self.assertNotIn('antigravity-hook-launcher', by_name)
+                    cmd = by_name['antigravity-hooks'].fields[('credential-guard',)]['PreToolUse'][0]['hooks'][0]['command']
+                    self.assertEqual(cmd, fallback)
+
+    def test_hook_path_validation_and_single_pass_template_replacement(self):
+        with Home() as home:
+            setup, _, _ = self.fixture(home)
+            private_ag = setup.roots.private.parent / 'config/antigravity'
+            home.write(private_ag / 'setup.toml', 'enabled = true\nbaseline = "codex"\nhooks = true\n')
+            home.write(private_ag / 'hooks.json', json.dumps({
+                'credential-guard': {
+                    'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': '{python} -I "{adapter}" pre-tool-use'}]}]
+                }
+            }))
+            home.write(private_ag / 'hook_adapter.py', 'print("{}")\n')
+            home.write(private_ag / 'hook-adapter.sh', '#!/bin/sh\nexec bun run hook-adapter "$@"\n')
+            home.write(private_ag / 'hook-adapter.cmd', '@echo off\r\nbun run hook-adapter %*\r\n')
+
+            # Paths with spaces are allowed on both POSIX and Windows.
+            spaced_home = home.roots.home / 'user with spaces'
+            spaced_roots = replace(home.roots, home=spaced_home)
+            for platform in (Platform.LINUX, Platform.MACOS, Platform.WINDOWS):
+                with self.subTest(case='spaces', platform=platform):
+                    plan = antigravity.plan(setup, spaced_roots, platform)
+                    by_name = {item.name: item for item in plan.configurations}
+                    launcher = by_name['antigravity-hook-launcher']
+                    expected = (
+                        f'cmd /d /c call "{launcher.destination}" pre-tool-use'
+                        if platform == Platform.WINDOWS
+                        else f'sh "{launcher.destination.as_posix()}" pre-tool-use'
+                    )
+                    cmd = by_name['antigravity-hooks'].fields[('credential-guard',)]['PreToolUse'][0]['hooks'][0]['command']
+                    self.assertEqual(cmd, expected)
+
+            # Single-pass replacement never re-substitutes tokens appearing literally in the path.
+            for literal in ('{adapter}', '{python}'):
+                literal_home = home.roots.home / f'dir-{literal}'
+                literal_roots = replace(home.roots, home=literal_home)
+                for platform in (Platform.LINUX, Platform.WINDOWS):
+                    with self.subTest(case='single-pass', literal=literal, platform=platform):
+                        plan = antigravity.plan(setup, literal_roots, platform)
+                        by_name = {item.name: item for item in plan.configurations}
+                        launcher = by_name['antigravity-hook-launcher']
+                        expected = (
+                            f'cmd /d /c call "{launcher.destination}" pre-tool-use'
+                            if platform == Platform.WINDOWS
+                            else f'sh "{launcher.destination.as_posix()}" pre-tool-use'
+                        )
+                        cmd = by_name['antigravity-hooks'].fields[('credential-guard',)]['PreToolUse'][0]['hooks'][0]['command']
+                        self.assertEqual(cmd, expected)
+
+            # Shell-sensitive characters are rejected at plan time on POSIX.
+            posix_bad = ['$', '`', '"', "'"]
+            if sys.platform != 'win32':
+                posix_bad.append('\\')
+            for char in posix_bad:
+                bad_roots = replace(home.roots, home=home.roots.home / f'bad{char}home')
+                for platform in (Platform.LINUX, Platform.MACOS):
+                    with self.subTest(case='posix-bad', char=char, platform=platform):
+                        with self.assertRaisesRegex(ValueError, 'shell-sensitive'):
+                            antigravity.plan(setup, bad_roots, platform)
+
+            # Shell-sensitive characters are rejected at plan time on Windows.
+            for char in ('%', '!', '&', '<', '>', '|', '^', '"'):
+                bad_roots = replace(home.roots, home=home.roots.home / f'bad{char}home')
+                with self.subTest(case='windows-bad', char=char):
+                    with self.assertRaisesRegex(ValueError, 'shell-sensitive'):
+                        antigravity.plan(setup, bad_roots, Platform.WINDOWS)
+
     def test_invalid_settings_stale_locks_and_native_collisions_are_rejected(self):
         with Home() as home:
             setup, builder, _ = self.fixture(home)
