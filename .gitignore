@@ -1,7 +1,4 @@
 /*
-!/*.py
-!/pyproject.toml
-!/uv.lock
 !/package.json
 !/bun.lock
 !/bunfig.toml
@@ -33,8 +30,6 @@
 !/skills/**
 !/packages/
 !/packages/**
-!/tests/
-!/tests/**
 .env
 .env.*
 .venv/
