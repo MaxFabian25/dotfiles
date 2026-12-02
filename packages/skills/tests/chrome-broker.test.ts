@@ -869,8 +869,7 @@ describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {
     const page = getString(await rig.ok(["open", url]), "page");
     const winProc = Bun.spawn(
       [
-        NODE ?? "node",
-        "--input-type=module",
+        process.execPath,
         "-e",
         WINDOW_STATE_SCRIPT,
         String(rig.chrome.port),
@@ -879,7 +878,11 @@ describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {
       ],
       { stdout: "pipe", stderr: "pipe" },
     );
-    expect(await winProc.exited).toBe(0);
+    const [winCode, winErr] = await Promise.all([
+      winProc.exited,
+      new Response(winProc.stderr).text(),
+    ]);
+    expect(winCode, winErr).toBe(0);
     await sleep(1000);
     const frames = async () => {
       const text = getString(await rig.ok(["read", page]), "text");
