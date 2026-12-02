@@ -581,7 +581,7 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
     if (isStale && editedPath !== undefined) {
       reason += `, and ${editedPath} differs from the tree its entry pins`;
     }
-    const cmd = `lock_setup.py --entry ${name}${editedPath !== undefined ? " --refresh-owned" : ""} --write`;
+    const cmd = `bun packages/cli/src/index.ts lock --entry ${name}${editedPath !== undefined ? " --refresh-owned" : ""} --write`;
     differences.push({
       kind: "stale-lock",
       key: null,

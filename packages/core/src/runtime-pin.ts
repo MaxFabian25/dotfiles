@@ -27,7 +27,7 @@ const KNOWN_KEYS = new Set([
 const HEADER = `# OpenAI's Codex workspace runtime for Linux x64, which carries the openai-primary-runtime plugin catalog.
 # The Codex app installs it on macOS and Windows. On Linux every pull installs exactly this archive at
 # ~/.cache/codex-runtimes/codex-primary-runtime and registers its catalog with Codex.
-# \`codex_runtime.py review --write\` writes this file from LATEST.json and the archive. Do not edit it by hand.
+# \`bun packages/cli/src/index.ts codex-runtime review --write\` writes this file from LATEST.json and the archive. Do not edit it by hand.
 `;
 
 export interface RuntimePin {

@@ -145,7 +145,7 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       expect([refused.code, refused.stdout, refused.stderr]).toEqual([
         3,
         "",
-        `Sync stopped: this device installs from the checkout at ${other}, whose plugin builds this engine at ${d.engine} cannot see; run sync.py or pull.py from that checkout\n`,
+        `Sync stopped: this device installs from the checkout at ${other}, whose plugin builds this engine at ${d.engine} cannot see; run bun packages/cli/src/index.ts sync or bun packages/cli/src/index.ts pull from that checkout\n`,
       ]);
       write(
         path.join(d.home, ".claude", "plugins", "known_marketplaces.json"),

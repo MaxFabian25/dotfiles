@@ -4,10 +4,13 @@ common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 3
 test -n "$public" && test -n "$common" || exit 3
 canonical=$(cd "$common/.." && pwd -P) || exit 3
 
-for python in "$canonical/.venv/bin/python" "$canonical/.venv/Scripts/python.exe"; do
-    if test -x "$python"; then
-        exec "$python" -B "$canonical/leaks.py" --public "$public" --private "$canonical/../dotfiles-private" --pre-push "$2"
-    fi
-done
-printf '%s\n' 'Leak check stopped: run uv sync --locked in the canonical dotfiles checkout to restore its Python environment.' >&2
-exit 3
+cli="$canonical/packages/cli/src/index.ts"
+if ! command -v bun >/dev/null 2>&1; then
+    printf '%s\n' 'Leak check stopped: bun is not on PATH; install Bun to run the pre-push leak check.' >&2
+    exit 3
+fi
+if test ! -f "$cli" || test ! -d "$canonical/node_modules"; then
+    printf '%s\n' 'Leak check stopped: run bun install --frozen-lockfile in the canonical dotfiles checkout to restore its Bun environment.' >&2
+    exit 3
+fi
+exec bun --no-env-file "$cli" leaks --public "$public" --private "$canonical/../dotfiles-private" --pre-push "$2"
