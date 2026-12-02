@@ -283,6 +283,128 @@ describe("dotfiles pull end to end", () => {
     },
   );
 
+  test.skipIf(process.platform === "win32")(
+    "a SIGHUP during the sync stops it, exits 129 and leaves no holder note and no record folder behind",
+    async () => {
+      const pair = new Pair();
+      try {
+        const started = path.join(pair.root, "sync-started");
+        commit(
+          pair.public,
+          SYNC_ENTRY,
+          `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(started)}, "1");\nawait Bun.sleep(60_000);\n`,
+        );
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            CLI,
+            "pull",
+            "--root",
+            pair.public,
+            "--private",
+            pair.private,
+            "--wait",
+            "0",
+          ],
+          {
+            env: { ...ENV, HOME: pair.home, USERPROFILE: pair.home },
+            stdout: "ignore",
+            stderr: "pipe",
+          },
+        );
+        const deadline = Date.now() + 30_000;
+        while (!fs.existsSync(started) && Date.now() < deadline) {
+          await Bun.sleep(50);
+        }
+        expect(fs.existsSync(started)).toBe(true);
+        expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(
+          true,
+        );
+        child.kill("SIGHUP");
+        expect(await child.exited).toBe(129);
+        expect(await new Response(child.stderr).text()).not.toContain(
+          "Dotfiles pull stopped",
+        );
+        expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(
+          false,
+        );
+        expect(fs.readdirSync(path.join(pair.state, "sync-endings"))).toEqual(
+          [],
+        );
+      } finally {
+        pair.dispose();
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "signalling the sync process group before the pull (systemd control-group order) exits cleanly with no leftover holder or sync-endings",
+    async () => {
+      for (const delayMs of [0, 5, 50]) {
+        const pair = new Pair();
+        try {
+          const started = path.join(pair.root, "sync-started");
+          commit(
+            pair.public,
+            SYNC_ENTRY,
+            `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(`${started}.part`)}, String(process.pid));\nfs.renameSync(${JSON.stringify(`${started}.part`)}, ${JSON.stringify(started)});\nawait Bun.sleep(60_000);\n`,
+          );
+          const child = Bun.spawn(
+            [
+              process.execPath,
+              CLI,
+              "pull",
+              "--root",
+              pair.public,
+              "--private",
+              pair.private,
+              "--wait",
+              "0",
+            ],
+            {
+              env: { ...ENV, HOME: pair.home, USERPROFILE: pair.home },
+              stdout: "ignore",
+              stderr: "pipe",
+            },
+          );
+          const deadline = Date.now() + 30_000;
+          while (!fs.existsSync(started) && Date.now() < deadline) {
+            await Bun.sleep(20);
+          }
+          expect(fs.existsSync(started)).toBe(true);
+          expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(
+            true,
+          );
+          const syncPid = Number(fs.readFileSync(started, "utf8").trim());
+          process.kill(-syncPid, "SIGTERM");
+          if (delayMs > 0) {
+            await Bun.sleep(delayMs);
+          }
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Pull may already have finished cleanup and exited cleanly.
+          }
+          const code = await child.exited;
+          expect(child.signalCode).toBeNull();
+          if (delayMs === 0) {
+            expect(code).toBe(143);
+          } else {
+            expect([3, 143]).toContain(code);
+          }
+          expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(
+            false,
+          );
+          expect(fs.readdirSync(path.join(pair.state, "sync-endings"))).toEqual(
+            [],
+          );
+        } finally {
+          pair.dispose();
+        }
+      }
+    },
+  );
+
   test("schedule without --install names the files it would install", async () => {
     const pair = new Pair();
     try {

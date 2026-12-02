@@ -552,6 +552,27 @@ describe("pull", () => {
     ]).toEqual(before);
   });
 
+  test("the release receipt at timestamp carries microsecond precision", async () => {
+    const p = pair();
+    const stamps: Array<string> = [];
+    for (let i = 0; i < 5; i += 1) {
+      commit(p.publicOrigin, "content", `step-${String(i)}`);
+      expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(
+        0,
+      );
+      const receipt: unknown = JSON.parse(fs.readFileSync(p.receipt, "utf8"));
+      const at = dig(receipt, "at");
+      expect(typeof at).toBe("string");
+      expect(at).toMatch(
+        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?\+00:00$/u,
+      );
+      stamps.push(String(at));
+    }
+    expect(stamps.some((at) => /\.\d{3}(?!000)\d{3}\+00:00$/u.test(at))).toBe(
+      true,
+    );
+  });
+
   test("a release whose private commit alone moved is recorded with that commit", async () => {
     const p = pair();
     expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);

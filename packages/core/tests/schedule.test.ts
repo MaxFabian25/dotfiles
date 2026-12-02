@@ -351,4 +351,19 @@ describe("schedule --install", () => {
     ]);
     expect(fs.existsSync(path.join(p.home, ".config"))).toBe(false);
   });
+
+  test("the schedule writer backup folder stamp carries microsecond precision", async () => {
+    const stamps: Array<string> = [];
+    for (let i = 0; i < 5; i += 1) {
+      const { ending, p } = await install(0);
+      expect(ending.exitCode).toBe(0);
+      const backups = path.join(p.home, ".codex", "sync-backups", "dotfiles");
+      const folders = fs.readdirSync(backups);
+      expect(folders).toHaveLength(1);
+      const stamp = folders[0] ?? "";
+      expect(stamp).toMatch(/^\d{8}T\d{12}Z$/u);
+      stamps.push(stamp);
+    }
+    expect(stamps.every((stamp) => stamp.endsWith("000Z"))).toBe(false);
+  });
 });
