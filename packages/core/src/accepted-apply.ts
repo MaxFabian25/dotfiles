@@ -599,7 +599,11 @@ export class AcceptedApply {
   // target needs no build: rules and configurations.
   rehearse(observations: Readonly<Partial<Record<Host, Observation>>>): void {
     for (const artifact of this.owner.artifacts(observations)) {
-      if (artifact.kind !== "file" && artifact.kind !== "fields") {
+      if (
+        artifact.kind !== "file" &&
+        artifact.kind !== "fields" &&
+        artifact.kind !== "retired-file"
+      ) {
         continue;
       }
       const { kind, detail } = this.owner.assess(artifact);
@@ -1026,6 +1030,25 @@ export class AcceptedApply {
   ): void {
     const artifact = prepared.artifact;
     const destination = artifact.destination;
+    if (artifact.kind === "retired-file") {
+      const checkUnchanged = () => {
+        this.check(prepared);
+        if (
+          actual.kind !== "file" ||
+          !same(this.read(artifact, destination), actual)
+        ) {
+          throw new ConcurrentEditError({
+            message: `Changed before retirement: ${artifact.identity}`,
+          });
+        }
+      };
+      checkUnchanged();
+      files.rememberSync(destination);
+      checkUnchanged();
+      whileHeld(() => fs.unlinkSync(destination), checkUnchanged, this.held);
+      files.changed.push(destination);
+      return;
+    }
     if (!same(this.read(artifact, destination), actual)) {
       throw new ConcurrentEditError({
         message: `Changed before write: ${artifact.identity}`,

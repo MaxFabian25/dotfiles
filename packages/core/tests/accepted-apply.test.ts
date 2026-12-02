@@ -25,6 +25,7 @@ import {
   PackageBuilder,
   Pin,
   applySync,
+  bytesDigest,
   computeIntent,
   image,
   planExitCode,
@@ -41,6 +42,7 @@ import type {
 } from "../src/index.ts";
 import { lockHeldText } from "../src/portable.ts";
 import { ownPendingWork } from "../src/accepted-installations.ts";
+import { bindings } from "../src/installed-image.ts";
 import {
   asRecord,
   check,
@@ -157,6 +159,114 @@ function editReceipt(
     JSON.stringify(value),
   );
 }
+
+test("projection cutover retires receipted helpers and preserves unowned or edited files", () => {
+  const f = fixture({ plugin: false });
+  const privateRoot = path.join(f.dir, "private", "setup");
+  const config = path.join(path.dirname(privateRoot), "config");
+  const antigravity = path.join(config, "antigravity");
+  const opencode = path.join(config, "opencode");
+  for (const dir of [antigravity, opencode]) {
+    write(
+      path.join(dir, "setup.toml"),
+      'enabled = true\nbaseline = "codex"\nhooks = true\n',
+    );
+  }
+  write(
+    path.join(antigravity, "hooks.json"),
+    '{"main":{"PreToolUse":[{"matcher":"*","hooks":[{"command":"{python} -I \\"{adapter}\\" pre-tool-use"}]}]}}',
+  );
+  write(path.join(antigravity, "hook-adapter.sh"), "#!/bin/sh\n");
+  write(path.join(opencode, "runtime"), "#!/bin/sh\n");
+  write(
+    path.join(opencode, "runtime.toml"),
+    'vault_reference = "op://Agents/example/credential"\nmodel = "anthropic-api/claude-opus-5-5"\n',
+  );
+  write(
+    path.join(opencode, "credentials.js.in"),
+    "Bun.spawn(__DOTFILES_CREDENTIAL_HELPER__);\n",
+  );
+  write(
+    path.join(opencode, "guards.js.in"),
+    "const ADAPTER = __DOTFILES_HOOK_ADAPTER__; const HOOKS = __DOTFILES_PRE_TOOL_HOOKS__;\n",
+  );
+
+  const setup = {
+    ...f.setup,
+    roots: { ...f.setup.roots, privateRoot },
+    loose: {},
+    rules: null,
+  };
+  const device = { ...f.device, hosts: [] };
+  const old = [
+    [
+      "configuration:antigravity-hook-adapter",
+      path.join(f.roots.home, ".gemini", "config", "hook-adapter.py"),
+    ],
+    [
+      "configuration:opencode-hook-adapter",
+      path.join(f.roots.home, ".config", "opencode", "hook-adapter.py"),
+    ],
+    [
+      "configuration:opencode-runtime",
+      path.join(f.roots.home, ".config", "opencode", "runtime.py"),
+    ],
+  ] as const;
+  const legacy = "# previous projection\n";
+  const acceptLegacy = (identity: string, destination: string) => {
+    write(destination, legacy);
+    write(
+      new AcceptedInstallations(setup, device).receiptPath(identity),
+      JSON.stringify({
+        schema: 1,
+        identity,
+        accepted: {
+          path: destination,
+          image: image(destination),
+          intent: bytesDigest(legacy),
+          bindings: bindings([destination]),
+        },
+      }),
+    );
+  };
+  const apply = () => {
+    const writes = new AcceptedApply(new AcceptedInstallations(setup, device));
+    const files = new Files(
+      fs.mkdtempSync(path.join(f.dir, "projection-backup-")),
+    );
+    try {
+      const prepared = writes.admit(
+        writes.draft({}, new PackageBuilder(setup, f.roots, f.roots.engine)),
+      );
+      for (const token of prepared.artifacts) {
+        writes.apply(token, files);
+      }
+    } finally {
+      writes.close();
+    }
+    return files;
+  };
+  acceptLegacy(...old[0]);
+  acceptLegacy(...old[1]);
+  write(old[1][1], "# local edit\n");
+  write(old[2][1], legacy);
+
+  const first = apply();
+  expect(fs.existsSync(old[0][1])).toBe(false);
+  expect(first.saved.get(old[0][1])).toEqual(new TextEncoder().encode(legacy));
+  expect(read(old[1][1])).toBe("# local edit\n");
+  expect(read(old[2][1])).toBe(legacy);
+
+  // A file added after retirement stays unowned, even if it matches the former bytes.
+  write(old[0][1], legacy);
+  write(old[1][1], legacy);
+  acceptLegacy(...old[2]);
+  apply();
+  expect(read(old[0][1])).toBe(legacy);
+  expect(fs.existsSync(old[1][1])).toBe(false);
+  expect(fs.existsSync(old[2][1])).toBe(false);
+  expect(apply().changed).toEqual([]);
+});
 
 function receiptFile(f: Fixture, identity: string): string {
   const found = receiptPaths(f).find((file) => {

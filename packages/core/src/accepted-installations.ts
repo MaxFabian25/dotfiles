@@ -70,6 +70,11 @@ import type { RuntimeValidationError } from "./runtime-validation.ts";
 const RENDERER = 1;
 // The work folder an engine stages a replacement in beside the version folder it replaces.
 const WORK_FOLDER = /^\.sync-(.+)-[0-9a-f]{32}$/u;
+const RETIRED_PROJECTION_FILES = [
+  ["antigravity-hook-launcher", "antigravity-hook-adapter", "hook-adapter.py"],
+  ["opencode-hook-launcher", "opencode-hook-adapter", "hook-adapter.py"],
+  ["opencode-runtime-launcher", "opencode-runtime", "runtime.py"],
+] as const;
 
 export type ArtifactKind =
   | "plugin"
@@ -77,6 +82,7 @@ export type ArtifactKind =
   | "role"
   | "loose"
   | "file"
+  | "retired-file"
   | "fields"
   | "opencode"
   | "antigravity";
@@ -201,8 +207,6 @@ export type Read = (target: string) => unknown;
 
 export interface AcceptedInstallationsOptions {
   readonly configurations?: boolean | undefined;
-  // The Python interpreter the projections' plugins run their helpers with.
-  readonly pythonExecutable?: string | undefined;
 }
 
 // The receipts of what this device accepted, and the plan's questions about each artifact. Only reads.
@@ -248,7 +252,6 @@ export class AcceptedInstallations {
         roots: this.roots,
         platform: device.platform,
         adopted: isFile(this.receiptPath("configuration:opencode")),
-        pythonExecutable: options?.pythonExecutable,
       });
       if (this.opencode !== null) {
         configurations.push(...this.opencode.configurations);
@@ -259,7 +262,6 @@ export class AcceptedInstallations {
         roots: this.roots,
         platform: device.platform,
         adopted: isFile(this.receiptPath("configuration:antigravity-skills")),
-        pythonExecutable: options?.pythonExecutable,
       });
       if (this.antigravity !== null) {
         configurations.push(...this.antigravity.configurations);
@@ -544,6 +546,46 @@ export class AcceptedInstallations {
           data,
           fields,
           syntax,
+        }),
+      );
+    }
+    // Install launchers and switch their callers before retiring the old helpers.
+    for (const [launcher, name, filename] of RETIRED_PROJECTION_FILES) {
+      const replacement = this.configurations.find(
+        (config) => config.name === launcher,
+      );
+      if (replacement === undefined) {
+        continue;
+      }
+      const destination = path.join(
+        path.dirname(replacement.destination),
+        filename,
+      );
+      if (isLinked(destination)) {
+        continue;
+      }
+      const identity = `configuration:${name}`;
+      const receipt = this.readReceipt(identity, []);
+      if (receipt === null) {
+        continue;
+      }
+      const record = receipt.pending?.target ?? receipt.accepted;
+      if (
+        record === null ||
+        !samePath(record.path, destination) ||
+        (receipt.pending === null &&
+          (!isFile(destination) || !same(image(destination), record.image)))
+      ) {
+        continue;
+      }
+      units.push(
+        this.artifact({
+          identity,
+          destination,
+          current: destination,
+          aliases: [destination],
+          intent: canonicalJsonDigest(ABSENT),
+          kind: "retired-file",
         }),
       );
     }
@@ -912,10 +954,13 @@ export class AcceptedInstallations {
     return { start, atTarget };
   }
 
-  // The image prepare installs for artifacts whose release needs no build: files, fields and loose
-  // skills. Null for the others.
+  // The desired image for artifacts that need no build.
   desired(artifact: Artifact): Image | null {
-    if (artifact.kind === "file" || artifact.kind === "fields") {
+    if (
+      artifact.kind === "file" ||
+      artifact.kind === "fields" ||
+      artifact.kind === "retired-file"
+    ) {
       return this.target(artifact, null, artifact.data);
     }
     if (artifact.kind === "loose") {
@@ -991,6 +1036,9 @@ export class AcceptedInstallations {
     source: string | null,
     data: Uint8Array | null,
   ): Image {
+    if (artifact.kind === "retired-file") {
+      return ABSENT;
+    }
     if (artifact.fields !== null) {
       return desiredFieldsImage(artifact.fields, artifact.syntax);
     }
