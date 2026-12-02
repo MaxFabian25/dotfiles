@@ -450,6 +450,24 @@ const writerVenv = Effect.fnUntraced(function* (work: string) {
   }
 });
 
+/** Restore source-fixture names before the runner records the workspace inputs. */
+export function copyTaskInputs(task: string, destination: string): void {
+  copyTree(joinPath(TASKS, task), destination, {
+    ignore: ignorePatterns("prompt.txt"),
+  });
+  for (const fixture of rglob(destination)) {
+    if (fixture.endsWith(".py.txt") && isFile(fixture)) {
+      const sourceFile = fixture.slice(0, -".txt".length);
+      if (exists(sourceFile)) {
+        throw new EvalError({
+          message: `Conflicting task inputs for ${sourceFile}`,
+        });
+      }
+      fs.renameSync(fixture, sourceFile);
+    }
+  }
+}
+
 /** A fresh workspace and the digest of each file it starts with. */
 const workspace = Effect.fnUntraced(function* (
   work: string,
@@ -460,9 +478,7 @@ const workspace = Effect.fnUntraced(function* (
   const ws = joinPath(work, "workspaces", `${task || "probe"}-${tokenHex()}`);
   yield* io(() => {
     if (task) {
-      copyTree(joinPath(TASKS, task), ws, {
-        ignore: ignorePatterns("prompt.txt"),
-      });
+      copyTaskInputs(task, ws);
     } else fs.mkdirSync(ws, { recursive: true });
   });
   if (task !== undefined && NEEDS_BOUNDARIES.includes(task)) {

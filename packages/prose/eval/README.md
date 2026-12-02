@@ -22,6 +22,9 @@ prose: `cronlet-docs`, `fenmoor-conversion`, `fenmoor-summary`, `fieldnote-widge
 `ledgerly-help`, `staff-guide` and `tidepool-backup`. The companies and data are invented, except the
 population figures in the club tasks, which are Eurostat's `demo_r_d2jan` (CC BY 4.0).
 
+The chart review and Cronlet documentation tasks store their Python sources as `.py.txt` fixtures.
+`run-writers.ts` restores the `.py` filenames in the writer's workspace before recording input digests.
+
 The club tasks also give writers `data/nordic_nuts2.geojson`, Eurostat GISCO's NUTS 2024 boundaries
 (© EuroGeographics for the administrative boundaries). GISCO grants a non-transferable right to use
 them for non-commercial purposes, so the file stays out of this repository: `run-writers.ts`
