@@ -70,6 +70,11 @@ import type { RuntimeValidationError } from "./runtime-validation.ts";
 const RENDERER = 1;
 // The work folder an engine stages a replacement in beside the version folder it replaces.
 const WORK_FOLDER = /^\.sync-(.+)-[0-9a-f]{32}$/u;
+const RETIRED_PROJECTION_FILES = [
+  ["antigravity-hook-launcher", "antigravity-hook-adapter", "hook-adapter.py"],
+  ["opencode-hook-launcher", "opencode-hook-adapter", "hook-adapter.py"],
+  ["opencode-runtime-launcher", "opencode-runtime", "runtime.py"],
+] as const;
 
 export type ArtifactKind =
   | "plugin"
@@ -77,6 +82,7 @@ export type ArtifactKind =
   | "role"
   | "loose"
   | "file"
+  | "retired-file"
   | "fields"
   | "opencode"
   | "antigravity";
@@ -201,8 +207,6 @@ export type Read = (target: string) => unknown;
 
 export interface AcceptedInstallationsOptions {
   readonly configurations?: boolean | undefined;
-  // The Python interpreter the projections' plugins run their helpers with.
-  readonly pythonExecutable?: string | undefined;
 }
 
 // The receipts of what this device accepted, and the plan's questions about each artifact. Only reads.
@@ -248,7 +252,6 @@ export class AcceptedInstallations {
         roots: this.roots,
         platform: device.platform,
         adopted: isFile(this.receiptPath("configuration:opencode")),
-        pythonExecutable: options?.pythonExecutable,
       });
       if (this.opencode !== null) {
         configurations.push(...this.opencode.configurations);
@@ -259,7 +262,6 @@ export class AcceptedInstallations {
         roots: this.roots,
         platform: device.platform,
         adopted: isFile(this.receiptPath("configuration:antigravity-skills")),
-        pythonExecutable: options?.pythonExecutable,
       });
       if (this.antigravity !== null) {
         configurations.push(...this.antigravity.configurations);
@@ -286,6 +288,7 @@ export class AcceptedInstallations {
   private readReceipt(
     identity: string,
     aliases: ReadonlyArray<string>,
+    skipCompletedRetirement = false,
   ): Receipt | null {
     const file = this.receiptPath(identity);
     if (!exists(file)) {
@@ -339,6 +342,15 @@ export class AcceptedInstallations {
       pending: decoded.value.pending ?? null,
       stored: value,
     };
+    // A completed retirement owns no file, so its historical bindings no longer apply.
+    if (
+      skipCompletedRetirement &&
+      receipt.pending === null &&
+      receipt.accepted !== null &&
+      same(receipt.accepted.image, ABSENT)
+    ) {
+      return null;
+    }
     for (const record of [receipt.accepted, receipt.pending?.target ?? null]) {
       if (record !== null && !same(record.bindings, rebind(record.bindings))) {
         throw new ConcurrentEditError({
@@ -393,7 +405,11 @@ export class AcceptedInstallations {
   }
 
   receipt(artifact: Artifact): Receipt | null {
-    return this.readReceipt(artifact.identity, artifact.aliases);
+    return this.readReceipt(
+      artifact.identity,
+      artifact.aliases,
+      artifact.kind === "retired-file",
+    );
   }
 
   artifacts(
@@ -544,6 +560,33 @@ export class AcceptedInstallations {
           data,
           fields,
           syntax,
+        }),
+      );
+    }
+    // Install launchers and switch their callers before retiring the old helpers.
+    for (const [launcher, name, filename] of RETIRED_PROJECTION_FILES) {
+      const replacement = this.configurations.find(
+        (config) => config.name === launcher,
+      );
+      if (replacement === undefined) {
+        continue;
+      }
+      const destination = path.join(
+        path.dirname(replacement.destination),
+        filename,
+      );
+      const identity = `configuration:${name}`;
+      if (!exists(this.receiptPath(identity))) {
+        continue;
+      }
+      units.push(
+        this.artifact({
+          identity,
+          destination,
+          current: destination,
+          aliases: [destination],
+          intent: canonicalJsonDigest(ABSENT),
+          kind: "retired-file",
         }),
       );
     }
@@ -912,10 +955,13 @@ export class AcceptedInstallations {
     return { start, atTarget };
   }
 
-  // The image prepare installs for artifacts whose release needs no build: files, fields and loose
-  // skills. Null for the others.
+  // The desired image for artifacts that need no build.
   desired(artifact: Artifact): Image | null {
-    if (artifact.kind === "file" || artifact.kind === "fields") {
+    if (
+      artifact.kind === "file" ||
+      artifact.kind === "fields" ||
+      artifact.kind === "retired-file"
+    ) {
       return this.target(artifact, null, artifact.data);
     }
     if (artifact.kind === "loose") {
@@ -991,6 +1037,9 @@ export class AcceptedInstallations {
     source: string | null,
     data: Uint8Array | null,
   ): Image {
+    if (artifact.kind === "retired-file") {
+      return ABSENT;
+    }
     if (artifact.fields !== null) {
       return desiredFieldsImage(artifact.fields, artifact.syntax);
     }
@@ -1171,8 +1220,25 @@ export class AcceptedInstallations {
 
   // What the plan reports for one artifact: null when it is in step.
   assess(artifact: Artifact): Assessment {
+    const retiring = artifact.kind === "retired-file";
+    if (retiring && isLinked(artifact.destination)) {
+      return NONE;
+    }
     const receipt = this.receipt(artifact);
     const pending = receipt?.pending ?? null;
+    const accepted = receipt?.accepted ?? null;
+    if (retiring) {
+      const record = pending?.target ?? accepted;
+      if (
+        record === null ||
+        !samePath(record.path, artifact.destination) ||
+        (pending === null &&
+          (!isFile(artifact.destination) ||
+            !same(this.read(artifact), record.image)))
+      ) {
+        return NONE;
+      }
+    }
     if (
       pending !== null &&
       (artifact.kind === "plugin" || artifact.kind === "directory")
@@ -1237,7 +1303,6 @@ export class AcceptedInstallations {
         "Take over a stopped replacement for the newer release",
       );
     }
-    const accepted = receipt?.accepted ?? null;
     const outcome = this.step(artifact, accepted);
     if (outcome.kind === "changed") {
       const target = this.desired(artifact);

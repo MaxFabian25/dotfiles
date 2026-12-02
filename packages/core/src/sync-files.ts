@@ -78,7 +78,7 @@ export function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
   return a.byteLength === b.byteLength && a.every((byte, at) => byte === b[at]);
 }
 
-function followed(target: string): string {
+export function followed(target: string): string {
   return lstatOrAbsent(target)?.isSymbolicLink() === true
     ? fs.realpathSync(target)
     : target;

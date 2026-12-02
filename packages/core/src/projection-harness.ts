@@ -16,9 +16,9 @@ import {
   bytesDigest,
   canonicalJsonDigest,
   compareCodeUnits,
+  errorMessage,
   isPlainRecord,
   isRelativeTo,
-  locateCli,
   stringifyCanonicalJson,
   toPosixPath,
 } from "./host-state.ts";
@@ -341,58 +341,104 @@ function readHiddenMcpTools(
 }
 
 const POSIX_SHELL_SENSITIVE_RE = /["'$`\\\r\n\0]/u;
-const WINDOWS_SHELL_SENSITIVE_RE = /["%!&<>|^\r\n\0]/u;
+const WINDOWS_SHELL_SENSITIVE_RE = /["%!&<>|^,;=()\r\n\0]/u;
 
 function posixPathForHost(value: string): string {
   return process.platform === "win32" ? toPosixPath(value) : value;
 }
 
-function validateAntigravityHookPath(
-  pathText: string,
-  platform: Platform,
-): string {
+function validateLauncherPath(pathText: string, platform: Platform): string {
   const pattern =
     platform === "windows"
       ? WINDOWS_SHELL_SENSITIVE_RE
       : POSIX_SHELL_SENSITIVE_RE;
   if (pattern.test(pathText)) {
     throw new ProjectionError({
-      message: `Antigravity hook path contains shell-sensitive characters: ${JSON.stringify(pathText)}`,
+      message: `Launcher path contains shell-sensitive characters: ${JSON.stringify(pathText)}`,
     });
   }
   return pathText;
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+// Older templates include the Python prefix. Both forms name the same adapter mode.
+const HOOK_ADAPTER_CMD_RE = /^(?:\{python\} -I )?"\{adapter\}" ([a-z-]+)$/u;
+const HOOK_TEMPLATE_TOKEN_RE = /\{(?:adapter|python)\}/u;
+
+function renderAntigravityHooks(value: unknown, launcher: string): unknown {
+  if (typeof value === "string" && HOOK_TEMPLATE_TOKEN_RE.test(value)) {
+    throw new ProjectionError({
+      message:
+        "Antigravity hooks.json uses a hook template token outside a command",
+    });
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => renderAntigravityHooks(entry, launcher));
+  }
+  if (isPlainRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, entry]) => {
+        if (name !== "command") {
+          return [name, renderAntigravityHooks(entry, launcher)];
+        }
+        const mode =
+          typeof entry === "string"
+            ? HOOK_ADAPTER_CMD_RE.exec(entry)?.[1]
+            : undefined;
+        if (mode === undefined) {
+          throw new ProjectionError({
+            message:
+              'Antigravity hooks.json command must use "{adapter}" <mode>, optionally prefixed with {python} -I',
+          });
+        }
+        return [name, `${launcher} ${mode}`];
+      }),
+    );
+  }
+  return value;
 }
 
-function renderTemplateStrings(
-  value: unknown,
-  replacements: Readonly<Record<string, string>>,
-): unknown {
-  const tokens = Object.keys(replacements).sort((a, b) => b.length - a.length);
-  if (tokens.length === 0) {
-    return value;
+function readLauncher(source: string): Uint8Array {
+  try {
+    if (fs.statSync(source).isFile()) {
+      return fs.readFileSync(source);
+    }
+  } catch (error) {
+    throw new ProjectionError({
+      message: `Cannot read projection launcher ${source}: ${errorMessage(error)}`,
+    });
   }
-  const pattern = new RegExp(tokens.map(escapeRegExp).join("|"), "gu");
-  const render = (node: unknown): unknown => {
-    if (typeof node === "string") {
-      return node.replace(pattern, (match) => replacements[match] ?? match);
-    }
-    if (Array.isArray(node)) {
-      return node.map(render);
-    }
-    if (isPlainRecord(node)) {
-      const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(node)) {
-        out[k] = render(v);
-      }
-      return out;
-    }
-    return node;
-  };
-  return render(value);
+  throw new ProjectionError({
+    message: `Projection launcher is not a file: ${source}`,
+  });
+}
+
+function projectHookLauncher(
+  kind: ProjectionKind,
+  sourceDir: string,
+  configDir: string,
+  platform: Platform,
+) {
+  const filename =
+    platform === "windows" ? "hook-adapter.cmd" : "hook-adapter.sh";
+  return ConfigurationItem.FileConfiguration({
+    name: `${kind}-hook-launcher`,
+    destination: path.join(configDir, filename),
+    data: readLauncher(path.join(sourceDir, filename)),
+  });
+}
+
+function opencodeLauncherCommand(launcher: string, platform: Platform) {
+  // Keep the script path last: guards.js uses it to locate the projected payload.
+  return platform === "windows"
+    ? [
+        "cmd.exe",
+        "/d",
+        "/v:off",
+        "/c",
+        "call",
+        validateLauncherPath(launcher, platform),
+      ]
+    : ["/bin/sh", posixPathForHost(launcher)];
 }
 
 function selectBaselineItems(
@@ -584,7 +630,6 @@ const ANTIGRAVITY_RETAIN_KEYS = new Set(["entries", "inherits"]);
 const OPENCODE_VAULT_RE = /^op:\/\/Agents\/[^/\r\n]+\/[^/\r\n]+$/u;
 const OPENCODE_MODEL_RE =
   /^anthropic-api\/claude-opus-[a-z0-9.-]+(?:#(?:low|medium|high|xhigh|max))?$/u;
-const OPENCODE_HOOK_CMD_RE = /^\{python\} -I "\{adapter\}" ([a-z-]+)$/u;
 
 // A current array blocks adoption unless it is absent, empty, the managed value or the reviewed
 // retain entries, compared with Python's ==.
@@ -595,21 +640,6 @@ function isUnreviewedArray(
 ): boolean {
   return ![null, [], desired, retained ?? []].some((allowed) =>
     pythonEquals(current ?? null, allowed ?? null),
-  );
-}
-
-function resolvePythonExecutable(
-  platform: Platform,
-  explicit?: string,
-): string {
-  if (explicit !== undefined && explicit.length > 0) {
-    return explicit;
-  }
-  return (
-    locateCli(
-      "DOTFILES_PYTHON",
-      platform === "windows" ? "python" : "python3",
-    ) ?? (platform === "windows" ? "python" : "python3")
   );
 }
 
@@ -632,13 +662,10 @@ function countOccurrences(haystack: string, needle: string): number {
 function buildOpencodeGuards(
   sourceDir: string,
   configDir: string,
-  pythonExecutable: string,
+  platform: Platform,
 ): ReadonlyArray<ConfigurationItem> {
-  const hooksPath = path.join(
-    path.dirname(sourceDir),
-    "antigravity",
-    "hooks.json",
-  );
+  const antigravitySource = path.join(path.dirname(sourceDir), "antigravity");
+  const hooksPath = path.join(antigravitySource, "hooks.json");
   const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
   if (!isPlainRecord(rawHooks)) {
     throw new ProjectionError({
@@ -668,7 +695,7 @@ function buildOpencodeGuards(
           isPlainRecord(hook) && typeof hook["command"] === "string"
             ? hook["command"]
             : "";
-        const modeMatch = OPENCODE_HOOK_CMD_RE.exec(command);
+        const modeMatch = HOOK_ADAPTER_CMD_RE.exec(command);
         if (
           modeMatch === null ||
           modeMatch[1] === undefined ||
@@ -688,7 +715,12 @@ function buildOpencodeGuards(
         "OpenCode hooks need PreToolUse hooks in config/antigravity/hooks.json",
     });
   }
-  const adapterDest = path.join(configDir, "hook-adapter.py");
+  const launcher = projectHookLauncher(
+    "opencode",
+    antigravitySource,
+    configDir,
+    platform,
+  );
   const pluginTemplate = fs.readFileSync(
     path.join(sourceDir, "guards.js.in"),
     "utf8",
@@ -706,22 +738,13 @@ function buildOpencodeGuards(
     replaceLiteral(
       pluginTemplate,
       "__DOTFILES_HOOK_ADAPTER__",
-      pythonJsonDumps([pythonExecutable, "-I", adapterDest]),
+      pythonJsonDumps(opencodeLauncherCommand(launcher.destination, platform)),
     ),
     "__DOTFILES_PRE_TOOL_HOOKS__",
     pythonJsonDumps(preTool),
   );
-  const adapterSource = path.join(
-    path.dirname(sourceDir),
-    "antigravity",
-    "hook_adapter.py",
-  );
   return [
-    ConfigurationItem.FileConfiguration({
-      name: "opencode-hook-adapter",
-      destination: adapterDest,
-      data: new Uint8Array(fs.readFileSync(adapterSource)),
-    }),
+    launcher,
     ConfigurationItem.FileConfiguration({
       name: "opencode-guards-plugin",
       destination: path.join(configDir, "plugins", "guards.js"),
@@ -769,16 +792,8 @@ export function planProjection(options: {
   readonly roots: DeviceRoots;
   readonly platform: Platform;
   readonly adopted?: boolean | undefined;
-  readonly pythonExecutable?: string | undefined;
 }): ProjectionPlan | null {
-  const {
-    kind,
-    setup,
-    roots,
-    platform,
-    adopted = false,
-    pythonExecutable,
-  } = options;
+  const { kind, setup, roots, platform, adopted = false } = options;
   const label = kind === "opencode" ? "OpenCode" : "Antigravity";
   if (setup.roots.privateRoot === null) {
     return null;
@@ -992,8 +1007,6 @@ export function planProjection(options: {
       );
     }
 
-    const pyExec = resolvePythonExecutable(platform, pythonExecutable);
-
     if (hasRuntime) {
       const rawRuntime: unknown = Bun.TOML.parse(
         fs.readFileSync(runtimePath, "utf8"),
@@ -1017,10 +1030,25 @@ export function planProjection(options: {
       }
       fields.push([["model"], model]);
       const slug = (model.split("/")[1] ?? "").split("#")[0] ?? "";
+      const runtime = ConfigurationItem.FileConfiguration({
+        name: "opencode-runtime-launcher",
+        destination: path.join(opencodeConfigDir, "runtime"),
+        data: readLauncher(path.join(configRoot, "runtime")),
+      });
+      configurations.push(runtime);
+      let credentialLauncher = runtime.destination;
+      if (platform === "windows") {
+        const filename = "opencode-anthropic.cmd";
+        const launcher = ConfigurationItem.FileConfiguration({
+          name: "opencode-launcher",
+          destination: path.join(roots.home, ".local", "bin", filename),
+          data: readLauncher(path.join(configRoot, filename)),
+        });
+        configurations.push(launcher);
+        credentialLauncher = launcher.destination;
+      }
       const helper = pythonJsonDumps([
-        pyExec,
-        "-I",
-        path.join(opencodeConfigDir, "runtime.py"),
+        ...opencodeLauncherCommand(credentialLauncher, platform),
         "credential",
       ]);
       const pluginTemplate = fs.readFileSync(
@@ -1048,13 +1076,6 @@ export function planProjection(options: {
       );
       configurations.push(
         ConfigurationItem.FileConfiguration({
-          name: "opencode-runtime",
-          destination: path.join(opencodeConfigDir, "runtime.py"),
-          data: new Uint8Array(
-            fs.readFileSync(path.join(configRoot, "runtime.py")),
-          ),
-        }),
-        ConfigurationItem.FileConfiguration({
           name: "opencode-credential-reference",
           destination: path.join(opencodeConfigDir, "runtime.toml"),
           data: new Uint8Array(fs.readFileSync(runtimePath)),
@@ -1069,27 +1090,11 @@ export function planProjection(options: {
           data: new TextEncoder().encode(renderedPlugin),
         }),
       );
-      if (platform === "windows") {
-        configurations.push(
-          ConfigurationItem.FileConfiguration({
-            name: "opencode-launcher",
-            destination: path.join(
-              roots.home,
-              ".local",
-              "bin",
-              "opencode-anthropic.cmd",
-            ),
-            data: new Uint8Array(
-              fs.readFileSync(path.join(configRoot, "opencode-anthropic.cmd")),
-            ),
-          }),
-        );
-      }
     }
 
     if (rawSettings["hooks"] === true) {
       configurations.push(
-        ...buildOpencodeGuards(configRoot, opencodeConfigDir, pyExec),
+        ...buildOpencodeGuards(configRoot, opencodeConfigDir, platform),
       );
     }
 
@@ -1450,11 +1455,9 @@ export function planProjection(options: {
 
   if (rawSettings["hooks"] === true) {
     const hooksPath = path.join(configRoot, "hooks.json");
-    const adapterPath = path.join(configRoot, "hook_adapter.py");
-    if (statKind(hooksPath) !== "file" || statKind(adapterPath) !== "file") {
+    if (statKind(hooksPath) !== "file") {
       throw new ProjectionError({
-        message:
-          "Antigravity hooks require config/antigravity/hooks.json and hook_adapter.py",
+        message: "Antigravity hooks require config/antigravity/hooks.json",
       });
     }
     const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
@@ -1470,65 +1473,24 @@ export function planProjection(options: {
           "Antigravity hooks.json must be a non-empty object mapping hook names to objects",
       });
     }
-    const adapterDest = path.join(configDir, "hook-adapter.py");
-    const adapterText = validateAntigravityHookPath(
-      posixPathForHost(adapterDest),
+    const launcher = projectHookLauncher(
+      "antigravity",
+      configRoot,
+      configDir,
       platform,
     );
-    const launcherName =
-      platform === "windows" ? "hook-adapter.cmd" : "hook-adapter.sh";
-    const launcherPath = path.join(configRoot, launcherName);
-    const hasLauncher = statKind(launcherPath) === "file";
-    const launcherDest = path.join(configDir, launcherName);
-    const baseReplacements = {
-      "{adapter}": adapterText,
-      "{python}": "python3",
-    };
-    let replacements: Record<string, string> = baseReplacements;
-    if (hasLauncher) {
-      let launcherCmd: string;
-      if (platform === "windows") {
-        const launcherText = validateAntigravityHookPath(
-          launcherDest,
-          platform,
-        );
-        launcherCmd = `cmd /d /c call "${launcherText}"`;
-      } else {
-        // FileConfiguration writes files with mode 0o600 (not executable), so POSIX invokes sh explicitly.
-        const launcherText = validateAntigravityHookPath(
-          posixPathForHost(launcherDest),
-          platform,
-        );
-        launcherCmd = `sh "${launcherText}"`;
-      }
-      replacements = {
-        '{python} -I "{adapter}"': launcherCmd,
-        ...baseReplacements,
-      };
-    }
+    const launcherCmd =
+      platform === "windows"
+        ? `cmd /d /c call "${validateLauncherPath(launcher.destination, platform)}"`
+        : `sh "${validateLauncherPath(posixPathForHost(launcher.destination), platform)}"`;
     const renderedFields: Array<FieldEntry> = Object.keys(rawHooks)
       .sort()
       .map((name) => [
         [name],
-        renderTemplateStrings(rawHooks[name], replacements),
+        renderAntigravityHooks(rawHooks[name], launcherCmd),
       ]);
     configurations.push(
-      ConfigurationItem.FileConfiguration({
-        name: "antigravity-hook-adapter",
-        destination: adapterDest,
-        data: fs.readFileSync(adapterPath),
-      }),
-    );
-    if (hasLauncher) {
-      configurations.push(
-        ConfigurationItem.FileConfiguration({
-          name: "antigravity-hook-launcher",
-          destination: launcherDest,
-          data: fs.readFileSync(launcherPath),
-        }),
-      );
-    }
-    configurations.push(
+      launcher,
       ConfigurationItem.JsonConfiguration({
         name: "antigravity-hooks",
         destination: path.join(configDir, "hooks.json"),
