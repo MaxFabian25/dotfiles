@@ -145,18 +145,24 @@ describe("selectAccountSkillSource and windowsAccountSkillHandoff", () => {
   test("WSL translates Windows profiles and preserves spaces", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        for (const profile of [
-          "C:/Users/test person/profile/home",
-          "/mnt/c/Users/test person/profile/home",
-        ]) {
-          const cmd = yield* windowsAccountSkillHandoff(
-            profile,
-            "read_account_skill.py",
-            { isWindows: false, isFile: () => true },
-          );
+        const home = "/mnt/c/Users/test person";
+        const script = "packages/devtools/src/read-account-skill.ts";
+        for (const [profile, bun] of [
+          [
+            "C:/Users/test person/profile/home",
+            `${home}/.local/lib/agent/runtime/bun.exe`,
+          ],
+          [`${home}/profile/home`, `${home}/.bun/bin/bun.exe`],
+        ] as const) {
+          const cmd = yield* windowsAccountSkillHandoff(profile, undefined, {
+            isWindows: false,
+            isFile: (target) =>
+              target === bun || target === `${home}/dotfiles/${script}`,
+          });
           expect(cmd).toEqual([
-            "/mnt/c/Users/test person/dotfiles/.venv/Scripts/python.exe",
-            "C:/Users/test person/dotfiles/read_account_skill.py",
+            bun,
+            "--no-env-file",
+            `C:/Users/test person/dotfiles/${script}`,
             "--profile",
             "C:/Users/test person/profile/home",
           ]);
@@ -168,13 +174,36 @@ describe("selectAccountSkillSource and windowsAccountSkillHandoff", () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const result = yield* Effect.result(
-          windowsAccountSkillHandoff(
-            "C:/Users/test/.codex",
-            "read_account_skill.py",
-            { isWindows: false, isFile: () => false },
-          ),
+          windowsAccountSkillHandoff("C:/Users/test/.codex", undefined, {
+            isWindows: false,
+            isFile: (target) => target.endsWith(".ts"),
+            env: { PATH: "" },
+          }),
         );
         expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure.kind).toBe("runtime");
+        }
+      }),
+    ));
+
+  test("WSL reports a read error from the Windows checkout", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const result = yield* Effect.result(
+          windowsAccountSkillHandoff("C:/Users/test/.codex", undefined, {
+            isWindows: false,
+            isFile: () => {
+              throw new Error("Access denied by the filesystem");
+            },
+          }),
+        );
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure.message).toBe(
+            "Access denied by the filesystem",
+          );
+        }
       }),
     ));
 
@@ -182,18 +211,14 @@ describe("selectAccountSkillSource and windowsAccountSkillHandoff", () => {
     Effect.runPromise(
       Effect.gen(function* () {
         expect(
-          yield* windowsAccountSkillHandoff(
-            "/home/test/.codex",
-            "read_account_skill.py",
-            { isWindows: false },
-          ),
+          yield* windowsAccountSkillHandoff("/home/test/.codex", undefined, {
+            isWindows: false,
+          }),
         ).toBeNull();
         expect(
-          yield* windowsAccountSkillHandoff(
-            "C:/Users/test/.codex",
-            "read_account_skill.py",
-            { isWindows: true },
-          ),
+          yield* windowsAccountSkillHandoff("C:/Users/test/.codex", undefined, {
+            isWindows: true,
+          }),
         ).toBeNull();
       }),
     ));

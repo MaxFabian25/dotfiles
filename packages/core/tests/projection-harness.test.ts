@@ -365,12 +365,15 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         lock: {},
       };
 
-      const linuxPlan = planProjection({
+      const linuxOptions = {
         kind: "opencode",
         setup,
         roots,
         platform: "linux",
         adopted: true,
+      } as const;
+      const linuxPlan = planProjection({
+        ...linuxOptions,
         pythonExecutable: "/usr/bin/python3",
       });
       expect(linuxPlan).not.toBeNull();
@@ -425,6 +428,21 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       expect(rendered(linuxPlan, "opencode-tool-filter-plugin")).toBe(
         'const hidden = {"cua-driver": ["kill_app"]};\n',
       );
+
+      const fallbackPlan = planProjection(linuxOptions);
+      const stalePython = path.join(pubRepo, ".venv", "bin", "python");
+      fs.mkdirSync(path.dirname(stalePython), { recursive: true });
+      fs.writeFileSync(stalePython, "left behind by the retired engine\n");
+      const planWithStaleVenv = planProjection(linuxOptions);
+      for (const name of [
+        "opencode-credentials-plugin",
+        "opencode-guards-plugin",
+      ]) {
+        const fallback = rendered(fallbackPlan, name);
+        expect(fallback).toContain('"-I"');
+        expect(rendered(planWithStaleVenv, name)).toBe(fallback);
+      }
+
       // A `$` in the interpreter path stays literal, as in Python's str.replace.
       const dollarPlan = planProjection({
         kind: "opencode",
