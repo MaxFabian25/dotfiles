@@ -8,7 +8,7 @@ Linux, including WSL. Source review happens centrally. Each device reconciles a 
 | Path | Purpose |
 | --- | --- |
 | `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
-| `setup/codex-runtime.toml` | The reviewed archive of Codex's workspace runtime for Linux. Pulls on Linux and WSL install it, and `codex_runtime.py review --write` writes it |
+| `setup/codex-runtime.toml` | The pin for Codex's workspace runtime archive. Pulls on Linux and WSL install the pinned archive, and `codex-runtime review --write` updates the pin |
 | `packages/prose/` | Owned Prose source and its release checks |
 | `skills/` | Owned portable skills |
 | `config/mise/config.toml` | Reviewed tool versions and the PATH entry that keeps the selected npm ahead of Node's own, without credentials or local environment settings |
@@ -16,8 +16,9 @@ Linux, including WSL. Source review happens centrally. Each device reconciles a 
 | `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name because bun 1.4.5 matches no scope pattern. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
 | `config/agent-browser/chrome.toml` | Google Chrome's install paths for each platform. Each device sets only `executablePath` in `~/.agent-browser/config.json` to an installed one, never Chrome for Testing, and a device without Google Chrome blocks its pull |
 | `config/apt/packages.txt` | Ubuntu packages for Linux and WSL, installed by hand |
-| `*.py` | Build, inspect, reconcile, and delivery tools |
-| `tests/` | Synthetic behavior checks and an opt-in native-loader smoke test |
+| `packages/cli/` | The Bun command-line tools for building, inspecting, reconciling, and delivering releases |
+| `packages/devtools/` | Standalone tools for checking installed skills and testing skill drafts |
+| `packages/*/tests/` | Tests alongside the packages they cover |
 
 A separate private checkout contains private manifests, licensed source snapshots, user rules,
 model routing, maintenance policy, and migration evidence. It is never a subtree of this repository.
@@ -25,12 +26,13 @@ Runtime caches, acceptance receipts, and backups stay on each device.
 
 ## Inspect a device
 
-Install Git, uv, and the native Codex and Claude Code CLIs. Run from this checkout. The examples assume
-a sibling private checkout. Omit `--private` for a public-only setup.
+Install Git, the Bun version pinned in `package.json`, and the native Codex and Claude Code CLIs.
+Run from the root of this checkout. The command below uses a sibling private checkout. If you have
+only the public checkout, omit `--private`.
 
 ```sh
-uv sync --locked
-uv run --locked python sync.py --public ./setup --private ../dotfiles-private/setup --check
+bun install --frozen-lockfile
+bun packages/cli/src/index.ts sync --public ./setup --private ../dotfiles-private/setup --check
 ```
 
 The default is check-only. Exit codes distinguish no drift, managed changes, attention, and incomplete
@@ -58,7 +60,7 @@ manifest version, tree, exclusions, and invocation flags, even when native inven
 an older installation. It accepts the loaded tree without running native install or update, copying a cache,
 or changing `installed_plugins.json`. When migrating an earlier cache receipt, sync verifies the old evidence
 and the loaded source, preserves the old receipt inside the new one, and leaves the historical files intact.
-Local edits and concurrent source or catalog changes stop acceptance (`accepted_installations.py`).
+Local edits and concurrent source or catalog changes stop acceptance.
 
 Ordinary copied installations retain their cache delivery. When a release or its installation overlay changes,
 sync writes a new folder beside the old one and points the app there. On Codex the folder is named
@@ -90,8 +92,8 @@ anything when a Codex plugin from any other marketplace would get a folder of it
 marketplace. Such a plugin installs through the personal catalog instead (`via = "personal"`). Claude Code's
 copies are not affected.
 
-Superseded builds under `~/.claude/marketplaces/codex-aligned/plugins` go once no session can read them
-(`old_builds.py`). An applied pull that ended well notes each folder that neither the catalog nor any
+Superseded builds under `~/.claude/marketplaces/codex-aligned/plugins` go once no session can read them.
+An applied pull that ended well notes each folder that neither the catalog nor any
 entry of the install record names, in `~/.local/state/dotfiles/builds-out-of-use.json`, and a later pull removes
 the ones noted before the machine last started, since every running session started after that. The start is read
 from `/proc/stat` on Linux and from the tick count on Windows. On macOS nothing is removed. Historical folders
@@ -118,7 +120,7 @@ kept-current plugin a home has installed, whatever that home's switch says, a sy
 copies the accepted `~/.codex` copy into that home in place of an older version, the native copy, its own
 earlier copy, or an earlier `~/.codex` copy, which a home that already matched holds without a copy receipt:
 another version folder of the plugin in `~/.codex`, or the backup an earlier engine kept when it replaced the
-`~/.codex` copy in place (`profile_plugins.py`). The copy takes the name of the `~/.codex` folder when the catalog's
+`~/.codex` copy in place. The copy takes the name of the `~/.codex` folder when the catalog's
 source gives that name as its version, and the release's version otherwise, so Codex in the home finds nothing to
 refresh. It decides which homes need a copy after updating `~/.codex`, so a
 release that changes the accepted copy reaches every home in the same sync. The copies it replaces move to
@@ -145,11 +147,11 @@ The entry in `setup` describes the intended source, selection, policy, and host 
 records verified build outputs. Change only reviewed entries, then preview and verify their locks.
 
 ```sh
-uv run --locked python lock_setup.py --public ./setup --private ../dotfiles-private/setup \
+bun packages/cli/src/index.ts lock --public ./setup --private ../dotfiles-private/setup \
   --output ../dotfiles-build-review --entry prose
-uv run --locked python lock_setup.py --public ./setup --private ../dotfiles-private/setup \
+bun packages/cli/src/index.ts lock --public ./setup --private ../dotfiles-private/setup \
   --output ../dotfiles-build-review --entry prose --write
-uv run --locked python build_setup.py --public ./setup --private ../dotfiles-private/setup \
+bun packages/cli/src/index.ts build --public ./setup --private ../dotfiles-private/setup \
   --output ../dotfiles-build-review --package prose
 ```
 
@@ -158,7 +160,7 @@ Never use that flag to accept unexplained installed drift. The daily maintainer 
 checkout owns source review, freezes, holds, discovery choices, and compatibility monitoring.
 Device pulls do not select upstream updates or new defaults.
 
-`build_setup.py` builds only packages with a managed install. Add `--unmanaged` to also build each package that no
+The `build` command builds only packages with a managed install. Add `--unmanaged` to also build each package that no
 install manages and that Codex installs through the engine, with its engine and codex-aligned installs switched
 on. A package that only a host marketplace installs stays out. The option prints each built version and digest,
 so two runs, one before and one after a change to a builder, show whether the change altered what those
@@ -170,17 +172,22 @@ A change lands as a GitHub pull request, in this repository, in the private one,
 worktree of `origin/main`, never in the checkout a device pulls into, because a pull needs that one clean.
 Install the [native pre-push check](.githooks/README.md) in the canonical checkout to check outgoing refs
 against the private denylist. Before opening or editing a pull request, separately run
-`python -B leaks.py --private ../dotfiles-private --message PR_TEXT_FILE` over its title and description.
+`bun --no-env-file packages/cli/src/index.ts leaks --private ../dotfiles-private --message PR_TEXT_FILE`
+over its title and description.
 Keep GitHub push protection enabled. Open the pull request with
-`gh pr create`, and merge it with `gh pr merge --squash` once its `tests` check has passed, the public half
-first when a change has both. The check runs the suite on Linux, macOS and Windows here, and on a
+`gh pr create`, and merge it with `gh pr merge --squash` once its required checks pass, the public half
+first when a change has both. CI runs the suite on Linux, macOS and Windows here, and on a
 self-hosted runner in the private repository.
 
-A change to a setup entry also writes `setup/lock.toml` anew before the commit, with
-`python -B lock_setup.py --public setup --private ../dotfiles-private/setup --output OUT --entry NAME --write`,
-adding `--refresh-owned` for an owned skill or package whose files changed. `python -B sync.py --candidate
---public setup --private ../dotfiles-private/setup` then says whether this device's pull would stop on the
-change, which nothing checks after the merge until a device pulls.
+When a setup entry changes, refresh its `setup/lock.toml` entry before committing. Replace `NAME` with
+the entry name and `OUT` with a scratch folder. Add `--refresh-owned` when an owned skill or package's
+files changed. The candidate check reports whether this device's pull would stop on the change.
+
+```sh
+bun packages/cli/src/index.ts lock --public setup --private ../dotfiles-private/setup \
+  --output OUT --entry NAME --write
+bun packages/cli/src/index.ts sync --candidate --public setup --private ../dotfiles-private/setup
+```
 
 A device fetches the private history, then the public one, and fast-forwards each checkout's `main` to
 `origin/main`. A change's public half is merged first, so a pull never installs a private commit without
@@ -194,12 +201,12 @@ user chose this on 15 November 2026, over an SSH signature pinned on each device
 land through GitHub's merge button.
 
 ```sh
-uv run --locked python pull.py --root . --private ../dotfiles-private --update --apply
+bun packages/cli/src/index.ts pull --root . --private ../dotfiles-private --update --apply
 ```
 
 On Linux, a pull that sync did not block also copies each file under the private checkout's
-`config/agent-env/home/` to the same path under the home folder, with the source's executable bit
-(`home_files.py`). It replaces a copy only when the file is absent or still holds what a pull last delivered
+`config/agent-env/home/` to the same path under the home folder, with the source's executable bit.
+It replaces a copy only when the file is absent or still holds what a pull last delivered
 there, which `~/.local/state/dotfiles/home-files.json` records, and it saves each replaced copy under
 `~/.local/state/dotfiles/home-file-backups/`. A copy that was edited on the device stays as it is: the pull
 prints `Home file left as it is` with its path, applies the rest, records the pair and exits 1. A first pull
@@ -208,7 +215,7 @@ dropped from that folder. Without `--apply` it prints `Home file to deliver` for
 
 After the home files, a Linux pull points the `cua-driver` MCP server of Claude Code (`~/.claude.json`) and Codex
 (`~/.codex/config.toml`) at `~/.local/bin/cua-driver-defaults` when the private `config/cua-driver/mcp.toml` says
-`wrapper = true` and that wrapper is there, and back at the driver otherwise (`cua_mcp.py`). Each host registers the
+`wrapper = true` and that wrapper is there, and back at the driver otherwise. Each host registers the
 server by hand, so the pull writes only its command and `CUA_DRIVER_BIN`, and only from the driver run with `mcp` to
 the wrapper with that driver in `CUA_DRIVER_BIN`, and back. It writes `~/.claude.json` under Claude Code's own lock
 folder, `~/.claude.json.lock`, and saves each file under `~/.local/state/dotfiles/mcp-server-backups/` before its first
@@ -218,15 +225,28 @@ change. A server in another shape, or a file a Claude process holds locked, stay
 A private test file runs by itself, as `python -I -B FILE`, so it needs its own `sys.path` line for a module
 beside it, and `unittest.main()` at its end.
 
-After a pull that changed skills or packages, run `skill_listing.py`, which checks that Claude Code lists
-skills with their descriptions. For a skill description change, `skill_triggers.py` counts how often the installed skills load in Claude Code for a
-set of prompts, and `codex_triggers.py` does the same in Codex. Measure the draft first, then release, then run the
-same prompts again after the pull. On Linux, `skill_draft.py DRAFT_SKILL.md -- COMMAND` runs either tool with the
-draft in place of the installed copy and changes no file; with `--new` it adds a skill that is not installed
-yet.
+After a pull that changed skills or packages, run `bun packages/devtools/src/skill-listing.ts` to check
+that Claude Code lists skills with their descriptions. For a skill description change, measure how often
+Claude Code and Codex load the installed skills for a set of prompts. Measure the draft first, then
+release and run the same prompts again after the pull.
 
-`schedule.py` previews a half-hourly local pull schedule. `--install` enables it only after the pair
-and the device check pass. macOS uses a LaunchAgent, Windows a per-user Scheduled Task, and Linux
+```sh
+bun packages/devtools/src/skill-triggers.ts QUERIES.json OUT.json
+bun packages/devtools/src/codex-triggers.ts QUERIES.json OUT.json
+```
+
+On Linux, `bun packages/devtools/src/skill-draft.ts DRAFT_SKILL.md -- COMMAND` runs either tool with
+the draft in place of the installed copy and leaves the installed files unchanged. Add `--new` before
+`--` to test a skill that is not installed yet.
+
+Preview a half-hourly local pull schedule:
+
+```sh
+bun packages/cli/src/index.ts schedule --root . --private ../dotfiles-private
+```
+
+Add `--install` to enable it after the pair and the device check pass.
+macOS uses a LaunchAgent, Windows a per-user Scheduled Task, and Linux
 a systemd user timer. WSL requires an available systemd user session. Keep the previous maintenance
 owner active until the corresponding device handoff is verified, then retire its overlapping writes.
 
@@ -235,8 +255,8 @@ schedule or authorise publishing private content.
 
 ## Dependency updates
 
-[Dependabot](.github/dependabot.yml) checks GitHub Actions, the uv project at the repository root and
-the npm project in `packages/prose`, weekly. Version-update PRs wait until a release is one day old. Dependabot
+[Dependabot](.github/dependabot.yml) checks GitHub Actions and the npm project in `packages/prose`
+weekly. Version-update PRs wait until a release is one day old. Dependabot
 security updates use a separate repository setting and bypass that wait and the weekly schedule.
 The normal PR checks and merge controls apply. Dependabot does not update setup source pins or mise tool pins.
 
@@ -269,8 +289,8 @@ exception, and the pull records it as its own. The `__pycache__` folders that Py
 are not compared.
 
 ```sh
-uv run --locked python codex_runtime.py review    # compare the pin with OpenAI's LATEST.json
-uv run --locked python codex_runtime.py verify    # re-hash this device's runtime against the pin
+bun packages/cli/src/index.ts codex-runtime review    # compare the pin with OpenAI's LATEST.json
+bun packages/cli/src/index.ts codex-runtime verify    # re-hash this device's runtime against the pin
 ```
 
 `review` exits 1 when OpenAI has published a different archive. To pin it, run `review --write` with `--public`
@@ -281,18 +301,20 @@ in a main checkout would stop every pull. Without `--write`, `review` runs on an
 
 ## Verify changes
 
+Run type checking, linting, formatting checks, Effect Doctor, tests, and planted-fault checks:
+
 ```sh
-uv run --locked python -B tests/run.py
-uv run --locked python tests/native_smoke.py ./setup ../dotfiles-private/setup
-uv run --locked python tests/native_policy_smoke.py
+bun run verify
 ```
 
-The smoke test uses temporary application homes and real native plugin loaders. It does not use a
-live installation as its test fixture. It retains its isolated evidence on failure.
+To run only the Bun test suite:
 
-Only `build_setup.py`, `codex_runtime.py`, `codex_triggers.py`, `lock_setup.py`, `sync.py`, `pull.py`, `schedule.py`, `skill_draft.py`, `skill_listing.py`, and `skill_triggers.py` are supported public
-command entry points. Lower-level packaging modules contain compatibility helpers, not a second
-configuration authority. Do not recreate historical JSON registries to drive them.
+```sh
+bun run test
+```
+
+Use `packages/cli/src/index.ts` for setup commands and the standalone scripts shown above for skill
+checks. The `setup/` trees remain the source of configuration; lower-level modules implement it.
 
 ## Source rights
 

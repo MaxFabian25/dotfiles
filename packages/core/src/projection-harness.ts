@@ -606,22 +606,11 @@ function isUnreviewedArray(
 }
 
 function resolvePythonExecutable(
-  setup: Setup,
   platform: Platform,
   explicit?: string,
 ): string {
   if (explicit !== undefined && explicit.length > 0) {
     return explicit;
-  }
-  if (setup.roots.publicRoot !== null) {
-    const publicRepo = path.dirname(setup.roots.publicRoot);
-    const venvPy =
-      platform === "windows"
-        ? path.join(publicRepo, ".venv", "Scripts", "python.exe")
-        : path.join(publicRepo, ".venv", "bin", "python");
-    if (fs.existsSync(venvPy)) {
-      return venvPy;
-    }
   }
   return (
     locateCli(
@@ -1010,7 +999,7 @@ export function planProjection(options: {
       );
     }
 
-    const pyExec = resolvePythonExecutable(setup, platform, pythonExecutable);
+    const pyExec = resolvePythonExecutable(platform, pythonExecutable);
 
     if (hasRuntime) {
       const rawRuntime: unknown = Bun.TOML.parse(

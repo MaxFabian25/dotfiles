@@ -1,9 +1,8 @@
 # Develop Prose
 
 Run development commands from `packages/prose` in the dotfiles checkout. Install
-[Bun](https://bun.sh/) at the version the repository's `package.json` pins, Node.js 22 or later, npm,
-and Make. The release steps below also use [uv](https://docs.astral.sh/uv/getting-started/installation/)
-for the repository's setup tools.
+[Bun](https://bun.sh/) at the version the repository's root `package.json` pins, Node.js 22 or later,
+npm, and Make.
 
 Install the development dependencies:
 
@@ -163,13 +162,13 @@ edits included.
    the `[prose]` block of `setup/lock.toml`:
 
    ```sh
-   uv run --locked python -B lock_setup.py --public setup --private PRIVATE/setup \
+   bun packages/cli/src/index.ts lock --public setup --private PRIVATE/setup \
      --output OUT --entry prose --refresh-owned --write
-   uv run --locked python -B sync.py --candidate --public setup --private PRIVATE/setup
+   bun packages/cli/src/index.ts sync --candidate --public setup --private PRIVATE/setup
    ```
 
    Replace `PRIVATE` with the private dotfiles checkout, such as `~/dotfiles-private`, and `OUT` with
-   an empty scratch folder outside the repository. Fix every issue `sync.py` reports as blocking.
+   an empty scratch folder outside the repository. Fix every issue the candidate check reports as blocking.
 4. Compute each count in the pull request's text, such as a comparison's results, with a script
    from the records it counts. Have a second model,
    such as `codex exec`, check every claim in that text against the diff and those records.

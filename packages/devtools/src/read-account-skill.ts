@@ -225,11 +225,8 @@ export const windowsAccountSkillHandoff = Effect.fn(
   "windowsAccountSkillHandoff",
 )(function* (
   profile: string | undefined,
-  script: string,
-  options: {
-    readonly isWindows?: boolean | undefined;
-    readonly isFile?: ((targetPath: string) => boolean) | undefined;
-  } = {},
+  script = "packages/devtools/src/read-account-skill.ts",
+  options: Pick<ReadAccountSkillOptions, "isWindows" | "isFile" | "env"> = {},
 ) {
   const isWindows = options.isWindows ?? process.platform === "win32";
   if (isWindows || profile === undefined || profile.length === 0) {
@@ -251,23 +248,45 @@ export const windowsAccountSkillHandoff = Effect.fn(
   const drive = mntMatch[1];
   const user = mntMatch[2];
   const home = `/mnt/${drive}/Users/${user}`;
-  const python = `${home}/dotfiles/.venv/Scripts/python.exe`;
   const windowsScript = `${home}/dotfiles/${script}`;
   const isFile =
     options.isFile ??
-    ((target: string) => fs.existsSync(target) && fs.statSync(target).isFile());
-  if (!isFile(python) || !isFile(windowsScript)) {
+    ((target: string) =>
+      fs.statSync(target, { throwIfNoEntry: false })?.isFile() === true);
+  const bun = yield* Effect.try({
+    try: () => {
+      if (!isFile(windowsScript)) {
+        return null;
+      }
+      return (
+        [
+          `${home}/.local/lib/agent/runtime/bun.exe`,
+          `${home}/.bun/bin/bun.exe`,
+        ].find(isFile) ??
+        Bun.which("bun.exe", {
+          PATH: (options.env ?? process.env)["PATH"] ?? "",
+        })
+      );
+    },
+    catch: (error) =>
+      new AccountSkillError({
+        kind: "io",
+        message: error instanceof Error ? error.message : String(error),
+      }),
+  });
+  if (bun === null) {
     return yield* new AccountSkillError({
       kind: "runtime",
       message:
-        "The Windows dotfiles reader and Python must be installed before invoking this Windows skill",
+        "Set up the Windows dotfiles checkout and install Bun before invoking this Windows skill",
     });
   }
   const prefix = `/mnt/${drive}/`;
   const toNative = (p: string): string =>
     `${drive.toUpperCase()}:/${p.startsWith(prefix) ? p.slice(prefix.length) : p}`;
   const command: ReadonlyArray<string> = [
-    python,
+    bun,
+    "--no-env-file",
     toNative(windowsScript),
     "--profile",
     toNative(value),
@@ -671,14 +690,7 @@ export const runReadAccountSkillCli = Effect.fn("runReadAccountSkillCli")(
     }
 
     const handoffResult = yield* Effect.result(
-      windowsAccountSkillHandoff(
-        profile,
-        options.handoffScript ?? "read_account_skill.py",
-        {
-          isWindows: options.isWindows,
-          isFile: options.isFile,
-        },
-      ),
+      windowsAccountSkillHandoff(profile, options.handoffScript, options),
     );
     if (Result.isFailure(handoffResult)) {
       io.stderr(

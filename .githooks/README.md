@@ -44,6 +44,7 @@ private denylist. Like other local Git hooks, the pre-push check can be bypassed
 
 ## Verify without publishing a private string
 
-Run `python -B tests/run.py -p test_pre_push.py`. The tests create local bare remotes and synthetic
-denylists. They verify rejected pushes and unchanged remote refs, including a push from a linked worktree
-whose nearby private checkout is a decoy. No test deliberately sends a private string to GitHub.
+Run `bun --no-env-file test packages/core/tests/pre-push.test.ts` from the repository root. The tests
+create local bare remotes and synthetic denylists. They verify rejected pushes and unchanged remote
+refs, including a push from a linked worktree whose nearby private checkout is a decoy. No test
+deliberately sends a private string to GitHub.
