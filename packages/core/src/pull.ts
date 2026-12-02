@@ -554,6 +554,26 @@ function ignoredStopSignals(): ReadonlySet<number> {
   }
 }
 
+export function listenForPullStopSignals(
+  onSignal: (signal: number) => void,
+): () => void {
+  const ignored = ignoredStopSignals();
+  const listeners: Array<readonly [string, () => void]> = [];
+  for (const [name, number] of STOP_SIGNALS) {
+    if (ignored.has(number) || (process.platform === "win32" && number !== 2)) {
+      continue;
+    }
+    const listener = () => onSignal(number);
+    process.on(name, listener);
+    listeners.push([name, listener]);
+  }
+  return () => {
+    for (const [name, listener] of listeners) {
+      process.off(name, listener);
+    }
+  };
+}
+
 /** Run body while SIGHUP, SIGINT and SIGTERM (except signals this process ignores, as under nohup) interrupt it
  * cleanly, running all of body's finalizers before failing with an interruption whose Runtime.InterruptExitCode is
  * 128 plus the signal's number. Listeners stay installed until body's finalizers finish, so a signal that arrives
@@ -563,28 +583,16 @@ function interruptOnStopSignals<A, E, R>(
   body: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> {
   return Effect.suspend(() => {
-    const ignored = ignoredStopSignals();
     const received: { signal: number | null } = { signal: null };
     const waiters = new Set<(signal: number) => void>();
-    const listeners: Array<readonly [string, () => void]> = [];
-    for (const [name, number] of STOP_SIGNALS) {
-      if (
-        ignored.has(number) ||
-        (process.platform === "win32" && number !== 2)
-      ) {
-        continue;
-      }
-      const listener = () => {
-        if (received.signal === null) {
-          received.signal = number;
-          for (const notify of waiters) {
-            notify(number);
-          }
+    const unlisten = listenForPullStopSignals((signal) => {
+      if (received.signal === null) {
+        received.signal = signal;
+        for (const notify of waiters) {
+          notify(signal);
         }
-      };
-      process.on(name, listener);
-      listeners.push([name, listener]);
-    }
+      }
+    });
     const waitForSignal = Effect.callback<number>((resume) => {
       if (received.signal !== null) {
         resume(Effect.succeed(received.signal));
@@ -609,13 +617,7 @@ function interruptOnStopSignals<A, E, R>(
       Effect.map((exit) => ({ kind: "body" as const, exit })),
     );
     return Effect.race(runBody, waitForSignal).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          for (const [name, listener] of listeners) {
-            process.off(name, listener);
-          }
-        }),
-      ),
+      Effect.ensuring(Effect.sync(unlisten)),
       Effect.flatMap((winner) => {
         if (winner.kind === "signal") {
           return Effect.failCause(

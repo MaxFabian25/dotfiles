@@ -49,6 +49,7 @@ import {
   staleEntries,
   takeClaim,
   helpEnding,
+  listenForPullStopSignals,
   LOCK_WAIT_SECONDS,
   pull,
   resolveBun,
@@ -1365,7 +1366,13 @@ export const runCli = Effect.fn("runCli")(function* (
 });
 
 if (import.meta.main) {
-  const exit = await Effect.runPromiseExit(runCli(process.argv.slice(2)));
+  const args = process.argv.slice(2);
+  if (args[0] === "pull") {
+    // Pull's scoped listeners handle interruption. Keep the signal disposition through process exit
+    // so a late stop cannot replace the result once those scopes have closed.
+    listenForPullStopSignals(() => undefined);
+  }
+  const exit = await Effect.runPromiseExit(runCli(args));
   if (Exit.isSuccess(exit)) {
     process.exit(exit.value);
   }
