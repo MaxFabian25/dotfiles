@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
+import { dig } from "./pull-fixtures.ts";
 
 afterEach(cleanUp);
 
@@ -124,6 +125,31 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       const lines = out.stdout.split("\n");
       expect(out.code).toBe(2);
       expect(lines.slice(-5)).toEqual(["", "notes", "  none", SUMMARY, ""]);
+    },
+    CHILD_RUNS,
+  );
+
+  test(
+    "reports the blocked plan and its attention rows in the sync ending",
+    () => {
+      const d = device();
+      const file = path.join(d.home, "ending.json");
+      const out = d.run(["--apply", "--ending", file]);
+      expect(out.code).toBe(0);
+      const ending: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+      expect(ending).toMatchObject({
+        status: 3,
+        report: {
+          managedChanges: 0,
+          blockingIssues: 2,
+          summary: SUMMARY,
+          attention: [
+            { step: "sync", kind: "host-absent", host: "claude" },
+            { step: "sync", kind: "host-absent", host: "codex" },
+          ],
+        },
+      });
+      expect(dig(ending, "stop")).toContain("Sync is blocked by");
     },
     CHILD_RUNS,
   );

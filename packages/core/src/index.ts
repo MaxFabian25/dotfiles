@@ -500,7 +500,14 @@ export {
   usageEnding,
   withPullLock,
 } from "./pull.ts";
-export type { GitOptions, PullOptions, Say, SyncRequest } from "./pull.ts";
+export type {
+  GitOptions,
+  PullOptions,
+  Say,
+  SyncEnding,
+  SyncRequest,
+} from "./pull.ts";
+export { isPullRunId, PullRunId, PullRunReceipt } from "./pull-runs.ts";
 export {
   renderSchedule,
   resolveBun,

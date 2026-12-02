@@ -21,7 +21,7 @@
     "format:check": "bun fmt --check",
     "doctor": "effect-doctor --strict .",
     "verify:faults": "bun scripts/verify-faults.ts",
-    "test": "bun --no-env-file test packages/platform packages/core packages/cli packages/devtools packages/skills",
+    "test": "bun --no-env-file test packages/platform packages/core packages/cli packages/devtools packages/skills packages/visual/tests",
     "check": "bun run typecheck && bun run lint",
     "verify": "bun run check && bun run format:check && bun run doctor && bun run test && bun run verify:faults"
   },

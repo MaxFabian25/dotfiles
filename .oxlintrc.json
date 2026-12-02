@@ -7,7 +7,7 @@
   "ignorePatterns": [
     "packages/prose/eval/tasks/**",
     "packages/prose/node_modules/**",
-    "packages/visual/**",
+    "packages/visual/plugin/**",
     "skills/**",
     "tests/**",
     "config/**",

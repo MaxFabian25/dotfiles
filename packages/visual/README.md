@@ -13,6 +13,8 @@ Interactive HTML visuals and PR workbenches require the `effect-visual` CLI on `
 
 ## Tests
 
+From the repository root:
+
 ```bash
-uv run --locked python -B tests/run.py -p 'test_visual_package.py'
+bun --no-env-file test packages/visual/tests
 ```

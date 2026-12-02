@@ -353,7 +353,7 @@ export const schedule = (options: ScheduleOptions) =>
       steps.push({ step: "clean", outcome: "done" });
       const state = stateFolder(options.home);
       const sync = yield* SyncStep;
-      const status = yield* sync.run({
+      const { status } = yield* sync.run({
         root: options.root,
         privateRoot: options.privateRoot,
         state,
