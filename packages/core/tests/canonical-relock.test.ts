@@ -9,6 +9,7 @@ import {
   cleanUp,
   fixture,
   owner,
+  plan,
   read,
   receiptPaths,
   stagedImages,
@@ -162,4 +163,54 @@ test("migrates an old projection receipt once, then reapplies the previous relea
   expect(fs.existsSync(backup)).toBe(false);
   expect(unnamedWorkFolders(f)).toEqual([]);
   expect(stagedImages(f)).toEqual([]);
+});
+
+test("json-fields local edits with bigint integers or lone surrogates report local-edit rather than incomplete", async () => {
+  const initial = fixture({ plugin: false });
+  const platform = nativePlatform();
+  const f = {
+    ...initial,
+    device: { ...initial.device, platform, deviceList: platform },
+    configurations: true,
+  };
+  const privateRepo = repository(f.dir, "private");
+  f.setup = {
+    ...f.setup,
+    roots: { ...f.setup.roots, privateRoot: path.join(privateRepo, "setup") },
+    loose: {},
+    lock: {},
+    rules: null,
+  };
+  commit(
+    privateRepo,
+    "config/antigravity/setup.toml",
+    [
+      "enabled = true",
+      'baseline = "codex"',
+      "",
+      "[cli_settings]",
+      "limit = 1",
+      "",
+    ].join("\n"),
+  );
+  const settingsPath = path.join(
+    f.roots.home,
+    ".gemini",
+    "antigravity-cli",
+    "settings.json",
+  );
+
+  for (const edited of [
+    '{"limit": 9007199254740993}\n',
+    '{"limit": "\\ud800"}\n',
+  ]) {
+    write(settingsPath, edited);
+    const result = await plan(f);
+    expect(planExitCode(result)).toBe(2);
+    const diff = result.blocked.find((d) =>
+      d.detail.includes("configuration:antigravity-cli-settings"),
+    );
+    expect(diff?.kind).toBe("local-edit");
+    expect(diff?.detail).toContain("Unverified existing content preserved");
+  }
 });

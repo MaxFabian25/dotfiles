@@ -872,7 +872,9 @@ export class AcceptedInstallations {
       ) ||
       // A folder named for the image it holds is one the engine wrote and nobody edited, also when the
       // sync that wrote it stopped before its receipt.
-      namedFor(path.basename(artifact.current), imageDigest(actual))
+      (isPlainRecord(actual) &&
+        actual["kind"] === "tree" &&
+        namedFor(path.basename(artifact.current), imageDigest(actual)))
     ) {
       return actual;
     }
