@@ -138,6 +138,83 @@ describe("RecipeBuilder & AlignedBuilder", () => {
       expect(courseSkill).toContain("Use new-term.");
       expect(courseSkill).not.toContain("Triggers on:");
 
+      // Non-ASCII displayName in CourseRecipe escapes as \uXXXX in the immutable base release
+      // (matching Python's json.dumps(..., indent=2)) while explicit policy export writes UTF-8.
+      const unicodeSource: BuildSource = EntrySource.BuildSource({
+        recipe: Recipe.CourseRecipe({
+          repository: "https://example.com/course",
+          commit: courseCommit,
+          select: ["lessons/one"],
+          prefix: "crs-",
+          trimDescriptions: ["crs-one"],
+        }),
+        packaging: 2,
+        displayName: "Course Demo · UI \x7f 😀",
+        frozen: null,
+        metadata: {
+          url: "https://example.com/course",
+          repository: "org/course",
+          branch: "main",
+          collection: "course-col",
+          description: "Course skills",
+          markdownReplacements: [["old-term", "new-term"]],
+          skillDisplayNamePrefix: "Course: ",
+        },
+      });
+      const unicodeBuilt = buildRecipe({
+        name: "course-unicode",
+        source: unicodeSource,
+        checkoutOrSnapshot: courseRepo,
+        outputRoot,
+      });
+      expect(
+        fs.readFileSync(
+          path.join(unicodeBuilt.release, ".codex-plugin/plugin.json"),
+          "utf8",
+        ),
+      ).toContain("Course Demo \\u00b7 UI \\u007f \\ud83d\\ude00");
+      // Re-building over the existing ASCII-escaped immutable release succeeds without conflict.
+      expect(
+        buildRecipe({
+          name: "course-unicode",
+          source: unicodeSource,
+          checkoutOrSnapshot: courseRepo,
+          outputRoot,
+        }).release,
+      ).toBe(unicodeBuilt.release);
+      const unicodeRoots = DeviceRoots.current({ home: tmp, engine: tmp });
+      const unicodePkg: Package = {
+        entryKind: "package",
+        name: "course-unicode",
+        visibility: "public",
+        note: "",
+        platforms: new Set(["linux", "macos", "windows"]),
+        source: null,
+        codex: null,
+        claude: null,
+        modes: { "crs-one": "on" },
+        toolNotes: "audit",
+        forbid: [],
+      };
+      const unicodeExport = exportCodexPolicy({
+        pkg: unicodePkg,
+        built: {
+          name: "course-unicode",
+          root: unicodeBuilt.release,
+          version: path.basename(unicodeBuilt.release),
+          digest: unicodeRoots.treeDigestSync(unicodeBuilt.release),
+          pristine: null,
+        },
+        outputRoot: path.join(outputRoot, "course-unicode"),
+        roots: unicodeRoots,
+      });
+      expect(
+        fs.readFileSync(
+          path.join(unicodeExport.root, ".codex-plugin/plugin.json"),
+          "utf8",
+        ),
+      ).toContain("Course Demo · UI \x7f 😀");
+
       // 3. PublicEmilRecipe
       const emilRepo = path.join(tmp, "emil-repo");
       const emilCommit = initSkillRepo(emilRepo, {
