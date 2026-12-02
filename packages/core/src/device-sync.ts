@@ -85,6 +85,7 @@ export interface PlanOptions extends AcceptedInstallationsOptions {
   // How to ask a Codex home which plugin hooks it trusts; null skips account-home hook checks.
   readonly approvedHooks?:
     ((home: string) => ReturnType<typeof readApprovedHooks>) | null | undefined;
+  readonly runtimeMachine?: string | undefined;
 }
 
 export const planSync = Effect.fn("planSync")(function* (
@@ -137,6 +138,7 @@ export const planSync = Effect.fn("planSync")(function* (
         projected.runtime,
         device.roots,
         codexObservation.offered,
+        options?.runtimeMachine,
       )),
     );
   }

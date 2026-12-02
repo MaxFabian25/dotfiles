@@ -933,7 +933,8 @@ export function planOverlays(
       const resolved = path.resolve(targetPath);
       const realTarget = resolveWithSymlinks(resolved);
       if (
-        !isRelativeTo(resolved, path.resolve(root)) ||
+        (!isRelativeTo(resolved, resolvedRoot) &&
+          !isRelativeTo(resolved, path.resolve(root))) ||
         !isRelativeTo(realTarget, resolvedRoot)
       ) {
         throw new OverlayError({

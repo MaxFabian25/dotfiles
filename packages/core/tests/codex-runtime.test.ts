@@ -200,7 +200,7 @@ function inspect(
   home: Home,
   pin: RuntimePin | null,
   offered: ReadonlySet<string> = REGISTERED,
-  machine?: string,
+  machine = "x86_64",
 ): Promise<ReadonlyArray<Difference>> {
   return Effect.runPromise(
     inspectCodexRuntime(pin, home.roots, offered, machine),
