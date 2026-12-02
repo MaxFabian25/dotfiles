@@ -383,6 +383,9 @@ describe("a job that ended without a result", () => {
     expect(stop[4]).toMatch(
       /^\$p = Get-Process -Id 4242 -ErrorAction SilentlyContinue; \$written = \[DateTimeOffset\]::FromUnixTimeSeconds\(\d+\)\.UtcDateTime; if \(-not \$p\) \{ 'gone' \} elseif \(\$p\.ProcessName -ne 'EXCEL'\)/,
     );
+    expect(stop[4]).toContain(
+      "elseif ($p.StartTime.ToUniversalTime() -gt $written) { 'gone; the ID now belongs to a process started '",
+    );
     expect(done.calls[4]?.cmd).toEqual([
       ...POWERSHELL,
       "-ExecutionPolicy",

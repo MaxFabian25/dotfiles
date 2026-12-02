@@ -1,11 +1,7 @@
 """Compatibility checks against the browser skill's shipped files."""
 
-import os
 from pathlib import Path
-import runpy
-import tempfile
 import unittest
-from unittest import mock
 
 
 SKILLS = Path(__file__).resolve().parents[1] / "skills"
@@ -13,15 +9,11 @@ BROWSER = SKILLS / "browser-and-computer-use"
 
 
 class BrowserSkillInstall(unittest.TestCase):
-    def test_retained_session_helpers_attach_approve_target_is_shipped(self):
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
-            session = runpy.run_path(str(BROWSER / "scripts/ab_session.py"))
-            with mock.patch("os.execvp", side_effect=SystemExit(0)) as launch, self.assertRaises(SystemExit):
-                session["main"](["attach", "--approve=123", "fixture"])
-
-        _, argv = launch.call_args.args
-        helper = Path(argv[argv.index("-I") + 1])
-        self.assertTrue(helper.is_file(), f"attach --approve selects a helper that did not ship: {helper.name}")
+    def test_retired_python_shims_are_removed_and_bun_bundles_ship(self):
+        for name in ("chrome_keyring", "ab_session", "approve_attach"):
+            with self.subTest(script=name):
+                self.assertFalse((BROWSER / f"scripts/{name}.py").exists())
+                self.assertTrue((BROWSER / f"scripts/{name}.mjs").is_file())
 
     def test_native_windows_browser_commands_have_their_own_null_device(self):
         for document, command in (("read-page.md", "scripts/read_page.mjs URL..."),

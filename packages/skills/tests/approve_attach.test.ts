@@ -187,6 +187,44 @@ describe("approve", () => {
     );
     expect(pressed).toEqual(["a", "b"]);
   });
+
+  test("earlier prompts are read before the attach command starts", async () => {
+    const visible = new Set<string>(["old"]);
+    const pressed: Array<string> = [];
+    const said: Array<string> = [];
+    let polls = 0;
+    const status = await Effect.runPromise(
+      approve(
+        Effect.sync(() => {
+          // Raising the prompt as soon as start runs catches the race where earlier is read after start.
+          visible.add("mine");
+          return {
+            poll: Effect.sync(() => {
+              polls += 1;
+              return polls <= 2 ? undefined : 0;
+            }),
+          };
+        }),
+        Effect.sync(() => new Set(visible)),
+        (button) =>
+          Effect.sync(() => {
+            pressed.push(button);
+            visible.delete(button);
+            return true;
+          }),
+        4,
+        (text) =>
+          Effect.sync(() => {
+            said.push(text);
+          }),
+        Effect.succeed(0.1),
+        Duration.zero,
+      ),
+    );
+    expect(status).toBe(0);
+    expect(pressed).toEqual(["mine"]);
+    expect(said[0]).toBe("1 earlier prompt(s) left alone");
+  });
 });
 
 // The script itself, on a stand-in accessibility bus whose Chrome raises its prompt once the command has started.

@@ -85,7 +85,7 @@ export const SCAN_CASES: Record<string, ReadonlyArray<ScanCase>> = {
     html("<p>We waited &#x2014; then left.</p>\n", ["em-dash"]),
     html("<p>We waited &#X2014; then left.</p>\n", ["em-dash"]),
     html("<p>We waited &#8212 then left.</p>\n", ["em-dash"]),
-    html("<p>We waited &#151; then left.</p>\n", ["em-dash"]),
+    html("<p>We waited&#151;then left.</p>\n", ["em-dash"]),
     html("<p>We waited &mdash then left.</p>\n", []),
     html("<p>We waited &amp;mdash; then left.</p>\n", []),
     html("<p>We waited &ampmdash; then left.</p>\n", []),

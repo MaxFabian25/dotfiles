@@ -118,6 +118,8 @@ const FLOAT = new RegExp(
 const SPECIAL = /^([+-]?)(inf|infinity|nan)$/i;
 
 // int(text) for text of ASCII digits, or none where Python's int() raises ValueError.
+// Deliberate difference from Python's int(): accepts ASCII digits only and fails closed on non-ASCII Unicode digits
+// (such as Arabic-Indic "٣"), which integer CLI flags reject with exit 2.
 export const parseInt = (text: string) => {
   const bare = strip(text);
   return WHOLE.test(bare)

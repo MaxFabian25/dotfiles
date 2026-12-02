@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { recordingStdio } from "../src/lib/cli.ts";
 import {
   askBusctl,
@@ -142,10 +143,40 @@ describe("check", () => {
     expect(stdio.text("err")).toStartWith("Refuse to start Chrome");
     expect(stdio.text("err")).toEndWith("never prints or stores it.\n\n");
   });
+
+  unix(
+    "a busctl that times out fails closed instead of answering unlocked",
+    async () => {
+      const bin = path.join(folder, "bin-timeout");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(path.join(bin, "busctl"), "#!/bin/sh\nsleep 60\n");
+      fs.chmodSync(path.join(bin, "busctl"), 0o755);
+      const environment = { PATH: `${bin}:${process.env["PATH"] ?? ""}` };
+      const asked = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            askBusctl(["busctl", "--user", "get-property"], environment),
+          );
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("31 seconds");
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(TestClock.layer())),
+      );
+      expect(asked.kind).toBe("failed");
+      if (asked.kind === "failed") {
+        expect(asked.error).toContain("timed out after 30 seconds");
+      }
+      expect(refusal(asked)).toContain("could not ask the keyring");
+    },
+  );
 });
 
 // A Secret Service on a stand-in session bus, whose default keyring opens with one password.
-const keyring = (options: { locked: boolean; alias?: string }) => {
+const keyring = (options: {
+  locked: boolean;
+  alias?: string;
+  stayLocked?: boolean;
+}) => {
   const sent: Array<string> = [];
   const state = { locked: options.locked, sent };
   const bus = fakeBus((call) => {
@@ -172,7 +203,9 @@ const keyring = (options: { locked: boolean; alias?: string }) => {
             : "";
         state.sent.push(given);
         if (given === "right") {
-          state.locked = false;
+          if (!options.stayLocked) {
+            state.locked = false;
+          }
           return { signature: "", body: [] };
         }
         return {
@@ -195,7 +228,7 @@ const typed = (text: string): Password => ({
 });
 
 const unlockWith = async (
-  options: { locked: boolean; alias?: string },
+  options: { locked: boolean; alias?: string; stayLocked?: boolean },
   password: string,
 ) => {
   const { bus, state } = keyring(options);
@@ -231,6 +264,37 @@ describe.skipIf(process.platform === "win32")("unlock", () => {
     expect(done.status).toBe(1);
     expect(done.err).toBe(
       "chrome_keyring: the keyring stayed locked (org.freedesktop.DBus.Error.AccessDenied); check the password and run this again\n",
+    );
+  });
+
+  test("unlock wipes the password buffer after the unlock call", async () => {
+    for (const word of ["right", "wrong"]) {
+      const { bus } = keyring({ locked: true });
+      const buffer = new TextEncoder().encode(word);
+      try {
+        const stdio = recordingStdio();
+        await Effect.runPromise(
+          main(
+            ["unlock"],
+            { DBUS_SESSION_BUS_ADDRESS: bus.address },
+            { read: () => Effect.succeed(buffer) },
+          ).pipe(Effect.provide(stdio.layer)),
+        );
+        expect([...buffer]).toEqual(
+          Array.from({ length: buffer.length }, () => 0),
+        );
+      } finally {
+        bus.stop();
+      }
+    }
+  });
+
+  test("unlock re-reads Locked and fails when the keyring stayed locked", async () => {
+    const done = await unlockWith({ locked: true, stayLocked: true }, "right");
+    expect(done.status).toBe(1);
+    expect(done.out).toBe("");
+    expect(done.err).toBe(
+      "chrome_keyring: the keyring is still locked; was the password right?\n",
     );
   });
 

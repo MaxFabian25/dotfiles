@@ -36,7 +36,7 @@ export type Parsed =
       readonly err: string;
     };
 
-// type=int.
+// type=int. Deliberately rejects non-ASCII Unicode digits (such as "٣") with exit 2 instead of accepting them as Python's int() did.
 export const integer = (text: string): Conversion => {
   const number = parseInt(text);
   return number === undefined
