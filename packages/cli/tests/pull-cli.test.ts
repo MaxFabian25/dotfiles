@@ -154,12 +154,11 @@ describe("dotfiles pull end to end", () => {
       expect(child.exitCode).toBe(1);
       expect(child.exitCode).toBe(ending.exitCode);
       expect(ending.status).toBe("changes-remain");
-      expect(ending.steps.map((step) => step.step)).toEqual([
-        "lock",
-        "clean",
-        "sync",
-        "home-files",
-      ]);
+      expect(ending.steps.map((step) => step.step)).toEqual(
+        process.platform === "linux" || process.platform === "win32"
+          ? ["lock", "clean", "sync", "home-files"]
+          : ["lock", "clean", "sync"],
+      );
       expect(child.stderr.toString()).toContain("the sync reports to stdout");
       expect(fs.existsSync(path.join(pair.state, "pull.lock"))).toBe(true);
       expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(

@@ -463,6 +463,7 @@ export function plan(f: Fixture): Promise<Plan> {
       observations: { codex: observe(f) },
       validate: noValidation,
       approvedHooks: null,
+      runtimeMachine: "x86_64",
     }).pipe(Effect.provide(CommandRunner.layer)),
   );
 }

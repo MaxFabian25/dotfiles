@@ -1,3 +1,4 @@
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { Cause, Context, Effect, Option, Runtime, Schema } from "effect";
@@ -50,8 +51,42 @@ const STOP_SIGNALS = [
   ["SIGTERM", 15],
 ] as const;
 
-/** The signals this process ignores, from /proc/self/status on Linux. Elsewhere none counts as ignored. */
+let cachedDarwinSigaction:
+  ((sig: number, act: number, oact: ReturnType<typeof ptr>) => number) | null =
+  null;
+
+function getDarwinSigaction() {
+  if (cachedDarwinSigaction !== null) {
+    return cachedDarwinSigaction;
+  }
+  const lib = dlopen("libSystem.B.dylib", {
+    sigaction: {
+      args: [FFIType.i32, FFIType.ptr, FFIType.ptr],
+      returns: FFIType.i32,
+    },
+  });
+  cachedDarwinSigaction = lib.symbols.sigaction;
+  return cachedDarwinSigaction;
+}
+
+/** The signals this process ignores, from /proc/self/status on Linux and sigaction(2) on macOS. */
 function ignoredSignals(): ReadonlySet<number> {
+  if (process.platform === "darwin") {
+    try {
+      const sigaction = getDarwinSigaction();
+      const oact = new BigUint64Array(4);
+      const ignored = new Set<number>();
+      for (const [, number] of STOP_SIGNALS) {
+        oact.fill(0n);
+        if (sigaction(number, 0, ptr(oact)) === 0 && oact[0] === 1n) {
+          ignored.add(number);
+        }
+      }
+      return ignored;
+    } catch {
+      return new Set();
+    }
+  }
   if (process.platform !== "linux") {
     return new Set();
   }

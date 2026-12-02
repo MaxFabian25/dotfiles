@@ -62,7 +62,9 @@ interface Fixture {
 // A device with one Codex plugin (kit@personal), one loose skill and the shared rules, each installed
 // exactly as its release, and no receipts yet.
 function fixture(options?: { readonly npmrc?: string }): Fixture {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-accepted-"));
+  const dir = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-accepted-")),
+  );
   made.push(dir);
   const home = path.join(dir, "home");
   const roots = new DeviceRoots({
