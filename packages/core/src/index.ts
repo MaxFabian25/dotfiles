@@ -487,6 +487,7 @@ export {
   fetchOrigin,
   git,
   helpEnding,
+  listenForPullStopSignals,
   LOCK_WAIT_SECONDS,
   pull,
   PullError,
