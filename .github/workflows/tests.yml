@@ -10,33 +10,6 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          python-version: "3.14"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
-        with:
-          bun-version: "1.4.5"
-      - run: bun install --frozen-lockfile
-      # skill_draft.py's tests need a private user namespace, which Ubuntu 24.04 refuses to unprivileged programs
-      # while this setting is on. The suite's "Skipped tests:" line names test_skill_draft.py when they did not run.
-      - if: runner.os == 'Linux'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # The runner points CODEX_HOME and CLAUDE_CONFIG_DIR at a missing folder, so tests that
-      # resolve device roots never read real config.
-      - run: uv run --locked python -B tests/run.py
-      # The engine's .sync folder is the cache real pulls use, so no test may write into the checkout's copy.
-      - run: test ! -e .sync || { echo "::error::the tests wrote into .sync"; exit 1; }
-        shell: bash
-
   # The Prose plugin's own suites on Bun, with the shipped skill scripts also run on the oldest and
   # newest Node the plugin supports. Branch protection requires the check names "prose (3.10)" and
   # "prose (3.14)" from the Python legs this job replaced, so each leg keeps one of those labels.

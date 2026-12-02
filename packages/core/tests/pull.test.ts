@@ -22,9 +22,7 @@ import {
   gitIn,
   listener,
   Pair,
-  PYTHON,
   recordingBunSync,
-  recordingSync,
   runPull,
   tempRoot,
 } from "./pull-fixtures.ts";
@@ -847,250 +845,6 @@ describe("pull", () => {
   });
 });
 
-describe.skipIf(PYTHON === null)("the Python sync step", () => {
-  const python = [PYTHON ?? "python3"];
-
-  async function sync(
-    root: string,
-    text: string,
-    request: Partial<SyncRequest> = {},
-  ) {
-    fs.writeFileSync(path.join(root, "sync.py"), text);
-    return Effect.runPromise(
-      Effect.result(
-        Effect.gen(function* () {
-          const step = yield* SyncStep;
-          return yield* step.run({
-            root,
-            privateRoot: null,
-            state: path.join(root, "state"),
-            apply: false,
-            notes: false,
-            timeoutSeconds: 60,
-            stdout: "inherit",
-            ...request,
-          });
-        }).pipe(Effect.provide(SyncStep.pythonWith(python))),
-      ),
-    );
-  }
-
-  test("the status a sync recorded before it exited 0 is the step's result", async () => {
-    const root = tempRoot();
-    for (const status of [0, 1, 2, 3] as const) {
-      expect(await sync(root, recordingSync(status))).toEqual(
-        Result.succeed(status),
-      );
-    }
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
-  test("a sync that did not end by recording its status is a stop that names its exit", async () => {
-    const root = tempRoot();
-    const crashed =
-      "sync.py exited 1 without recording how it ended, as after a crash or a kill; ";
-    for (const [text, head] of [
-      ["raise KeyError('a stand-in sync that crashes')\n", crashed],
-      ["raise SystemExit(1)\n", crashed],
-      [
-        "raise SystemExit(0)\n",
-        "sync.py exited 0 without recording how it ended; ",
-      ],
-      [
-        recordingSync(1, "raise SystemExit(1)"),
-        "sync.py recorded status 1 and then exited 1; ",
-      ],
-      [
-        recordingSync(0, "raise SystemExit(2)"),
-        "sync.py recorded status 0 and then exited 2; ",
-      ],
-    ] as const) {
-      const stop = failure(await sync(root, text));
-      expect(stop).toStartWith(head);
-      expect(stop).toEndWith("; its own output above, if any, says why");
-    }
-    const unreadable =
-      "sync.py exited 0, and its record of how it ended cannot be read: ";
-    for (const status of [true, "0", 4]) {
-      expect(failure(await sync(root, recordingSync(status)))).toStartWith(
-        unreadable,
-      );
-    }
-    for (const record of ["{", "null", "[0]"]) {
-      expect(
-        failure(
-          await sync(
-            root,
-            recordingSync(0, `ending.write_text(${JSON.stringify(record)})`),
-          ),
-        ),
-      ).toStartWith(unreadable);
-    }
-    expect(
-      failure(
-        await sync(root, recordingSync(0, "ending.unlink()\nending.mkdir()")),
-      ),
-    ).toStartWith(unreadable);
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
-  test.skipIf(process.platform === "win32")(
-    "a sync a signal ends is named by minus the signal's number, as Python names it",
-    async () => {
-      const root = tempRoot();
-      expect(
-        failure(
-          await sync(
-            root,
-            "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n",
-          ),
-        ),
-      ).toStartWith(
-        "sync.py exited -9 without recording how it ended, as after a crash or a kill; ",
-      );
-      fs.rmSync(root, { recursive: true, force: true });
-    },
-  );
-
-  test("a sync past its time limit stops as Python's TimeoutExpired names it", async () => {
-    const root = tempRoot();
-    const stop = failure(
-      await sync(root, "import time\ntime.sleep(30)\n", { timeoutSeconds: 1 }),
-    );
-    const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
-    const head = [
-      python[0] ?? "",
-      path.join(root, "sync.py"),
-      "--public",
-      path.join(root, "setup"),
-      "--check",
-      "--ending",
-    ]
-      .map(repr)
-      .join(", ");
-    expect(stop).toStartWith(`Command '[${head}, `);
-    expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
-  test.skipIf(Bun.which("uv") === null)(
-    "the default step's time limit names the release's own Python, as pull.py's sys.executable, with repr's quotes and escapes",
-    async () => {
-      // A ' in the path makes repr quote with ", and a soft hyphen is a character repr escapes.
-      const softHyphen = String.fromCodePoint(0xad);
-      const root = tempRoot(`dotfiles-pull-it's-${softHyphen}-`);
-      fs.writeFileSync(
-        path.join(root, "sync.py"),
-        "import time\ntime.sleep(60)\n",
-      );
-      const outcome = await Effect.runPromise(
-        Effect.result(
-          Effect.gen(function* () {
-            const step = yield* SyncStep;
-            return yield* step.run({
-              root,
-              privateRoot: null,
-              state: path.join(root, "state"),
-              apply: false,
-              notes: false,
-              timeoutSeconds: 5,
-              stdout: "inherit",
-            });
-          }).pipe(Effect.provide(SyncStep.python)),
-        ),
-      );
-      const repr = (text: string) => {
-        const escaped = text
-          .replaceAll("\\", "\\\\")
-          .replaceAll(softHyphen, "\\xad");
-        return text.includes("'") ? `"${escaped}"` : `'${escaped}'`;
-      };
-      const python =
-        process.platform === "win32"
-          ? path.join(root, ".venv", "Scripts", "python.exe")
-          : path.join(root, ".venv", "bin", "python");
-      const head = [
-        python,
-        path.join(root, "sync.py"),
-        "--public",
-        path.join(root, "setup"),
-        "--check",
-        "--ending",
-      ]
-        .map(repr)
-        .join(", ");
-      const stop = failure(outcome);
-      expect(stop).toStartWith(`Command '[${head}, "`);
-      expect(stop).toEndWith(`ending.json"]' timed out after 5 seconds`);
-      fs.rmSync(root, { recursive: true, force: true });
-    },
-  );
-
-  test("the record's folder goes whether the sync ended well or not, and so does one left over a day ago", async () => {
-    const root = tempRoot();
-    const records = path.join(root, "state", "sync-endings");
-    for (const [name, ageSeconds] of [
-      ["sync-old", 86_400 + 60],
-      ["sync-young", 86_400 - 3600],
-    ] as const) {
-      fs.mkdirSync(path.join(records, name), { recursive: true });
-      const then = Date.now() / 1000 - ageSeconds;
-      fs.utimesSync(path.join(records, name), then, then);
-    }
-    expect(await sync(root, recordingSync(2))).toEqual(Result.succeed(2));
-    await sync(root, recordingSync(2, "raise SystemExit(1)"));
-    expect(fs.readdirSync(records)).toEqual(["sync-young"]);
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
-  test("the sync gets the caller's mode, checkouts and notes", async () => {
-    const root = tempRoot();
-    const keep =
-      "pathlib.Path(__file__).with_name('arguments.json').write_text(json.dumps(sys.argv[1:]))";
-    const privateRoot = path.join(root, "private");
-    await sync(root, recordingSync(0, keep), {
-      privateRoot,
-      apply: true,
-      notes: true,
-    });
-    const kept = () =>
-      Schema.decodeUnknownSync(Schema.Array(Schema.String), {
-        onExcessProperty: "error",
-      })(
-        JSON.parse(fs.readFileSync(path.join(root, "arguments.json"), "utf8")),
-      );
-    let args = kept();
-    expect(args[args.indexOf("--public") + 1]).toBe(path.join(root, "setup"));
-    expect(args[args.indexOf("--private") + 1]).toBe(
-      path.join(privateRoot, "setup"),
-    );
-    expect(
-      ["--apply", "--notes", "--check"].map((flag) => args.includes(flag)),
-    ).toEqual([true, true, false]);
-    expect(args[args.indexOf("--ending") + 1]).toStartWith(
-      path.join(root, "state", "sync-endings", "sync-"),
-    );
-    await sync(root, recordingSync(0, keep));
-    args = kept();
-    expect(
-      ["--check", "--apply", "--private", "--notes"].map((flag) =>
-        args.includes(flag),
-      ),
-    ).toEqual([true, false, false, false]);
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
-  test("the pull's own sync step runs the release's sync.py end to end", async () => {
-    const p = pair();
-    commit(p.publicOrigin, "sync.py", recordingSync(1));
-    const ending = await runPull(p, {
-      update: true,
-      sync: SyncStep.pythonWith(python),
-    });
-    expect([ending.exitCode, ending.status]).toEqual([1, "changes-remain"]);
-  });
-});
-
 describe("the Bun sync step", () => {
   const ENTRY = path.join("packages", "cli", "src", "index.ts");
 
@@ -1210,6 +964,23 @@ describe("the Bun sync step", () => {
       .join(", ");
     expect(stop).toStartWith(`Command '[${head}, `);
     expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("the record's folder goes whether the Bun sync ended well or not, and so does one left over a day ago", async () => {
+    const root = tempRoot();
+    const records = path.join(root, "state", "sync-endings");
+    for (const [name, ageSeconds] of [
+      ["sync-old", 86_400 + 60],
+      ["sync-young", 86_400 - 3600],
+    ] as const) {
+      fs.mkdirSync(path.join(records, name), { recursive: true });
+      const then = Date.now() / 1000 - ageSeconds;
+      fs.utimesSync(path.join(records, name), then, then);
+    }
+    expect(await sync(root, recordingBunSync(2))).toEqual(Result.succeed(2));
+    await sync(root, recordingBunSync(2, "process.exit(1);"));
+    expect(fs.readdirSync(records)).toEqual(["sync-young"]);
     fs.rmSync(root, { recursive: true, force: true });
   });
 

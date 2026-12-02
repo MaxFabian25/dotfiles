@@ -191,16 +191,6 @@ export function runPull(pair: Pair, options: RunOptions = {}): Promise<Ending> {
   );
 }
 
-/** A stand-in sync.py that records status, the way the release's sync.py ends, and then runs then. */
-export function recordingSync(status: unknown, then = ""): string {
-  return [
-    "import json, pathlib, sys",
-    "ending = pathlib.Path(sys.argv[sys.argv.index('--ending') + 1])",
-    `ending.write_text(${JSON.stringify(JSON.stringify({ status }))}, encoding='utf-8')`,
-    then,
-  ].join("\n");
-}
-
 /** A stand-in packages/cli/src/index.ts that records status, the way `dotfiles sync --ending` ends, and then runs then. */
 export function recordingBunSync(status: unknown, then = ""): string {
   return [

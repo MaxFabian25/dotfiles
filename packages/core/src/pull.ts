@@ -128,8 +128,8 @@ export interface Say {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The sync step: by default runs the release checkout's own Bun/Effect TS sync CLI in a subprocess, so a self-updating
-// pull runs the newly fast-forwarded release's engine. The Python sync.py runner remains available for callers and tests.
+// The sync step: runs the release checkout's own Bun/Effect TS sync CLI in a subprocess, so a self-updating
+// pull runs the newly fast-forwarded release's engine.
 
 export interface SyncRequest {
   readonly root: string;
@@ -159,7 +159,7 @@ export class SyncStep extends Context.Service<
   }
 >()("@dotfiles/core/pull/SyncStep") {
   /** The Bun/Effect TS sync CLI of the release checkout, run in a subprocess so a self-updating pull runs the newly
-   * fast-forwarded release's engine. Like sync.py, it writes its status to a per-run ending file and exits 0. */
+   * fast-forwarded release's engine. It writes its status to a per-run ending file and exits 0. */
   static readonly bun = SyncStep.bunWith(null);
 
   /** The Bun sync run by runtime, the program and leading arguments that run a TypeScript file, or with null by the
@@ -168,20 +168,6 @@ export class SyncStep extends Context.Service<
     return Layer.succeed(
       SyncStep,
       SyncStep.of({ run: (request) => runBunSync(request, runtime) }),
-    );
-  }
-
-  /** The Python sync.py of the release, through uv. A sync that crashes exits 1, as one that leaves managed changes
-   * does, so the sync writes its status to a file made for that one run under the state folder as its last act and
-   * exits 0. Only that pair counts: a traceback, a kill or a record that cannot be read is a stop. */
-  static readonly python = SyncStep.pythonWith(null);
-
-  /** The Python sync run by interpreter, the program and leading arguments that run a Python file, or with null by
-   * the release's own locked environment through uv. */
-  static pythonWith(interpreter: ReadonlyArray<string> | null) {
-    return Layer.succeed(
-      SyncStep,
-      SyncStep.of({ run: (request) => runPythonSync(request, interpreter) }),
     );
   }
 }
@@ -243,19 +229,6 @@ function pythonRepr(value: string): string {
             : `\\U${hex.padStart(8, "0")}`);
   }
   return `${quote}${out}${quote}`;
-}
-
-/** sys.executable of the pull.py the timer runs through `uv run`: the Python of the release's own environment. */
-function pythonExecutable(
-  root: string,
-  interpreter: ReadonlyArray<string> | null,
-): string {
-  if (interpreter !== null) {
-    return interpreter[0] ?? "";
-  }
-  return process.platform === "win32"
-    ? path.join(root, ".venv", "Scripts", "python.exe")
-    : path.join(root, ".venv", "bin", "python");
 }
 
 const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
@@ -361,38 +334,6 @@ const runBunSync = Effect.fn("runBunSync")(function* (
     bun,
     bun[0] ?? process.execPath,
     [path.join(request.root, "packages", "cli", "src", "index.ts"), "sync"],
-  );
-});
-
-const runPythonSync = Effect.fn("runPythonSync")(function* (
-  request: SyncRequest,
-  interpreter: ReadonlyArray<string> | null,
-) {
-  const uv = Bun.which("uv");
-  const python =
-    interpreter ??
-    (uv === null
-      ? null
-      : [
-          uv,
-          "run",
-          "--quiet",
-          "--locked",
-          "--project",
-          request.root,
-          "python",
-        ]);
-  if (python === null) {
-    return yield* new SyncStepError({
-      message: "uv is not on PATH to run sync.py",
-    });
-  }
-  return yield* runSyncSubprocess(
-    request,
-    "sync.py",
-    python,
-    pythonExecutable(request.root, interpreter),
-    [path.join(request.root, "sync.py")],
   );
 });
 

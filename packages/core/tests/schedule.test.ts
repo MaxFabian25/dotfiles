@@ -342,7 +342,7 @@ describe("schedule --install", () => {
         uid: 1000,
         say: heard.say,
         syncStdout: "inherit",
-      }).pipe(Effect.provide(SyncStep.pythonWith(["no-such-python"]))),
+      }).pipe(Effect.provide(SyncStep.bunWith(["no-such-bun"]))),
     );
     expect(ending.exitCode).toBe(0);
     expect(heard.out).toEqual([
