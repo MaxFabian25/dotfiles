@@ -812,13 +812,19 @@ function readPluginHooksSafe(
   }
 }
 
-function readSkillNamesSafe(cacheDir: string):
+function readSkillNamesSafe(
+  cacheDir: string,
+  allowMissingRoot: boolean,
+):
   | { readonly ok: true; readonly names: ReadonlyArray<string> }
-  | {
-      readonly ok: false;
-      readonly error: unknown;
-    } {
+  | { readonly ok: false; readonly error: unknown } {
   try {
+    if (
+      allowMissingRoot &&
+      fs.lstatSync(cacheDir, { throwIfNoEntry: false }) === undefined
+    ) {
+      return { ok: true, names: [] };
+    }
     return { ok: true, names: [...skillPaths(cacheDir).keys()] };
   } catch (error) {
     return { ok: false, error };
@@ -1519,14 +1525,18 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     const needed = new Set<string>();
     let failed = false;
     for (const copy of listingSkills.filter((p) => p.name === pluginName)) {
-      const res = readSkillNamesSafe(cachePathOf(roots, copy));
+      const cacheDir = cachePathOf(roots, copy);
+      const res = readSkillNamesSafe(
+        cacheDir,
+        copy.source["source"] === "remote",
+      );
       if (!res.ok) {
-        seen.unread(cachePathOf(roots, copy), res.error, ["skill"], [subject]);
+        seen.unread(cacheDir, res.error, ["skill"], [subject]);
         failed = true;
         break;
       }
-      for (const s of res.names) {
-        needed.add(s);
+      for (const skill of res.names) {
+        needed.add(skill);
       }
     }
     if (!failed) {

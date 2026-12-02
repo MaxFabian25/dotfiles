@@ -2,14 +2,16 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { CommandRunner, DigestCache } from "@dotfiles/platform";
+import { CommandRunner, DigestCache, ProcessLock } from "@dotfiles/platform";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import {
+  Detail,
   DeviceRoots,
   EntrySource,
   FactValue,
   Install,
+  applySync,
   bytesDigest,
   cloneUrl,
   computeIntent,
@@ -23,6 +25,8 @@ import {
   observeClaude,
   observeCodex,
   parsePushUpdates,
+  planExitCode,
+  planSync,
   portableSkillName,
   projectClaude,
   projectCodex,
@@ -32,7 +36,13 @@ import {
   upstreamVersion,
   versionFolder,
 } from "../src/index.ts";
-import type { DeviceInfo, Fact, Observation, Setup } from "../src/index.ts";
+import type {
+  DeviceInfo,
+  Fact,
+  Observation,
+  Plan,
+  Setup,
+} from "../src/index.ts";
 import { findStrayApprovals } from "../src/codex-host.ts";
 
 // The leak scan's git runs take over Bun's 5 s default on Windows.
@@ -711,6 +721,227 @@ process.exit(1);
         }),
       ).pipe(Effect.provide(CommandRunner.layer)),
     ));
+
+  describe("Codex wildcard-off for account plugins", () => {
+    const marketplace = "openai-curated-remote";
+    const bundled = "openai-bundled";
+    const pluginId = `visualize@${marketplace}`;
+    const version = "1.0.0";
+    const wildcard = {
+      host: "codex",
+      surface: "skill",
+      subject: "visualize:*",
+    } as const;
+    const existingRow = { name: "visualize:visualize", enabled: false };
+
+    function listedPlugin(marketplaceName: string, source: "remote" | "local") {
+      return {
+        pluginId: `visualize@${marketplaceName}`,
+        name: "visualize",
+        marketplaceName,
+        version,
+        enabled: true,
+        source: { source },
+      };
+    }
+
+    function fixture(dir: string) {
+      const roots = new DeviceRoots({
+        home: dir,
+        codexHome: path.join(dir, ".codex"),
+        claudeHome: path.join(dir, ".claude"),
+        agentsHome: path.join(dir, ".agents"),
+        engine: path.join(dir, "dotfiles"),
+      });
+      const config = path.join(roots.codexHome, "config.toml");
+      fs.mkdirSync(roots.codexHome);
+      fs.writeFileSync(
+        config,
+        `[plugins."${pluginId}"]\nenabled = false\n\n[[skills.config]]\nname = "${existingRow.name}"\nenabled = false\n`,
+      );
+      const setup: Setup = {
+        roots: { publicRoot: path.join(dir, "setup"), privateRoot: null },
+        packages: {
+          visualize: {
+            entryKind: "package",
+            name: "visualize",
+            visibility: "public",
+            note: "",
+            source: null,
+            modes: {},
+            toolNotes: "audit",
+            codex: {
+              installs: [
+                Install.MarketplaceInstall({ marketplace, enabled: false }),
+              ],
+              hooks: "off",
+              roles: null,
+              adaptation: null,
+              windowsReplace: [],
+              replace: [],
+            },
+            claude: null,
+            platforms: new Set(),
+            forbid: [],
+          },
+        },
+        repos: {},
+        loose: {},
+        hostSkills: {},
+        rules: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        lock: {},
+        expectedUnmanaged: {},
+        runtime: null,
+        accountHomes: {},
+      };
+      const device: DeviceInfo = {
+        platform: "linux",
+        deviceList: "wsl",
+        roots,
+        hosts: [{ host: "codex", cli: ["codex"] }],
+        absent: [],
+        wsl: true,
+      };
+      const installed = [listedPlugin(marketplace, "remote")];
+      const runner = Layer.succeed(CommandRunner, {
+        run: ({ cmd }) => {
+          switch (cmd.slice(1).join(" ")) {
+            case "--version":
+              return Effect.succeed({
+                exitCode: 0,
+                stdout: "codex-cli 1.2.3",
+                stderr: "",
+              });
+            case "plugin list --available --json":
+              return Effect.succeed({
+                exitCode: 0,
+                stdout: JSON.stringify({ installed, available: [] }),
+                stderr: "",
+              });
+            default:
+              return Effect.succeed({
+                exitCode: 1,
+                stdout: "",
+                stderr: "unexpected fixture command",
+              });
+          }
+        },
+      });
+      const options = { configurations: false, approvedHooks: null };
+      const cacheRoot = path.join(roots.codexHome, "plugins", "cache");
+      return {
+        config,
+        installed,
+        setup,
+        cache: (market: string) =>
+          path.join(cacheRoot, market, "visualize", version),
+        plan: (proposed = setup) =>
+          planSync(proposed, device, options).pipe(Effect.provide(runner)),
+        apply: (plan: Plan) =>
+          applySync(setup, device, plan, options).pipe(
+            Effect.provide(Layer.merge(runner, ProcessLock.layer)),
+          ),
+      };
+    }
+
+    function addSkill(cache: string, name: string) {
+      const skill = path.join(cache, "skills", name);
+      fs.mkdirSync(skill, { recursive: true });
+      fs.writeFileSync(
+        path.join(skill, "SKILL.md"),
+        `---\nname: ${name}\n---\nbody\n`,
+      );
+    }
+
+    test("preserves off rows while the remote cache is cold and picks up both copies' skills", () =>
+      Effect.runPromise(
+        withTempDir("dotfiles-cold-cache-", (dir) =>
+          Effect.gen(function* () {
+            const f = fixture(dir);
+            const original = fs.readFileSync(f.config, "utf8");
+            const cold = yield* f.plan();
+            expect(cold.observations.codex?.unknown).toEqual([]);
+            expect(
+              cold.observations.codex?.facts.get(factKeyId(wildcard))?.value,
+            ).toEqual(FactValue.SkillMode({ mode: "off" }));
+            expect(
+              cold.observations.codex?.details.get(factKeyId(wildcard)),
+            ).toEqual(Detail.OffRows({ names: new Set<string>() }));
+            expect(planExitCode(cold)).toBe(0);
+            yield* f.apply(cold);
+            expect(fs.readFileSync(f.config, "utf8")).toBe(original);
+
+            f.installed.push(listedPlugin(bundled, "local"));
+            const missingBundle = yield* f.plan();
+            expect(missingBundle.blocked).toMatchObject([
+              { key: wildcard, kind: "incomplete" },
+            ]);
+            expect(missingBundle.blocked[0]?.detail).toContain(bundled);
+
+            addSkill(f.cache(bundled), "bundled");
+            const withBundle = yield* f.plan();
+            expect(withBundle.blocked).toEqual([]);
+            expect(withBundle.changes.map((d) => d.key)).toEqual([wildcard]);
+            expect(planExitCode((yield* f.apply(withBundle)).plan)).toBe(0);
+            const bundledRow = { name: "visualize:bundled", enabled: false };
+            const withBundledRow = {
+              plugins: { [pluginId]: { enabled: false } },
+              skills: { config: [existingRow, bundledRow] },
+            };
+            expect(Bun.TOML.parse(fs.readFileSync(f.config, "utf8"))).toEqual(
+              withBundledRow,
+            );
+
+            addSkill(f.cache(marketplace), "beta");
+            const warm = yield* f.plan();
+            expect(warm.blocked).toEqual([]);
+            expect(warm.changes.map((d) => d.key)).toEqual([wildcard]);
+            expect(planExitCode((yield* f.apply(warm)).plan)).toBe(0);
+            expect(Bun.TOML.parse(fs.readFileSync(f.config, "utf8"))).toEqual({
+              ...withBundledRow,
+              skills: {
+                config: [
+                  existingRow,
+                  bundledRow,
+                  { name: "visualize:beta", enabled: false },
+                ],
+              },
+            });
+          }),
+        ),
+      ));
+
+    test("still blocks a cold explicit policy and a malformed manifest in a warm remote cache", () =>
+      Effect.runPromise(
+        withTempDir("dotfiles-remote-cache-errors-", (dir) =>
+          Effect.gen(function* () {
+            const f = fixture(dir);
+            const subject = "visualize:beta";
+            const explicit = yield* f.plan({
+              ...f.setup,
+              hostSkills: { codex: { [subject]: "explicit" } },
+            });
+            expect(explicit.blocked).toMatchObject([
+              { key: { ...wildcard, subject }, kind: "incomplete" },
+            ]);
+            expect(explicit.blocked[0]?.detail).toContain("cache not on disk");
+
+            const cache = f.cache(marketplace);
+            fs.mkdirSync(cache, { recursive: true });
+            fs.writeFileSync(path.join(cache, "plugin.json"), "{");
+            const malformed = yield* f.plan();
+            expect(malformed.blocked).toMatchObject([
+              { key: wildcard, kind: "incomplete" },
+            ]);
+            expect(malformed.blocked[0]?.cause?.reason).toContain(
+              "JSON Parse error",
+            );
+          }),
+        ),
+      ));
+  });
 
   // A Codex in WSL writes approvals for /home/... and /mnt/c/... hooks files into the Windows config. As
   // in Python, Windows counts only a source with a drive and a root, or a UNC path, as a hooks file path.
