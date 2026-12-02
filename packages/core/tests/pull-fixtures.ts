@@ -2,13 +2,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
-import { Effect, Layer } from "effect";
-import { pull, SyncStep, SyncStepError } from "../src/index.ts";
+import { Effect, Layer, Schema } from "effect";
+import { pull, PullRunReceipt, SyncStep, SyncStepError } from "../src/index.ts";
 import type {
   Ending,
   PullOptions,
   Say,
   Status,
+  SyncEnding,
   SyncRequest,
 } from "../src/index.ts";
 
@@ -95,6 +96,7 @@ export class Pair {
   readonly home = path.join(this.root, "home");
   readonly state = path.join(this.home, ".local", "state", "dotfiles");
   readonly receipt = path.join(this.state, "last-applied.json");
+  readonly runs = path.join(this.state, "pull-runs");
 
   head(tree: string): string {
     return gitIn(tree, "rev-parse", "HEAD");
@@ -103,6 +105,13 @@ export class Pair {
   dispose(): void {
     fs.rmSync(this.root, { recursive: true, force: true });
   }
+}
+
+export function readPullRun(pair: Pair, runId: string): PullRunReceipt {
+  const file = path.join(pair.runs, `${runId}.json`);
+  return Schema.decodeSync(Schema.fromJsonString(PullRunReceipt), {
+    onExcessProperty: "error",
+  })(fs.readFileSync(file, "utf8"));
 }
 
 export interface Heard {
@@ -149,7 +158,7 @@ export function fakeSync(
               }),
             );
           }
-          return Effect.succeed(status);
+          return Effect.succeed({ status });
         }),
     }),
   );
@@ -192,11 +201,15 @@ export function runPull(pair: Pair, options: RunOptions = {}): Promise<Ending> {
 }
 
 /** A stand-in packages/cli/src/index.ts that records status, the way `dotfiles sync --ending` ends, and then runs then. */
-export function recordingBunSync(status: unknown, then = ""): string {
+export function recordingBunSync(
+  status: unknown,
+  then = "",
+  details?: Omit<SyncEnding, "status">,
+): string {
   return [
     'import * as fs from "node:fs";',
     'const ending = process.argv[process.argv.indexOf("--ending") + 1] ?? "";',
-    `fs.writeFileSync(ending, ${JSON.stringify(JSON.stringify({ status }))}, "utf8");`,
+    `fs.writeFileSync(ending, ${JSON.stringify(JSON.stringify({ status, ...details }))}, "utf8");`,
     then,
   ].join("\n");
 }

@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Effect } from "effect";
 import { runCli } from "../src/index.ts";
+import { dig, ENV, tempRoot } from "../../core/tests/pull-fixtures.ts";
 
 describe("runCli", () => {
   test("returns 0 for version, 2 for invalid arguments, and 3 for a leak check without --private", () =>
@@ -43,31 +44,39 @@ describe("runCli", () => {
     }
   }, 60_000);
 
-  test("with --ending, sync records its status and exits 0 (test_with_ending_the_sync_prints_as_without_it_then_records_its_status_and_exits_0)", () =>
-    Effect.runPromise(
-      Effect.acquireUseRelease(
-        Effect.sync(() =>
-          fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-ending-")),
-        ),
-        (dir) =>
-          Effect.gen(function* () {
-            const ending = path.join(dir, "ending.json");
-            expect(
-              yield* runCli([
-                "sync",
-                "--apply",
-                "--private",
-                path.join(dir, "private"),
-                "--ending",
-                ending,
-              ]),
-            ).toBe(0);
-            expect(fs.readFileSync(ending, "utf8")).toBe('{"status": 3}');
-          }),
-        (dir) =>
-          Effect.sync(() => fs.rmSync(dir, { recursive: true, force: true })),
-      ),
-    ));
+  test("with --ending, sync records its stop reason and status and exits 0", () => {
+    const home = tempRoot("dotfiles-ending-");
+    try {
+      const ending = path.join(home, "ending.json");
+      const missing = path.join(home, "private");
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          path.resolve(import.meta.dir, "../src/index.ts"),
+          "sync",
+          "--apply",
+          "--private",
+          missing,
+          "--ending",
+          ending,
+        ],
+        {
+          env: { ...ENV, HOME: home, USERPROFILE: home },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(child.exitCode).toBe(0);
+      const record: unknown = JSON.parse(fs.readFileSync(ending, "utf8"));
+      expect(dig(record, "status")).toBe(3);
+      expect(dig(record, "stop")).toContain(missing);
+      expect(child.stderr.toString().trim()).toBe(
+        `Sync stopped: ${String(dig(record, "stop"))}`,
+      );
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   test("runs claims take, conflict (exit 3), status, and release through the CLI", () =>
     Effect.runPromise(

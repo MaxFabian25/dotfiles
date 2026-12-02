@@ -8,6 +8,7 @@ import {
   commit,
   ENV,
   Pair,
+  readPullRun,
   recordingBunSync,
 } from "../../core/tests/pull-fixtures.ts";
 
@@ -81,6 +82,37 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
     }
   });
 
+  test("invalid run IDs are refused before a pull can write any state", () => {
+    const pair = new Pair();
+    try {
+      for (const args of [
+        ["--run-id", "../escape"],
+        ["--run-id=a/b"],
+        ["--run-id", "a\\b"],
+        ["--run-id", ".."],
+        ["--run-id", ""],
+        ["--run-id=CON"],
+        ["--run-id", "bad\n"],
+        ["--run-id", "a".repeat(97)],
+        ["--run-id", "../escape", "--run-id", "safe"],
+        ["--run-id"],
+      ]) {
+        const refused = ending(
+          ["--root", pair.public, "--apply", ...args],
+          pair.home,
+        );
+        expect(refused).toMatchObject({
+          status: "usage-error",
+          exitCode: 2,
+        });
+        expect(refused.stop).toContain("--run-id");
+      }
+      expect(fs.existsSync(pair.state)).toBe(false);
+    } finally {
+      pair.dispose();
+    }
+  });
+
   test("a negative number is a flag's value, and --wait reads digits with underscores, as argparse and float() do", () => {
     const pair = new Pair();
     try {
@@ -108,7 +140,7 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
     try {
       commit(pair.public, SYNC_ENTRY, recordingBunSync(0));
       const read = ending(
-        [`--root=${pair.public}`, `--priv=${pair.private}`, "--wait=0"],
+        [`--r=${pair.public}`, `--priv=${pair.private}`, "--wait=0"],
         pair.home,
       );
       expect(read.status).not.toBe("usage-error");
@@ -126,10 +158,19 @@ describe("dotfiles pull end to end", () => {
   test("with --json, stdout holds only the ending, and the sync's own report goes to stderr", async () => {
     const pair = new Pair();
     try {
+      const report = {
+        managedChanges: 3,
+        blockingIssues: 0,
+        summary:
+          "Managed changes: 3; blocking issues: 0; unmanaged differences left untouched: 0.",
+        attention: [],
+      };
       commit(
         pair.public,
         SYNC_ENTRY,
-        recordingBunSync(1, 'console.log("the sync reports to stdout");'),
+        recordingBunSync(1, 'console.log("the sync reports to stdout");', {
+          report,
+        }),
       );
       const child = Bun.spawnSync(
         [
@@ -143,6 +184,8 @@ describe("dotfiles pull end to end", () => {
           "--wait",
           "0",
           "--json",
+          "--run-id",
+          "needs-changes",
         ],
         {
           env: { ...ENV, HOME: pair.home, USERPROFILE: pair.home },
@@ -154,6 +197,14 @@ describe("dotfiles pull end to end", () => {
       expect(child.exitCode).toBe(1);
       expect(child.exitCode).toBe(ending.exitCode);
       expect(ending.status).toBe("changes-remain");
+      expect(readPullRun(pair, "needs-changes")).toMatchObject({
+        ...report,
+        status: "changes_remain",
+        exitCode: 1,
+        stage: "sync",
+        configApplied: false,
+        toolsInstalled: false,
+      });
       expect(ending.steps.map((step) => step.step)).toEqual(
         process.platform === "linux" || process.platform === "win32"
           ? ["lock", "clean", "sync", "home-files"]
@@ -169,7 +220,7 @@ describe("dotfiles pull end to end", () => {
     }
   });
 
-  test("pull --apply and pull --update --apply invoke the release's Bun sync CLI with --apply and write the receipt", async () => {
+  test("pull --update --apply completes the release and its run-ID receipt using the selected checkout's sync", async () => {
     const pair = new Pair();
     try {
       const seen = path.join(pair.root, "sync-argv.json");
@@ -180,6 +231,11 @@ describe("dotfiles pull end to end", () => {
           0,
           `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)), "utf8");`,
         ),
+      );
+      const privateCommit = commit(
+        pair.privateOrigin,
+        "note",
+        "next private release",
       );
       const child = Bun.spawnSync(
         [
@@ -192,6 +248,7 @@ describe("dotfiles pull end to end", () => {
           pair.private,
           "--update",
           "--apply",
+          "--run-id=Release_01",
           "--wait",
           "0",
           "--json",
@@ -222,7 +279,31 @@ describe("dotfiles pull end to end", () => {
         path.join(pair.private, "setup"),
       );
       expect(pair.head(pair.public)).toBe(nextCommit);
-      expect(fs.existsSync(pair.receipt)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject({
+        public: nextCommit,
+        private: privateCommit,
+        toolsInstalled: true,
+      });
+      const receipt = readPullRun(pair, "Release_01");
+      expect(receipt).toMatchObject({
+        runId: "Release_01",
+        status: "done",
+        stage: "complete",
+        exitCode: 0,
+        public: nextCommit,
+        private: privateCommit,
+        configApplied: true,
+        toolsInstalled: true,
+        managedChanges: 0,
+        blockingIssues: 0,
+        attention: [],
+      });
+      if (receipt.status === "running") {
+        throw new Error("the pull exited without finishing its receipt");
+      }
+      expect(Date.parse(receipt.finishedAt)).toBeGreaterThanOrEqual(
+        Date.parse(receipt.startedAt),
+      );
     } finally {
       pair.dispose();
     }
@@ -248,6 +329,8 @@ describe("dotfiles pull end to end", () => {
             pair.public,
             "--private",
             pair.private,
+            "--run-id",
+            "signal-test",
             "--wait",
             "0",
           ],
@@ -265,8 +348,25 @@ describe("dotfiles pull end to end", () => {
         expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(
           true,
         );
+        const running = readPullRun(pair, "signal-test");
+        expect(running).toMatchObject({
+          status: "running",
+          pid: child.pid,
+          public: pair.head(pair.public),
+          private: pair.privateInitial,
+        });
         child.kill("SIGTERM");
         expect(await child.exited).toBe(143);
+        expect(readPullRun(pair, "signal-test")).toMatchObject({
+          status: "stopped",
+          pid: running.pid,
+          startedAt: running.startedAt,
+          exitCode: 143,
+          stage: "sync",
+          configApplied: false,
+          toolsInstalled: false,
+          summary: "Pull interrupted (exit 143)",
+        });
         expect(await new Response(child.stderr).text()).not.toContain(
           "Dotfiles pull stopped",
         );

@@ -27,6 +27,7 @@ import {
   errorMessage,
   hashDeviceDescriptor,
   isInstallManaged,
+  isPullRunId,
   isPlatform,
   isWslHost,
   listActiveClaims,
@@ -52,6 +53,7 @@ import {
   listenForPullStopSignals,
   LOCK_WAIT_SECONDS,
   pull,
+  PullRunId,
   resolveBun,
   schedule,
   SyncStep,
@@ -63,6 +65,7 @@ import type {
   Package,
   Plan,
   Say,
+  SyncEnding,
   TargetOs,
   Visibility,
 } from "@dotfiles/core";
@@ -267,6 +270,7 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
 
   const applying = booleans.has("--apply");
   const candidate = booleans.has("--candidate");
+  const assessment: { plan?: Plan } = {};
   const runEffect = Effect.gen(function* () {
     yield* refuseLinkedAgentHomes();
     const roots = resolveRoots({
@@ -298,6 +302,7 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
       const cache = yield* DigestCache;
       const treeOptions = { treeOptions: { cache } };
       let current: Plan = yield* planSync(setup, device, treeOptions);
+      assessment.plan = current;
       if (candidate) {
         // The apply step, which a candidate never reaches, validates changed settings and checks each
         // file against the copy it last accepted, and a pull stops there too.
@@ -333,6 +338,7 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
           command: ["dotfiles", ...args].join(" ").slice(0, 300),
         });
         current = applied.plan;
+        assessment.plan = current;
         if (applied.backup !== null) {
           yield* Console.error(`Backups: ${applied.backup}`);
         }
@@ -351,33 +357,53 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
       yield* Console.log(planSummary(plan));
     }
     if (candidate && plan.blocked.length === 0) {
-      return 0;
+      return { status: 0 } as const;
     }
-    return planExitCode(plan);
+    return { status: planExitCode(plan) };
   });
 
-  const status = yield* runEffect.pipe(
+  const result = yield* runEffect.pipe(
     Effect.provide(BaseRuntimeLayer),
     Effect.catch((error) =>
       Effect.gen(function* () {
-        yield* Console.error(`Sync stopped: ${errorMessage(error)}`);
-        return 3;
+        const stop = errorMessage(error);
+        yield* Console.error(`Sync stopped: ${stop}`);
+        return { status: 3, stop } as const;
       }),
     ),
     Effect.catchCause((cause) =>
       Effect.gen(function* () {
-        yield* Console.error(`Sync stopped: ${Cause.pretty(cause)}`);
-        return 3;
+        const stop = Cause.pretty(cause);
+        yield* Console.error(`Sync stopped: ${stop}`);
+        return { status: 3, stop } as const;
       }),
     ),
   );
   if (ending === undefined) {
-    return status;
+    return result.status;
   }
-  // How a sync tells the pull that started it how it ended: its status, then exit 0.
+  const plan = assessment.plan;
+  const report: SyncEnding =
+    plan === undefined
+      ? result
+      : {
+          ...result,
+          report: {
+            managedChanges: plan.changes.length,
+            blockingIssues: plan.blocked.length,
+            summary: planSummary(plan),
+            attention: plan.blocked.map(({ kind, detail, entry, host }) => ({
+              step: "sync",
+              kind,
+              detail,
+              ...(entry === null ? {} : { entry: entry.name }),
+              ...(host === null ? {} : { host }),
+            })),
+          },
+        };
   return yield* Effect.try({
     try: () => {
-      fs.writeFileSync(ending, `{"status": ${String(status)}}`);
+      fs.writeFileSync(ending, JSON.stringify(report));
       return 0;
     },
     catch: errorMessage,
@@ -917,9 +943,9 @@ const finish = Effect.fn("finish")(function* (ending: Ending, json: boolean) {
   return ending.exitCode;
 });
 
-/** The flags of pull.py or schedule.py, with --json, which only this engine has. */
 interface ScriptFlags {
   readonly values: ReadonlyArray<string>;
+  readonly exactValues?: ReadonlyArray<string>;
   readonly booleans: ReadonlyArray<string>;
   readonly required: ReadonlyArray<string>;
   readonly help: string;
@@ -942,7 +968,7 @@ function flagNamed(
   flags: ScriptFlags,
 ): { readonly flag: string } | { readonly message: string } | null {
   const all = [...flags.values, ...flags.booleans, "--help"];
-  if (all.includes(text)) {
+  if (all.includes(text) || flags.exactValues?.includes(text) === true) {
     return { flag: text };
   }
   const matches = text.startsWith("--")
@@ -1102,14 +1128,18 @@ const scriptArgs = Effect.fn("scriptArgs")(function* (
 
 const PULL_FLAGS: ScriptFlags = {
   values: ["--root", "--private", "--wait"],
+  exactValues: ["--run-id"],
   booleans: ["--update", "--apply", "--notes", "--json"],
   required: [],
   check: (flag, value) => {
+    if (flag === "--run-id" && !isPullRunId(value)) {
+      return "argument --run-id: use 1–96 ASCII letters, digits, hyphens or underscores, starting with a letter or digit; Windows device names are reserved";
+    }
     const wait = flag === "--wait" ? waitSeconds(value) : 0;
     return typeof wait === "string" ? wait : null;
   },
   help: [
-    "usage: dotfiles pull [-h] [--root ROOT] [--private PRIVATE] [--update] [--apply] [--notes] [--wait WAIT] [--json]",
+    "usage: dotfiles pull [-h] [--root ROOT] [--private PRIVATE] [--update] [--apply] [--notes] [--wait WAIT] [--json] [--run-id ID]",
     "",
     "Pull reviewed dotfiles releases and reconcile this device. Check-only unless --apply is supplied.",
     "",
@@ -1122,8 +1152,12 @@ const PULL_FLAGS: ScriptFlags = {
     "  --notes            list each of sync's notes in full instead of counting them",
     "  --wait WAIT        seconds to wait for another pull on this machine before stopping",
     "  --json             write only the ending to stdout, as one JSON document",
+    "  --run-id ID        write a receipt for this unique run under the device's dotfiles state folder",
   ].join("\n"),
 };
+const decodeRunId = Schema.decodeUnknownSync(PullRunId, {
+  onExcessProperty: "error",
+});
 
 const runPull = Effect.fn("runPull")(function* (
   args: ReadonlyArray<string>,
@@ -1139,6 +1173,7 @@ const runPull = Effect.fn("runPull")(function* (
   const wait =
     text === undefined ? LOCK_WAIT_SECONDS : (pythonFloat(text) ?? 0);
   const privateArg = values.get("--private");
+  const runId = values.get("--run-id");
   const ending = yield* pull({
     root: resolved(values.get("--root") ?? ENGINE_ROOT),
     privateRoot: privateArg === undefined ? null : resolved(privateArg),
@@ -1152,6 +1187,7 @@ const runPull = Effect.fn("runPull")(function* (
     command: process.argv.join(" "),
     say: sayFor(json),
     syncStdout: json ? 2 : "inherit",
+    runId: runId === undefined ? undefined : decodeRunId(runId),
   }).pipe(Effect.provide(Layer.mergeAll(ProcessLock.layer, SyncStep.bun)));
   return yield* finish(ending, json);
 });

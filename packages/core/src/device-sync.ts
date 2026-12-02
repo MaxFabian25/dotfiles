@@ -53,7 +53,7 @@ export interface Plan {
 }
 
 // 0 in step, 1 managed changes remain, 2 blocked, 3 a source could not be read.
-export function planExitCode(plan: Plan): number {
+export function planExitCode(plan: Plan): 0 | 1 | 2 | 3 {
   if (plan.blocked.length > 0) {
     return plan.blocked.some((d) => d.kind === "incomplete") ? 3 : 2;
   }
