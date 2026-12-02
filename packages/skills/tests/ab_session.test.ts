@@ -414,6 +414,31 @@ describe("closing", () => {
     });
   });
 
+  unix(
+    "a session name with a slash is refused and writes no state outside the sessions folder",
+    () => {
+      const home = path.join(root, "home");
+      const state = path.join(home, ".local/state/agent-browser-sessions");
+      fs.mkdirSync(state, { recursive: true });
+      const bin = tool("bin", "exit 0");
+      const done = session(
+        {
+          HOME: home,
+          PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+        },
+        "start",
+        "../../escaped",
+        "--",
+        "open",
+        "https://example.com",
+      );
+      expect(done.status).toBe(1);
+      expect(done.stderr).toContain("unusable session name");
+      expect(fs.existsSync(path.join(home, ".local/escaped.json"))).toBe(false);
+      expect(fs.readdirSync(state)).toEqual([]);
+    },
+  );
+
   withProc(
     "a daemon that ignores close is stopped and another session's is left running",
     async () => {
