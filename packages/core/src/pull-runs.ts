@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { LockHeldError, ProcessLock, processRunning } from "@dotfiles/platform";
@@ -44,7 +45,7 @@ const FinishedPull = Schema.Struct({
   status: Schema.Literals(["done", "changes_remain", "stopped", "failed"]),
   exitCode: RunCount,
   finishedAt: Schema.String,
-  stage: Schema.Literals(["fetch", "sync", "tools", "complete"]),
+  stage: Schema.Literals(["fetch", "sync", "tools", "finalize", "complete"]),
   configApplied: Schema.Boolean,
   toolsInstalled: Schema.Boolean,
   managedChanges: Schema.NullOr(RunCount),
@@ -72,33 +73,58 @@ export class PullRunReceiptError extends Schema.TaggedError<
 }) {}
 
 function pruneBeforeStarting(directory: string): void {
-  const receipts = fs
-    .readdirSync(directory, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isFile() &&
-        entry.name.endsWith(".json") &&
-        isPullRunId(entry.name.slice(0, -5)),
-    )
-    .map((entry) => {
-      const file = path.join(directory, entry.name);
-      return { file, mtime: fs.statSync(file).mtimeMs };
-    })
-    .sort((a, b) => a.mtime - b.mtime);
+  const receipts: Array<{ readonly file: string; readonly mtime: number }> = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isFile()) {
+      continue;
+    }
+    const file = path.join(directory, entry.name);
+    if (entry.name.startsWith(".") && entry.name.endsWith(".tmp")) {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        // Best-effort cleanup of stale staging files from crashed runs.
+      }
+      continue;
+    }
+    if (
+      !entry.name.endsWith(".json") ||
+      !isPullRunId(entry.name.slice(0, -5))
+    ) {
+      continue;
+    }
+    try {
+      receipts.push({ file, mtime: fs.statSync(file).mtimeMs });
+    } catch {
+      // Skip receipts that vanished or are temporarily locked by another reader.
+    }
+  }
+  receipts.sort((a, b) => a.mtime - b.mtime || a.file.localeCompare(b.file));
   let excess = receipts.length - RETAINED_RUNS + 1;
   for (const { file } of receipts) {
     if (excess <= 0) {
       break;
     }
-    const running = readRunning(fs.readFileSync(file, "utf8"));
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      // Never delete an unreadable receipt; it may belong to a live pull or an active reader.
+      continue;
+    }
+    const running = readRunning(text);
     if (
       Option.isSome(running) &&
       processRunning(running.value.pid, running.value.procStart)
     ) {
       continue;
     }
-    fs.unlinkSync(file);
-    excess -= 1;
+    try {
+      whileHeld(() => fs.unlinkSync(file));
+      excess -= 1;
+    } catch {
+      // Skip historical receipts that remain held open by an external reader.
+    }
   }
 }
 
@@ -110,8 +136,11 @@ export const writePullRun = Effect.fnUntraced(function* (
   const lock = yield* ProcessLock;
   const directory = path.join(state, "pull-runs");
   const target = path.join(directory, `${receipt.runId}.json`);
-  const temporary = path.join(directory, ".receipt.tmp");
-  // This lock reserves IDs and keeps pruning and the staging file independent of the longer machine pull lock.
+  const temporary = path.join(
+    directory,
+    `.${receipt.runId}-${crypto.randomBytes(6).toString("hex")}.tmp`,
+  );
+  // This lock reserves IDs and keeps pruning and staging independent of the longer machine pull lock.
   yield* lock
     .withLock(
       path.join(state, "pull-runs.lock"),
@@ -126,7 +155,6 @@ export const writePullRun = Effect.fnUntraced(function* (
             }
             pruneBeforeStarting(directory);
           }
-          fs.rmSync(temporary, { force: true });
           try {
             fs.writeFileSync(
               temporary,
@@ -138,7 +166,11 @@ export const writePullRun = Effect.fnUntraced(function* (
             );
             whileHeld(() => fs.renameSync(temporary, target));
           } finally {
-            fs.rmSync(temporary, { force: true });
+            try {
+              fs.rmSync(temporary, { force: true });
+            } catch {
+              // Do not mask an earlier write or rename error if cleanup is transiently held.
+            }
           }
         },
         catch: (error) =>

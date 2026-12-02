@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { LockHeldError, ProcessLock, processStart } from "@dotfiles/platform";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 import {
   clean,
   Ending,
@@ -889,6 +889,122 @@ describe("pull", () => {
     expect(ending.stop).toContain(p.runs);
     expect(sync.requests).toEqual([]);
     expect(fs.existsSync(p.receipt)).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "skips an unreadable historical receipt during pruning without aborting the new pull",
+    async () => {
+      const p = pair();
+      fs.mkdirSync(p.runs, { recursive: true });
+      const unreadable = path.join(p.runs, "unreadable.json");
+      const base = new Date("2000-01-01T00:00:00Z");
+      fs.writeFileSync(unreadable, '{"status":"done"}');
+      fs.utimesSync(unreadable, base, base);
+      const oldRuns = Array.from({ length: 50 }, (_, index) => {
+        const name = `old-${String(index).padStart(2, "0")}.json`;
+        const file = path.join(p.runs, name);
+        fs.writeFileSync(file, '{"status":"done"}');
+        const at = new Date(base.getTime() + (index + 1) * 1000);
+        fs.utimesSync(file, at, at);
+        return name;
+      });
+      fs.chmodSync(unreadable, 0o000);
+      try {
+        const ending = await runPull(p, { runId: runIdOf("after-locked") });
+        expect(ending.exitCode).toBe(0);
+        expect(readPullRun(p, "after-locked").status).toBe("done");
+        expect(fs.existsSync(unreadable)).toBe(true);
+        expect(fs.existsSync(path.join(p.runs, oldRuns[0] ?? ""))).toBe(false);
+        expect(fs.existsSync(path.join(p.runs, oldRuns[1] ?? ""))).toBe(false);
+        expect(fs.existsSync(path.join(p.runs, oldRuns[2] ?? ""))).toBe(true);
+      } finally {
+        fs.chmodSync(unreadable, 0o600);
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "summarizes left home files instead of sync's zero-change line and keeps stage on sync",
+    async () => {
+      const p = pair();
+      commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
+      const target = path.join(p.home, ".local/bin/tool");
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, "local edit\n");
+      const syncLayer = Layer.succeed(
+        SyncStep,
+        SyncStep.of({
+          run: () =>
+            Effect.succeed({
+              status: 0,
+              report: {
+                managedChanges: 0,
+                blockingIssues: 0,
+                summary:
+                  "Managed changes: 0; blocking issues: 0; unmanaged differences left untouched: 0.",
+                attention: [],
+              },
+            }),
+        }),
+      );
+      const ending = await runPull(p, {
+        runId: runIdOf("left-home-file"),
+        apply: true,
+        platform: "linux",
+        sync: syncLayer,
+      });
+      expect(ending.exitCode).toBe(1);
+      const receipt = readPullRun(p, "left-home-file");
+      expect(receipt).toMatchObject({
+        status: "changes_remain",
+        exitCode: 1,
+        stage: "sync",
+        configApplied: true,
+        toolsInstalled: true,
+      });
+      if (receipt.status === "running") {
+        throw new Error("expected finished receipt");
+      }
+      expect(receipt.summary).toContain("Home file left");
+      expect(receipt.summary).not.toContain("Managed changes: 0");
+      expect(receipt.attention[0]?.step).toBe("home-files");
+    },
+  );
+
+  test("records stage sync (not tools) when --apply has sync drift after tools succeed", async () => {
+    const p = pair();
+    const ending = await runPull(p, {
+      runId: runIdOf("apply-drift"),
+      apply: true,
+      sync: fakeSync(1).layer,
+    });
+    expect(ending.exitCode).toBe(1);
+    expect(readPullRun(p, "apply-drift")).toMatchObject({
+      status: "changes_remain",
+      exitCode: 1,
+      stage: "sync",
+      configApplied: false,
+      toolsInstalled: true,
+    });
+  });
+
+  test("attributes a last-applied.json failure after tools succeed to finalize/receipt", async () => {
+    const p = pair();
+    fs.mkdirSync(p.state, { recursive: true });
+    fs.writeFileSync(p.receipt, "not valid json");
+    const ending = await runPull(p, {
+      runId: runIdOf("bad-receipt"),
+      apply: true,
+    });
+    expect(ending.exitCode).toBe(3);
+    expect(readPullRun(p, "bad-receipt")).toMatchObject({
+      status: "failed",
+      exitCode: 3,
+      stage: "finalize",
+      configApplied: true,
+      toolsInstalled: true,
+      attention: [{ step: "receipt", kind: "failed" }],
+    });
   });
 
   test("a sync that did not end with a status stops the pull with 3 and changes nothing after it", async () => {

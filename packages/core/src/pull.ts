@@ -876,6 +876,7 @@ export const pull = (options: PullOptions) =>
     const steps: Array<StepRecord> = [];
     const attention: Array<PullAttention> = [];
     let stage: FinishedPull["stage"] = "fetch";
+    let failingStep = "fetch";
     let running: RunningPull | undefined;
     let syncEnding: SyncEnding | undefined;
     const record = (
@@ -947,6 +948,7 @@ export const pull = (options: PullOptions) =>
             yield* writePullRun(state, running, "replace");
           }
           stage = "sync";
+          failingStep = "sync";
           if (options.apply) {
             // A sync that wrote the mise config and stopped before its tools installed leaves Codex's launcher asking
             // mise for a Node that is not there, and every later sync then stops while reading Codex.
@@ -1014,12 +1016,16 @@ export const pull = (options: PullOptions) =>
           }
           if ((status === 0 || status === 1) && options.apply) {
             stage = "tools";
+            failingStep = "tools";
             yield* install(options.home, state);
             record("tools-after-sync", "done");
           }
           if (status === 0 && options.apply && release !== null) {
+            stage = "finalize";
+            failingStep = "receipt";
             yield* writeAppliedReceipt(state, release);
             record("receipt", "done");
+            failingStep = "old-builds";
             const roots = DeviceRoots.current({
               home: options.home,
               env: options.env,
@@ -1050,6 +1056,10 @@ export const pull = (options: PullOptions) =>
           const exit: Status = status === 0 && left ? 1 : status;
           if (exit === 0) {
             stage = "complete";
+            failingStep = "complete";
+          } else if (exit === 1) {
+            stage = "sync";
+            failingStep = "sync";
           }
           return {
             ending: endingOf("pull", exit, steps, null),
@@ -1083,6 +1093,12 @@ export const pull = (options: PullOptions) =>
           const report = syncEnding?.report;
           const reason = outcome.stop ?? syncEnding?.stop;
           const observed = syncEnding?.status;
+          const leftSummary =
+            observed === 0 &&
+            outcome.status === "changes_remain" &&
+            attention.length > 0
+              ? attention.map(({ detail }) => detail).join("; ")
+              : undefined;
           yield* writePullRun(
             state,
             {
@@ -1102,13 +1118,22 @@ export const pull = (options: PullOptions) =>
                 report?.blockingIssues ??
                 (observed === 0 || observed === 1 ? 0 : null),
               summary:
-                reason ?? report?.summary ?? outcome.status.replace("_", " "),
+                reason ??
+                leftSummary ??
+                report?.summary ??
+                outcome.status.replace("_", " "),
               attention: [
                 ...(report?.attention ?? []),
                 ...attention,
                 ...(reason === undefined
                   ? []
-                  : [{ step: stage, kind: outcome.status, detail: reason }]),
+                  : [
+                      {
+                        step: failingStep,
+                        kind: outcome.status,
+                        detail: reason,
+                      },
+                    ]),
               ],
             },
             "replace",
