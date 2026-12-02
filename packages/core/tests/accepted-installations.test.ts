@@ -159,7 +159,7 @@ function fixture(options?: { readonly npmrc?: string }): Fixture {
     publicRepositories: new Set(),
     lock: {
       kit: {
-        intent: computeIntent(pkg, {}, { pythonCompatAscii: true }),
+        intent: computeIntent(pkg, {}),
         trees: {
           codex: { version: "1.0.0", digest: roots.treeDigestSync(plugin) },
         },
@@ -168,7 +168,7 @@ function fixture(options?: { readonly npmrc?: string }): Fixture {
         hooks: 0,
       },
       loose: {
-        intent: computeIntent(looseSkill, {}, { pythonCompatAscii: true }),
+        intent: computeIntent(looseSkill, {}),
         trees: {},
         roles: {},
         placements: { codex: looseDigest },

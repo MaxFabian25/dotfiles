@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { stringifyCanonicalJson } from "../src/host-state.ts";
 import {
   ConfigurationItem,
   DeviceRoots,
   EntrySource,
   PackageBuilder,
+  bytesDigest,
   computeIntent,
   fieldPathKey,
   formatOpencodeModel,
@@ -200,10 +202,13 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         );
         expect(wrapper).toContain("name: hello-skill");
         expect(wrapper).toContain("Read the complete skill at");
-        const receipt: unknown = JSON.parse(
-          fs.readFileSync(path.join(dest, "projection.json"), "utf8"),
+        const receiptText = fs.readFileSync(
+          path.join(dest, "projection.json"),
+          "utf8",
         );
+        const receipt: unknown = JSON.parse(receiptText);
         expect(receipt).toMatchObject({ schema: 1, intent: plan.intent });
+        expect(receiptText).toBe(stringifyCanonicalJson(receipt));
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -449,20 +454,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     }
   });
 
-  // Receipts the Python engine wrote hold antigravity.plan's intent. The digests below are what
-  // antigravity.plan returned for this fixture, so a live receipt keeps reading as unchanged. The intent
-  // holds Windows paths on Windows, so Python's digests there are others.
-  const [zetaFirst, alphaFirst] =
-    process.platform === "win32"
-      ? [
-          "sha256:47a386b122311e788f1a16a686a8081e900d392a7a685aec46744ae861cf447e",
-          "sha256:45ea352a60281cf8e6eeb7a20d6f09000a170578625c6344560246a2c8237794",
-        ]
-      : [
-          "sha256:8c6c334fd1b0562481a94de18cdb15b547d2dc575c2cfd5cca5b24b0ad2a487b",
-          "sha256:3c86f1a76931c4762541d3d3cfaf77e51f11ab7b6650ded5c0cfa4e4060bb183",
-        ];
-  test("Antigravity intent equals the Python engine's for the same setup, field order included", () => {
+  test("Antigravity intent hashes canonical JSON and preserves the order of field writes", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-agy-intent-"));
     try {
       const configDir = path.join(tmp, "priv", "config", "antigravity");
@@ -503,8 +495,58 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
           adopted: true,
         })?.intent;
       };
-      expect(intentFor("zeta = 1\nalpha = true\n")).toBe(zetaFirst);
-      expect(intentFor("alpha = true\nzeta = 1\n")).toBe(alphaFirst);
+      const gemini = path.join(roots.home, ".gemini");
+      const expected = (fields: ReadonlyArray<readonly [string, unknown]>) =>
+        bytesDigest(
+          stringifyCanonicalJson({
+            renderer: 1,
+            settings: {
+              enabled: true,
+              baseline: "codex",
+              cli_settings: { zeta: 1, alpha: true },
+            },
+            packages: [],
+            loose: [],
+            skills: [],
+            locks: {},
+            rules: null,
+            configurations: [
+              [
+                "antigravity-skills",
+                path.join(gemini, "config", "skills.json"),
+                [
+                  [
+                    ["entries"],
+                    [
+                      {
+                        path: path.join(gemini, "config", "dotfiles", "skills"),
+                      },
+                    ],
+                  ],
+                ],
+              ],
+              [
+                "antigravity-cli-settings",
+                path.join(gemini, "antigravity-cli", "settings.json"),
+                fields.map(([key, value]) => [[key], value]),
+              ],
+            ],
+            reserved: [],
+            native_reserved: [],
+          }),
+        );
+      expect(intentFor("zeta = 1\nalpha = true\n")).toBe(
+        expected([
+          ["zeta", 1],
+          ["alpha", true],
+        ]),
+      );
+      expect(intentFor("alpha = true\nzeta = 1\n")).toBe(
+        expected([
+          ["alpha", true],
+          ["zeta", 1],
+        ]),
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

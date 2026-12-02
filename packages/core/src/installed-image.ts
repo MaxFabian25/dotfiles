@@ -5,11 +5,12 @@ import { readFields } from "./configuration.ts";
 import type { FieldPath } from "./configuration.ts";
 import {
   bytesDigest,
+  canonicalJsonDigest,
   compareCodeUnits,
   errorCode,
   isPlainRecord,
 } from "./host-state.ts";
-import { pythonJson } from "./python-canonical.ts";
+import { comparisonKey } from "./python-canonical.ts";
 
 // What a sync refuses to touch because someone else may have written it. Its message is the plan's
 // local-edit detail.
@@ -53,17 +54,12 @@ export const ABSENT: Image = { kind: "absent" };
 const PYTHON_CACHE = "__pycache__";
 const CLAUDE_RUNTIME_MARKERS = new Set([".in_use", ".orphaned_at"]);
 
-// Receipts compare by their encoding: sorted keys, compact separators, raw Unicode.
-export function encoded(value: unknown): string {
-  return pythonJson(value ?? null);
-}
-
 export function same(left: unknown, right: unknown): boolean {
-  return encoded(left) === encoded(right);
+  return comparisonKey(left) === comparisonKey(right);
 }
 
 export function imageDigest(value: unknown): string {
-  return bytesDigest(encoded(value)).slice("sha256:".length);
+  return canonicalJsonDigest(value).slice("sha256:".length);
 }
 
 // value is an image as read or as a receipt recorded it.
@@ -203,6 +199,28 @@ function walk(root: string): ReadonlyArray<string> {
   return found.sort(compareParts);
 }
 
+// JSON config reads retain large integers as bigint. An integer can be an exact
+// binary64 value or its shortest decimal spelling, which the settings writer uses.
+// Keep other integers distinct so a local edit cannot pass as a rounded value.
+function fieldEvidence(value: unknown): unknown {
+  if (typeof value === "bigint") {
+    const number = Number(value);
+    return Number.isFinite(number) &&
+      (BigInt(number) === value || String(number) === String(value))
+      ? number
+      : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(fieldEvidence);
+  }
+  if (isPlainRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, fieldEvidence(item)]),
+    );
+  }
+  return value;
+}
+
 function fieldsImage(
   values: ReadonlyArray<readonly [FieldPath, FieldRead]>,
   syntax: FieldSyntax,
@@ -212,7 +230,11 @@ function fieldsImage(
     kind: `${syntax}-fields`,
     fields: sorted.map(([fieldPath, read]) =>
       read.present
-        ? { path: [...fieldPath], present: true, value: read.value }
+        ? {
+            path: [...fieldPath],
+            present: true,
+            value: fieldEvidence(read.value),
+          }
         : { path: [...fieldPath], present: false },
     ),
   };

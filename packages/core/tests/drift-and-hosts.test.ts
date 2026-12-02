@@ -201,9 +201,7 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
               claude: null,
             },
           };
-          const intentDigest = computeIntent(pkg, repos, {
-            pythonCompatAscii: true,
-          });
+          const intentDigest = computeIntent(pkg, repos);
           const setup: Setup = {
             roots: { publicRoot: path.join(dir, "setup"), privateRoot: null },
             packages: { alpha: pkg },
@@ -432,7 +430,7 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
       ),
     ));
 
-  test("refuseLinkedAgentHomes rejects dangling symlinks, isRelativeTo handles ..foo, treeDigest escapes non-ASCII, and detectCurrentDevice prefers app candidates", () =>
+  test("refuseLinkedAgentHomes rejects dangling symlinks, isRelativeTo handles ..foo, treeDigest hashes UTF-8, and detectCurrentDevice prefers app candidates", () =>
     Effect.runPromise(
       withTempDir("dotfiles-guards-", (dir) =>
         Effect.gen(function* () {
@@ -463,7 +461,7 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
             expect(claudeErr.message).toContain("linked shadow profile");
           }
 
-          // N3: non-ASCII filename in treeDigest matches Python json.dumps ensure_ascii=True
+          // Both tree hash paths use the literal UTF-8 bytes of non-ASCII filenames.
           const roots = new DeviceRoots({
             home: dir,
             codexHome: path.join(dir, ".codex"),
@@ -483,10 +481,9 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
           const fileSha = new Bun.CryptoHasher("sha256")
             .update(payload)
             .digest("hex");
-          const expectedDigest = bytesDigest(
-            `{"sub/caf\\u00e9.md":"${fileSha}"}`,
-          );
+          const expectedDigest = bytesDigest(`{"sub/café.md":"${fileSha}"}`);
           expect(actualDigest).toBe(expectedDigest);
+          expect(roots.treeDigestSync(unicodeTree)).toBe(expectedDigest);
 
           // B2: detectCurrentDevice prefers injected app candidate over PATH
           const fakeApp = path.join(dir, "fake-codex-app");

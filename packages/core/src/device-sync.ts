@@ -27,9 +27,9 @@ import type { DeviceInfo, Difference, DiffResult } from "./drift.ts";
 import { factKeyId, requestOf } from "./host-state.ts";
 import type { FactSet, Host, Observation, Surface } from "./host-state.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
-import { encoded } from "./installed-image.ts";
 import { lockHeldText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
+import { comparisonKey } from "./python-canonical.ts";
 import { inspectProfilePlugins } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
@@ -237,7 +237,7 @@ export interface ApplySyncOptions extends PlanOptions {
 // A difference as Python's dataclass equality compares it: every field, values and causes included.
 function differenceKey(difference: Difference): string {
   const cause = difference.cause;
-  return encoded({
+  return comparisonKey({
     kind: difference.kind,
     key: difference.key === null ? null : factKeyId(difference.key),
     expected: toPlainValue(difference.expected),

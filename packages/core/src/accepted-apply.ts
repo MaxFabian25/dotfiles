@@ -27,14 +27,18 @@ import type {
 import { resolveLoadedDir } from "./claude-host.ts";
 import { patchFields } from "./configuration.ts";
 import { isInstallManaged } from "./description.ts";
-import { bytesDigest, isPlainRecord, versionFolder } from "./host-state.ts";
+import {
+  bytesDigest,
+  isPlainRecord,
+  stringifyCanonicalJson,
+  versionFolder,
+} from "./host-state.ts";
 import type { Host, Observation } from "./host-state.ts";
 import {
   ABSENT,
   ConcurrentEditError,
   bindings,
   contents,
-  encoded,
   exists,
   fieldsImageOf,
   image,
@@ -910,7 +914,12 @@ export class AcceptedApply {
     try {
       fs.writeFileSync(
         temporary,
-        `${encodedReceipt(artifact.identity, accepted, pending)}\n`,
+        stringifyCanonicalJson({
+          schema: 1,
+          identity: artifact.identity,
+          accepted,
+          pending,
+        }),
         { mode: 0o600, flag: "wx" },
       );
       fs.chmodSync(temporary, 0o600);
@@ -1776,14 +1785,6 @@ export class AcceptedApply {
     }
     return { folder, source };
   }
-}
-
-function encodedReceipt(
-  identity: string,
-  accepted: unknown,
-  pending: unknown,
-): string {
-  return encoded({ schema: 1, identity, accepted, pending });
 }
 
 function truthy(value: unknown): boolean {

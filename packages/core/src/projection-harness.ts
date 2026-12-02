@@ -14,10 +14,12 @@ import { EntrySource, setupForPlatform, staleEntries } from "./description.ts";
 import type { LooseSkill, Package, Setup, SkillRoot } from "./description.ts";
 import {
   bytesDigest,
+  canonicalJsonDigest,
   compareCodeUnits,
   isPlainRecord,
   isRelativeTo,
   locateCli,
+  stringifyCanonicalJson,
   toPosixPath,
 } from "./host-state.ts";
 import type { DeviceRoots, Digest, Platform, SkillMode } from "./host-state.ts";
@@ -37,7 +39,6 @@ import {
   canonicalLock,
   canonicalPackage,
   pythonEquals,
-  pythonJson,
   pythonJsonDumps,
 } from "./python-canonical.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
@@ -510,14 +511,6 @@ function selectBaselineItems(
   }
 
   return { selected, packages, loose, exports, unsupported, denied };
-}
-
-// The intent the Python engine wrote to receipts: the digest of _json(_canonical(fingerprint)),
-// whose fingerprint holds the selection as Python's dataclasses canonicalise it.
-function hashFingerprint(fingerprint: Record<string, unknown>): Digest {
-  return bytesDigest(
-    new TextEncoder().encode(`${pythonJson(fingerprint, { indent: 2 })}\n`),
-  );
 }
 
 function selectionFingerprint(
@@ -1288,7 +1281,7 @@ export function planProjection(options: {
       ]),
     ]);
     const sortedReserved = [...reserved].sort();
-    const intent = hashFingerprint({
+    const intent = canonicalJsonDigest({
       renderer: 2,
       ...selectionFingerprint(base, rawSettings),
       fields,
@@ -1574,7 +1567,7 @@ export function planProjection(options: {
     ...new Set([...Object.keys(base.selected.loose), ...nativeReserved]),
   ].sort();
 
-  const intent = hashFingerprint({
+  const intent = canonicalJsonDigest({
     renderer: 1,
     ...selectionFingerprint(base, rawSettings),
     configurations: configurations.map((item) => [
@@ -1948,7 +1941,7 @@ export function materialiseProjection(options: {
   };
   fs.writeFileSync(
     path.join(destination, "projection.json"),
-    `${pythonJson(projectionReceipt, { indent: 2 })}\n`,
+    stringifyCanonicalJson(projectionReceipt),
     "utf8",
   );
   return destination;
