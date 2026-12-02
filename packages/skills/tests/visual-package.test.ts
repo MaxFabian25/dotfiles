@@ -1,0 +1,92 @@
+import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
+const VISUAL_ROOT = path.join(REPO_ROOT, "packages", "visual");
+const PLUGIN_DIR = path.join(VISUAL_ROOT, "plugin");
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Expected JSON object");
+  }
+  return Object.fromEntries(Object.entries(value));
+}
+
+describe("VisualKitTests", () => {
+  test("plugin manifest points to effect-visual", () => {
+    const manifest = asRecord(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(PLUGIN_DIR, ".codex-plugin", "plugin.json"),
+          "utf8",
+        ),
+      ),
+    );
+    expect(manifest["name"]).toBe("visual");
+    expect(
+      typeof manifest["version"] === "string" &&
+        manifest["version"].startsWith("0.3.0+dotfiles."),
+    ).toBe(true);
+    expect(manifest["description"]).toContain("effect-visual");
+    expect(asRecord(manifest["interface"])["websiteURL"]).toBe(
+      "https://github.com/MaxFabian25/effect-visual",
+    );
+  });
+
+  test("retired python and vanilla js engine files are absent", () => {
+    expect(fs.existsSync(path.join(PLUGIN_DIR, "kit"))).toBe(false);
+    expect(fs.existsSync(path.join(PLUGIN_DIR, "scripts"))).toBe(false);
+    expect(fs.existsSync(path.join(VISUAL_ROOT, "scripts"))).toBe(false);
+  });
+
+  test("skills and references use effect-visual cli", () => {
+    const showMe = fs.readFileSync(
+      path.join(PLUGIN_DIR, "skills", "show-me", "SKILL.md"),
+      "utf8",
+    );
+    const htmlKit = fs.readFileSync(
+      path.join(PLUGIN_DIR, "skills", "show-me", "references", "html-kit.md"),
+      "utf8",
+    );
+    const visualPr = fs.readFileSync(
+      path.join(PLUGIN_DIR, "skills", "visual-pr", "SKILL.md"),
+      "utf8",
+    );
+    const htmlCanvas = fs.readFileSync(
+      path.join(
+        PLUGIN_DIR,
+        "skills",
+        "visual-pr",
+        "references",
+        "html-canvas.md",
+      ),
+      "utf8",
+    );
+
+    for (const text of [showMe, htmlKit, visualPr, htmlCanvas]) {
+      expect(text).toContain("effect-visual");
+      expect(text).not.toContain("build.py");
+      expect(text).not.toContain("check.py");
+      expect(text).not.toContain("pr_canvas.py");
+    }
+
+    expect(showMe).toContain("effect-visual compile");
+    expect(showMe).toContain("effect-visual check --browser");
+    expect(visualPr).toContain("effect-visual pr");
+    expect(htmlCanvas).toContain("effect-visual pr --pr");
+    expect(htmlCanvas).toContain("effect-visual pr --local");
+    for (const tag of [
+      "Graph",
+      "Sequence",
+      "Fsm",
+      "Chart",
+      "Playground",
+      "Compare",
+      "Stepper",
+      "Panel",
+    ]) {
+      expect(htmlKit).toContain(`"_tag": "${tag}"`);
+    }
+  });
+});

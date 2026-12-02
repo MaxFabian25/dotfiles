@@ -2635,11 +2635,16 @@ export class PackageBuilder {
         "--verify",
         `${adaptation.base}^{commit}`,
       ]);
-      const ancestor = runGitText(checkoutRepo, [
-        "merge-base",
-        adaptation.base,
-        adaptation.adapted,
-      ]);
+      let ancestor: string | null = null;
+      try {
+        ancestor = runGitText(checkoutRepo, [
+          "merge-base",
+          adaptation.base,
+          adaptation.adapted,
+        ]);
+      } catch {
+        ancestor = null;
+      }
       if (ancestor !== base) {
         throw new BuildError({
           message: `${pkg.name}: adaptation base must be an ancestor of its adapted commit`,

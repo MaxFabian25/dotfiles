@@ -1,0 +1,1054 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { takeClaim } from "@dotfiles/core";
+import { AtomicFs, ProcessLock } from "@dotfiles/platform";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
+const BROKER = path.join(
+  REPO_ROOT,
+  "skills",
+  "browser-and-computer-use",
+  "scripts",
+  "chrome-broker.mjs",
+);
+const NODE = Bun.which("node");
+const CHROME = Bun.which("google-chrome") ?? Bun.which("google-chrome-stable");
+
+const HEX64 = "9f2c4e1a7b3d5f60".repeat(4);
+const HEX31 = "0123456789abcdef0123456789abcde";
+const B64_28 = "Zm9vYmFyQmF6UXV4MTIzNDU2Nzg5";
+const B64_23 = "aB3dE5fG7hJ9kL1mN3pQ5rS";
+const PLAIN_VALUE = "correct horse battery staple";
+const KEY_GROUP = "A3-ABC123-XYZ789";
+const MASK_REFUSAL =
+  "this is a mask; read the item with `op read` or press Reveal first";
+const FAKE_PASSWORD = "Fake pass phrase for 616 #7";
+const OAUTH_CODE = "7c1e9a40b5d23f6e8a17";
+const OAUTH_STATE = "state-for-callback-81";
+const CALLBACK_QUERY = `code=${OAUTH_CODE}&state=${OAUTH_STATE}`;
+const PASSWORD_PAGE =
+  '<!doctype html><title>Password</title><form method="post" action="/session">' +
+  '<label>Password <input id="password" name="password" type="password"></label>' +
+  '<button type="submit">Sign in</button></form>';
+
+const PAGES: Readonly<Record<string, string>> = {
+  "/planted": `<!doctype html><title>Planted</title>
+<div role="dialog"><p>Webhook secret: ${HEX64}</p><input id="webhook" value="${HEX64}"></div>
+<p>A3-ABC123 • ••••••</p>
+<p>Secret Key ${KEY_GROUP} on its own line</p>
+<p>Token ${B64_28} in text</p>
+<label>Password <input id="masked" type="password" value="••••••••••"></label>
+<label>Phrase <input id="phrase" value="${PLAIN_VALUE}"></label>
+<p id="short-hex">${HEX31}</p>
+<p id="short-b64">${B64_23}</p>
+<p>Plain text stays.</p>
+<label>Typed <input id="typed"></label>`,
+  "/plain": "<!doctype html><title>Plain</title><p>Nothing secret here.</p>",
+  "/authorize":
+    '<!doctype html><title>Authorize</title><a href="/grant">Authorize</a>',
+  "/login": `<!doctype html><title>Sign in</title><form method="post" action="/password">
+<label>Email <input id="email" name="email"></label><button id="next" type="submit">Continue</button></form>`,
+  "/focus-field": `<!doctype html><title>Focus field</title><p>Frames <span id="frames">0</span></p>
+<input id="field" readonly>
+<script>const field = document.getElementById('field'); field.addEventListener('focus', () => field.readOnly = false);
+let frames = 0; (function tick() { document.getElementById('frames').textContent = ++frames;
+requestAnimationFrame(tick); })();</script>`,
+  "/download-link":
+    '<!doctype html><title>Download</title><a id="get" href="/download">Get the file</a>',
+  "/init-order":
+    "<!doctype html><title>Order</title><script>window.pageSaw = window.initRuns ?? 0</script>",
+};
+
+const INIT_SCRIPT = "window.initRuns = (window.initRuns ?? 0) + 1;\n";
+const DOWNLOAD_NAME = "broker-test.pem";
+const DOWNLOAD_BODY = "a harmless test file\n";
+const HELD = 'S3cret "quoted" \\ value 42!';
+
+const WINDOW_STATE_SCRIPT = `
+const [port, url, windowState] = process.argv.slice(1);
+const pages = await (await fetch(\`http://127.0.0.1:\${port}/json/list\`)).json();
+const { webSocketDebuggerUrl } = await (await fetch(\`http://127.0.0.1:\${port}/json/version\`)).json();
+const targetId = pages.find((page) => page.url === url).id;
+const socket = new WebSocket(webSocketDebuggerUrl);
+await new Promise((resolve) => socket.addEventListener('open', resolve, { once: true }));
+let id = 0;
+const call = (method, params) => new Promise((resolve, reject) => {
+    const mine = ++id;
+    socket.addEventListener('message', function answer(event) {
+        const message = JSON.parse(event.data);
+        if (message.id !== mine) return;
+        socket.removeEventListener('message', answer);
+        message.error ? reject(new Error(message.error.message)) : resolve(message.result);
+    });
+    socket.send(JSON.stringify({ id: mine, method, params }));
+});
+const { windowId } = await call('Browser.getWindowForTarget', { targetId });
+await call('Browser.setWindowBounds', { windowId, bounds: { windowState } });
+socket.close();
+`;
+
+function brokerSkipReason(): string | null {
+  if (NODE === null) return "node is not installed";
+  if (CHROME === null) return "Google Chrome is not installed";
+  if (Bun.which("systemd-run") === null) return "systemd-run is not installed";
+  const systemd = Bun.spawnSync(["systemctl", "--user", "show-environment"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (systemd.exitCode !== 0) return "no systemd user manager answers";
+  if (Bun.which("ss") === null) return "ss is not installed";
+  return null;
+}
+
+const SKIP_BROKER = brokerSkipReason() !== null;
+
+function heldForms(value: string): ReadonlyArray<string> {
+  const once = JSON.stringify(value).slice(1, -1);
+  return [value, once, JSON.stringify(once).slice(1, -1)];
+}
+
+function sleep(ms: number): Promise<void> {
+  return Bun.sleep(ms);
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Expected JSON object");
+  }
+  return Object.fromEntries(Object.entries(value));
+}
+
+function parseJsonRecord(text: string): Record<string, unknown> {
+  return asRecord(JSON.parse(text));
+}
+
+function getString(obj: Record<string, unknown>, key: string): string {
+  const value = obj[key];
+  if (typeof value !== "string") {
+    throw new Error(`Expected string for ${key}, got ${typeof value}`);
+  }
+  return value;
+}
+
+function getNumber(obj: Record<string, unknown>, key: string): number {
+  const value = obj[key];
+  if (typeof value !== "number") {
+    throw new Error(`Expected number for ${key}, got ${typeof value}`);
+  }
+  return value;
+}
+
+interface CmdResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+async function spawnNodeAsync(
+  args: ReadonlyArray<string>,
+  options: {
+    readonly env?: Record<string, string | undefined> | undefined;
+    readonly stdin?: string | undefined;
+    readonly cwd?: string | undefined;
+  } = {},
+): Promise<CmdResult> {
+  if (NODE === null) {
+    throw new Error("node is not installed");
+  }
+  const proc = Bun.spawn([NODE, BROKER, ...args], {
+    env: options.env ?? process.env,
+    ...(options.stdin !== undefined
+      ? { stdin: new TextEncoder().encode(options.stdin) }
+      : {}),
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
+function spawnNode(
+  args: ReadonlyArray<string>,
+  options: {
+    readonly env?: Record<string, string | undefined> | undefined;
+    readonly stdin?: string | undefined;
+    readonly cwd?: string | undefined;
+  } = {},
+): CmdResult {
+  if (NODE === null) {
+    throw new Error("node is not installed");
+  }
+  const done = Bun.spawnSync([NODE, BROKER, ...args], {
+    env: options.env ?? process.env,
+    ...(options.stdin !== undefined
+      ? { stdin: new TextEncoder().encode(options.stdin) }
+      : {}),
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    exitCode: done.exitCode,
+    stdout: done.stdout.toString(),
+    stderr: done.stderr.toString(),
+  };
+}
+
+class TestChrome {
+  readonly profile: string;
+  readonly downloads: string;
+  private proc: Bun.Subprocess | null = null;
+  port = 0;
+
+  constructor(profile: string) {
+    this.profile = profile;
+    this.downloads = path.join(profile, "downloads");
+  }
+
+  async start(): Promise<void> {
+    if (CHROME === null) {
+      throw new Error("Chrome is not installed");
+    }
+    const prefs = path.join(this.profile, "Default", "Preferences");
+    if (!fs.existsSync(prefs)) {
+      fs.mkdirSync(path.dirname(prefs), { recursive: true });
+      fs.writeFileSync(
+        prefs,
+        JSON.stringify({
+          download: {
+            default_directory: this.downloads,
+            prompt_for_download: false,
+          },
+        }),
+        "utf8",
+      );
+    }
+    const portFile = path.join(this.profile, "DevToolsActivePort");
+    if (fs.existsSync(portFile)) {
+      fs.unlinkSync(portFile);
+    }
+    this.proc = Bun.spawn(
+      [
+        CHROME,
+        "--headless=new",
+        `--user-data-dir=${this.profile}`,
+        "--remote-debugging-port=0",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "about:blank",
+      ],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(portFile)) {
+        const text = fs.readFileSync(portFile, "utf8");
+        if (text.includes("\n")) {
+          const parsed = Number.parseInt(text.split(/\s+/u)[0] ?? "", 10);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            this.port = parsed;
+            return;
+          }
+        }
+      }
+      await sleep(200);
+    }
+    throw new Error("the test Chrome wrote no DevToolsActivePort");
+  }
+
+  async stop(): Promise<void> {
+    if (this.proc !== null && this.proc.exitCode === null) {
+      try {
+        this.proc.kill("SIGKILL");
+      } catch {
+        // already exited
+      }
+      await this.proc.exited;
+    }
+    this.proc = null;
+  }
+
+  async pageUrls(): Promise<Array<readonly [string, string]>> {
+    const res = await fetch(`http://127.0.0.1:${String(this.port)}/json/list`);
+    const raw: unknown = await res.json();
+    if (!Array.isArray(raw)) {
+      throw new Error("Expected array from /json/list");
+    }
+    const pages: Array<readonly [string, string]> = [];
+    for (const item of raw) {
+      const target = asRecord(item);
+      if (target["type"] === "page") {
+        pages.push([getString(target, "id"), getString(target, "url")]);
+      }
+    }
+    return pages;
+  }
+}
+
+class BrokerRig {
+  scratch = "";
+  chrome!: TestChrome;
+  server!: ReturnType<typeof Bun.serve>;
+  site = "";
+  port = 0;
+  unit = "";
+  socket = "";
+  env: Record<string, string | undefined> = {};
+  pid = 0;
+  callbacks: Array<string> = [];
+
+  async start(): Promise<void> {
+    this.scratch = fs.mkdtempSync(path.join(os.tmpdir(), "cb."));
+    this.chrome = new TestChrome(path.join(this.scratch, "profile"));
+    await this.chrome.start();
+
+    this.server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (req) => {
+        const url = new URL(req.url);
+        const pathname = url.pathname;
+        if (req.method === "POST") {
+          const body = await req.text();
+          const form = new URLSearchParams(body);
+          if (pathname === "/password") {
+            return new Response(PASSWORD_PAGE, {
+              headers: {
+                "content-type": "text/html; charset=utf-8",
+                "set-cookie": "pending=1; Path=/",
+              },
+            });
+          }
+          if (
+            pathname === "/session" &&
+            form.get("password") === FAKE_PASSWORD
+          ) {
+            return new Response(
+              "<!doctype html><p>Welcome, you are signed in</p>",
+              {
+                headers: {
+                  "content-type": "text/html; charset=utf-8",
+                  "set-cookie": "session=signed-in; Path=/",
+                },
+              },
+            );
+          }
+          return new Response(
+            '<!doctype html><p role="alert">Incorrect email address or password</p>',
+            { headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+
+        if (pathname === "/slow") {
+          await sleep(3000);
+          return new Response(PAGES["/plain"], {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+        if (pathname === "/framed") {
+          return new Response(
+            `<!doctype html><p>Outer page</p><iframe src="/frame-inner?same"></iframe>` +
+              `<iframe src="http://localhost:${String(this.port)}/frame-inner?cross"></iframe>`,
+            { headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+        if (pathname === "/frame-inner") {
+          const tag = url.search.slice(1);
+          return new Response(`<!doctype html><p>Inner ${tag} ${HEX64}</p>`, {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+        if (pathname === "/download") {
+          return new Response(DOWNLOAD_BODY, {
+            headers: {
+              "content-type": "application/octet-stream",
+              "content-disposition": `attachment; filename="${DOWNLOAD_NAME}"`,
+            },
+          });
+        }
+        if (pathname === "/whoami") {
+          const cookie = req.headers.get("cookie") ?? "none";
+          return new Response(`<!doctype html><p>Cookies: ${cookie}</p>`, {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
+        if (pathname === "/mark") {
+          const cookie = url.search.slice(1);
+          return new Response("<!doctype html><p>Marked</p>", {
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "set-cookie": `${cookie}; Path=/`,
+            },
+          });
+        }
+        if (pathname === "/grant") {
+          const code = url.searchParams.get("code") ?? OAUTH_CODE;
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: `http://localhost:${String(this.port)}/callback/?code=${code}&state=${OAUTH_STATE}`,
+            },
+          });
+        }
+        if (pathname === "/callback/") {
+          this.callbacks.push(req.headers.get("cookie") ?? "none");
+          return new Response(
+            `<!doctype html><p>Connected</p><p>${pathname}${url.search}</p>`,
+            { headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+        const page = PAGES[pathname];
+        return new Response(page ?? "not found", {
+          status: page !== undefined ? 200 : 404,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      },
+    });
+    this.port = this.server.port ?? 0;
+    this.site = `http://127.0.0.1:${String(this.port)}`;
+    this.unit = `chrome-broker-test-${crypto.randomUUID().slice(0, 8)}`;
+    this.socket = path.join(this.scratch, "broker.sock");
+    this.env = {
+      ...process.env,
+      CHROME_BROKER_SOCKET: this.socket,
+      CHROME_BROKER_UNIT: this.unit,
+      CHROME_BROKER_PORT_FILE: path.join(
+        this.scratch,
+        "profile",
+        "DevToolsActivePort",
+      ),
+      CHROME_BROKER_CLAIMS: path.join(this.scratch, "claims"),
+    };
+    const started = await this.broker(["start"]);
+    if (started.exitCode !== 0) {
+      throw new Error(`the broker did not start: ${started.stderr}`);
+    }
+    this.pid = getNumber(parseJsonRecord(started.stdout), "pid");
+  }
+
+  async stop(): Promise<void> {
+    if (this.unit.length > 0) {
+      try {
+        await this.broker(["stop"]);
+      } catch {
+        // ignore
+      }
+      Bun.spawnSync(["systemctl", "--user", "stop", this.unit], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+    }
+    if (this.server !== undefined) {
+      await this.server.stop(true);
+    }
+    if (this.chrome !== undefined) {
+      await this.chrome.stop();
+    }
+    if (this.scratch.length > 0) {
+      fs.rmSync(this.scratch, { recursive: true, force: true });
+    }
+  }
+
+  broker(
+    args: ReadonlyArray<string>,
+    options: {
+      readonly stdin?: string | undefined;
+      readonly cwd?: string | undefined;
+    } = {},
+  ): Promise<CmdResult> {
+    return spawnNodeAsync(args, { env: this.env, ...options });
+  }
+
+  async ok(
+    args: ReadonlyArray<string>,
+    options: {
+      readonly stdin?: string | undefined;
+      readonly cwd?: string | undefined;
+    } = {},
+  ): Promise<Record<string, unknown>> {
+    const result = await this.broker(args, options);
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `broker ${args.join(" ")} failed (${String(result.exitCode)}): ${result.stderr}`,
+      );
+    }
+    return parseJsonRecord(result.stdout);
+  }
+
+  async openPage(urlPath: string): Promise<string> {
+    const opened = await this.ok(["open", `${this.site}${urlPath}`]);
+    return getString(opened, "page");
+  }
+
+  connections(): Array<string> {
+    const out = Bun.spawnSync(["ss", "-tnpH", "state", "established"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    }).stdout.toString();
+    const pattern = new RegExp(
+      `127\\.0\\.0\\.1:${String(this.chrome.port)}\\s`,
+    );
+    return out
+      .split(/\r?\n/u)
+      .filter(
+        (line) =>
+          line.includes(`pid=${String(this.pid)},`) && pattern.test(`${line} `),
+      );
+  }
+}
+
+describe("UsageTest (chrome-broker)", () => {
+  test.skipIf(NODE === null)("help and unknown commands", () => {
+    const helped = spawnNode(["--help"]);
+    expect(helped.exitCode).toBe(0);
+    expect(helped.stdout).toContain("usage: node chrome-broker.mjs start");
+  });
+
+  test.skipIf(NODE === null)("no broker names start", () => {
+    const result = spawnNode(["status"], {
+      env: { ...process.env, CHROME_BROKER_SOCKET: "/nonexistent/broker.sock" },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("no broker is running");
+  });
+});
+
+describe("ClaimTest (chrome-broker)", () => {
+  const claimLayer = Layer.mergeAll(AtomicFs.layer, ProcessLock.layer);
+
+  async function withClaimsFixture(
+    body: (ctx: {
+      readonly claimsDir: string;
+      readonly writeClaim: (who: string, hours?: number) => Promise<void>;
+      readonly broker: (
+        args: ReadonlyArray<string>,
+        extraEnv?: Record<string, string>,
+      ) => CmdResult;
+    }) => Promise<void>,
+  ): Promise<void> {
+    const claimsDir = fs.mkdtempSync(path.join(os.tmpdir(), "cb-claims."));
+    try {
+      const baseEnv: Record<string, string | undefined> = {
+        ...process.env,
+        CHROME_BROKER_SOCKET: path.join(claimsDir, "none.sock"),
+        CHROME_BROKER_CLAIMS: claimsDir,
+        CHROME_BROKER_PORT_FILE: path.join(claimsDir, "none"),
+      };
+      delete baseEnv["CHROME_BROKER_WHO"];
+
+      const writeClaim = async (who: string, hours = 1) => {
+        if (hours > 0) {
+          await Effect.runPromise(
+            takeClaim({
+              claimsDir,
+              name: "windows-desktop",
+              who,
+              note: "codex cloud checkout test",
+              hours,
+            }).pipe(Effect.provide(claimLayer)),
+          );
+        } else {
+          // Write an expired claim via TestClock set in the past
+          const pastMs = Date.now() - 2 * 3_600_000;
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              yield* TestClock.setTime(pastMs);
+              yield* takeClaim({
+                claimsDir,
+                name: "windows-desktop",
+                who,
+                note: "codex cloud checkout test",
+                hours: 1,
+              });
+            }).pipe(
+              Effect.provide(Layer.mergeAll(claimLayer, TestClock.layer())),
+            ),
+          );
+        }
+      };
+
+      const broker = (
+        args: ReadonlyArray<string>,
+        extraEnv: Record<string, string> = {},
+      ) => spawnNode(args, { env: { ...baseEnv, ...extraEnv } });
+
+      await body({ claimsDir, writeClaim, broker });
+    } finally {
+      fs.rmSync(claimsDir, { recursive: true, force: true });
+    }
+  }
+
+  function expectRefused(result: CmdResult): void {
+    expect(result.exitCode).toBe(3);
+    expect(result.stderr).toContain(
+      "windows-desktop is claimed by other-task until",
+    );
+    expect(result.stderr).toContain("codex cloud checkout test");
+  }
+
+  function expectAllowed(result: CmdResult): void {
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/no broker is running|no DevToolsActivePort/);
+  }
+
+  test.skipIf(NODE === null)(
+    "another task's claim refuses open and start",
+    async () => {
+      await withClaimsFixture(async ({ writeClaim, broker }) => {
+        await writeClaim("other-task");
+        expectRefused(
+          broker(["open", "https://example.org", "--who", "this-task"]),
+        );
+        expectRefused(broker(["start", "--who", "this-task"]));
+        expectRefused(
+          broker(["open", "https://example.org"], {
+            CHROME_BROKER_WHO: "this-task",
+          }),
+        );
+      });
+    },
+  );
+
+  test.skipIf(NODE === null)(
+    "a caller without a name is refused while a claim runs",
+    async () => {
+      await withClaimsFixture(async ({ writeClaim, broker }) => {
+        await writeClaim("other-task");
+        const refused = broker(["open", "https://example.org"]);
+        expectRefused(refused);
+        expect(refused.stderr).toContain("Pass --who");
+      });
+    },
+  );
+
+  test.skipIf(NODE === null)(
+    "the holder itself and no claim are let through",
+    async () => {
+      await withClaimsFixture(async ({ writeClaim, broker }) => {
+        expectAllowed(broker(["open", "https://example.org"]));
+        await writeClaim("this-task");
+        expectAllowed(
+          broker(["open", "https://example.org", "--who", "this-task"]),
+        );
+        expectAllowed(broker(["start"], { CHROME_BROKER_WHO: "this-task" }));
+      });
+    },
+  );
+
+  test.skipIf(NODE === null)("an expired claim refuses nothing", async () => {
+    await withClaimsFixture(async ({ writeClaim, broker }) => {
+      await writeClaim("other-task", -1);
+      expectAllowed(
+        broker(["open", "https://example.org", "--who", "this-task"]),
+      );
+    });
+  });
+
+  test.skipIf(NODE === null)("other commands are not held back", async () => {
+    await withClaimsFixture(async ({ writeClaim, broker }) => {
+      await writeClaim("other-task");
+      expectAllowed(broker(["status", "--who", "this-task"]));
+    });
+  });
+});
+
+describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {
+  const rig = new BrokerRig();
+  let plantedPage = "";
+  let plantedRead: CmdResult = { exitCode: -1, stdout: "", stderr: "" };
+
+  beforeAll(async () => {
+    await rig.start();
+    plantedPage = await rig.openPage("/planted");
+    plantedRead = await rig.broker(["read", plantedPage]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await rig.stop();
+  }, 60_000);
+
+  test("a second start reports the running broker", async () => {
+    const again = await rig.ok(["start"]);
+    expect(again["pid"]).toBe(rig.pid);
+    expect(again["note"]).toBe("already running");
+    const active = Bun.spawnSync(
+      ["systemctl", "--user", "is-active", rig.unit],
+      {
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    expect(active.stdout.toString().trim()).toBe("active");
+  });
+
+  test("nothing listens on TCP and the socket is private", () => {
+    const listening = Bun.spawnSync(["ss", "-ltnpH"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    }).stdout.toString();
+    expect(listening).not.toContain(`pid=${String(rig.pid)},`);
+    expect(fs.statSync(rig.socket).mode & 0o777).toBe(0o600);
+  });
+
+  test("one connection and a killed client opens no second", async () => {
+    expect(rig.connections()).toHaveLength(1);
+    const killedProc = Bun.spawn(
+      ["timeout", "1", NODE ?? "node", BROKER, "open", `${rig.site}/slow`],
+      { env: rig.env, stdout: "pipe", stderr: "pipe" },
+    );
+    const killedCode = await killedProc.exited;
+    expect(killedCode).toBe(124);
+    await sleep(3500);
+    expect(rig.connections()).toHaveLength(1);
+    expect((await rig.ok(["status"]))["state"]).toBe("connected");
+  }, 30_000);
+
+  test("hiding rules mask secrets and leave short runs unmasked", () => {
+    expect(plantedRead.exitCode).toBe(0);
+    const parsed = parseJsonRecord(plantedRead.stdout);
+    const rawInputs = parsed["inputs"];
+    if (!Array.isArray(rawInputs)) {
+      throw new Error("Expected inputs array in broker read output");
+    }
+    const inputs: Record<string, Record<string, unknown>> = {};
+    for (const item of rawInputs) {
+      const rec = asRecord(item);
+      inputs[getString(rec, "id")] = rec;
+    }
+    expect(inputs["phrase"]?.["length"]).toBe(PLAIN_VALUE.length);
+    expect(inputs["webhook"]?.["length"]).toBe(64);
+    expect(inputs["masked"]?.["length"]).toBe(10);
+    expect(plantedRead.stdout).not.toContain(PLAIN_VALUE);
+    expect(plantedRead.stdout).toContain("Webhook secret");
+    expect(plantedRead.stdout).not.toContain(HEX64.slice(0, 32));
+    expect(plantedRead.stdout).toContain("Token");
+    expect(plantedRead.stdout).not.toContain(B64_28);
+    expect(plantedRead.stdout).toContain("on its own line");
+    expect(plantedRead.stdout).not.toContain("A3-");
+    expect(plantedRead.stdout).not.toContain("•");
+    expect(plantedRead.stdout).not.toContain("\\u2022");
+    expect(plantedRead.stdout).toContain(HEX31);
+    expect(plantedRead.stdout).toContain(B64_23);
+    expect(plantedRead.stdout).toContain("Plain text stays.");
+  });
+
+  test("errors and eval replies are hidden like reads", async () => {
+    const refused = await rig.broker(["read", HEX64]);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toContain("not a page this broker opened");
+    expect(refused.stderr).not.toContain(HEX64.slice(0, 32));
+
+    for (const expr of [
+      "document.querySelector('#webhook').value",
+      "document.body.innerText",
+    ]) {
+      const result = await rig.ok(["eval", plantedPage, expr]);
+      const serialized = JSON.stringify(result);
+      expect(serialized).toContain("[hidden hex]");
+      expect(serialized).not.toContain(HEX64.slice(0, 32));
+    }
+  });
+
+  test("pages and contexts it did not create are refused and new contexts dispose cleanly", async () => {
+    const urls = await rig.chrome.pageUrls();
+    const ownTab = urls.find(([, u]) => u === "about:blank")?.[0];
+    expect(ownTab).toBeDefined();
+    if (ownTab !== undefined) {
+      for (const args of [
+        ["read", ownTab],
+        ["read", ownTab.slice(0, 8)],
+        ["close", "p999"],
+        ["status", "p999"],
+        ["dispose", "c999"],
+        ["dispose", "default"],
+      ]) {
+        const refused = await rig.broker(args);
+        expect(refused.exitCode).not.toBe(0);
+        expect(refused.stderr).toMatch(
+          /is not a (page|context) this broker opened/,
+        );
+      }
+      expect((await rig.chrome.pageUrls()).map(([id]) => id)).toContain(ownTab);
+    }
+
+    const opened = await rig.ok(["open", `${rig.site}/plain`, "--new-context"]);
+    const openedContext = getString(opened, "context");
+    const openedPage = getString(opened, "page");
+    expect(openedContext).toMatch(/^c\d+$/);
+    const other = await rig.ok(["open", `${rig.site}/plain`, "--new-context"]);
+    const otherContext = getString(other, "context");
+    expect(otherContext).not.toBe(openedContext);
+    await rig.ok(["dispose", otherContext]);
+    expect(await rig.ok(["dispose", openedContext])).toEqual({
+      disposed: openedContext,
+    });
+    expect((await rig.broker(["read", openedPage])).exitCode).not.toBe(0);
+  }, 30_000);
+
+  test("held values, masks, and stdin-only store behave safely", async () => {
+    const refusedMask = await rig.broker([
+      "read-field",
+      plantedPage,
+      "#masked",
+      "from-mask",
+    ]);
+    expect(refusedMask.exitCode).not.toBe(0);
+    expect(refusedMask.stderr.trim()).toBe(MASK_REFUSAL);
+    for (const mask of ["●●●●●●", "******", "······", " •••• \n"]) {
+      const r = await rig.broker(["store", "mask"], { stdin: mask });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stderr.trim()).toBe(MASK_REFUSAL);
+    }
+
+    expect(
+      await rig.ok(["read-field", plantedPage, "#phrase", "phrase"]),
+    ).toEqual({
+      held: "phrase",
+      length: PLAIN_VALUE.length,
+    });
+    expect(
+      (await rig.ok(["eq-held", plantedPage, "#phrase", "phrase"]))["same"],
+    ).toBe("yes");
+    expect(
+      (await rig.ok(["eq-held", plantedPage, "#webhook", "phrase"]))["same"],
+    ).toBe("no");
+
+    const stored = await rig.broker(["store", "typed"], { stdin: `${HELD}\n` });
+    expect(stored.exitCode).toBe(0);
+    expect(JSON.parse(stored.stdout)).toEqual({
+      held: "typed",
+      length: HELD.length,
+    });
+    expect(
+      (await rig.broker(["type-held", plantedPage, "#typed", "typed"]))
+        .exitCode,
+    ).toBe(0);
+    expect(
+      (await rig.ok(["eq-held", plantedPage, "#typed", "typed"]))["same"],
+    ).toBe("yes");
+
+    const field = "document.querySelector('#typed').value";
+    const replies = [
+      await rig.broker(["read", plantedPage]),
+      await rig.broker(["eval", plantedPage, field]),
+      await rig.broker(["eval", plantedPage, `JSON.stringify(${field})`]),
+      await rig.broker([
+        "eval",
+        plantedPage,
+        `(() => { throw new Error(${field}) })()`,
+      ]),
+      await rig.broker(["held"]),
+    ];
+    for (const reply of replies) {
+      for (const form of heldForms(HELD)) {
+        expect(reply.stdout + reply.stderr).not.toContain(form);
+      }
+    }
+    expect(await rig.ok(["drop", "typed"])).toEqual({ dropped: "typed" });
+
+    const argRefused = await rig.broker(
+      ["store", "argument", "a value on the command line"],
+      { stdin: "" },
+    );
+    expect(argRefused.exitCode).not.toBe(0);
+    expect(argRefused.stderr).toContain("standard input only");
+  }, 30_000);
+
+  test("minimised page stays visible, keeps drawing, has focus, and takes typing", async () => {
+    const url = `${rig.site}/focus-field?case=minimised`;
+    const page = getString(await rig.ok(["open", url]), "page");
+    const winProc = Bun.spawn(
+      [
+        NODE ?? "node",
+        "--input-type=module",
+        "-e",
+        WINDOW_STATE_SCRIPT,
+        String(rig.chrome.port),
+        url,
+        "minimized",
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(await winProc.exited).toBe(0);
+    await sleep(1000);
+    const frames = async () => {
+      const text = getString(await rig.ok(["read", page]), "text");
+      const m = /Frames (\d+)/u.exec(text);
+      return Number.parseInt(m?.[1] ?? "0", 10);
+    };
+    const first = await frames();
+    await sleep(1000);
+    expect(await frames()).toBeGreaterThan(first);
+    expect((await rig.ok(["status", page]))["visibility"]).toBe("visible");
+    expect((await rig.ok(["eval", page, "document.hasFocus()"]))["value"]).toBe(
+      true,
+    );
+    await rig.ok(["type", page, "#field", "typed while minimised"]);
+    expect(
+      (await rig.ok(["eval", page, "document.getElementById('field').value"]))[
+        "value"
+      ],
+    ).toBe("typed while minimised");
+    await rig.ok(["close", page]);
+  }, 30_000);
+
+  test("sign-in replay in a new context leaves no cookie and no password", async () => {
+    const replies: Array<CmdResult> = [];
+    const step = async (
+      args: ReadonlyArray<string>,
+      stdin?: string,
+    ): Promise<Record<string, unknown>> => {
+      const r = await rig.broker(args, stdin !== undefined ? { stdin } : {});
+      replies.push(r);
+      expect(r.exitCode).toBe(0);
+      return parseJsonRecord(r.stdout);
+    };
+
+    const opened = await step(["open", `${rig.site}/login`, "--new-context"]);
+    const openedPage = getString(opened, "page");
+    const openedContext = getString(opened, "context");
+    await step(["type", openedPage, "#email", "it@example.test"]);
+    await step(["click", openedPage, "text=Continue"]);
+    await step(["store", "password"], FAKE_PASSWORD);
+    await step(["type-held", openedPage, "#password", "password"]);
+    expect(
+      (await step(["eq-held", openedPage, "#password", "password"]))["same"],
+    ).toBe("yes");
+    await step(["click", openedPage, "text=Sign in"]);
+    const deadline = Date.now() + 10_000;
+    while (
+      !getString(await step(["read", openedPage]), "text").includes(
+        "Welcome",
+      ) &&
+      Date.now() < deadline
+    ) {
+      await sleep(200);
+    }
+    expect(getString(await step(["read", openedPage]), "text")).toContain(
+      "Welcome, you are signed in",
+    );
+    const heldHere = await step([
+      "open",
+      `${rig.site}/whoami`,
+      "--context",
+      openedContext,
+    ]);
+    expect(
+      getString(await step(["read", getString(heldHere, "page")]), "text"),
+    ).toContain("session=signed-in");
+    await step(["drop", "password"]);
+    await step(["dispose", openedContext]);
+
+    const fresh = await step(["open", `${rig.site}/whoami`, "--new-context"]);
+    expect(
+      getString(await step(["read", getString(fresh, "page")]), "text"),
+    ).toContain("Cookies: none");
+    await step(["dispose", getString(fresh, "context")]);
+    for (const r of replies) {
+      for (const form of heldForms(FAKE_PASSWORD)) {
+        expect(r.stdout + r.stderr).not.toContain(form);
+      }
+    }
+  }, 30_000);
+
+  test("init script runs before page script only in its context", async () => {
+    const scriptPath = path.join(rig.scratch, "init.js");
+    fs.writeFileSync(scriptPath, INIT_SCRIPT, "utf8");
+    const opened = await rig.broker(
+      [
+        "open",
+        `${rig.site}/init-order`,
+        "--new-context",
+        "--init-script",
+        "init.js",
+      ],
+      { cwd: rig.scratch },
+    );
+    expect(opened.exitCode).toBe(0);
+    const first = parseJsonRecord(opened.stdout);
+    const firstPage = getString(first, "page");
+    const firstContext = getString(first, "context");
+    const runs = async (p: string) =>
+      (
+        await rig.ok([
+          "eval",
+          p,
+          "[window.pageSaw ?? null, window.initRuns ?? 0]",
+        ])
+      )["value"];
+    expect(await runs(firstPage)).toEqual([1, 1]);
+    await rig.ok(["nav", firstPage, `${rig.site}/init-order`]);
+    expect(await runs(firstPage)).toEqual([1, 1]);
+    const other = await rig.ok([
+      "open",
+      `${rig.site}/init-order`,
+      "--new-context",
+    ]);
+    expect(await runs(getString(other, "page"))).toEqual([0, 0]);
+    await rig.ok(["dispose", getString(other, "context")]);
+    await rig.ok(["dispose", firstContext]);
+  }, 30_000);
+
+  test("catch writes redirect to private file without loading in any page", async () => {
+    rig.callbacks = [];
+    const callback = `http://localhost:${String(rig.port)}/callback/`;
+    const source = getString(
+      await rig.ok([
+        "open",
+        `http://localhost:${String(rig.port)}/mark?who=source`,
+      ]),
+      "page",
+    );
+    await rig.ok(["nav", source, `${rig.site}/authorize`]);
+    const outFile = path.join(rig.scratch, "caught-url");
+    const watching = Bun.spawn(
+      [
+        NODE ?? "node",
+        BROKER,
+        "catch",
+        source,
+        callback,
+        outFile,
+        "--wait",
+        "30",
+      ],
+      { env: rig.env, stdout: "pipe", stderr: "pipe" },
+    );
+    try {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const st = await rig.ok(["status", source]);
+        if (st["watching"] !== undefined) break;
+        await sleep(100);
+      }
+      await rig.ok(["click", source, "text=Authorize"]);
+      const exitCode = await watching.exited;
+      const out = await new Response(watching.stdout).text();
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(out)).toEqual({
+        caught: true,
+        host: `localhost:${String(rig.port)}`,
+      });
+      expect(fs.readFileSync(outFile, "utf8")).toBe(
+        `${callback}?${CALLBACK_QUERY}`,
+      );
+      expect(fs.statSync(outFile).mode & 0o777).toBe(0o600);
+      expect(rig.callbacks).toEqual([]);
+    } finally {
+      if (watching.exitCode === null) {
+        watching.kill("SIGKILL");
+      }
+      await rig.ok(["close", source]);
+    }
+  }, 30_000);
+});
