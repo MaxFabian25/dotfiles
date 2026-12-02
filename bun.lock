@@ -5,14 +5,14 @@
     "": {
       "name": "agent-dotfiles",
       "dependencies": {
-        "@effect/platform-bun": "4.1.7",
-        "effect": "4.1.7",
+        "@effect/platform-bun": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@effect/tsgo": "0.74.1",
         "@oxlint/plugins": "1.95.0",
         "@types/bun": "1.4.5",
-        "effect-config": "github:MaxFabian25/effect-config#57fb96738dd4f69e1af16ba50b52413ab3dea926",
+        "effect-config": "github:MaxFabian25/effect-config#bf2df01ddf43399bbd7b1315ff6425e6f3b276b9",
         "exceljs": "4.4.0",
         "oxlint": "1.95.0",
         "oxlint-tsgolint": "7.0.2009",
@@ -58,9 +58,9 @@
 
     "@dotfiles/platform": ["@dotfiles/platform@workspace:packages/platform"],
 
-    "@effect/platform-bun": ["@effect/platform-bun@4.1.7", "", { "dependencies": { "@effect/platform-node-shared": "4.1.7" }, "peerDependencies": { "effect": "^4.1.7" } }, "sha512-UWWFcWhpjtV/A1EUBaIGqCghCIAZmKaJndjV2pHdv4M7Rz/mP+jGwaX5zApX6QYc1dz0CXLO0bkhovQGJI5Zhg=="],
+    "@effect/platform-bun": ["@effect/platform-bun@4.2.0", "", { "dependencies": { "@effect/platform-node-shared": "4.2.0" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-cfkZD1TAMFbLqujyMjTrMKiawBS3I6Yaf8piaGXdZvGSyMXYjnGoQaqxi0RB8BG53MWnGnEgprWgQUm/8Rzd9w=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.1.7", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.0" }, "peerDependencies": { "effect": "^4.1.7" } }, "sha512-EDnlB5zL6EW0ahVAeQAUtpuMHc/0yruMLKBsX3nC4Zn3PuG4McWv2A6Rvdk2OUSFM/OFTCclt3sKWNCvk3pEUw=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.0", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg=="],
 
     "@effect/tsgo": ["@effect/tsgo@0.74.1", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.74.1", "@effect/tsgo-darwin-x64": "0.74.1", "@effect/tsgo-linux-arm": "0.74.1", "@effect/tsgo-linux-arm64": "0.74.1", "@effect/tsgo-linux-x64": "0.74.1", "@effect/tsgo-win32-arm64": "0.74.1", "@effect/tsgo-win32-x64": "0.74.1" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-SGfx5zK3mMRDxe5Meli8saW07eQPJTwPhUgFsZ+8uNqWLuHoCHK7Xc2Mv0VWc2X0Z/0YDgwdvwx6bgAsxqxPtw=="],
 
@@ -252,9 +252,9 @@
 
     "duplexer2": ["duplexer2@0.1.4", "", { "dependencies": { "readable-stream": "^2.0.2" } }, "sha512-asLFVfWWtJ90ZyOUHMqk7/S2w2guQKxUI2itj3d92ADHhxUSbCMGi1f1cBcJ7xM1To+pE/Khbwo1yuNbMEPKeA=="],
 
-    "effect": ["effect@4.1.7", "", {}, "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing=="],
+    "effect": ["effect@4.2.0", "", {}, "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ=="],
 
-    "effect-config": ["effect-config@github:MaxFabian25/effect-config#57fb967", { "peerDependencies": { "@effect/tsgo": "^0.74.1", "@oxlint/plugins": "^1.0.0", "effect": "^4.0.0", "oxlint": "^1.0.0", "oxlint-tsgolint": "^7.0.0" }, "optionalPeers": ["@effect/tsgo", "@oxlint/plugins", "oxlint", "oxlint-tsgolint"], "hasInstallScript": true, "bin": { "effect-doctor": "./dist/bin.js" } }, "MaxFabian25-effect-config-57fb967", "sha512-40PXMgliaAp+fO+4bZsiHGEXyBx7K1IG28gJ6wdU2vEusd9iVn5PGF+T3Yi7qCzjIZyUSTjIz3O1+fEykNuHnQ=="],
+    "effect-config": ["effect-config@github:MaxFabian25/effect-config#bf2df01", { "peerDependencies": { "@effect/tsgo": "^0.74.1", "@oxlint/plugins": "^1.0.0", "effect": "^4.2.0", "oxlint": "^1.0.0", "oxlint-tsgolint": "^7.0.0" }, "optionalPeers": ["@effect/tsgo", "@oxlint/plugins", "oxlint", "oxlint-tsgolint"], "hasInstallScript": true, "bin": { "effect-doctor": "./dist/bin.js" } }, "MaxFabian25-effect-config-bf2df01", "sha512-lmznnp7az/lH3lwoIUV08ya5q6LJjOUOLnIwaE/C+M+rOBNUvdn377zP1j8J053MdJn6mi7ArmVV4x7hQpZD1w=="],
 
     "end-of-stream": ["end-of-stream@1.4.5", "", { "dependencies": { "once": "^1.4.0" } }, "sha512-ooEGc6HP26xXq/N+GCGOT0JKCLDGrq2bQUZrQ7gyrJiZANJ/8YDTxTpQBXGMn+WbIQXNVpyWymm7KYVICQnyOg=="],
 
