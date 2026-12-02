@@ -7,6 +7,8 @@ import { stateFolder, osErrorText, wallClockNanos } from "./portable.ts";
 import { clean, endingOf, SyncStep } from "./pull.ts";
 import type { Say, StepRecord } from "./pull.ts";
 import { Files, backupDirectory, contents } from "./sync-files.ts";
+import { which } from "./which.ts";
+import type { WhichOptions } from "./which.ts";
 
 export const SCHEDULE_LABEL = "dev.dotfiles.pull";
 
@@ -17,26 +19,40 @@ export class ScheduleError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-/** What the schedule runs: the Python pull through uv, as schedule.py has it, so that installing a schedule from
- * either engine gives the machine the same timer. The cutover to this engine's pull changes this one function. */
+/** Locate bun for a scheduled pull, preferring a sibling mise shim when PATH points into a versioned mise install so
+ * bun upgrades do not leave timers pointing at a pruned directory. */
+export function resolveBun(options: WhichOptions = {}): string | null {
+  const found = which("bun", options);
+  if (found === null) {
+    return null;
+  }
+  const match = /^(.*)[\\/]installs[\\/]bun[\\/]/u.exec(found);
+  if (match?.[1] === undefined) {
+    return found;
+  }
+  const platform = options.platform ?? process.platform;
+  const shimPath =
+    platform === "win32"
+      ? path.win32.join(match[1], "shims", "bun")
+      : path.posix.join(match[1], "shims", "bun");
+  return which(shimPath, options) ?? found;
+}
+
+/** What the schedule runs: this engine's pull through bun. */
 export function scheduledCommand(
   root: string,
   privateRoot: string,
-  uv: string | null,
+  bun: string | null,
 ): Array<string> {
-  if (uv === null) {
+  if (bun === null) {
     throw new ScheduleError({
-      message: "Install uv before scheduling dotfiles",
+      message: "Install bun before scheduling dotfiles",
     });
   }
   return [
-    uv,
-    "run",
-    "--locked",
-    "--project",
-    root,
-    "python",
-    path.join(root, "pull.py"),
+    bun,
+    path.join(root, "packages", "cli", "src", "index.ts"),
+    "pull",
     "--root",
     root,
     "--private",
@@ -294,7 +310,7 @@ export interface ScheduleOptions {
   readonly home: string;
   readonly platform: NodeJS.Platform;
   readonly env: Readonly<Record<string, string | undefined>>;
-  readonly uv: string | null;
+  readonly bun: string | null;
   readonly user: string;
   readonly uid: number;
   readonly say: Say;
@@ -312,7 +328,7 @@ export const schedule = (options: ScheduleOptions) =>
     const run = Effect.gen(function* () {
       const argv = yield* Effect.try({
         try: () =>
-          scheduledCommand(options.root, options.privateRoot, options.uv),
+          scheduledCommand(options.root, options.privateRoot, options.bun),
         catch: (error) =>
           error instanceof ScheduleError
             ? error

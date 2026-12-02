@@ -4,13 +4,21 @@ import * as path from "node:path";
 import { Effect } from "effect";
 import {
   renderSchedule,
+  resolveBun,
   schedule,
   scheduledCommand,
   SyncStep,
   windowsCommandLine,
 } from "../src/index.ts";
 import type { Registration, ScheduleOptions, Status } from "../src/index.ts";
-import { ENV, fakeSync, listener, Pair, PYTHON } from "./pull-fixtures.ts";
+import {
+  ENV,
+  fakeSync,
+  listener,
+  Pair,
+  PYTHON,
+  tempRoot,
+} from "./pull-fixtures.ts";
 
 // Each case runs git and child processes, which take seconds on a Windows runner.
 setDefaultTimeout(60_000);
@@ -28,15 +36,15 @@ function tag(xml: string, name: string): string | null {
 
 describe("the Windows schedule", () => {
   test("has one indefinite half-hour clock and an immediate logon trigger", () => {
-    const files = renderSchedule(
-      "win32",
-      "/home/fixture",
-      ["python.exe", "pull.py", "--private", "C:\\my repo"],
-      {
-        nowMs: Date.parse("2026-10-15T23:59:30.123Z"),
-        user: "fixture",
-      },
+    const argv = scheduledCommand(
+      "C:\\dotfiles",
+      "C:\\my repo",
+      "C:\\mise\\shims\\bun.exe",
     );
+    const files = renderSchedule("win32", "/home/fixture", argv, {
+      nowMs: Date.parse("2026-10-15T23:59:30.123Z"),
+      user: "fixture",
+    });
     expect(files.map(([target]) => target)).toEqual([
       path.join("/home/fixture", ".local/state/dotfiles", "pull-task.xml"),
     ]);
@@ -52,9 +60,16 @@ describe("the Windows schedule", () => {
       "<LogonTrigger><Enabled>true</Enabled><UserId>fixture</UserId></LogonTrigger>",
     );
     expect(tag(xml, "LogonType")).toBe("InteractiveToken");
+    const cliEntry = path.join(
+      "C:\\dotfiles",
+      "packages",
+      "cli",
+      "src",
+      "index.ts",
+    );
     expect([tag(xml, "Command"), tag(xml, "Arguments")]).toEqual([
-      "python.exe",
-      'pull.py --private "C:\\my repo"',
+      "C:\\mise\\shims\\bun.exe",
+      `${cliEntry} pull --root C:\\dotfiles --private "C:\\my repo" --update --apply`,
     ]);
   });
 
@@ -68,25 +83,27 @@ describe("the Windows schedule", () => {
 });
 
 describe("the Linux and macOS schedules", () => {
-  test("the service runs the quoted command and the timer starts it every half hour", () => {
+  test("the service runs the quoted bun pull command and the timer starts it every half hour", () => {
     const home = "/home/fixture";
-    const files = renderSchedule(
-      "linux",
-      home,
-      ["/usr/bin/python3", "/repo/pull.py", "--private", '/my "100%" repo'],
-      {
-        nowMs: 0,
-        user: "fixture",
-      },
+    const argv = scheduledCommand(
+      "/repo",
+      '/my "100%" repo',
+      "/home/fixture/.local/share/mise/shims/bun",
     );
+    const files = renderSchedule("linux", home, argv, {
+      nowMs: 0,
+      user: "fixture",
+    });
     const folder = path.join(home, ".config/systemd/user");
     expect(files.map(([target]) => target)).toEqual([
       path.join(folder, "dotfiles-pull.service"),
       path.join(folder, "dotfiles-pull.timer"),
     ]);
     const service = new TextDecoder().decode(files[0]?.[1]).split("\n");
+    const cliEntry = path.join("/repo", "packages", "cli", "src", "index.ts");
+    const escapedCli = cliEntry.replaceAll("\\", "\\\\");
     expect(service).toContain(
-      'ExecStart="/usr/bin/python3" "/repo/pull.py" "--private" "/my \\"100%%\\" repo"',
+      `ExecStart="/home/fixture/.local/share/mise/shims/bun" "${escapedCli}" "pull" "--root" "/repo" "--private" "/my \\"100%%\\" repo" "--update" "--apply"`,
     );
     expect(new TextDecoder().decode(files[1]?.[1]).split("\n")).toContain(
       "OnUnitActiveSec=30min",
@@ -96,7 +113,11 @@ describe("the Linux and macOS schedules", () => {
   test.skipIf(PYTHON === null)(
     "the launch agent is the property list Python's plistlib writes",
     () => {
-      const argv = ["/bin/uv", "run", "a&b<c>"];
+      const argv = scheduledCommand(
+        "/repo",
+        "/a&b<c>",
+        "/Users/fixture/.local/share/mise/shims/bun",
+      );
       const [[target, data] = ["", new Uint8Array()]] = renderSchedule(
         "darwin",
         "/Users/fixture",
@@ -130,15 +151,11 @@ describe("the Linux and macOS schedules", () => {
     },
   );
 
-  test("the pull runs through uv on the locked project, and scheduling needs uv", () => {
-    expect(scheduledCommand("/repo", "/private", "/bin/uv")).toEqual([
-      "/bin/uv",
-      "run",
-      "--locked",
-      "--project",
-      "/repo",
-      "python",
-      path.join("/repo", "pull.py"),
+  test("the pull runs through bun on the CLI entry point, and scheduling needs bun", () => {
+    expect(scheduledCommand("/repo", "/private", "/bin/bun")).toEqual([
+      "/bin/bun",
+      path.join("/repo", "packages", "cli", "src", "index.ts"),
+      "pull",
       "--root",
       "/repo",
       "--private",
@@ -147,8 +164,68 @@ describe("the Linux and macOS schedules", () => {
       "--apply",
     ]);
     expect(() => scheduledCommand("/repo", "/private", null)).toThrow(
-      "Install uv before scheduling dotfiles",
+      "Install bun before scheduling dotfiles",
     );
+  });
+
+  test("resolveBun prefers a sibling mise shim over a versioned mise install", () => {
+    const root = tempRoot("dotfiles-resolve-bun-");
+    const isWin = process.platform === "win32";
+    const exe = isWin ? "bun.exe" : "bun";
+    const writeExe = (file: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "");
+      if (!isWin) {
+        fs.chmodSync(file, 0o755);
+      }
+    };
+    try {
+      const installBin = path.join(
+        root,
+        "mise",
+        "installs",
+        "bun",
+        "1.4.5",
+        "bin",
+      );
+      const installedBun = path.join(installBin, exe);
+      writeExe(installedBun);
+
+      // Without a sibling shim, resolveBun keeps the versioned install from PATH.
+      expect(
+        resolveBun({
+          env: { PATH: installBin, NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" },
+        }),
+      ).toBe(installedBun);
+
+      // With a sibling mise shim present, resolveBun prefers the stable shim path.
+      const shimBun = path.join(root, "mise", "shims", exe);
+      writeExe(shimBun);
+      expect(
+        resolveBun({
+          env: { PATH: installBin, NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" },
+        }),
+      ).toBe(shimBun);
+
+      // A non-mise bun path is returned as-is.
+      const plainBin = path.join(root, "bin");
+      const plainBun = path.join(plainBin, exe);
+      writeExe(plainBun);
+      expect(
+        resolveBun({
+          env: { PATH: plainBin, NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" },
+        }),
+      ).toBe(plainBun);
+
+      // Missing bun on PATH returns null.
+      expect(
+        resolveBun({
+          env: { PATH: "", NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" },
+        }),
+      ).toBeNull();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -177,7 +254,7 @@ describe("schedule --install", () => {
       home: p.home,
       platform,
       env: { ...ENV, CODEX_HOME: undefined },
-      uv: "/bin/uv",
+      bun: "/bin/bun",
       user: "fixture",
       uid: 1000,
       say: heard.say,
@@ -243,7 +320,7 @@ describe("schedule --install", () => {
         home: p.home,
         platform: "linux",
         env: ENV,
-        uv: "/bin/uv",
+        bun: "/bin/bun",
         user: "fixture",
         uid: 1000,
         say: listener().say,
@@ -270,7 +347,7 @@ describe("schedule --install", () => {
         home: p.home,
         platform: "linux",
         env: ENV,
-        uv: "/bin/uv",
+        bun: "/bin/bun",
         user: "fixture",
         uid: 1000,
         say: heard.say,
