@@ -191,38 +191,28 @@ describe("the Linux and macOS schedules", () => {
       const installedBun = path.join(installBin, exe);
       writeExe(installedBun);
 
+      const envFor = (dir: string) => ({
+        PATH: dir,
+        PATHEXT: ".exe",
+        NODEFAULTCURRENTDIRECTORYINEXEPATH: "1",
+      });
+
       // Without a sibling shim, resolveBun keeps the versioned install from PATH.
-      expect(
-        resolveBun({
-          env: { PATH: installBin, NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" },
-        }),
-      ).toBe(installedBun);
+      expect(resolveBun({ env: envFor(installBin) })).toBe(installedBun);
 
       // With a sibling mise shim present, resolveBun prefers the stable shim path.
       const shimBun = path.join(root, "mise", "shims", exe);
       writeExe(shimBun);
-      expect(
-        resolveBun({
-          env: { PATH: installBin, NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" },
-        }),
-      ).toBe(shimBun);
+      expect(resolveBun({ env: envFor(installBin) })).toBe(shimBun);
 
       // A non-mise bun path is returned as-is.
       const plainBin = path.join(root, "bin");
       const plainBun = path.join(plainBin, exe);
       writeExe(plainBun);
-      expect(
-        resolveBun({
-          env: { PATH: plainBin, NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" },
-        }),
-      ).toBe(plainBun);
+      expect(resolveBun({ env: envFor(plainBin) })).toBe(plainBun);
 
       // Missing bun on PATH returns null.
-      expect(
-        resolveBun({
-          env: { PATH: "", NODEFAULTCURRENTDIRECTORYINEXEPATH: "1" },
-        }),
-      ).toBeNull();
+      expect(resolveBun({ env: envFor("") })).toBeNull();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
