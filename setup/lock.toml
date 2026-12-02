@@ -5,8 +5,8 @@ intent = "sha256:a1977d1be585976998961efcffe9d2085c032fd5ce132f001c82305da6e9db2
 placements = { agents = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d", claude = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d" }
 
 [browser-and-computer-use]
-intent = "sha256:ce3943d54a93f1b38c934670921c269eab1e0c73029c3c888b57f230168b10d6"
-placements = { agents = "sha256:aac6ae64d152aa8829315dbd024236fee01e49499a45e6095468f36e938e7d6e", claude = "sha256:aac6ae64d152aa8829315dbd024236fee01e49499a45e6095468f36e938e7d6e" }
+intent = "sha256:1b0cce3e6afa2306c4c44353a2137bfb7fe35eeb247351de266126626cbdd99f"
+placements = { agents = "sha256:6c8a725ab02e250d532fc01d4e68baf10aaf4fb4ba868175250aceda8a8147c1", claude = "sha256:6c8a725ab02e250d532fc01d4e68baf10aaf4fb4ba868175250aceda8a8147c1" }
 
 [build-iterated-agentic-loop]
 intent = "sha256:50dc05abdc9538dfb77c63c9fe87b73e9efebdbf9b48444f4e9f27038e35e06f"
@@ -42,15 +42,15 @@ intent = "sha256:631a5da12b61bdb0d8c17505d7261408b9d35ae3d445e30fc2e78589b463cf0
 intent = "sha256:6f472bab5405540be5140cb16d982cc89f3ff3518b4fde3074e3a41ab0c8926a"
 
 [excel-com-wsl]
-intent = "sha256:ec044c7b2d4e424ccf882d5e8ff3e168e73e108cceee18734134e26b8e4a4361"
-placements = { agents = "sha256:1de6da7042c521b71614460ebb7b400dcc98f74d9f199c5cd4efac605283cce4", claude = "sha256:1de6da7042c521b71614460ebb7b400dcc98f74d9f199c5cd4efac605283cce4" }
+intent = "sha256:759edeff9234dabae5930c69e97aa61c1f7aaa5abb11e10cf71ffbb50ab9a65c"
+placements = { agents = "sha256:cc1b100a9e327b8fb993b32df35b627292ee1a7817050daa5794fcc99ec65a5b", claude = "sha256:cc1b100a9e327b8fb993b32df35b627292ee1a7817050daa5794fcc99ec65a5b" }
 
 [financial-analysis]
 intent = "sha256:1bfca8d696fcf219546f3bdda4239b23b68b1b88147a3bf57e3821a57947d67c"
 
 [imagegen]
-intent = "sha256:d6c6413f4a655ef3946375b90a9ce7e953b10d1336f84b79bd7d2f13bf430e2d"
-placements = { claude = "sha256:93ac8938eda0841a1a7922d9dc2bbee052a0acf976a89c2aad2acb43ac3263e2" }
+intent = "sha256:857a5c91db4a9dbd15da44b615788faecc783f3b6d718255114eee89064ba8bf"
+placements = { claude = "sha256:e49ee306687cbced35071d79dd0b870f991965f6bc2cb36fa3a25052eb72b9aa" }
 
 [impeccable]
 intent = "sha256:395b1a8ec8c8a8594abe4ebf270868f8b0ba166d164a82e4b8b795d111f1ef25"
@@ -91,12 +91,12 @@ codex = { version = "0.1.0+upstream.ced39776fdf8.codex1", tree = "sha256:dd58dba
 claude = { version = "0.1.0+codex-aligned.f6c9d03c5fcf", tree = "sha256:7f6768983aa85ee443f728165e7065076ccb34b10e442535e68f7380419730fc" }
 
 [planted-error-checks]
-intent = "sha256:f4161b861097581a72d22991910958b5bc93fe0fbc9a6e4d3a26bfd92f21636f"
-placements = { agents = "sha256:0cce6ac3f12eba7932e85638f7d2bc9053940d7318a03b6155d5869618ce295e", claude = "sha256:0cce6ac3f12eba7932e85638f7d2bc9053940d7318a03b6155d5869618ce295e" }
+intent = "sha256:eac508dca4af4d0c9186809468fbc476d3898656639dce7708cbe7d2402f15a9"
+placements = { agents = "sha256:023c872db02e99f291e4ebf261496f8165b9985615f2d5eccad15422f4711aaf", claude = "sha256:023c872db02e99f291e4ebf261496f8165b9985615f2d5eccad15422f4711aaf" }
 
 [powerpoint-com-wsl]
-intent = "sha256:810f565fa34ecc2f928a44014c1925f5b3461654fff128530330642633570c0c"
-placements = { agents = "sha256:b8acb05a9045c2e40db04e2d773705d982b05748b3e22b53c4d01d7630bfe543", claude = "sha256:b8acb05a9045c2e40db04e2d773705d982b05748b3e22b53c4d01d7630bfe543" }
+intent = "sha256:3efada483d0879e6dd3e21bdaf951b813a25c720869621875bb560689e4dfbbe"
+placements = { agents = "sha256:cd47c1be432210cdfbc999c24d3e0dcc23c969aa3cb8ce9c2c5bf510a9664e7e", claude = "sha256:cd47c1be432210cdfbc999c24d3e0dcc23c969aa3cb8ce9c2c5bf510a9664e7e" }
 
 [private-equity]
 intent = "sha256:0ed2c0e168ba151097399cfcf6e5e064dd1089b87cda571324a89ceb9f30f5d8"

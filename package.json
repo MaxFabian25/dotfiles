@@ -26,14 +26,14 @@
     "verify": "bun run check && bun run format:check && bun run doctor && bun run test && bun run verify:faults"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.1.7",
-    "effect": "4.1.7"
+    "@effect/platform-bun": "4.2.0",
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@effect/tsgo": "0.74.1",
     "@oxlint/plugins": "1.95.0",
     "@types/bun": "1.4.5",
-    "effect-config": "github:MaxFabian25/effect-config#57fb96738dd4f69e1af16ba50b52413ab3dea926",
+    "effect-config": "github:MaxFabian25/effect-config#bf2df01ddf43399bbd7b1315ff6425e6f3b276b9",
     "exceljs": "4.4.0",
     "oxlint": "1.95.0",
     "oxlint-tsgolint": "7.0.2009",
