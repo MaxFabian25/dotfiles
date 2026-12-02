@@ -34,6 +34,10 @@ const shaped = Schema.is(HookDocument);
 const Manifest = Schema.Struct({
   files: Schema.Record(Schema.String, Schema.String),
   registrations: Schema.Record(Schema.String, Schema.Unknown),
+  replaces: Schema.optional(
+    Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  ),
+  requiresAgentBundle: Schema.optional(Schema.Boolean),
 });
 // oxlint-disable-next-line anti-slop/require-excess-property-error -- Python reads only "files" and "registrations", so another key is ignored
 const decodeManifest = Schema.decodeUnknownSync(Manifest, {
@@ -117,6 +121,7 @@ function commandOf(hook: Json): Json {
 export function mergeHooks(
   current: Readonly<Record<string, Json>>,
   wanted: Readonly<Record<string, ReadonlyArray<Group>>>,
+  replacedCommands: ReadonlySet<string> = new Set(),
 ): Record<string, Json> {
   const result: Record<string, Json> = structuredClone({ ...current });
   const existing = isPlainRecord(result["hooks"]) ? result["hooks"] : {};
@@ -141,9 +146,13 @@ export function mergeHooks(
         continue;
       }
       const hooks: ReadonlyArray<Json> = group["hooks"];
-      const others = hooks.filter(
-        (hook) => !scripts(commandOf(hook)).some((name) => owned.has(name)),
-      );
+      const others = hooks.filter((hook) => {
+        const command = commandOf(hook);
+        return (
+          !(typeof command === "string" && replacedCommands.has(command)) &&
+          !scripts(command).some((name) => owned.has(name))
+        );
+      });
       if (others.length === hooks.length) {
         kept.push(group);
       } else if (others.length > 0) {
@@ -169,6 +178,52 @@ function parseJson(text: string, where: string): Json {
       message: `${where}: ${error instanceof Error ? error.message : String(error)}`,
     });
   }
+}
+
+function verifyAgentBundle(home: string): void {
+  const libDir = path.join(home, ".local", "lib", "agent");
+  const runtime = path.join(libDir, "runtime", "bun.exe");
+  const config = path.join(libDir, "runtime", "bunfig.toml");
+  const bundle = path.join(libDir, "current", "agent.js");
+  for (const file of [runtime, config, bundle]) {
+    if (!isFile(file))
+      throw new HomeFilesError({
+        message: `Missing ${file}; deliver the Windows agent bundle before changing hook registrations`,
+      });
+  }
+  if (
+    fs
+      .readFileSync(config, "utf8")
+      .split(/\r?\n/u)
+      .some((line) => line.trim() && !line.trimStart().startsWith("#"))
+  ) {
+    throw new HomeFilesError({
+      message: `The Windows agent Bun config must hold only comments: ${config}`,
+    });
+  }
+  const proc = Bun.spawnSync(
+    [runtime, "--no-env-file", `--config=${config}`, bundle, "self-test"],
+    {
+      cwd: libDir,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+    },
+  );
+  if (proc.exitCode !== 0 || proc.signalCode)
+    throw new HomeFilesError({
+      message: `Windows agent self-test failed: ${proc.stderr.toString().trim() || proc.signalCode || proc.exitCode}`,
+    });
+  const result = parseJson(proc.stdout.toString(), "Windows agent self-test");
+  if (
+    !isPlainRecord(result) ||
+    result["ok"] !== true ||
+    result["securityGuardChecked"] !== true
+  )
+    throw new HomeFilesError({
+      message: "Windows agent self-test did not verify the security guard",
+    });
 }
 
 /** Deliver the Windows selection of the private checkout's home files, which windows-hooks.json names, and register
@@ -214,9 +269,26 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
       ]),
     );
     const registrations = renderRegistrations(manifest.registrations, home);
+    const replaces = Object.fromEntries(
+      Object.entries(manifest.replaces ?? {}).map(([host, commands]) => [
+        host,
+        new Set(
+          commands
+            .map((command) => renderRegistrations(command, home))
+            .filter(
+              (command): command is string => typeof command === "string",
+            ),
+        ),
+      ]),
+    );
     if (
       !isPlainRecord(registrations) ||
-      Object.keys(registrations).some((host) => !(host in TARGETS)) ||
+      Object.keys(registrations).some(
+        (host) => !Object.hasOwn(TARGETS, host),
+      ) ||
+      Object.keys(replaces).some(
+        (host) => !Object.hasOwn(registrations, host),
+      ) ||
       !Object.values(registrations).every(
         (document) => isPlainRecord(document) && shaped(document),
       )
@@ -232,7 +304,8 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
         });
       }
     }
-    return { sources, registrations };
+    if (manifest.requiresAgentBundle) verifyAgentBundle(home);
+    return { sources, registrations, replaces };
   });
   if (planned === null) {
     return { written: [], left: [] } satisfies Delivery;
@@ -258,6 +331,11 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
   const files = new Files(
     path.join(state, "home-file-backups", utcStamp(yield* wallClockNanos)),
   );
+  const pending: Array<{
+    readonly target: string;
+    readonly before: Uint8Array | null;
+    readonly after: Uint8Array;
+  }> = [];
   for (const [host, wanted] of Object.entries(planned.registrations)) {
     const relativeTarget = host === "claude" ? TARGETS.claude : TARGETS.codex;
     const target = path.join(home, ...relativeTarget.split("/"));
@@ -277,16 +355,23 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
         message: `${target}: invalid Windows hook settings`,
       });
     }
-    const after = mergeHooks(current, wanted.hooks ?? {});
+    const after = mergeHooks(
+      current,
+      wanted.hooks ?? {},
+      planned.replaces[host],
+    );
     if (!sameJsonValue(after, current)) {
-      if (options.apply) {
-        yield* files.write(
-          target,
-          new TextEncoder().encode(`${JSON.stringify(after, null, 2)}\n`),
-          before,
-        );
-      }
+      pending.push({
+        target,
+        before,
+        after: new TextEncoder().encode(`${JSON.stringify(after, null, 2)}\n`),
+      });
       written.push(relativeTarget);
+    }
+  }
+  if (options.apply) {
+    for (const { target, before, after } of pending) {
+      yield* files.write(target, after, before);
     }
   }
   return { written, left: delivery.left } satisfies Delivery;
