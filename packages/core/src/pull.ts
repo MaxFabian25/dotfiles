@@ -119,7 +119,8 @@ export interface Say {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The sync step, which D3a and D3b move into this engine. Until then the default runs the checkout's own sync.py.
+// The sync step: by default runs the release checkout's own Bun/Effect TS sync CLI in a subprocess, so a self-updating
+// pull runs the newly fast-forwarded release's engine. The Python sync.py runner remains available for callers and tests.
 
 export interface SyncRequest {
   readonly root: string;
@@ -148,6 +149,19 @@ export class SyncStep extends Context.Service<
     ) => Effect.Effect<Status, SyncStepError>;
   }
 >()("@dotfiles/core/pull/SyncStep") {
+  /** The Bun/Effect TS sync CLI of the release checkout, run in a subprocess so a self-updating pull runs the newly
+   * fast-forwarded release's engine. Like sync.py, it writes its status to a per-run ending file and exits 0. */
+  static readonly bun = SyncStep.bunWith(null);
+
+  /** The Bun sync run by runtime, the program and leading arguments that run a TypeScript file, or with null by the
+   * current Bun executable (`process.execPath`). */
+  static bunWith(runtime: ReadonlyArray<string> | null) {
+    return Layer.succeed(
+      SyncStep,
+      SyncStep.of({ run: (request) => runBunSync(request, runtime) }),
+    );
+  }
+
   /** The Python sync.py of the release, through uv. A sync that crashes exits 1, as one that leaves managed changes
    * does, so the sync writes its status to a file made for that one run under the state folder as its last act and
    * exits 0. Only that pair counts: a traceback, a kill or a record that cannot be read is a stop. */
@@ -235,6 +249,112 @@ function pythonExecutable(
     : path.join(root, ".venv", "bin", "python");
 }
 
+const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
+  request: SyncRequest,
+  label: string,
+  prefix: ReadonlyArray<string>,
+  displayExecutable: string,
+  entry: ReadonlyArray<string>,
+) {
+  // The record folder sits under the state folder, not in the temp folder, which programs other than this one clean.
+  const records = path.join(request.state, "sync-endings");
+  const now = yield* Clock.currentTimeMillis;
+  const folder = yield* Effect.try({
+    try: () => {
+      fs.mkdirSync(records, { recursive: true });
+      removeLeftovers(records, now);
+      return fs.mkdtempSync(path.join(records, "sync-"));
+    },
+    catch: (error) => new SyncStepError({ message: osErrorText(error) }),
+  });
+  const ending = path.join(folder, "ending.json");
+  const command = [
+    ...prefix,
+    ...entry,
+    "--public",
+    path.join(request.root, "setup"),
+    request.apply ? "--apply" : "--check",
+    ...(request.privateRoot === null
+      ? []
+      : ["--private", path.join(request.privateRoot, "setup")]),
+    ...(request.notes ? ["--notes"] : []),
+    "--ending",
+    ending,
+  ];
+  return yield* Effect.gen(function* () {
+    const result = yield* runTree({
+      cmd: command,
+      cwd: request.root,
+      timeoutSeconds: request.timeoutSeconds,
+      stdout: request.stdout,
+      stderr: "inherit",
+      stopWithCaller: true,
+    }).pipe(
+      Effect.catchTags({
+        // str(subprocess.TimeoutExpired), with the command pull.py runs: the release's executable, not uv's prefix.
+        TreeTimeoutError: () =>
+          new SyncStepError({
+            message: `Command '[${[displayExecutable, ...command.slice(prefix.length)].map(pythonRepr).join(", ")}]' timed out after ${String(request.timeoutSeconds)} seconds`,
+          }),
+        TreeSpawnError: (error) =>
+          new SyncStepError({
+            message: `${label} did not start: ${error.message}`,
+          }),
+      }),
+    );
+    const code = result.exitCode;
+    const status = yield* Effect.try({
+      try: () => {
+        if (!fs.existsSync(ending)) {
+          return null;
+        }
+        return parseStatus(utf8(new Uint8Array(fs.readFileSync(ending))));
+      },
+      catch: (error) =>
+        new SyncStepError({
+          message: `${label} exited ${String(code)}, and its record of how it ended cannot be read: ${osErrorText(error)}; ${LOOK}`,
+        }),
+    });
+    if (status === null) {
+      const crash = code === 0 ? "" : ", as after a crash or a kill";
+      return yield* new SyncStepError({
+        message: `${label} exited ${String(code)} without recording how it ended${crash}; ${LOOK}`,
+      });
+    }
+    if (code !== 0) {
+      return yield* new SyncStepError({
+        message: `${label} recorded status ${String(status)} and then exited ${String(code)}; ${LOOK}`,
+      });
+    }
+    return status;
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        // A folder that Windows will not yet let go of must not turn a sync that ended well into a stop.
+        try {
+          fs.rmSync(folder, { recursive: true, force: true });
+        } catch {
+          // The next sync removes it once it is a day old.
+        }
+      }),
+    ),
+  );
+});
+
+const runBunSync = Effect.fn("runBunSync")(function* (
+  request: SyncRequest,
+  runtime: ReadonlyArray<string> | null,
+) {
+  const bun = runtime ?? [process.execPath];
+  return yield* runSyncSubprocess(
+    request,
+    "dotfiles sync",
+    bun,
+    bun[0] ?? process.execPath,
+    [path.join(request.root, "packages", "cli", "src", "index.ts"), "sync"],
+  );
+});
+
 const runPythonSync = Effect.fn("runPythonSync")(function* (
   request: SyncRequest,
   interpreter: ReadonlyArray<string> | null,
@@ -258,88 +378,12 @@ const runPythonSync = Effect.fn("runPythonSync")(function* (
       message: "uv is not on PATH to run sync.py",
     });
   }
-  // The record folder sits under the state folder, not in the temp folder, which programs other than this one clean.
-  const records = path.join(request.state, "sync-endings");
-  const now = yield* Clock.currentTimeMillis;
-  const folder = yield* Effect.try({
-    try: () => {
-      fs.mkdirSync(records, { recursive: true });
-      removeLeftovers(records, now);
-      return fs.mkdtempSync(path.join(records, "sync-"));
-    },
-    catch: (error) => new SyncStepError({ message: osErrorText(error) }),
-  });
-  const ending = path.join(folder, "ending.json");
-  const command = [
-    ...python,
-    path.join(request.root, "sync.py"),
-    "--public",
-    path.join(request.root, "setup"),
-    request.apply ? "--apply" : "--check",
-    ...(request.privateRoot === null
-      ? []
-      : ["--private", path.join(request.privateRoot, "setup")]),
-    ...(request.notes ? ["--notes"] : []),
-    "--ending",
-    ending,
-  ];
-  return yield* Effect.gen(function* () {
-    const result = yield* runTree({
-      cmd: command,
-      cwd: request.root,
-      timeoutSeconds: request.timeoutSeconds,
-      stdout: request.stdout,
-      stderr: "inherit",
-      stopWithCaller: true,
-    }).pipe(
-      Effect.catchTags({
-        // str(subprocess.TimeoutExpired), with the command pull.py runs: the release's Python, not uv's prefix.
-        TreeTimeoutError: () =>
-          new SyncStepError({
-            message: `Command '[${[pythonExecutable(request.root, interpreter), ...command.slice(python.length)].map(pythonRepr).join(", ")}]' timed out after ${String(request.timeoutSeconds)} seconds`,
-          }),
-        TreeSpawnError: (error) =>
-          new SyncStepError({
-            message: `sync.py did not start: ${error.message}`,
-          }),
-      }),
-    );
-    const code = result.exitCode;
-    const status = yield* Effect.try({
-      try: () => {
-        if (!fs.existsSync(ending)) {
-          return null;
-        }
-        return parseStatus(utf8(new Uint8Array(fs.readFileSync(ending))));
-      },
-      catch: (error) =>
-        new SyncStepError({
-          message: `sync.py exited ${String(code)}, and its record of how it ended cannot be read: ${osErrorText(error)}; ${LOOK}`,
-        }),
-    });
-    if (status === null) {
-      const crash = code === 0 ? "" : ", as after a crash or a kill";
-      return yield* new SyncStepError({
-        message: `sync.py exited ${String(code)} without recording how it ended${crash}; ${LOOK}`,
-      });
-    }
-    if (code !== 0) {
-      return yield* new SyncStepError({
-        message: `sync.py recorded status ${String(status)} and then exited ${String(code)}; ${LOOK}`,
-      });
-    }
-    return status;
-  }).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        // A folder that Windows will not yet let go of must not turn a sync that ended well into a stop.
-        try {
-          fs.rmSync(folder, { recursive: true, force: true });
-        } catch {
-          // The next sync removes it once it is a day old.
-        }
-      }),
-    ),
+  return yield* runSyncSubprocess(
+    request,
+    "sync.py",
+    python,
+    pythonExecutable(request.root, interpreter),
+    [path.join(request.root, "sync.py")],
   );
 });
 

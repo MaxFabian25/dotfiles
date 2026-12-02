@@ -44,7 +44,6 @@ import {
   setupForPlatform,
   staleEntries,
   takeClaim,
-  endingOf,
   helpEnding,
   LOCK_WAIT_SECONDS,
   pull,
@@ -59,7 +58,6 @@ import type {
   Package,
   Plan,
   Say,
-  Status,
   TargetOs,
   Visibility,
 } from "@dotfiles/core";
@@ -914,19 +912,6 @@ const finish = Effect.fn("finish")(function* (ending: Ending, json: boolean) {
   return ending.exitCode;
 });
 
-const stopped = Effect.fn("stopped")(function* (
-  command: Ending["command"],
-  json: boolean,
-  status: Status,
-  reason: string,
-) {
-  yield* Console.error(`Dotfiles ${command} stopped: ${reason}`);
-  return yield* finish(endingOf(command, status, [], reason), json);
-});
-
-const NO_APPLY =
-  "--apply waits for this engine's sync apply (D3b); until then `uv run --locked python pull.py --apply` applies";
-
 /** The flags of pull.py or schedule.py, with --json, which only this engine has. */
 interface ScriptFlags {
   readonly values: ReadonlyArray<string>;
@@ -1148,8 +1133,6 @@ const runPull = Effect.fn("runPull")(function* (
   const text = values.get("--wait");
   const wait =
     text === undefined ? LOCK_WAIT_SECONDS : (pythonFloat(text) ?? 0);
-  // D3d deletes the next line, once SyncStep can apply through this engine.
-  if (booleans.has("--apply")) return yield* stopped("pull", json, 2, NO_APPLY);
   const privateArg = values.get("--private");
   const ending = yield* pull({
     root: resolved(values.get("--root") ?? ENGINE_ROOT),
@@ -1164,7 +1147,7 @@ const runPull = Effect.fn("runPull")(function* (
     command: process.argv.join(" "),
     say: sayFor(json),
     syncStdout: json ? 2 : "inherit",
-  }).pipe(Effect.provide(Layer.mergeAll(ProcessLock.layer, SyncStep.python)));
+  }).pipe(Effect.provide(Layer.mergeAll(ProcessLock.layer, SyncStep.bun)));
   return yield* finish(ending, json);
 });
 
@@ -1206,7 +1189,7 @@ const runSchedule = Effect.fn("runSchedule")(function* (
     uid: process.getuid?.() ?? 0,
     say: sayFor(json),
     syncStdout: json ? 2 : "inherit",
-  }).pipe(Effect.provide(SyncStep.python));
+  }).pipe(Effect.provide(SyncStep.bun));
   return yield* finish(ending, json);
 });
 

@@ -23,6 +23,7 @@ import {
   listener,
   Pair,
   PYTHON,
+  recordingBunSync,
   recordingSync,
   runPull,
   tempRoot,
@@ -1066,5 +1067,190 @@ describe.skipIf(PYTHON === null)("the Python sync step", () => {
       sync: SyncStep.pythonWith(python),
     });
     expect([ending.exitCode, ending.status]).toEqual([1, "changes-remain"]);
+  });
+});
+
+describe("the Bun sync step", () => {
+  const ENTRY = path.join("packages", "cli", "src", "index.ts");
+
+  async function sync(
+    root: string,
+    text: string,
+    request: Partial<SyncRequest> = {},
+  ) {
+    const entry = path.join(root, ENTRY);
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    fs.writeFileSync(entry, text);
+    return Effect.runPromise(
+      Effect.result(
+        Effect.gen(function* () {
+          const step = yield* SyncStep;
+          return yield* step.run({
+            root,
+            privateRoot: null,
+            state: path.join(root, "state"),
+            apply: false,
+            notes: false,
+            timeoutSeconds: 60,
+            stdout: "inherit",
+            ...request,
+          });
+        }).pipe(Effect.provide(SyncStep.bun)),
+      ),
+    );
+  }
+
+  test("the status a Bun sync recorded before it exited 0 is the step's result", async () => {
+    const root = tempRoot();
+    for (const status of [0, 1, 2, 3] as const) {
+      expect(await sync(root, recordingBunSync(status))).toEqual(
+        Result.succeed(status),
+      );
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("a Bun sync that did not end by recording its status is a stop that names its exit", async () => {
+    const root = tempRoot();
+    const crashed =
+      "dotfiles sync exited 1 without recording how it ended, as after a crash or a kill; ";
+    for (const [text, head] of [
+      ['throw new Error("a stand-in sync that crashes");\n', crashed],
+      ["process.exit(1);\n", crashed],
+      [
+        "process.exit(0);\n",
+        "dotfiles sync exited 0 without recording how it ended; ",
+      ],
+      [
+        recordingBunSync(1, "process.exit(1);"),
+        "dotfiles sync recorded status 1 and then exited 1; ",
+      ],
+      [
+        recordingBunSync(0, "process.exit(2);"),
+        "dotfiles sync recorded status 0 and then exited 2; ",
+      ],
+    ] as const) {
+      const stop = failure(await sync(root, text));
+      expect(stop).toStartWith(head);
+      expect(stop).toEndWith("; its own output above, if any, says why");
+    }
+    const unreadable =
+      "dotfiles sync exited 0, and its record of how it ended cannot be read: ";
+    for (const status of [true, "0", 4]) {
+      expect(failure(await sync(root, recordingBunSync(status)))).toStartWith(
+        unreadable,
+      );
+    }
+    for (const record of ["{", "null", "[0]"]) {
+      expect(
+        failure(
+          await sync(
+            root,
+            recordingBunSync(
+              0,
+              `fs.writeFileSync(ending, ${JSON.stringify(record)}, "utf8");`,
+            ),
+          ),
+        ),
+      ).toStartWith(unreadable);
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a Bun sync a signal ends is named by minus the signal's number",
+    async () => {
+      const root = tempRoot();
+      expect(
+        failure(await sync(root, 'process.kill(process.pid, "SIGKILL");\n')),
+      ).toStartWith(
+        "dotfiles sync exited -9 without recording how it ended, as after a crash or a kill; ",
+      );
+      fs.rmSync(root, { recursive: true, force: true });
+    },
+  );
+
+  test("a Bun sync past its time limit stops naming the command and timeout", async () => {
+    const root = tempRoot();
+    const stop = failure(
+      await sync(root, "await Bun.sleep(30_000);\n", { timeoutSeconds: 1 }),
+    );
+    const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
+    const head = [
+      bun,
+      path.join(root, ENTRY),
+      "sync",
+      "--public",
+      path.join(root, "setup"),
+      "--check",
+      "--ending",
+    ]
+      .map(repr)
+      .join(", ");
+    expect(stop).toStartWith(`Command '[${head}, `);
+    expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("the Bun sync gets the caller's mode, checkouts, notes, and ending path", async () => {
+    const root = tempRoot();
+    const outFile = path.join(root, "arguments.json");
+    const keep = `fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify(process.argv.slice(2)), "utf8");`;
+    const privateRoot = path.join(root, "private");
+    await sync(root, recordingBunSync(0, keep), {
+      privateRoot,
+      apply: true,
+      notes: true,
+    });
+    const kept = () =>
+      Schema.decodeUnknownSync(Schema.Array(Schema.String), {
+        onExcessProperty: "error",
+      })(JSON.parse(fs.readFileSync(outFile, "utf8")));
+    let args = kept();
+    expect(args[0]).toBe("sync");
+    expect(args[args.indexOf("--public") + 1]).toBe(path.join(root, "setup"));
+    expect(args[args.indexOf("--private") + 1]).toBe(
+      path.join(privateRoot, "setup"),
+    );
+    expect(
+      ["--apply", "--notes", "--check"].map((flag) => args.includes(flag)),
+    ).toEqual([true, true, false]);
+    expect(args[args.indexOf("--ending") + 1]).toStartWith(
+      path.join(root, "state", "sync-endings", "sync-"),
+    );
+    await sync(root, recordingBunSync(0, keep));
+    args = kept();
+    expect(args[0]).toBe("sync");
+    expect(
+      ["--check", "--apply", "--private", "--notes"].map((flag) =>
+        args.includes(flag),
+      ),
+    ).toEqual([true, false, false, false]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("pull --update --apply runs the newly fast-forwarded release's Bun sync CLI end to end", async () => {
+    const p = pair();
+    const marker = path.join(p.root, "applied-args.json");
+    commit(
+      p.publicOrigin,
+      "packages/cli/src/index.ts",
+      recordingBunSync(
+        0,
+        `fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)), "utf8");`,
+      ),
+    );
+    const ending = await runPull(p, {
+      update: true,
+      apply: true,
+      sync: SyncStep.bun,
+    });
+    expect([ending.exitCode, ending.status]).toEqual([0, "in-step"]);
+    const args = Schema.decodeUnknownSync(Schema.Array(Schema.String), {
+      onExcessProperty: "error",
+    })(JSON.parse(fs.readFileSync(marker, "utf8")));
+    expect(args[0]).toBe("sync");
+    expect(args).toContain("--apply");
+    expect(fs.existsSync(p.receipt)).toBe(true);
   });
 });

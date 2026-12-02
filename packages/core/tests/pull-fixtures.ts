@@ -201,6 +201,16 @@ export function recordingSync(status: unknown, then = ""): string {
   ].join("\n");
 }
 
+/** A stand-in packages/cli/src/index.ts that records status, the way `dotfiles sync --ending` ends, and then runs then. */
+export function recordingBunSync(status: unknown, then = ""): string {
+  return [
+    'import * as fs from "node:fs";',
+    'const ending = process.argv[process.argv.indexOf("--ending") + 1] ?? "";',
+    `fs.writeFileSync(ending, ${JSON.stringify(JSON.stringify({ status }))}, "utf8");`,
+    then,
+  ].join("\n");
+}
+
 /** The value at keys inside a JSON-like value, or undefined. */
 export function dig(value: unknown, ...keys: ReadonlyArray<string>): unknown {
   let at: unknown = value;

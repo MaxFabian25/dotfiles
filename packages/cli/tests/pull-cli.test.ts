@@ -8,24 +8,21 @@ import {
   commit,
   ENV,
   Pair,
-  recordingSync,
+  recordingBunSync,
 } from "../../core/tests/pull-fixtures.ts";
 
 setDefaultTimeout(60_000);
 
 const CLI = path.resolve(import.meta.dir, "../src/index.ts");
+const SYNC_ENTRY = "packages/cli/src/index.ts";
 const decodeEnding = Schema.decodeUnknownSync(Ending, {
   onExcessProperty: "error",
 });
 
 describe("dotfiles pull and dotfiles schedule arguments", () => {
-  test("refuse --apply until this engine's sync applies, an unknown flag, and a wait that is no number of seconds", () =>
+  test("refuse an unknown flag, a wait that is no number of seconds, stray args, and invalid schedule flags", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        expect(yield* runCli(["pull", "--apply"])).toBe(2);
-        expect(
-          yield* runCli(["pull", "--update", "--apply", "--wait", "0"]),
-        ).toBe(2);
         expect(yield* runCli(["pull", "--bogus"])).toBe(2);
         for (const refused of ["nan", "-1", "inf", "Infinity"]) {
           expect(yield* runCli(["pull", "--wait", refused])).toBe(2);
@@ -87,7 +84,7 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
   test("a negative number is a flag's value, and --wait reads digits with underscores, as argparse and float() do", () => {
     const pair = new Pair();
     try {
-      commit(pair.public, "sync.py", recordingSync(0));
+      commit(pair.public, SYNC_ENTRY, recordingBunSync(0));
       // A root named -1 is no checkout, so that pull stops at its clean check, after the parse took the value.
       const negative = ending(["--root", "-1", "--wait", "0"], pair.home);
       expect(negative.status).toBe("stopped");
@@ -109,7 +106,7 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
   test("--flag=value and a unique prefix of a flag are the flag", () => {
     const pair = new Pair();
     try {
-      commit(pair.public, "sync.py", recordingSync(0));
+      commit(pair.public, SYNC_ENTRY, recordingBunSync(0));
       const read = ending(
         [`--root=${pair.public}`, `--priv=${pair.private}`, "--wait=0"],
         pair.home,
@@ -131,8 +128,8 @@ describe("dotfiles pull end to end", () => {
     try {
       commit(
         pair.public,
-        "sync.py",
-        recordingSync(1, "print('the sync reports to stdout')"),
+        SYNC_ENTRY,
+        recordingBunSync(1, 'console.log("the sync reports to stdout");'),
       );
       const child = Bun.spawnSync(
         [
@@ -154,21 +151,16 @@ describe("dotfiles pull end to end", () => {
         },
       );
       const ending = decodeEnding(JSON.parse(child.stdout.toString()));
-      const uv = Bun.which("uv") !== null;
-      expect(child.exitCode).toBe(uv ? 1 : 3);
+      expect(child.exitCode).toBe(1);
       expect(child.exitCode).toBe(ending.exitCode);
-      if (uv) {
-        expect(ending.status).toBe("changes-remain");
-        expect(ending.steps.map((step) => step.step)).toEqual([
-          "lock",
-          "clean",
-          "sync",
-          "home-files",
-        ]);
-        expect(child.stderr.toString()).toContain("the sync reports to stdout");
-      } else {
-        expect(ending.stop).toBe("uv is not on PATH to run sync.py");
-      }
+      expect(ending.status).toBe("changes-remain");
+      expect(ending.steps.map((step) => step.step)).toEqual([
+        "lock",
+        "clean",
+        "sync",
+        "home-files",
+      ]);
+      expect(child.stderr.toString()).toContain("the sync reports to stdout");
       expect(fs.existsSync(path.join(pair.state, "pull.lock"))).toBe(true);
       expect(fs.existsSync(path.join(pair.state, "pull.lock.holder"))).toBe(
         false,
@@ -178,7 +170,66 @@ describe("dotfiles pull end to end", () => {
     }
   });
 
-  test.skipIf(process.platform === "win32" || Bun.which("uv") === null)(
+  test("pull --apply and pull --update --apply invoke the release's Bun sync CLI with --apply and write the receipt", async () => {
+    const pair = new Pair();
+    try {
+      const seen = path.join(pair.root, "sync-argv.json");
+      const nextCommit = commit(
+        pair.publicOrigin,
+        SYNC_ENTRY,
+        recordingBunSync(
+          0,
+          `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)), "utf8");`,
+        ),
+      );
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          CLI,
+          "pull",
+          "--root",
+          pair.public,
+          "--private",
+          pair.private,
+          "--update",
+          "--apply",
+          "--wait",
+          "0",
+          "--json",
+        ],
+        {
+          env: { ...ENV, HOME: pair.home, USERPROFILE: pair.home },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const ending = decodeEnding(JSON.parse(child.stdout.toString()));
+      expect(child.exitCode).toBe(0);
+      expect(ending.exitCode).toBe(0);
+      expect(ending.status).toBe("in-step");
+      expect(ending.stop).toBeNull();
+      expect(ending.steps.map((step) => step.step)).toContain("update");
+      expect(ending.steps.map((step) => step.step)).toContain("sync");
+      expect(ending.steps.map((step) => step.step)).toContain("receipt");
+      const args = Schema.decodeUnknownSync(Schema.Array(Schema.String), {
+        onExcessProperty: "error",
+      })(JSON.parse(fs.readFileSync(seen, "utf8")));
+      expect(args[0]).toBe("sync");
+      expect(args).toContain("--apply");
+      expect(args[args.indexOf("--public") + 1]).toBe(
+        path.join(pair.public, "setup"),
+      );
+      expect(args[args.indexOf("--private") + 1]).toBe(
+        path.join(pair.private, "setup"),
+      );
+      expect(pair.head(pair.public)).toBe(nextCommit);
+      expect(fs.existsSync(pair.receipt)).toBe(true);
+    } finally {
+      pair.dispose();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
     "a SIGTERM during the sync stops it, exits 143 and leaves no holder note and no record folder behind",
     async () => {
       const pair = new Pair();
@@ -186,8 +237,8 @@ describe("dotfiles pull end to end", () => {
         const started = path.join(pair.root, "sync-started");
         commit(
           pair.public,
-          "sync.py",
-          `import pathlib, time\npathlib.Path(${JSON.stringify(started)}).write_text("1")\ntime.sleep(60)\n`,
+          SYNC_ENTRY,
+          `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(started)}, "1");\nawait Bun.sleep(60_000);\n`,
         );
         const child = Bun.spawn(
           [
