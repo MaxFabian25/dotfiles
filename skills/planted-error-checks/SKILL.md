@@ -82,7 +82,7 @@ blind to it.
 
 ## Test suites
 
-When planting faults into a code repository's test suite (random mutations, sandboxed runs with `bwrap`, `mutate.py`, diff-derived fault lists, or running `scripts/plant.mjs`), read [references/test-suites.md](references/test-suites.md).
+When planting faults into a code repository's test suite (random mutations, sandboxed runs with `bwrap`, `mutate_js.mjs`, diff-derived fault lists, or running `scripts/plant.mjs`), read [references/test-suites.md](references/test-suites.md).
 
 ## Report
 
