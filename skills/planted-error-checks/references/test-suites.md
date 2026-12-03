@@ -15,8 +15,8 @@ faults go, and each test is a check.
 - Run the clean copy in that sandbox first and leave the tests that fail there out of every score,
   because the sandbox made them fail. Add one copy with a crash planted, which proves the harness
   sees a failure.
-- `maintenance/ci-census/mutate.py` in the private dotfiles repository does this for the public
-  dotfiles suite.
+- `maintenance/ci-census/mutate_js.mjs` in the private dotfiles repository does this for an app
+  whose tests run on `node --test`; the `README.md` beside it lists its follow-up and report scripts.
 - Build the list of faults you choose yourself from the diff, with one plant for each of these:
   each branch the change adds; each failure of each call that leaves the process, such as a
   subprocess, the network or a file another program writes; each point where the code can be

@@ -1,6 +1,6 @@
 {
   "name": "prose",
-  "version": "0.4.1+dotfiles.20261130",
+  "version": "0.4.2+dotfiles.20261204",
   "description": "Scoped English and Danish prose guidance for editorial, academic, technical, interface, citation, and terminology work, with house rules for charts, tables, dashboards, and slide decks.",
   "author": {
     "name": "MaxFabian25",
