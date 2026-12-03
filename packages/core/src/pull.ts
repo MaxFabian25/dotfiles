@@ -11,6 +11,7 @@ import {
   Exit,
   Layer,
   Option,
+  Result,
   Runtime,
   Schema,
 } from "effect";
@@ -30,11 +31,13 @@ import { machineStarted, sweepOldBuilds } from "./old-builds.ts";
 import { osErrorText, stateFolder, utf8, wallClockNanos } from "./portable.ts";
 import { PullAttention, RunCount, writePullRun } from "./pull-runs.ts";
 import type { FinishedPull, PullRunId, RunningPull } from "./pull-runs.ts";
-import { Files, contents } from "./sync-files.ts";
+import { Files, contents, isFile } from "./sync-files.ts";
 import { deliverWindowsHooks } from "./windows-hooks.ts";
 
 const GIT_TIMEOUT_SECONDS = 180;
 const ANCESTRY_TIMEOUT_SECONDS = 30;
+const AGENT_DELIVERY_SCRIPT = path.join("scripts", "deliver-agent.ts");
+const AGENT_DELIVERY_TIMEOUT_SECONDS = 120;
 /** Seconds a pull waits for another pull on this machine, whether a person, an agent or the schedule started it. A
  * release's own pull passes 0, because finish has waited. */
 export const LOCK_WAIT_SECONDS = 300;
@@ -743,6 +746,92 @@ function isoUtcMicros(epochNanos: bigint): string {
   return `${seconds}${micros === 0n ? "" : `.${String(micros).padStart(6, "0")}`}+00:00`;
 }
 
+const AgentDeliveryOutput = Schema.Struct({
+  digest: Schema.String,
+});
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- scripts/deliver-agent.ts prints additional bundle metadata beyond the digest.
+const decodeAgentDeliveryOutput = Schema.decodeUnknownResult(
+  Schema.fromJsonString(AgentDeliveryOutput),
+  { onExcessProperty: "ignore" },
+);
+
+const deliverAgent = Effect.fn("deliverAgent")(function* (
+  options: PullOptions,
+) {
+  const privateRoot = options.privateRoot;
+  if (!options.apply || privateRoot === null) {
+    return null;
+  }
+  const script = path.join(privateRoot, AGENT_DELIVERY_SCRIPT);
+  if (!isFile(script)) {
+    return null;
+  }
+  const env: Record<string, string | undefined> = { ...options.env };
+  if (process.platform === "win32" || options.platform === "win32") {
+    for (const key of Object.keys(env)) {
+      const upper = key.toUpperCase();
+      if (upper === "HOME" || upper === "USERPROFILE") {
+        delete env[key];
+      }
+    }
+    env["USERPROFILE"] = options.home;
+  }
+  env["HOME"] = options.home;
+  const result = yield* runTree({
+    cmd: [process.execPath, "--no-env-file", script],
+    cwd: privateRoot,
+    env,
+    timeoutSeconds: AGENT_DELIVERY_TIMEOUT_SECONDS,
+    stdout: "pipe",
+    stderr: "pipe",
+    stopWithCaller: true,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        Effect.succeed(
+          `timed out after ${String(AGENT_DELIVERY_TIMEOUT_SECONDS)} seconds`,
+        ),
+      TreeSpawnError: (error) =>
+        Effect.succeed(`did not start: ${error.message}`),
+    }),
+  );
+  if (typeof result === "string") {
+    yield* options.say.err(`Agent bundle not delivered: ${result}`);
+    return {
+      outcome: "failed",
+      detail: result,
+      left: true,
+      attention: [result],
+    } as const;
+  }
+  if (result.exitCode !== 0) {
+    const detail =
+      text(result.stderr) ||
+      text(result.stdout) ||
+      `exited ${String(result.exitCode)}`;
+    yield* options.say.err(`Agent bundle not delivered: ${detail}`);
+    return {
+      outcome: "failed",
+      detail,
+      left: true,
+      attention: [detail],
+    } as const;
+  }
+  const decoded = decodeAgentDeliveryOutput(text(result.stdout));
+  const detail = Result.isSuccess(decoded) ? decoded.success.digest : undefined;
+  yield* options.say.out(
+    detail === undefined
+      ? "Agent bundle delivered"
+      : `Agent bundle delivered: ${detail}`,
+  );
+  return {
+    outcome: "done",
+    detail,
+    left: false,
+    attention: [],
+  } as const;
+});
+
 const deliverHome = Effect.fn("deliverHome")(function* (
   options: PullOptions,
   state: string,
@@ -868,9 +957,10 @@ function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
 }
 
 /** Pull reviewed dotfiles releases and reconcile this device, in pull.py's order: the lock, the update, the clean
- * check, the tools before an applying sync, the sync, the home files and MCP servers after a sync that nothing blocked,
- * and after an applied sync the tools, the release receipt and the sweep of old plugin builds. Never fails: a stop is an
- * ending with status 3 that names its reason. */
+ * check, the tools before an applying sync, the sync, the agent bundle (on --apply when the private checkout defines
+ * scripts/deliver-agent.ts), the home files and MCP servers after a sync that nothing blocked, and after an applied
+ * sync the tools, the release receipt and the sweep of old plugin builds. Never fails: a stop is an ending with status
+ * 3 that names its reason. */
 export const pull = (options: PullOptions) =>
   Effect.gen(function* () {
     const steps: Array<StepRecord> = [];
@@ -981,7 +1071,22 @@ export const pull = (options: PullOptions) =>
           const { status } = syncEnding;
           record("sync", SYNC_OUTCOMES[status], STATUS_NAMES[status]);
           let left = false;
+          let agentFailed = false;
           if (status === 0 || status === 1) {
+            // Before home files so Windows hook registration sees the delivered agent bundle.
+            const agent = yield* deliverAgent(options);
+            if (agent !== null) {
+              record("agent-bundle", agent.outcome, agent.detail);
+              for (const detail of agent.attention) {
+                attention.push({
+                  step: "agent-bundle",
+                  kind: agent.outcome,
+                  detail,
+                });
+              }
+              agentFailed = agent.outcome === "failed";
+              left = agent.left;
+            }
             // Before the tools, so that a failed install holds back no home file.
             const home = yield* deliverHome(options, state);
             if (home !== null) {
@@ -993,7 +1098,7 @@ export const pull = (options: PullOptions) =>
                   detail,
                 });
               }
-              left = home.left;
+              left = home.left || left;
             }
             // After the home files, which bring the wrapper it points the servers at.
             const servers = yield* pointMcpServers(options, state);
@@ -1013,6 +1118,10 @@ export const pull = (options: PullOptions) =>
             yield* options.say.err(
               "Dotfiles pull: managed changes remain after applying, listed above under drift; the pair is not recorded as applied, and the next pull retries them",
             );
+          } else if (status === 0 && agentFailed && options.apply) {
+            yield* options.say.err(
+              "Dotfiles pull: agent bundle delivery failed; the pair is not recorded as applied, and the next pull retries it",
+            );
           }
           if ((status === 0 || status === 1) && options.apply) {
             stage = "tools";
@@ -1020,7 +1129,12 @@ export const pull = (options: PullOptions) =>
             yield* install(options.home, state);
             record("tools-after-sync", "done");
           }
-          if (status === 0 && options.apply && release !== null) {
+          if (
+            status === 0 &&
+            !agentFailed &&
+            options.apply &&
+            release !== null
+          ) {
             stage = "finalize";
             failingStep = "receipt";
             yield* writeAppliedReceipt(state, release);
