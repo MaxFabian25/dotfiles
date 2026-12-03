@@ -1173,6 +1173,166 @@ describe("pull", () => {
       stop: null,
     });
   });
+
+  test("pull --apply runs scripts/deliver-agent.ts against the pull home, while --check and a blocked sync skip it", async () => {
+    const p = pair();
+    const script = [
+      'import * as fs from "node:fs";',
+      'import * as os from "node:os";',
+      'import * as path from "node:path";',
+      'const out = path.join(os.homedir(), ".local", "lib", "agent", "current", "agent.js");',
+      "fs.mkdirSync(path.dirname(out), { recursive: true });",
+      'fs.writeFileSync(out, "delivered\\n", "utf8");',
+      'console.log(JSON.stringify({ digest: "abcdef0123456789", extra: true }));',
+      "",
+    ].join("\n");
+    commit(p.private, "scripts/deliver-agent.ts", script);
+    const delivered = path.join(p.home, ".local/lib/agent/current/agent.js");
+
+    const checkEnding = await runPull(p, { apply: false });
+    expect(checkEnding.exitCode).toBe(0);
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "agent-bundle",
+    );
+    expect(fs.existsSync(delivered)).toBe(false);
+
+    const blockedEnding = await runPull(p, {
+      apply: true,
+      sync: fakeSync(2).layer,
+    });
+    expect(blockedEnding.exitCode).toBe(2);
+    expect(blockedEnding.steps.map(({ step }) => step)).not.toContain(
+      "agent-bundle",
+    );
+    expect(fs.existsSync(delivered)).toBe(false);
+
+    const heard = listener();
+    const applyEnding = await runPull(p, { apply: true, heard });
+    expect(applyEnding.exitCode).toBe(0);
+    expect(applyEnding.status).toBe("in-step");
+    expect(fs.readFileSync(delivered, "utf8")).toBe("delivered\n");
+    expect(heard.out).toContain("Agent bundle delivered: abcdef0123456789");
+    const agentIndex = applyEnding.steps.findIndex(
+      ({ step }) => step === "agent-bundle",
+    );
+    const homeIndex = applyEnding.steps.findIndex(
+      ({ step }) => step === "home-files",
+    );
+    expect(agentIndex).toBeGreaterThan(-1);
+    expect(agentIndex).toBeLessThan(homeIndex);
+    expect(applyEnding.steps[agentIndex]).toEqual({
+      step: "agent-bundle",
+      outcome: "done",
+      detail: "abcdef0123456789",
+    });
+    expect(fs.existsSync(p.receipt)).toBe(true);
+  });
+
+  test("pull --apply delivers the agent bundle before Windows hook verification checks it", async () => {
+    const p = pair();
+    commit(
+      p.private,
+      "config/agent-env/windows-hooks.json",
+      JSON.stringify({
+        files: {},
+        registrations: {},
+        requiresAgentBundle: true,
+      }),
+    );
+    commit(
+      p.private,
+      "scripts/deliver-agent.ts",
+      [
+        'import * as fs from "node:fs";',
+        'import * as os from "node:os";',
+        'import * as path from "node:path";',
+        'const lib = path.join(os.homedir(), ".local", "lib", "agent");',
+        'const runtime = path.join(lib, "runtime", "bun.exe");',
+        "fs.mkdirSync(path.dirname(runtime), { recursive: true });",
+        'fs.mkdirSync(path.join(lib, "current"), { recursive: true });',
+        "try { fs.linkSync(process.execPath, runtime); } catch { fs.copyFileSync(process.execPath, runtime); }",
+        'fs.writeFileSync(path.join(lib, "runtime", "bunfig.toml"), "# empty\\n");',
+        'fs.writeFileSync(path.join(lib, "current", "agent.js"), "console.log(JSON.stringify({ok:true,securityGuardChecked:true}));\\n");',
+        'console.log(JSON.stringify({ digest: "1234567890abcdef" }));',
+        "",
+      ].join("\n"),
+    );
+    const ending = await runPull(p, { apply: true, platform: "win32" });
+    expect(ending.exitCode).toBe(0);
+    expect(ending.steps).toContainEqual({
+      step: "agent-bundle",
+      outcome: "done",
+      detail: "1234567890abcdef",
+    });
+    expect(ending.steps).toContainEqual({
+      step: "home-files",
+      outcome: "done",
+      detail: "0 written, 0 left",
+    });
+  });
+
+  test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {
+    const p = pair();
+    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
+    commit(
+      p.private,
+      "scripts/deliver-agent.ts",
+      [
+        'console.error("deliver:agent failed (build): boom");',
+        "process.exit(1);",
+        "",
+      ].join("\n"),
+    );
+    const heard = listener();
+    const ending = await runPull(p, {
+      apply: true,
+      runId: runIdOf("agent-bundle-failed"),
+      heard,
+    });
+    expect(ending.exitCode).toBe(1);
+    expect(ending.status).toBe("changes-remain");
+    expect(ending.steps).toContainEqual({
+      step: "agent-bundle",
+      outcome: "failed",
+      detail: "deliver:agent failed (build): boom",
+    });
+    expect(ending.steps).toContainEqual({
+      step: "home-files",
+      outcome: "changes",
+      detail: "1 written, 0 left",
+    });
+    expect(ending.steps).toContainEqual({
+      step: "tools-after-sync",
+      outcome: "done",
+    });
+    expect(heard.err).toContain(
+      "Agent bundle not delivered: deliver:agent failed (build): boom",
+    );
+    expect(heard.err.join("\n")).toContain(
+      "the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(p.receipt)).toBe(false);
+    expect(fs.readFileSync(path.join(p.home, ".local/bin/tool"), "utf8")).toBe(
+      "tool 1\n",
+    );
+    const receipt = readPullRun(p, "agent-bundle-failed");
+    expect(receipt).toMatchObject({
+      status: "changes_remain",
+      exitCode: 1,
+      stage: "sync",
+      configApplied: true,
+      toolsInstalled: true,
+    });
+    if (receipt.status === "running") {
+      throw new Error("expected finished receipt");
+    }
+    expect(receipt.summary).toContain("deliver:agent failed (build): boom");
+    expect(receipt.attention[0]).toEqual({
+      step: "agent-bundle",
+      kind: "failed",
+      detail: "deliver:agent failed (build): boom",
+    });
+  });
 });
 
 describe("the Bun sync step", () => {
