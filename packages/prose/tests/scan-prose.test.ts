@@ -199,6 +199,17 @@ for (const runtime of RUNTIMES) {
       }
     });
 
+    test("non utf-8 prose toml exits two", () => {
+      const draft = writeFile("latin1/draft.md", LIST);
+      fs.writeFileSync(
+        path.join(folder, "latin1", ".prose.toml"),
+        Buffer.from("serial_comma = false\n# caf\xe9\n", "latin1"),
+      );
+      const result = scan([draft]);
+      expect(result.exitCode, result.stderr).toBe(2);
+      expect(result.stderr).toContain(".prose.toml: invalid UTF-8");
+    });
+
     test("introductory phrase and relative clause are not series", () => {
       const text =
         "However, the team and the boss agreed. We met John, who likes tea and coffee.\n";

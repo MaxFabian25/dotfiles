@@ -1934,7 +1934,7 @@ const loadConfig = (configPath) => {
     // Python reads the config in text mode, which turns "\r\n" and "\r" into "\n".
     data = parseToml(decode(raw, configPath).replace(/\r\n?/g, "\n"));
   } catch (error) {
-    if (error instanceof ReadError) throw error;
+    if (error instanceof ReadError) throw new ConfigError(error.message);
     throw new ConfigError(`${configPath}: invalid TOML: ${error.message}`);
   }
   const unknown = Object.keys(data)
@@ -2190,8 +2190,6 @@ export const main = (argv) => {
     } catch (error) {
       if (error instanceof ConfigError)
         return finish(2, `error: ${error.message}`);
-      if (error instanceof ReadError)
-        return finish(1, `error: ${error.message}`);
       throw error;
     }
     let blocks;
