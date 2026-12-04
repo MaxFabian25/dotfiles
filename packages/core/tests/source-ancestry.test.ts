@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,9 @@ import {
   SourceCache,
 } from "../src/index.ts";
 import type { BuiltTree, Package, Setup } from "../src/index.ts";
+
+// Each case builds git fixtures, which take 3-5 s on a Windows runner.
+setDefaultTimeout(30_000);
 
 function isolatedGitEnv(): Record<string, string | undefined> {
   return {
