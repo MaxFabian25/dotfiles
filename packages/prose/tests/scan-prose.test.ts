@@ -210,6 +210,35 @@ for (const runtime of RUNTIMES) {
       expect(result.stderr).toContain(".prose.toml: invalid UTF-8");
     });
 
+    // Windows refuses to delete a folder that a process is working in.
+    test.skipIf(process.platform === "win32")(
+      "deleted working folder exits two with one error line",
+      () => {
+        for (const arg of ["draft.md", "-"]) {
+          const gone = path.join(folder, "gone");
+          fs.mkdirSync(gone);
+          const result = Bun.spawnSync(
+            [
+              "sh",
+              "-c",
+              'cd "$1" && rmdir "$1" && shift && exec "$@"',
+              "sh",
+              gone,
+              runtime.executable,
+              SCRIPTS.scanProse,
+              arg,
+            ],
+            { stdin: new TextEncoder().encode(LIST) },
+          );
+          expect(result.stderr.toString(), arg).toBe(
+            "error: the current folder no longer exists; " +
+              "change to an existing folder or pass absolute paths\n",
+          );
+          expect(result.exitCode, arg).toBe(2);
+        }
+      },
+    );
+
     test("introductory phrase and relative clause are not series", () => {
       const text =
         "However, the team and the boss agreed. We met John, who likes tea and coffee.\n";
