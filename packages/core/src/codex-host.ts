@@ -532,7 +532,11 @@ export function projectCodex(setup: Setup): FactSet {
       }
     }
 
+    const managedPolicies = placement.installs.some(isInstallManaged);
     for (const [skill, mode] of Object.entries(pkg.modes)) {
+      if (!managedPolicies && mode !== "off") {
+        continue;
+      }
       add(
         "skill",
         `${pkg.name}:${skill}`,
