@@ -32,6 +32,7 @@ import {
   projectCodex,
   refuseLinkedAgentHomes,
   renderDiff,
+  requestOf,
   scanLeaks,
   upstreamVersion,
   versionFolder,
@@ -338,6 +339,41 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
           expect(jsonObj["trees"]).toBe(1);
           expect(renderDiff(filteredDiff)).toContain(
             "drift (sync fixes these)",
+          );
+
+          const retired = {
+            ...pkg,
+            modes: { My_Skill: "explicit", muted: "off" } as const,
+            codex: {
+              ...pkg.codex,
+              installs: [
+                Install.MarketplaceInstall({
+                  marketplace: "alpha-mp",
+                  enabled: false,
+                }),
+              ],
+            },
+          };
+          const retiredSetup = { ...setup, packages: { alpha: retired } };
+          const retiredRequest = requestOf(projectCodex(retiredSetup));
+          expect(retiredRequest.skills.has("alpha:My_Skill")).toBe(false);
+          expect(retiredRequest.disables.has("alpha:muted")).toBe(true);
+
+          const keptCurrent = {
+            ...retired,
+            codex: {
+              ...retired.codex,
+              installs: [
+                Install.EngineInstall({ enabled: false, keepCurrent: true }),
+              ],
+            },
+          };
+          const keptSetup = { ...setup, packages: { alpha: keptCurrent } };
+          expect(
+            requestOf(projectCodex(keptSetup)).skills.has("alpha:My_Skill"),
+          ).toBe(true);
+          expect(requestOf(codexExpected).skills.has("alpha:My_Skill")).toBe(
+            true,
           );
         }),
       ).pipe(Effect.provide(CommandRunner.layer)),
