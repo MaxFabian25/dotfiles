@@ -29,8 +29,12 @@
 // and each table cell is its own block.
 //
 // Every finding is a lead, not a verdict: read the sentence and decide. The
-// serial-comma check in particular is a heuristic. Exit status 1 means at least
-// one finding.
+// serial-comma check in particular is a heuristic.
+//
+// Exit status:
+//   0  no findings
+//   1  at least one finding, or an input file is unreadable or not valid UTF-8
+//   2  a usage error, an invalid `.prose.toml`, or a deleted current folder
 //
 // Runs on Node.js 22 or later and on Bun, with no dependencies.
 
@@ -1963,9 +1967,22 @@ const kindOf = (p) => {
   }
 };
 
+// Relative paths and stdin find `.prose.toml` from the current folder, so a
+// folder deleted under the shell stops the run like a bad config does.
+const currentDir = () => {
+  try {
+    return process.cwd();
+  } catch {
+    throw new ConfigError(
+      "the current folder no longer exists; " +
+        "change to an existing folder or pass absolute paths",
+    );
+  }
+};
+
 // Path.resolve(): resolve symlinks as far as the path exists, then keep the rest.
 const resolvePath = (p) => {
-  const absolute = isAbsolute(p) ? p : `${process.cwd()}/${p}`;
+  const absolute = isAbsolute(p) ? p : `${currentDir()}/${p}`;
   try {
     return realpathSync.native(absolute);
   } catch {
@@ -1988,7 +2005,7 @@ const findConfig = (startDir) => {
 };
 
 const resolveSettings = (path, cliSerial, cliUsEnglish, cliLang, cache) => {
-  const startDir = path === "-" ? process.cwd() : dirname(resolvePath(path));
+  const startDir = path === "-" ? currentDir() : dirname(resolvePath(path));
   const configPath = findConfig(startDir);
   let config = {};
   if (configPath !== null) {
