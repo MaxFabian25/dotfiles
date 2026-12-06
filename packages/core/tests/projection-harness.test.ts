@@ -7,6 +7,7 @@ import {
   ConfigurationItem,
   DeviceRoots,
   EntrySource,
+  Install,
   PackageBuilder,
   ProjectionError,
   bytesDigest,
@@ -22,7 +23,7 @@ import {
   portableProjectionId,
   readFields,
 } from "../src/index.ts";
-import type { LooseSkill, Setup } from "../src/index.ts";
+import type { LooseSkill, Package, Setup } from "../src/index.ts";
 
 function hookProjectionFixture(tmp: string, command: unknown, matcher = "*") {
   const config = path.join(tmp, "priv", "config");
@@ -142,6 +143,14 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       "openai-api/gpt-5#medium",
     );
     expect(portableProjectionId("My Skill!", "Test")).toBe("my-skill");
+    const longInput =
+      "long-package-name-prefix-very-long-skill-identifier-over-64-chars";
+    const longId = portableProjectionId(longInput, "Test");
+    expect(longId.length).toBeLessThanOrEqual(64);
+    expect(longId).toMatch(
+      /^long-package-name-prefix-very-long-skill-identifier-[a-z0-9-]+-[0-9a-f]{8}$/u,
+    );
+    expect(longId).toBe(portableProjectionId(longInput, "Test"));
   });
 
   test("planProjection and materialiseProjection project both OpenCode and Antigravity through one engine", () => {
@@ -1088,4 +1097,181 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       }
     },
   );
+
+  test("Antigravity extra_packages projects keep_current Codex packages and rejects unmanaged ones", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-proj-extra-"));
+    try {
+      const pubRepo = path.join(tmp, "pub");
+      const privRepo = path.join(tmp, "priv");
+      const home = path.join(tmp, "home");
+      fs.mkdirSync(path.join(pubRepo, "setup"), { recursive: true });
+      fs.mkdirSync(path.join(privRepo, "setup"), { recursive: true });
+      fs.mkdirSync(path.join(privRepo, "config", "antigravity"), {
+        recursive: true,
+      });
+      fs.mkdirSync(home, { recursive: true });
+
+      const pkgDir = path.join(pubRepo, "packages", "extra-pack", "plugin");
+      fs.mkdirSync(path.join(pkgDir, "skills", "extra-skill"), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(pkgDir, ".codex-plugin"), { recursive: true });
+      fs.writeFileSync(
+        path.join(pkgDir, ".codex-plugin", "plugin.json"),
+        JSON.stringify({
+          name: "extra-pack",
+          version: "0.1.0",
+          description: "Extra pack",
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(pkgDir, "skills", "extra-skill", "SKILL.md"),
+        "---\nname: extra-skill\ndescription: Extra skill\n---\nInstructions.\n",
+        "utf8",
+      );
+
+      const roots = DeviceRoots.current({ home, engine: tmp });
+      const pkgDigest = roots.treeDigestSync(pkgDir);
+      const makePkg = (
+        name: string,
+        keepCurrent: boolean,
+        withSource = true,
+      ): Package => ({
+        entryKind: "package",
+        name,
+        visibility: "public",
+        note: "",
+        source: withSource
+          ? EntrySource.LocalSource({
+              path: "packages/extra-pack/plugin",
+              digest: pkgDigest,
+              variants: {},
+            })
+          : null,
+        modes: {},
+        toolNotes: "exempt",
+        platforms: new Set(["linux", "macos", "windows"]),
+        forbid: [],
+        codex: {
+          installs: [Install.EngineInstall({ enabled: false, keepCurrent })],
+          hooks: "off",
+          roles: null,
+          adaptation: null,
+          windowsReplace: [],
+          replace: [],
+        },
+        claude: null,
+      });
+
+      const keptPkg = makePkg("extra-pack", true);
+      const disabledPkg = makePkg("off-pack", false);
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(pubRepo, "setup"),
+          privateRoot: path.join(privRepo, "setup"),
+        },
+        packages: {
+          "extra-pack": keptPkg,
+          "off-pack": disabledPkg,
+        },
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {
+          "extra-pack": {
+            intent: computeIntent(keptPkg, {}),
+            trees: { codex: { digest: pkgDigest, version: "0.1.0" } },
+            roles: {},
+            placements: {},
+            hooks: 0,
+          },
+        },
+      };
+
+      const setupToml = path.join(
+        privRepo,
+        "config",
+        "antigravity",
+        "setup.toml",
+      );
+      fs.writeFileSync(
+        setupToml,
+        'enabled = true\nbaseline = "codex"\n',
+        "utf8",
+      );
+      const basePlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      expect(basePlan?.packages.map((p) => p.name)).toEqual([]);
+
+      fs.writeFileSync(
+        setupToml,
+        'enabled = true\nbaseline = "codex"\nextra_packages = ["extra-pack"]\n',
+        "utf8",
+      );
+      const extraPlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      expect(extraPlan?.packages.map((p) => p.name)).toEqual(["extra-pack"]);
+      expect(extraPlan?.intent).not.toBe(basePlan?.intent);
+
+      const builder = new PackageBuilder(setup, roots, path.join(tmp, "work"));
+      const dest = path.join(tmp, "stage-antigravity");
+      if (extraPlan !== null) {
+        materialiseProjection({ plan: extraPlan, builder, destination: dest });
+      }
+      const wrapper = fs.readFileSync(
+        path.join(dest, "skills", "extra-pack-extra-skill", "SKILL.md"),
+        "utf8",
+      );
+      expect(wrapper).toContain("name: extra-pack-extra-skill");
+
+      fs.writeFileSync(
+        setupToml,
+        'enabled = true\nbaseline = "codex"\nextra_packages = ["off-pack"]\n',
+        "utf8",
+      );
+      expect(() =>
+        planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        }),
+      ).toThrow(ProjectionError);
+
+      fs.writeFileSync(
+        setupToml,
+        'enabled = true\nbaseline = "codex"\nextra_packages = ["missing-pack"]\n',
+        "utf8",
+      );
+      expect(() =>
+        planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        }),
+      ).toThrow(ProjectionError);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -10,7 +10,12 @@ import {
   readFields,
 } from "./configuration.ts";
 import type { FieldEntry } from "./configuration.ts";
-import { EntrySource, setupForPlatform, staleEntries } from "./description.ts";
+import {
+  EntrySource,
+  isInstallManaged,
+  setupForPlatform,
+  staleEntries,
+} from "./description.ts";
 import type { LooseSkill, Package, Setup, SkillRoot } from "./description.ts";
 import {
   bytesDigest,
@@ -99,12 +104,17 @@ export function portableProjectionId(name: string, label: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, "-")
     .replace(/^-+|-+$/gu, "");
-  if (encoded.length === 0 || encoded.length > 64) {
+  if (encoded.length === 0) {
     throw new ProjectionError({
       message: `${label} skill ID is not portable: ${JSON.stringify(name)}`,
     });
   }
-  return encoded;
+  if (encoded.length <= 64) {
+    return encoded;
+  }
+  const suffix = bytesDigest(new TextEncoder().encode(encoded)).slice(7, 15);
+  const prefix = encoded.slice(0, 64 - 1 - suffix.length).replace(/-+$/gu, "");
+  return `${prefix}-${suffix}`;
 }
 
 function looseModeOf(
@@ -445,6 +455,7 @@ function selectBaselineItems(
   setup: Setup,
   platform: Platform,
   label: string,
+  extraPackages: ReadonlyArray<string> = [],
 ): {
   readonly selected: Setup;
   readonly packages: ReadonlyArray<Package>;
@@ -454,12 +465,33 @@ function selectBaselineItems(
   readonly denied: Set<string>;
 } {
   const selected = setupForPlatform(setup, platform);
+  const extraSet = new Set<string>();
+  for (const name of extraPackages) {
+    const pkg = selected.packages[name];
+    if (pkg === undefined) {
+      throw new ProjectionError({
+        message: `${label} extra_packages names unknown package: ${name}`,
+      });
+    }
+    if (pkg.source === null) {
+      throw new ProjectionError({
+        message: `${label} extra_packages requires a source-backed package: ${name}`,
+      });
+    }
+    if (pkg.codex === null || !pkg.codex.installs.some(isInstallManaged)) {
+      throw new ProjectionError({
+        message: `${label} extra_packages requires a managed Codex install: ${name}`,
+      });
+    }
+    extraSet.add(name);
+  }
   const wanted = new Set<string>();
   for (const [name, pkg] of Object.entries(selected.packages)) {
     if (
       pkg.source !== null &&
       pkg.codex !== null &&
-      pkg.codex.installs.some((i) => i.enabled)
+      (pkg.codex.installs.some((i) => i.enabled) ||
+        (extraSet.has(name) && pkg.codex.installs.some(isInstallManaged)))
     ) {
       wanted.add(name);
     }
@@ -488,7 +520,13 @@ function selectBaselineItems(
       continue;
     }
     const placement = pkg.codex;
-    if (placement === null || !placement.installs.some((i) => i.enabled)) {
+    if (
+      placement === null ||
+      !(
+        placement.installs.some((i) => i.enabled) ||
+        (extraSet.has(name) && placement.installs.some(isInstallManaged))
+      )
+    ) {
       continue;
     }
     if (pkg.source === null) {
@@ -624,6 +662,7 @@ const ANTIGRAVITY_SETUP_KEYS = new Set([
   "mcp",
   "hooks",
   "cli_settings",
+  "extra_packages",
   "retain",
 ]);
 const ANTIGRAVITY_RETAIN_KEYS = new Set(["entries", "inherits"]);
@@ -835,6 +874,7 @@ export function planProjection(options: {
         (rawMcp.length === 1 && rawMcp[0] === "cua-driver")));
   const rawHooks = rawSettings["hooks"];
   const validHooks = rawHooks === undefined || typeof rawHooks === "boolean";
+  let extraPackages: ReadonlyArray<string> = [];
   if (kind === "opencode") {
     if (extraKeys.length > 0 || !validMcp || !validHooks) {
       throw new ProjectionError({
@@ -864,20 +904,26 @@ export function planProjection(options: {
     }
   } else {
     const rawCli = rawSettings["cli_settings"];
+    const rawExtra = rawSettings["extra_packages"];
+    const validExtra =
+      rawExtra === undefined ||
+      (isStringList(rawExtra) && rawExtra.every((item) => item.length > 0));
     if (
       extraKeys.length > 0 ||
       !validMcp ||
       !validHooks ||
+      !validExtra ||
       (rawCli !== undefined && !isPlainRecord(rawCli))
     ) {
       throw new ProjectionError({
         message:
-          'Antigravity setup needs enabled, baseline = "codex", optional mcp = ["cua-driver"], boolean hooks, and optional cli_settings table',
+          'Antigravity setup needs enabled, baseline = "codex", optional mcp = ["cua-driver"], boolean hooks, optional extra_packages string list, and optional cli_settings table',
       });
     }
     if (rawSettings["enabled"] === false) {
       return null;
     }
+    extraPackages = rawExtra ?? [];
     const rawRetain = rawSettings["retain"] ?? {};
     if (
       !isPlainRecord(rawRetain) ||
@@ -893,7 +939,7 @@ export function planProjection(options: {
     }
   }
 
-  const base = selectBaselineItems(setup, platform, label);
+  const base = selectBaselineItems(setup, platform, label, extraPackages);
   const configRoot = path.dirname(setupPath);
 
   if (kind === "opencode") {
