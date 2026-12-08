@@ -53,9 +53,9 @@ intent = "sha256:857a5c91db4a9dbd15da44b615788faecc783f3b6d718255114eee89064ba8b
 placements = { claude = "sha256:e49ee306687cbced35071d79dd0b870f991965f6bc2cb36fa3a25052eb72b9aa" }
 
 [impeccable]
-intent = "sha256:395b1a8ec8c8a8594abe4ebf270868f8b0ba166d164a82e4b8b795d111f1ef25"
-codex = { version = "4.12.1", tree = "sha256:cedab5b51985d211ff0df9b8d614f7acccb45473b8e52525882024ed110ec831" }
-claude = { version = "4.12.1", tree = "sha256:cedab5b51985d211ff0df9b8d614f7acccb45473b8e52525882024ed110ec831" }
+intent = "sha256:ae739bba51609b849b54b4336d164220f36aefaadae8d828dd9dc897e60cabaf"
+codex = { version = "4.13.1", tree = "sha256:c83ea836ec4cc12beca3e3751bafa5e0198695ccf86e739e8b59d7a50eeaaa5e" }
+claude = { version = "4.13.1", tree = "sha256:c83ea836ec4cc12beca3e3751bafa5e0198695ccf86e739e8b59d7a50eeaaa5e" }
 hooks = 3
 
 [improve]
@@ -73,9 +73,9 @@ intent = "sha256:8715a3a0dfcf58db315c7ac92f2d27bbe786cd571f8ca975abb80c14cb69733
 intent = "sha256:02d68f5d51e66b709db8cbf4a4cd9fdc24982b25d781607bcaa9c9721925fe16"
 
 [mattpocock-skills]
-intent = "sha256:cf084e1bfefc85c01f06b45a6449c0b880dd1bb91bd79f0539f08f78d1ef0987"
-codex = { version = "1.3.2+upstream.9d775f407fb7.codex6.explicit.67244744a11219d8", tree = "sha256:1f9b00afc8a8f40f77a19f2bab3d87d62d8735db627f0f5ef0eb0bae18a429f4" }
-claude = { version = "1.3.2+codex-aligned.941f4a22bf98", tree = "sha256:139a73e7cb7ce2273bbf095964b49a61dcc96a1b165d4ee85acf05f795800b97" }
+intent = "sha256:efb72794d4755ec1055d1653431533c055b17e9dc27d4b3e80dd72c20df7822c"
+codex = { version = "1.3.2+upstream.9169c92c5e53.codex6.explicit.ddb0659553f91c9d", tree = "sha256:006fa4d4f4fb10db84f22e3b1247b30fe2089fac1f65b3dd94cdf757f8eea92d" }
+claude = { version = "1.3.2+codex-aligned.5cb518471069", tree = "sha256:06775f1760519974e0e9768e587bbdab95151c9eeb5b54aa77b61ad530f9bab6" }
 
 [narrow-react-prop-types]
 intent = "sha256:59afaf2d57c4825fe8401817d2835a7d18b3960951646a87a6d7f94cecb01b93"
@@ -107,9 +107,9 @@ codex = { version = "0.4.5+dotfiles.20261205.explicit.ae076fd2eeadb83c", tree = 
 claude = { version = "0.4.5+codex-aligned.614a8cfea1f6", tree = "sha256:48a006de46cb1ecc8ad25b966c1f2d62db36451cce9a093c71c5a5ecae656c9f" }
 
 [pstack]
-intent = "sha256:3354518a30275888f46fba7944fbca8c8d195c34dba0006407e453748c8395a8"
-codex = { version = "0.15.49+upstream.4d5593ed7f5d.codex3.explicit.ff54cd13fae4b256", tree = "sha256:3a2ed4b74ddd054d8a1902161b19627c87496737ba112a5b0392b3c64f1e4f22" }
-claude = { version = "0.15.49+codex-aligned.1ba4028be9c3", tree = "sha256:276a20358713dd3b1450ecbed71dd0708ff6ba31b530666b60bbcb3c09d2d2e4" }
+intent = "sha256:57532152d1adbb596602ec1484d3cd2654e5aed5aded319267717708a55854fe"
+codex = { version = "0.15.51+upstream.ecaecf2a4bcd.codex3.explicit.ebd02c92e347c9ca", tree = "sha256:80737f41dd75329cb2ef039cd82eeb54b27cf2f2ce9ecc9c1a44a072888d27ae" }
+claude = { version = "0.15.51+codex-aligned.93cfe2aa1fc7", tree = "sha256:0e1627f938c1b0bcce9f7a73da54837125d454a8a0a7c66607229ba457d7813f" }
 roles = { "comment-sicko.toml" = "sha256:48e7d91b0420f7b04a8ea378a4bd01cc2233d6ca5b6569e444fed27490fabf0a", "poteto-agent.toml" = "sha256:7693b7e8153d0e9f33b9b81a4491a0211d98cdf316b36af09eb861a4cd0a5688" }
 
 [show-me]

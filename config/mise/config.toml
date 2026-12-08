@@ -31,7 +31,7 @@ bun = "1.4.5"
 supabase = "3.5.0"
 "npm:portless" = "0.19.0"
 "npm:ctx7" = "0.13.1"
-"npm:impeccable" = "4.12.1"
+"npm:impeccable" = "4.13.1"
 stripe = "1.56.0"
 "npm:playwright" = "1.65.2"
 "npm:appium" = { version = "3.9.0", os = ["macos"] }

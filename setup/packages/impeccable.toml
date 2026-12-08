@@ -17,7 +17,7 @@ hooks = "trusted"
 
 [[codex.windows_replace]]
 path = 'skills/impeccable/scripts/impeccable.cmd'
-find = '''where curl.exe >nul 2>nul'''
+find = '''where $PATH:curl.exe >nul 2>nul'''
 replace = '''echo impeccable: no engine found, and this setup never downloads one on Windows; install the pinned npm:impeccable with mise. 1>&2 & exit /b 1'''
 
 
@@ -35,7 +35,7 @@ install = [{ via = "impeccable", enabled = true }]
 
 [[claude.windows_replace]]
 path = 'skills/impeccable/scripts/impeccable.cmd'
-find = '''where curl.exe >nul 2>nul'''
+find = '''where $PATH:curl.exe >nul 2>nul'''
 replace = '''echo impeccable: no engine found, and this setup never downloads one on Windows; install the pinned npm:impeccable with mise. 1>&2 & exit /b 1'''
 
 
