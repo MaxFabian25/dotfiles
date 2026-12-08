@@ -1029,7 +1029,7 @@ export function planProjection(options: {
     if (mcpList.includes("cua-driver")) {
       const cua = resolveCuaExecutable(roots, platform, kind);
       fields.push([
-        ["mcp", "servers", "cua-driver"],
+        ["mcp", "cua-driver"],
         {
           type: "local",
           command: [cua.command, "mcp"],

@@ -1078,8 +1078,12 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
           const fields = plan?.configurations.flatMap((item) =>
             "fields" in item ? item.fields : [],
           );
+          const expectedKey =
+            kind === "opencode"
+              ? ["mcp", "cua-driver"]
+              : ["mcpServers", "cua-driver"];
           const server = fields?.find(
-            ([key]) => key.at(-1) === "cua-driver",
+            ([key]) => fieldPathKey(key) === fieldPathKey(expectedKey),
           )?.[1];
           return isPlainRecord(server) ? server["command"] : undefined;
         });
@@ -1523,6 +1527,86 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         ).toThrow(ProjectionError);
       }
     } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("OpenCode writes cua-driver directly under mcp.<name>, not mcp.servers.<name>", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-oc-mcp-"));
+    const savedPath = process.env["PATH"];
+    try {
+      const bin = path.join(tmp, "bin");
+      fs.mkdirSync(bin, { recursive: true });
+      const driver = path.join(
+        bin,
+        process.platform === "win32" ? "cua-driver.exe" : "cua-driver",
+      );
+      fs.writeFileSync(driver, "#!/bin/sh\n", { mode: 0o755 });
+      process.env["PATH"] = bin;
+
+      const ocDir = path.join(tmp, "priv", "config", "opencode");
+      const filterDir = path.join(tmp, "priv", "config", "mcp-tool-filters");
+      fs.mkdirSync(ocDir, { recursive: true });
+      fs.mkdirSync(filterDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "pub", "setup"), { recursive: true });
+      fs.writeFileSync(
+        path.join(ocDir, "setup.toml"),
+        'enabled = true\nbaseline = "codex"\nmcp = ["cua-driver"]\nhooks = false\n',
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(filterDir, "filters.json"),
+        JSON.stringify({ claude_deny_rules: [] }),
+        "utf8",
+      );
+      const home = path.join(tmp, "home");
+      fs.mkdirSync(home, { recursive: true });
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(tmp, "pub", "setup"),
+          privateRoot: path.join(tmp, "priv", "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+      const roots = DeviceRoots.current({
+        home,
+        engine: path.join(tmp, "engine"),
+      });
+      const plan = planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: process.platform === "win32" ? "windows" : "linux",
+        adopted: true,
+      });
+      const ocConfig = plan?.configurations.find((c) => c.name === "opencode");
+      expect(
+        ocConfig && ConfigurationItem.$is("JsonConfiguration")(ocConfig),
+      ).toBe(true);
+      if (ocConfig && ConfigurationItem.$is("JsonConfiguration")(ocConfig)) {
+        const keys = ocConfig.fields.map(([fp]) => fieldPathKey(fp));
+        expect(keys).toContain(fieldPathKey(["mcp", "cua-driver"]));
+        expect(keys).not.toContain(
+          fieldPathKey(["mcp", "servers", "cua-driver"]),
+        );
+      }
+    } finally {
+      if (savedPath === undefined) {
+        delete process.env["PATH"];
+      } else {
+        process.env["PATH"] = savedPath;
+      }
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
