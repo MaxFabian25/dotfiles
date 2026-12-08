@@ -62,6 +62,8 @@ const buildSkill = async (skill: string, outdir: string) => {
     format: "esm",
     minify: true,
     splitting: true,
+    // unzipper@0.12.5 (via exceljs) lazily requires @aws-sdk/client-s3 in its S3 helper, which excel-com-wsl never calls.
+    external: ["@aws-sdk/client-s3"],
     banner: BANNER,
     naming: {
       entry: "[dir]/[name].mjs",

@@ -42,8 +42,8 @@ intent = "sha256:631a5da12b61bdb0d8c17505d7261408b9d35ae3d445e30fc2e78589b463cf0
 intent = "sha256:6f472bab5405540be5140cb16d982cc89f3ff3518b4fde3074e3a41ab0c8926a"
 
 [excel-com-wsl]
-intent = "sha256:759edeff9234dabae5930c69e97aa61c1f7aaa5abb11e10cf71ffbb50ab9a65c"
-placements = { agents = "sha256:cc1b100a9e327b8fb993b32df35b627292ee1a7817050daa5794fcc99ec65a5b", claude = "sha256:cc1b100a9e327b8fb993b32df35b627292ee1a7817050daa5794fcc99ec65a5b" }
+intent = "sha256:fe5091701a66b4f256408e33dda7930834540ee593ef8cb335cbd413db57c9c5"
+placements = { agents = "sha256:bf8c77865a17361d10850fe1c3a5dfa4abfaab6371025eb2fded05989a89cfe4", claude = "sha256:bf8c77865a17361d10850fe1c3a5dfa4abfaab6371025eb2fded05989a89cfe4" }
 
 [financial-analysis]
 intent = "sha256:1bfca8d696fcf219546f3bdda4239b23b68b1b88147a3bf57e3821a57947d67c"
