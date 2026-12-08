@@ -318,6 +318,185 @@ describe("a kept-current plugin whose install fails", () => {
   });
 });
 
+describe("a Claude native plugin whose commit moves without a version bump", () => {
+  class InstallProbe extends HostApply {
+    runInstall(identity: string): void {
+      this.install("claude", identity);
+    }
+  }
+
+  function claudeProbe(
+    f: Fixture,
+    plan: HostPlan,
+    updatePayload: unknown,
+  ): {
+    readonly apply: InstallProbe;
+    readonly readCalls: () => Array<ReadonlyArray<string>>;
+  } {
+    const log = path.join(f.bin, "claude-calls.jsonl");
+    const device = scripted(
+      f,
+      `const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+if (args[1] === "update") {
+  process.stdout.write(${JSON.stringify(JSON.stringify(updatePayload))} + "\\n");
+} else if (args[1] === "install") {
+  const settings = ${JSON.stringify(path.join(f.roots.claudeHome, "settings.json"))};
+  fs.mkdirSync(${JSON.stringify(f.roots.claudeHome)}, { recursive: true });
+  fs.writeFileSync(settings, JSON.stringify({ enabledPlugins: { [args[2]]: true } }) + "\\n");
+  process.stdout.write(JSON.stringify({ command: "install", outcome: "ok" }) + "\\n");
+} else {
+  process.stdout.write(JSON.stringify({ command: args[1], outcome: "ok" }) + "\\n");
+}
+`,
+    );
+    const apply = new InstallProbe(
+      f.setup,
+      device,
+      plan,
+      new PackageBuilder(f.setup, f.roots, f.roots.engine),
+      {
+        epochNanos: 1_700_000_000_000_000_000n,
+        warn: (line) => f.warnings.push(line),
+      },
+    );
+    return {
+      apply,
+      readCalls: () =>
+        fs.existsSync(log)
+          ? read(log)
+              .trim()
+              .split("\n")
+              .filter((line) => line !== "")
+              .map((line) => {
+                const parsed: unknown = JSON.parse(line);
+                return Array.isArray(parsed) ? parsed.map(String) : [];
+              })
+          : [],
+    };
+  }
+
+  const oldCommit = "5a62be6338d2812372b1da440e55c82922f97d53";
+  const newCommit = "30ad179101645506fb8c625420f1a9e352400b4d";
+  const pluginKey: FactKey = {
+    host: "claude",
+    surface: "plugin",
+    subject: "wm@wm",
+  };
+
+  test("reinstalls with --keep-data when claude plugin update reports up_to_date for a different pinned commit", () => {
+    const f = bare();
+    const plan = hostPlan(
+      [
+        difference(
+          pluginKey,
+          FactValue.PluginValue({
+            enabled: true,
+            pin: Pin.Pinned({ commit: newCommit }),
+            fileOn: true,
+            keptCurrent: false,
+          }),
+          "wm",
+        ),
+      ],
+      {
+        claude: observation("claude", [
+          {
+            key: pluginKey,
+            value: FactValue.PluginValue({
+              enabled: true,
+              pin: Pin.Pinned({ commit: oldCommit }),
+              fileOn: true,
+              keptCurrent: false,
+            }),
+            entry: "wm",
+            follows: null,
+          },
+        ]),
+      },
+    );
+    const { apply, readCalls } = claudeProbe(f, plan, {
+      command: "update",
+      outcome: "ok",
+      updateOutcome: "up_to_date",
+      oldVersion: "0.7.0",
+      newVersion: "0.7.0",
+    });
+    try {
+      apply.runInstall("wm@wm");
+    } finally {
+      apply.close();
+    }
+    expect(readCalls()).toEqual([
+      ["plugin", "update", "wm@wm", "--scope", "user", "--json"],
+      [
+        "plugin",
+        "uninstall",
+        "wm@wm",
+        "--scope",
+        "user",
+        "--keep-data",
+        "--json",
+      ],
+      ["plugin", "install", "wm@wm", "--scope", "user", "--json"],
+    ]);
+  });
+
+  test("does not reinstall when claude plugin update updates normally or for a release-pinned plugin", () => {
+    for (const [pin, payload] of [
+      [
+        Pin.Pinned({ commit: newCommit }),
+        { command: "update", outcome: "ok", updateOutcome: "updated" },
+      ],
+      [
+        Pin.Released({ version: "0.8.0" }),
+        { command: "update", outcome: "ok", updateOutcome: "up_to_date" },
+      ],
+    ] as const) {
+      const f = bare();
+      const plan = hostPlan(
+        [
+          difference(
+            pluginKey,
+            FactValue.PluginValue({
+              enabled: true,
+              pin,
+              fileOn: true,
+              keptCurrent: false,
+            }),
+            "wm",
+          ),
+        ],
+        {
+          claude: observation("claude", [
+            {
+              key: pluginKey,
+              value: FactValue.PluginValue({
+                enabled: true,
+                pin: Pin.Pinned({ commit: oldCommit }),
+                fileOn: true,
+                keptCurrent: false,
+              }),
+              entry: "wm",
+              follows: null,
+            },
+          ]),
+        },
+      );
+      const { apply, readCalls } = claudeProbe(f, plan, payload);
+      try {
+        apply.runInstall("wm@wm");
+      } finally {
+        apply.close();
+      }
+      expect(readCalls()).toEqual([
+        ["plugin", "update", "wm@wm", "--scope", "user", "--json"],
+      ]);
+    }
+  });
+});
+
 describe("the skill switches", () => {
   test("give Claude Code's explicit setting its user-invocable-only value (test_claude_explicit_host_setting_uses_the_native_user_invocable_only_value)", async () => {
     const f = bare();
