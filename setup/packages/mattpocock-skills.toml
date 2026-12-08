@@ -1,12 +1,12 @@
 public = true
-note = "Upstream's exported skills, except setup-matt-pocock-skills and diagnosing-bugs, which patched copies replace, plus four the user chose on 2026-10-14 from upstream's in-progress and misc folders: chief-of-staff, scaffold-exercises, setup-ts-deep-modules and setup-pre-commit, explicit-only in both hosts. On 2026-11-15 the user took out ask-matt, implement, pr, grill-me, handoff, wait-what and claude-handoff, which pstack or another kept skill covers, and made wizard explicit-only. On 2026-11-20 the user added software-factory as a manual design guide in both hosts. Listed by path so other upstream additions stay out."
+note = "Upstream's exported skills, except setup-matt-pocock-skills and diagnosing-bugs, which patched copies replace, plus four the user chose on 2026-10-14 from upstream's in-progress and misc folders: chief-of-staff, scaffold-exercises, setup-ts-deep-modules and setup-pre-commit, explicit-only in both hosts. On 2026-11-15 the user took out ask-matt, implement, pr, grill-me, handoff, wait-what and claude-handoff, which pstack or another kept skill covers, and made wizard explicit-only. On 2026-11-20 the user added software-factory as a manual design guide in both hosts. On 2026-12-08 the user selected perfect-docs from in-progress as model-invocable (upstream default) across Codex, Claude Code, Antigravity and OpenCode. Listed by path so other upstream additions stay out."
 
 [source]
 build = "generic"
 repository = "https://github.com/mattpocock/skills.git"
 commit = "9169c92c5e536f285f006f878095963b4afc675e"
 manifest = ".claude-plugin/plugin.json"
-packaging = 6
+packaging = 7
 display_name = "Matt Pocock skills"
 select = [
   "./skills/engineering/grill-with-docs",
@@ -29,6 +29,7 @@ select = [
   "./skills/productivity/to-questionnaire",
   "./skills/productivity/writing-for-agents",
   "./skills/in-progress/chief-of-staff",
+  "./skills/in-progress/perfect-docs",
   "./skills/in-progress/software-factory",
   "./skills/misc/scaffold-exercises",
   "./skills/in-progress/setup-ts-deep-modules",
