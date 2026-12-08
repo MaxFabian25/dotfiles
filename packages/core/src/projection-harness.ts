@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -663,6 +664,7 @@ const ANTIGRAVITY_SETUP_KEYS = new Set([
   "hooks",
   "cli_settings",
   "extra_packages",
+  "exclude_t3_instances",
   "retain",
 ]);
 const ANTIGRAVITY_RETAIN_KEYS = new Set(["entries", "inherits"]);
@@ -875,6 +877,7 @@ export function planProjection(options: {
   const rawHooks = rawSettings["hooks"];
   const validHooks = rawHooks === undefined || typeof rawHooks === "boolean";
   let extraPackages: ReadonlyArray<string> = [];
+  let excludeT3Instances: ReadonlyArray<string> = [];
   if (kind === "opencode") {
     if (extraKeys.length > 0 || !validMcp || !validHooks) {
       throw new ProjectionError({
@@ -908,22 +911,31 @@ export function planProjection(options: {
     const validExtra =
       rawExtra === undefined ||
       (isStringList(rawExtra) && rawExtra.every((item) => item.length > 0));
+    const rawExcludeT3Instances = rawSettings["exclude_t3_instances"];
+    const validExcludeT3Instances =
+      rawExcludeT3Instances === undefined ||
+      (isStringList(rawExcludeT3Instances) &&
+        rawExcludeT3Instances.every(
+          (item) => item.trim().length > 0 && item.trim() === item,
+        ));
     if (
       extraKeys.length > 0 ||
       !validMcp ||
       !validHooks ||
       !validExtra ||
+      !validExcludeT3Instances ||
       (rawCli !== undefined && !isPlainRecord(rawCli))
     ) {
       throw new ProjectionError({
         message:
-          'Antigravity setup needs enabled, baseline = "codex", optional mcp = ["cua-driver"], boolean hooks, optional extra_packages string list, and optional cli_settings table',
+          'Antigravity setup needs enabled, baseline = "codex", optional mcp = ["cua-driver"], boolean hooks, optional extra_packages string list, optional exclude_t3_instances non-empty string list, and optional cli_settings table',
       });
     }
     if (rawSettings["enabled"] === false) {
       return null;
     }
     extraPackages = rawExtra ?? [];
+    excludeT3Instances = rawExcludeT3Instances ?? [];
     const rawRetain = rawSettings["retain"] ?? {};
     if (
       !isPlainRecord(rawRetain) ||
@@ -1416,6 +1428,11 @@ export function planProjection(options: {
     );
   }
 
+  const excludedT3ProfileHashes = new Set(
+    excludeT3Instances.map((instanceId) =>
+      crypto.createHash("sha256").update(instanceId, "utf8").digest("hex"),
+    ),
+  );
   const profilesRoot = path.join(
     roots.home,
     ".t3",
@@ -1428,6 +1445,7 @@ export function planProjection(options: {
     statKind(profilesRoot) === "directory"
       ? fs
           .readdirSync(profilesRoot)
+          .filter((name) => !excludedT3ProfileHashes.has(name))
           .sort(compareCodeUnits)
           .map((name) => path.join(profilesRoot, name, "config"))
           .filter((cfg) => statKind(cfg) === "directory")

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1270,6 +1271,257 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
           adopted: true,
         }),
       ).toThrow(ProjectionError);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("Antigravity exclude_t3_instances skips excluded T3 profiles for MCP and hooks while keeping others", () => {
+    const tmp = fs.mkdtempSync(
+      path.join(os.tmpdir(), "dotfiles-agy-exclude-t3-"),
+    );
+    try {
+      const agyDir = path.join(tmp, "priv", "config", "antigravity");
+      const filterDir = path.join(tmp, "priv", "config", "mcp-tool-filters");
+      fs.mkdirSync(agyDir, { recursive: true });
+      fs.mkdirSync(filterDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "pub", "setup"), { recursive: true });
+      fs.writeFileSync(
+        path.join(filterDir, "filters.json"),
+        JSON.stringify({ cua_browser_tools: [] }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agyDir, "hooks.json"),
+        JSON.stringify({
+          "credential-guard": {
+            PreToolUse: [
+              {
+                matcher: "*",
+                hooks: [
+                  {
+                    type: "command",
+                    command: '"{adapter}" credential-guard',
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agyDir, "hook-adapter.sh"),
+        '#!/bin/sh\nexec bun run hook-adapter "$@"\n',
+        "utf8",
+      );
+
+      const home = path.join(tmp, "home");
+      fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
+      fs.writeFileSync(
+        path.join(home, ".local", "bin", "cua-driver"),
+        "#!/bin/sh\n",
+        "utf8",
+      );
+
+      const defaultHash = crypto
+        .createHash("sha256")
+        .update("antigravity", "utf8")
+        .digest("hex");
+      const excludedHash = crypto
+        .createHash("sha256")
+        .update("custom_isolated", "utf8")
+        .digest("hex");
+      const defaultProfileCfg = path.join(
+        home,
+        ".t3",
+        "userdata",
+        "providers",
+        "antigravity",
+        defaultHash,
+        "config",
+      );
+      const excludedProfileCfg = path.join(
+        home,
+        ".t3",
+        "userdata",
+        "providers",
+        "antigravity",
+        excludedHash,
+        "config",
+      );
+      fs.mkdirSync(defaultProfileCfg, { recursive: true });
+      fs.mkdirSync(excludedProfileCfg, { recursive: true });
+
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(tmp, "pub", "setup"),
+          privateRoot: path.join(tmp, "priv", "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+      const roots = DeviceRoots.current({
+        home,
+        engine: path.join(tmp, "engine"),
+      });
+      const setupToml = path.join(agyDir, "setup.toml");
+
+      fs.writeFileSync(
+        setupToml,
+        'enabled = true\nbaseline = "codex"\nmcp = ["cua-driver"]\nhooks = true\n',
+        "utf8",
+      );
+      const basePlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      expect(basePlan).not.toBeNull();
+      const baseNames = new Set(basePlan?.configurations.map((c) => c.name));
+      expect(baseNames.has(`antigravity-t3-mcp-${defaultHash}`)).toBe(true);
+      expect(baseNames.has(`antigravity-t3-hooks-${defaultHash}`)).toBe(true);
+      expect(baseNames.has(`antigravity-t3-mcp-${excludedHash}`)).toBe(true);
+      expect(baseNames.has(`antigravity-t3-hooks-${excludedHash}`)).toBe(true);
+
+      fs.writeFileSync(
+        setupToml,
+        'enabled = true\nbaseline = "codex"\nmcp = ["cua-driver"]\nhooks = true\nexclude_t3_instances = ["custom_isolated"]\n',
+        "utf8",
+      );
+      const excludedPlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      expect(excludedPlan).not.toBeNull();
+      const excludedNames = new Set(
+        excludedPlan?.configurations.map((c) => c.name),
+      );
+      expect(excludedNames.has("antigravity-mcp")).toBe(true);
+      expect(excludedNames.has("antigravity-hooks")).toBe(true);
+      expect(excludedNames.has(`antigravity-t3-mcp-${defaultHash}`)).toBe(true);
+      expect(excludedNames.has(`antigravity-t3-hooks-${defaultHash}`)).toBe(
+        true,
+      );
+      expect(excludedNames.has(`antigravity-t3-mcp-${excludedHash}`)).toBe(
+        false,
+      );
+      expect(excludedNames.has(`antigravity-t3-hooks-${excludedHash}`)).toBe(
+        false,
+      );
+      expect(
+        excludedPlan?.configurations.some((c) =>
+          c.destination.startsWith(excludedProfileCfg),
+        ),
+      ).toBe(false);
+      expect(excludedPlan?.intent).not.toBe(basePlan?.intent);
+
+      fs.writeFileSync(
+        setupToml,
+        'enabled = true\nbaseline = "codex"\nmcp = ["cua-driver"]\nhooks = true\nexclude_t3_instances = []\n',
+        "utf8",
+      );
+      const emptyExcludePlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      const emptyExcludeNames = new Set(
+        emptyExcludePlan?.configurations.map((c) => c.name),
+      );
+      expect(emptyExcludeNames.has(`antigravity-t3-mcp-${defaultHash}`)).toBe(
+        true,
+      );
+      expect(emptyExcludeNames.has(`antigravity-t3-hooks-${defaultHash}`)).toBe(
+        true,
+      );
+      expect(emptyExcludeNames.has(`antigravity-t3-mcp-${excludedHash}`)).toBe(
+        true,
+      );
+      expect(
+        emptyExcludeNames.has(`antigravity-t3-hooks-${excludedHash}`),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("Antigravity exclude_t3_instances rejects invalid values with ProjectionError", () => {
+    const tmp = fs.mkdtempSync(
+      path.join(os.tmpdir(), "dotfiles-agy-exclude-invalid-"),
+    );
+    try {
+      const agyDir = path.join(tmp, "priv", "config", "antigravity");
+      fs.mkdirSync(agyDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "pub", "setup"), { recursive: true });
+      const home = path.join(tmp, "home");
+      fs.mkdirSync(home, { recursive: true });
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(tmp, "pub", "setup"),
+          privateRoot: path.join(tmp, "priv", "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+      const roots = DeviceRoots.current({
+        home,
+        engine: path.join(tmp, "engine"),
+      });
+      const setupToml = path.join(agyDir, "setup.toml");
+
+      for (const badLine of [
+        'exclude_t3_instances = "custom_isolated"',
+        "exclude_t3_instances = 42",
+        'exclude_t3_instances = [""]',
+        'exclude_t3_instances = ["   "]',
+        'exclude_t3_instances = [" custom_isolated "]',
+        'exclude_t3_instances = ["custom_isolated", ""]',
+        "exclude_t3_instances = [123]",
+        'exclude_t3_instances = { instance = "custom_isolated" }',
+      ]) {
+        fs.writeFileSync(
+          setupToml,
+          `enabled = true\nbaseline = "codex"\n${badLine}\n`,
+          "utf8",
+        );
+        expect(() =>
+          planProjection({
+            kind: "antigravity",
+            setup,
+            roots,
+            platform: "linux",
+            adopted: true,
+          }),
+        ).toThrow(ProjectionError);
+      }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
