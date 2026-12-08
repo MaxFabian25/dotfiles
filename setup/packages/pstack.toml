@@ -3,7 +3,7 @@ public = true
 [source]
 build = "generic"
 repository = "https://github.com/cursor/plugins.git"
-commit = "4d5593ed7f5d978ab643800443aad3d8c131d289"
+commit = "ecaecf2a4bcdf75d2e0ebfcd3a20dcdbcb2320a8"
 subdirectory = "pstack"
 manifest = ".cursor-plugin/plugin.json"
 packaging = 3
@@ -28,6 +28,7 @@ select = [
   "./skills/maintain-verification-skill",
   "./skills/make-bot-ui",
   "./skills/no-comments",
+  "./skills/no-prose",
   "./skills/poteto-help",
   "./skills/poteto-mode",
   "./skills/principle-attack-the-premise",
@@ -121,6 +122,7 @@ explicit = [
   "maintain-verification-skill",
   "make-bot-ui",
   "no-comments",
+  "no-prose",
   "poteto-help",
   "principle-guard-the-context-window",
   "principle-never-block-on-the-human",
@@ -141,7 +143,7 @@ tool_notes = "exempt"
 
 [codex]
 install = [{ via = "personal", enabled = true }]
-adaptation = { repository = "https://github.com/MaxFabian25/pstack-harness-adaptations.git", base = "342db6c518001214c46ccaad1b1e6de67eb770b8", adapted = "3eb2c88b006c00a9c46a7b7fbf146fbf616fcde2", harness = "skills/poteto-mode/references/harnesses.md" }
+adaptation = { repository = "https://github.com/MaxFabian25/pstack-harness-adaptations.git", base = "49c350cecc6e857c9db450b699fb0d355b8a75de", adapted = "99cbba548bc05e2734d0e526c6bcd92c8193b4ff", harness = "skills/poteto-mode/references/harnesses.md" }
 
 # Text changes that name a skill outside pstack sit here, because other users of the adaptation lack those skills:
 # two of the three ideas the user chose from Matt Pocock's skills on 2026-11-15 (hard bugs built to the owned

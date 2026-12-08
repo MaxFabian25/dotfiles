@@ -1,6 +1,6 @@
 public = true
 url = "https://github.com/pbakaus/impeccable.git"
-commit = "4192acd317acc338a5e2a931eec6ba483af81698"
+commit = "f28c8037d990fc9231c2bf7d80bd5e2bdad246dd"
 
 [claude]
 marketplace = "impeccable"
