@@ -205,6 +205,120 @@ path = 'agents/poteto-agent.md'
 find = '''If more than one file matches, use the copy whose plugin manifest (`.claude-plugin/plugin.json` in Claude Code, `.codex-plugin/plugin.json` in Codex) has the highest `version`.'''
 replace = '''If more than one file matches, use the copy whose plugin manifest (`.claude-plugin/plugin.json` in Claude Code, `.codex-plugin/plugin.json` in Codex) has the highest `version`; if multiple folders share that `version`, pick the folder the host loads (for dotfiles-managed folders, the latest `notes.<UTC time>`).'''
 
+# On 2026-12-09 the user replaced no-prose's default 3-arm synthetic ablation with a telemetry-first,
+# hierarchy-of-controls workflow (referencing planted-error-checks, writing-for-agents, and agent-logs).
+[[codex.replace]]
+path = 'skills/no-prose/SKILL.md'
+find = '''description: "Audit unstructured agent-facing prose, replace enforceable rules with code, types, lints, and tests, and prune remaining text by blinded ablation. Use for /no-prose."
+disable-model-invocation: true
+---
+
+# No prose
+
+Audit unstructured agent-facing text in scope, replace enforceable rules with executable code, types, lints, or tests, and keep only prose that proves its value under blinded ablation.
+
+Scope defaults to the repository root, or to the directories and files the caller names.
+
+## 1. Inventory and classify
+
+List every unstructured agent-facing file in scope, including `AGENTS.md`, `CLAUDE.md`, `.claude/rules/**`, `.claude/skills/**`, `.agents/skills/**`, and architecture or spec docs. For multi-file audits, record each file's byte size and total bytes before and after edits. Classify each individual claim, not just whole files, into restates code or types, mechanically enforceable, or irreducible judgment call.
+
+## 2. Enforce first and delete dead prose
+
+Apply the **principle-encode-lessons-in-structure** skill before ablating any prose.
+
+1. Delete claims that restate code, types, package scripts, or rules an existing linter or compiler check already enforces.
+2. Convert remaining mechanically enforceable claims in scope into types, typed APIs, lints whose error messages name the replacement, or tests. Verify each new check fails on a real violation, then delete the replaced prose completely. Never leave duplicate prose beside the check.
+3. Never delete an operational, runtime, or security rule based on a speculative sketch for code you did not inspect or edit. Keep operational, risk, and policy guardrails until real enforcing code exists and passes verification.
+4. Shrink always-on root files such as `AGENTS.md` and `CLAUDE.md` to concise survivors that checks cannot catch. Keep task-specific judgment calls in on-demand skills or path-scoped rules instead of moving them into always-on root files.
+
+If zero prose survives Step 2, or if you are reviewing a single short file whose only survivors are concise unencodable operational or policy guardrails, stop here and reply concisely without adding an ablation section or byte-count ceremony. When the caller only asked for an audit and pruned files across multiple docs, close with a brief next-step pointer to Step 3 for the surviving prose instead of padding the reply with an unrun plan.
+
+## 3. Run a blinded ablation eval on surviving prose
+
+Follow the [Eval playbook](../poteto-mode/playbooks/eval.md) of the **poteto-mode** skill for blinding and grading hygiene whenever surviving prose remains to justify.
+
+1. Pick 1 or 2 representative real tasks from the repository, each with an objective rubric and automated stress or probe tests.
+2. Pre-register the prune rule before running any arm. For example, drop the larger text set unless its median beats the smaller set by at least 2 points with no probe regressions.
+3. Run 3 fresh isolated replicates per condition on clean commits that differ only in the text under test:
+   - Condition A has the full current instructions and skills.
+   - Condition B has domain-only instructions.
+   - Condition C has minimal root instructions only, with zero skills and zero extra docs.
+4. Audit every run's raw transcript per [harnesses.md](../poteto-mode/references/harnesses.md) (Transcripts) for actual file opens and leaks. Distinguish files the agent actually opened from files merely sitting in the system prompt, and flag any cross-condition read of git history, sibling branches, or other runs.
+5. Grade blinded diffs and built artifacts only. Strip branch names, commit SHAs, and agent notes before grading. Score with automated probe tests plus a separate judge model from another vendor, counterbalancing order for pairwise comparisons.
+
+## 4. Report, prune by the rule, and encode failures
+
+1. Report the scorecard across Conditions A, B, and C with medians, replicate spreads, probe pass rates, and byte sizes before and after.
+2. List every doc and skill that was never opened, every leak or blinding defect found in transcripts or artifacts, and every case where extra text helped or hurt.
+3. Delete every doc, rule, or skill that fails the pre-registered prune rule. Never rationalize keeping prose that missed the bar.
+4. Convert every recurring failure mode seen across replicates into a test, type, or lint instead of adding new prose.'''
+replace = '''description: "Audit unstructured agent-facing prose from real transcripts first, replace enforceable rules with types, checks, and staged hooks, and prune surviving text without default synthetic ablations. Use for /no-prose."
+disable-model-invocation: true
+---
+
+# No prose
+
+Audit unstructured agent-facing prose in scope using real session telemetry and the hierarchy of hazard controls: move enforceable rules into types, checks, and staged hooks first, shrink always-loaded context to curb context rot, and prune surviving prose from observed evidence before paying for synthetic evals.
+
+Scope defaults to the repository root, or to the directories and files the caller names.
+
+## 0. Measure real telemetry first (zero synthetic tokens)
+
+Skip Step 0 when reviewing a single short file. For multi-file or global audits, start from raw production records rather than earlier summaries:
+
+1. Read recent run databases and session transcripts per [harnesses.md](../poteto-mode/references/harnesses.md) (Transcripts) and the **agent-logs** skill where installed. Measure active harness share (including Claude Code, Codex, Antigravity, and OpenCode), actual doc and skill opens versus files merely loaded in prompts, and real tool-call shapes.
+2. Run open and axial coding on recent failure traces in scope to rank recurring rule violations by frequency.
+3. Separate every file in scope into **always-loaded** (root `AGENTS.md`, `CLAUDE.md`, always-loaded skill descriptions) versus **on-demand** (skill bodies, path-scoped rules, referenced docs) and record byte totals for each bucket before edits.
+
+Done when every active harness, real file-open count, top failure mode, and always-loaded versus on-demand byte total is backed by raw logs.
+
+## 1. Classify claims by hierarchy of controls
+
+List every unstructured agent-facing file in scope (`AGENTS.md`, `CLAUDE.md`, `.claude/rules/**`, `.claude/skills/**`, `.agents/skills/**`, architecture or spec docs) and classify each individual claim into one tier:
+
+- **Tier 0 (Dead or restated):** Restates code, CLI `--help`, scripts, or an existing check. Keep a claim out of Tier 0 until a planted fault proves the existing check fails on a violation.
+- **Tier 1 (Elimination / boundary type):** Enforceable via parse-don't-validate types or typed APIs so the invalid state cannot be constructed.
+- **Tier 2 (Engineering control):** Enforceable via a CI architectural fitness function (lint, doc check, or test) or a decoupled policy-as-code hook matching structured tool names or schemas.
+- **Tier 3 (Administrative prose):** Irreducible taste, judgment, or rules whose trigger appears only in unstructured shell text where regex hooks are brittle.
+
+## 2. Enforce first, stage hooks, and prove with planted faults
+
+Apply **principle-encode-lessons-in-structure**, **planted-error-checks**, and **writing-for-agents** before pruning Tier 3 prose.
+
+1. Delete Tier 0 prose only after a planted fault fails the existing check.
+2. Convert Tier 1 and Tier 2 claims into boundary types, CI fitness functions (whose error messages name the replacement), or pure policy-as-code modules decoupled from per-harness hook wrappers.
+3. Verify every new check or hook before deleting its prose:
+   - Seed one direct mutant and one bypass mutant and record both kill outcomes.
+   - Replay runtime hooks in `dryrun` mode against historical tool-call payloads to measure catch rate, false-positive rate, and p99 latency under CPU load.
+   - Document fail-closed blast radius and verify live enforcement across every active harness (never delete shared prose when a hook covers only one harness or awaits manual registration). Keep prose beside an advisory shell-text hook when bypasses via pipes, scripts, or `ssh` remain possible.
+4. Shrink always-loaded root files first; move task-specific Tier 3 judgment behind crisp context pointers in on-demand skills or path-scoped rules.
+
+Stop here and reply concisely (without ablation ceremony) when zero Tier 3 prose remains, when reviewing a single short file whose survivors are concise unencodable guardrails, or when the caller asked for an audit only (closing with a brief pointer to Step 3).
+
+## 3. Prune surviving Tier 3 prose (token-bounded)
+
+Prefer zero-token telemetry over synthetic ablations:
+
+1. Propose archiving or deleting on-demand docs with zero opens across the sampled window (excluding incident-only safety runbooks).
+2. For disputed always-loaded prose clusters, prefer a pre-registered canary deletion plus a 14-day production telemetry watch (tracking real failure detectors and guard hits) before spending synthetic tokens.
+3. Run a controlled synthetic experiment per the [Eval playbook](../poteto-mode/playbooks/eval.md) only when telemetry cannot settle a high-risk always-loaded cluster AND the operator approves an explicit token cap:
+   - Pilot each task once on the minimal arm; discard or harden any saturated task (>80% baseline pass rate).
+   - Compute minimum detectable shift at the token cap before running treatments; prefer a Plackett-Burman or leave-one-out screening design over one coarse all-or-nothing bundle.
+   - Audit raw transcripts for actual file opens and cross-condition leaks per [harnesses.md](../poteto-mode/references/harnesses.md) (Transcripts).
+   - Score deterministic probes and `pass^k` first; reserve a blinded cross-vendor agent judge—plus 5 to 10 blind human pairs for the operator—strictly for subjective prose rules.
+
+## 4. Prototype what checks settle; report and hand back
+
+Prototype any technical choice an offline check or replay can settle (such as boundary type versus lint, hook matcher false-alarm rate, or baseline task saturation) and recommend one option from observed results. Leave product, risk-tolerance, collaborator, and preference choices to the operator.
+
+Report:
+- Always-loaded versus on-demand byte totals before and after, plus measured first-request token delta per active harness where available.
+- Mutation kill table (every deleted or converted rule with its direct and bypass planted faults).
+- Hook `dryrun` replay metrics (catch rate, false-alarm rate, p99 latency) and multi-harness parity status.
+- Transcript reachability and failure-taxonomy summary (opened versus merely loaded docs), naming every unchecked claim as "to check".
+- Open preference or risk decisions with recommendations and the 14-day post-merge telemetry checks that will verify no regression occurred.'''
+
 [codex.roles]
 from = "plugin"
 directory = "agents/codex"
