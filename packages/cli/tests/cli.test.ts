@@ -3,10 +3,41 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect } from "effect";
-import { runCli } from "../src/index.ts";
+import { CLI_COMMAND_NAMES, runCli } from "../src/index.ts";
 import { dig, ENV, tempRoot } from "../../core/tests/pull-fixtures.ts";
 
 describe("runCli", () => {
+  test("prints every accepted top-level command and exits 0 for --help, -h, and help", () => {
+    const cliEntry = path.resolve(import.meta.dir, "../src/index.ts");
+    const cliSource = fs.readFileSync(cliEntry, "utf8");
+    const runCliSource = cliSource.slice(
+      cliSource.indexOf("export const runCli"),
+    );
+    const inlineDispatched = [
+      ...runCliSource.matchAll(/(?:command\s*===\s*|case\s+)"([^"]+)"/gu),
+    ]
+      .map((match) => match[1] ?? "")
+      .filter((name) => name !== "-h" && name !== "--help" && name !== "help");
+    const allAccepted = [
+      ...new Set([...CLI_COMMAND_NAMES, ...inlineDispatched]),
+    ];
+
+    for (const flag of ["--help", "-h", "help"]) {
+      const child = Bun.spawnSync([process.execPath, cliEntry, flag], {
+        env: ENV,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(child.exitCode).toBe(0);
+      expect(child.stderr.toString()).toBe("");
+      const helpOut = child.stdout.toString();
+      expect(helpOut).toContain("usage: dotfiles [-h]");
+      for (const command of allAccepted) {
+        expect(helpOut).toMatch(new RegExp(`^  ${command}\\b`, "mu"));
+      }
+    }
+  });
+
   test("returns 0 for version, 2 for invalid arguments, and 3 for a leak check without --private", () =>
     Effect.runPromise(
       Effect.gen(function* () {

@@ -1355,50 +1355,114 @@ const runCodexRuntime = Effect.fn("runCodexRuntime")(function* (
   return 2;
 });
 
+const TOP_LEVEL_COMMANDS = [
+  {
+    name: "version",
+    summary: "print the canonical device descriptor",
+  },
+  {
+    name: "sync",
+    summary: "plan or reconcile installed skills, plugins, rules and tools",
+  },
+  {
+    name: "drift",
+    summary: "compare two rendered setup roots",
+  },
+  {
+    name: "leaks",
+    summary: "scan public files or a PR message against the private denylist",
+  },
+  {
+    name: "claims",
+    summary: "inspect, take or release maintenance claims",
+  },
+  {
+    name: "build",
+    summary: "build locked packages into an isolated output directory",
+  },
+  {
+    name: "lock",
+    summary: "preview or write setup lock digests",
+  },
+  {
+    name: "pull",
+    summary: "pull reviewed releases and reconcile this device",
+  },
+  {
+    name: "schedule",
+    summary: "render or install the local pull schedule",
+  },
+  {
+    name: "codex-runtime",
+    summary: "review or verify the pinned Linux Codex workspace runtime",
+  },
+] as const;
+
+type TopLevelCommandName = (typeof TOP_LEVEL_COMMANDS)[number]["name"];
+
+export const CLI_COMMAND_NAMES: ReadonlyArray<TopLevelCommandName> =
+  TOP_LEVEL_COMMANDS.map((entry) => entry.name);
+
+export const TOP_LEVEL_HELP = [
+  `usage: dotfiles [-h] {${CLI_COMMAND_NAMES.join(",")}} ...`,
+  "",
+  "Manage reviewed dotfiles packages, locks, device reconciliation and releases.",
+  "",
+  "commands:",
+  ...TOP_LEVEL_COMMANDS.map(
+    (entry) => `  ${entry.name.padEnd(15)} ${entry.summary}`,
+  ),
+  "",
+  "options:",
+  "  -h, --help      show this help message and exit",
+].join("\n");
+
+const isTopLevelCommand = (value: string): value is TopLevelCommandName =>
+  TOP_LEVEL_COMMANDS.some((entry) => entry.name === value);
+
 export const runCli = Effect.fn("runCli")(function* (
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ) {
   const command = args[0] ?? "version";
-  const rest = args.slice(1);
-  if (command === "version") {
-    const info = yield* hashDeviceDescriptor({
-      id: "dotfiles-cli",
-      os: detectTargetOs(process.platform),
-      wsl: isWslHost(),
-    });
-    yield* Console.log(info.canonical);
+  if (command === "-h" || command === "--help" || command === "help") {
+    yield* Console.log(TOP_LEVEL_HELP);
     return 0;
   }
-  if (command === "sync") {
-    return yield* runSync(rest);
+  const rest = args.slice(1);
+  if (!isTopLevelCommand(command)) {
+    yield* Console.error(`Unknown dotfiles command: ${command}`);
+    return 2;
   }
-  if (command === "drift") {
-    return yield* runDrift(rest);
+  switch (command) {
+    case "version": {
+      const info = yield* hashDeviceDescriptor({
+        id: "dotfiles-cli",
+        os: detectTargetOs(process.platform),
+        wsl: isWslHost(),
+      });
+      yield* Console.log(info.canonical);
+      return 0;
+    }
+    case "sync":
+      return yield* runSync(rest);
+    case "drift":
+      return yield* runDrift(rest);
+    case "leaks":
+      return yield* runLeaks(rest);
+    case "claims":
+      return yield* runClaims(rest);
+    case "build":
+      return yield* runBuild(rest);
+    case "lock":
+      return yield* runLock(rest);
+    case "pull":
+      return yield* runPull(rest, env);
+    case "schedule":
+      return yield* runSchedule(rest, env);
+    case "codex-runtime":
+      return yield* runCodexRuntime(rest, env);
   }
-  if (command === "leaks") {
-    return yield* runLeaks(rest);
-  }
-  if (command === "claims") {
-    return yield* runClaims(rest);
-  }
-  if (command === "build") {
-    return yield* runBuild(rest);
-  }
-  if (command === "lock") {
-    return yield* runLock(rest);
-  }
-  if (command === "pull") {
-    return yield* runPull(rest, env);
-  }
-  if (command === "schedule") {
-    return yield* runSchedule(rest, env);
-  }
-  if (command === "codex-runtime") {
-    return yield* runCodexRuntime(rest, env);
-  }
-  yield* Console.error(`Unknown dotfiles command: ${command}`);
-  return 2;
 });
 
 if (import.meta.main) {
