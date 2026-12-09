@@ -4,6 +4,7 @@ Read this file when `visual-pr` is asked to write or update a pull request's Git
 
 ## Rules before publishing
 
+- When invoked with `--github`, the three visual-walkthrough headings below explicitly override pstack's default `opening-a-pr.md` body headings.
 - Check the repository's rules and your global agent rules for any PR body prefix required on the target repository.
 - GitHub renders fenced `mermaid` blocks natively inside PR descriptions, so use Mermaid sequence or flow diagrams where they clarify interactions.
 - Write in plain, concise sentences as one engineer talking to another. Omit empty sections instead of padding them.
