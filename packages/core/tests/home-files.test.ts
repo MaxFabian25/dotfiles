@@ -34,7 +34,13 @@ afterEach(() => {
     for (const folder of walkFolders(root)) {
       fs.chmodSync(folder, 0o755);
     }
-    fs.rmSync(root, { recursive: true, force: true });
+    // Windows may briefly hold a handle on the temp bun.exe copy after child exit.
+    fs.rmSync(root, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 50,
+    });
   }
 });
 
