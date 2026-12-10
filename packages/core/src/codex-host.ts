@@ -230,21 +230,7 @@ export const readApprovedHooks = (
   home: string,
   codexHome: string,
 ): Effect.Effect<ReadonlySet<string>, UnreadError> =>
-  Effect.tryPromise({
-    try: (signal) => readApprovedHooksRpc(cli, home, codexHome, signal),
-    catch: (error) =>
-      new UnreadError({
-        message: `Native hook state is unreadable: ${errorMessage(error)}`,
-      }),
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: HOOKS_LIST_TIMEOUT_MS,
-      orElse: () =>
-        Effect.fail(
-          new UnreadError({ message: "Native hooks/list timed out" }),
-        ),
-    }),
-  );
+  readApprovedHooksRpcEffect(cli, home, codexHome);
 
 class JsonRpcResponseError extends Schema.TaggedError<
   JsonRpcResponseError,
@@ -309,174 +295,242 @@ type CodexAppServerRequest = (
   params: Record<string, unknown>,
 ) => Promise<unknown>;
 
-async function withCodexAppServerSession<T>(
-  cli: ReadonlyArray<string>,
-  codexHome: string,
-  signal: AbortSignal,
-  run: (request: CodexAppServerRequest) => Promise<T>,
-  capabilities?: Record<string, unknown>,
-): Promise<T> {
-  const env = nativeCliEnvironment();
-  env["CODEX_HOME"] = codexHome;
+function withCodexAppServerSessionEffect<T>(options: {
+  readonly cli: ReadonlyArray<string>;
+  readonly codexHome: string;
+  readonly timeoutMs: number;
+  readonly timeoutMessage: string;
+  readonly formatError?: ((error: unknown) => string) | undefined;
+  readonly capabilities?: Record<string, unknown> | undefined;
+  readonly run: (request: CodexAppServerRequest) => Promise<T>;
+}): Effect.Effect<T, UnreadError> {
+  const format = options.formatError ?? errorMessage;
+  return Effect.acquireUseRelease(
+    Effect.try({
+      try: () => {
+        const env = nativeCliEnvironment();
+        env["CODEX_HOME"] = options.codexHome;
+        const spawn = buildAppServerSpawn(options.cli, env);
+        const proc = Bun.spawn(spawn.args, {
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+          env,
+          ...(spawn.windowsVerbatimArguments
+            ? { windowsVerbatimArguments: true }
+            : {}),
+        });
+        const stderrPromise = new Response(proc.stderr).text().catch(() => "");
+        const reader = proc.stdout.getReader();
+        return { proc, stderrPromise, reader };
+      },
+      catch: (error) => new UnreadError({ message: format(error) }),
+    }),
+    ({ proc, stderrPromise, reader }) =>
+      Effect.tryPromise({
+        try: async (signal) => {
+          if (signal.aborted) {
+            throw new Error("App server session aborted before start");
+          }
+          const onAbort = () => {
+            void reader.cancel().catch(() => undefined);
+            try {
+              proc.kill();
+            } catch {
+              // ignore
+            }
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
 
-  const spawn = buildAppServerSpawn(cli, env);
-  const proc = Bun.spawn(spawn.args, {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-    env,
-    ...(spawn.windowsVerbatimArguments
-      ? { windowsVerbatimArguments: true }
-      : {}),
-  });
+          const decoder = new TextDecoder("utf-8");
+          let buffer = "";
 
-  const stderrPromise = new Response(proc.stderr).text().catch(() => "");
+          const readStderrDetail = async (): Promise<string | undefined> => {
+            if (signal.aborted) {
+              return undefined;
+            }
+            const stderrText = await Promise.race([
+              stderrPromise,
+              Bun.sleep(500).then(() => ""),
+            ]);
+            const detail = stderrText
+              .split(/\r?\n/u)
+              .map((item) => item.trim())
+              .filter((item) => item.length > 0)
+              .at(-1);
+            return detail !== undefined && detail.length > 0
+              ? detail
+              : undefined;
+          };
 
-  const onAbort = () => {
-    try {
-      proc.kill();
-    } catch {
-      // ignore
-    }
-  };
-  if (signal.aborted) {
-    onAbort();
-  } else {
-    signal.addEventListener("abort", onAbort, { once: true });
-  }
+          const nextLine = async (): Promise<string | null> => {
+            while (true) {
+              if (signal.aborted) {
+                return null;
+              }
+              const nl = buffer.indexOf("\n");
+              if (nl !== -1) {
+                const line = buffer.slice(0, nl).replace(/\r$/u, "");
+                buffer = buffer.slice(nl + 1);
+                return line;
+              }
+              const chunk = await reader.read();
+              if (chunk.done) {
+                if (buffer.length > 0) {
+                  const rest = buffer.replace(/\r$/u, "");
+                  buffer = "";
+                  return rest;
+                }
+                return null;
+              }
+              buffer += decoder.decode(chunk.value, { stream: true });
+            }
+          };
 
-  const reader = proc.stdout.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
+          const send = async (
+            message: Record<string, unknown>,
+            method: string,
+          ) => {
+            try {
+              await proc.stdin.write(`${JSON.stringify(message)}\n`);
+              await proc.stdin.flush();
+            } catch (error) {
+              if (signal.aborted) {
+                throw error;
+              }
+              const detail = await readStderrDetail();
+              throw new Error(
+                detail !== undefined
+                  ? `App server ended while sending ${method}: ${detail}`
+                  : `App server ended while sending ${method}: ${errorMessage(error)}`,
+              );
+            }
+          };
 
-  const nextLine = async (): Promise<string | null> => {
-    while (true) {
-      const nl = buffer.indexOf("\n");
-      if (nl !== -1) {
-        const line = buffer.slice(0, nl).replace(/\r$/u, "");
-        buffer = buffer.slice(nl + 1);
-        return line;
-      }
-      const chunk = await reader.read();
-      if (chunk.done) {
-        if (buffer.length > 0) {
-          const rest = buffer.replace(/\r$/u, "");
-          buffer = "";
-          return rest;
+          let nextId = 0;
+          const request: CodexAppServerRequest = async (method, params) => {
+            if (signal.aborted) {
+              throw new Error(`App server aborted before ${method}`);
+            }
+            nextId += 1;
+            const id = nextId;
+            await send({ jsonrpc: "2.0", id, method, params }, method);
+            while (true) {
+              const line = await nextLine();
+              if (line === null) {
+                if (signal.aborted) {
+                  throw new Error(
+                    `App server aborted while waiting for ${method}`,
+                  );
+                }
+                const detail = await readStderrDetail();
+                throw new Error(
+                  detail !== undefined
+                    ? `App server ended before replying to ${method}: ${detail}`
+                    : `App server ended before replying to ${method}`,
+                );
+              }
+              if (line.trim() === "") {
+                continue;
+              }
+              let msg: unknown;
+              try {
+                msg = JSON.parse(line);
+              } catch {
+                continue;
+              }
+              if (!isPlainRecord(msg)) {
+                throw new Error("App server returned a non-object message");
+              }
+              if (msg["id"] !== id) {
+                continue;
+              }
+              if (
+                "error" in msg &&
+                msg["error"] !== undefined &&
+                msg["error"] !== null
+              ) {
+                throw jsonRpcResponseError(method, msg["error"]);
+              }
+              return msg["result"];
+            }
+          };
+
+          try {
+            const initParams: Record<string, unknown> = {
+              clientInfo: { name: "dotfiles_observer", version: "1.0.0" },
+            };
+            if (options.capabilities !== undefined) {
+              initParams["capabilities"] = options.capabilities;
+            }
+            await request("initialize", initParams);
+            await send(
+              { jsonrpc: "2.0", method: "initialized", params: {} },
+              "initialized",
+            );
+            return await options.run(request);
+          } finally {
+            signal.removeEventListener("abort", onAbort);
+          }
+        },
+        catch: (error) => new UnreadError({ message: format(error) }),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: options.timeoutMs,
+          orElse: () =>
+            Effect.fail(new UnreadError({ message: options.timeoutMessage })),
+        }),
+      ),
+    ({ proc, reader }) =>
+      Effect.promise(async () => {
+        try {
+          await proc.stdin.end();
+        } catch {
+          // ignore
         }
-        return null;
-      }
-      buffer += decoder.decode(chunk.value, { stream: true });
-    }
-  };
-
-  const send = async (message: Record<string, unknown>) => {
-    await proc.stdin.write(`${JSON.stringify(message)}\n`);
-    await proc.stdin.flush();
-  };
-
-  let nextId = 0;
-  const request: CodexAppServerRequest = async (method, params) => {
-    nextId += 1;
-    const id = nextId;
-    await send({ jsonrpc: "2.0", id, method, params });
-    while (true) {
-      const line = await nextLine();
-      if (line === null) {
-        const stderrText = await Promise.race([
-          stderrPromise,
-          Bun.sleep(500).then(() => ""),
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        const exitedAfterTerm = await Promise.race([
+          proc.exited.then(() => true).catch(() => true),
+          Bun.sleep(2000).then(() => false),
         ]);
-        const detail = stderrText
-          .split(/\r?\n/u)
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0)
-          .at(-1);
-        throw new Error(
-          detail !== undefined && detail.length > 0
-            ? `App server ended before replying to ${method}: ${detail}`
-            : `App server ended before replying to ${method}`,
-        );
-      }
-      if (line.trim() === "") {
-        continue;
-      }
-      let msg: unknown;
-      try {
-        msg = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!isPlainRecord(msg)) {
-        throw new Error("App server returned a non-object message");
-      }
-      if (msg["id"] !== id) {
-        continue;
-      }
-      if (
-        "error" in msg &&
-        msg["error"] !== undefined &&
-        msg["error"] !== null
-      ) {
-        throw jsonRpcResponseError(method, msg["error"]);
-      }
-      return msg["result"];
-    }
-  };
-
-  try {
-    const initParams: Record<string, unknown> = {
-      clientInfo: { name: "dotfiles_observer", version: "1.0.0" },
-    };
-    if (capabilities !== undefined) {
-      initParams["capabilities"] = capabilities;
-    }
-    await request("initialize", initParams);
-    await send({ jsonrpc: "2.0", method: "initialized", params: {} });
-    return await run(request);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-    try {
-      await proc.stdin.end();
-    } catch {
-      // ignore
-    }
-    try {
-      await reader.cancel();
-    } catch {
-      // ignore
-    }
-    try {
-      proc.kill();
-    } catch {
-      // ignore
-    }
-    const exitedAfterTerm = await Promise.race([
-      proc.exited.then(() => true).catch(() => true),
-      Bun.sleep(2000).then(() => false),
-    ]);
-    if (!exitedAfterTerm) {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-      await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(2000)]);
-    }
-  }
+        if (!exitedAfterTerm) {
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          await Promise.race([
+            proc.exited.catch(() => undefined),
+            Bun.sleep(2000),
+          ]);
+        }
+      }),
+  );
 }
 
-async function readApprovedHooksRpc(
+function readApprovedHooksRpcEffect(
   cli: ReadonlyArray<string>,
   home: string,
   codexHome: string,
-  signal: AbortSignal,
-): Promise<ReadonlySet<string>> {
-  return await withCodexAppServerSession(
+): Effect.Effect<ReadonlySet<string>, UnreadError> {
+  return withCodexAppServerSessionEffect({
     cli,
     codexHome,
-    signal,
-    async (request) => {
+    timeoutMs: HOOKS_LIST_TIMEOUT_MS,
+    timeoutMessage: "Native hooks/list timed out",
+    formatError: (error) =>
+      `Native hook state is unreadable: ${errorMessage(error)}`,
+    capabilities: { experimentalApi: true },
+    run: async (request) => {
       const response = await request("hooks/list", { cwds: [home] });
       if (!isPlainRecord(response) || !Array.isArray(response["data"])) {
         throw new Error("hooks/list returned invalid data");
@@ -542,8 +596,7 @@ async function readApprovedHooksRpc(
       }
       return approved;
     },
-    { experimentalApi: true },
-  );
+  });
 }
 
 export function projectCodex(setup: Setup): FactSet {
@@ -1074,7 +1127,14 @@ function isRemoteNotFoundError(error: unknown): boolean {
   if (!(error instanceof JsonRpcResponseError)) {
     return false;
   }
-  return /\b404\b|not found/iu.test(error.message);
+  // Reject JSON-RPC protocol errors (e.g. -32601 Method not found, -32603 Internal error)
+  // and generic "not found" errors unrelated to a missing remote plugin.
+  if (error.code !== -32600) {
+    return false;
+  }
+  return /\bstatus\s+404\b|\b404\s+not\s+found\b|plugin\s+not\s+found|was\s+not\s+found\s+in\s+remote\s+marketplace/iu.test(
+    error.message,
+  );
 }
 
 function parseRemotePlugin(raw: unknown): CodexPluginRecord | null {
@@ -1148,7 +1208,7 @@ function findRemoteMarketplaceLoadError(rawErrors: unknown): string | null {
 type PluginReadOutcome =
   | { readonly kind: "found" }
   | { readonly kind: "not-found" }
-  | { readonly kind: "disabled" }
+  | { readonly kind: "disabled"; readonly error: unknown }
   | { readonly kind: "error"; readonly error: unknown };
 
 async function probeRemotePlugin(
@@ -1169,7 +1229,7 @@ async function probeRemotePlugin(
     return { kind: "found" };
   } catch (error) {
     if (isRemoteDisabledOrUnauthError(error)) {
-      return { kind: "disabled" };
+      return { kind: "disabled", error };
     }
     if (isRemoteNotFoundError(error)) {
       return { kind: "not-found" };
@@ -1195,20 +1255,21 @@ type RemoteCatalogObservation =
       readonly error: unknown;
     };
 
-async function readRemoteCatalogRpc(options: {
+function readRemoteCatalogRpcEffect(options: {
   readonly cli: ReadonlyArray<string>;
   readonly codexHome: string;
-  readonly signal: AbortSignal;
+  readonly timeoutMs: number;
   readonly wantedRemotePlugins: ReadonlySet<string>;
   readonly remoteCatalogPlugins: ReadonlySet<string>;
   readonly configuredRemotePlugins: ReadonlySet<string>;
   readonly everything: boolean;
-}): Promise<RemoteCatalogObservation> {
-  return await withCodexAppServerSession(
-    options.cli,
-    options.codexHome,
-    options.signal,
-    async (rpcRequest) => {
+}): Effect.Effect<RemoteCatalogObservation, UnreadError> {
+  return withCodexAppServerSessionEffect({
+    cli: options.cli,
+    codexHome: options.codexHome,
+    timeoutMs: options.timeoutMs,
+    timeoutMessage: `codex app-server remote plugin RPC timed out after ${String(options.timeoutMs)}ms`,
+    run: async (rpcRequest) => {
       const response = await rpcRequest("plugin/installed", {});
       if (
         !isPlainRecord(response) ||
@@ -1270,13 +1331,6 @@ async function readRemoteCatalogRpc(options: {
             offered.add(wantedId);
           } else if (outcome.kind === "not-found") {
             // Unavailable on this account; omit from offered.
-          } else if (outcome.kind === "disabled") {
-            offerErrors.push({
-              pluginId: wantedId,
-              error: new UnreadError({
-                message: "remote plugins reported disabled during plugin/read",
-              }),
-            });
           } else {
             offerErrors.push({ pluginId: wantedId, error: outcome.error });
           }
@@ -1285,6 +1339,7 @@ async function readRemoteCatalogRpc(options: {
       }
 
       const needsProbe =
+        options.wantedRemotePlugins.size > 0 ||
         options.remoteCatalogPlugins.size > 0 ||
         options.configuredRemotePlugins.size > 0 ||
         options.everything;
@@ -1335,20 +1390,13 @@ async function readRemoteCatalogRpc(options: {
           offered.add(wantedId);
         } else if (outcome.kind === "not-found") {
           // Unavailable on this account; omit from offered.
-        } else if (outcome.kind === "disabled") {
-          offerErrors.push({
-            pluginId: wantedId,
-            error: new UnreadError({
-              message: "remote plugins reported disabled during plugin/read",
-            }),
-          });
         } else {
           offerErrors.push({ pluginId: wantedId, error: outcome.error });
         }
       }
       return { status: "active", plugins: [], offered, offerErrors };
     },
-  );
+  });
 }
 
 export interface ObserveCodexOptions {
@@ -1448,26 +1496,46 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
   const remoteCatalogPlugins =
     request.remoteCatalogPlugins ?? new Set<string>();
   const wantedRemotePlugins = request.wantedRemotePlugins ?? new Set<string>();
+  const curatedCatalogPlugins =
+    request.curatedCatalogPlugins ?? new Set<string>();
   const configuredRemotePlugins = new Set<string>(
     Object.keys(configPlugins).filter((id) =>
       id.endsWith(ACCOUNT_CATALOG_SUFFIX),
     ),
   );
-  const knownRemotePlugins = new Set<string>([
+  const configuredCuratedPlugins = new Set<string>(
+    Object.keys(configPlugins).filter((id) =>
+      id.endsWith(CURATED_CATALOG_SUFFIX),
+    ),
+  );
+  const knownRemoteAndCuratedPlugins = new Set<string>([
     ...remoteCatalogPlugins,
     ...wantedRemotePlugins,
     ...configuredRemotePlugins,
+    ...curatedCatalogPlugins,
+    ...configuredCuratedPlugins,
   ]);
-  const remotePluginNames = new Set<string>();
-  for (const id of knownRemotePlugins) {
+  const remoteAndCuratedPluginNames = new Set<string>();
+  for (const id of knownRemoteAndCuratedPlugins) {
     if (id.endsWith(ACCOUNT_CATALOG_SUFFIX)) {
-      remotePluginNames.add(id.slice(0, -ACCOUNT_CATALOG_SUFFIX.length));
+      remoteAndCuratedPluginNames.add(
+        id.slice(0, -ACCOUNT_CATALOG_SUFFIX.length),
+      );
+    } else if (id.endsWith(CURATED_CATALOG_SUFFIX)) {
+      remoteAndCuratedPluginNames.add(
+        id.slice(0, -CURATED_CATALOG_SUFFIX.length),
+      );
     }
   }
-  const remoteFailureSubjectsSet = new Set<string>(knownRemotePlugins);
+  const remoteFailureSubjectsSet = new Set<string>(
+    knownRemoteAndCuratedPlugins,
+  );
   for (const subject of [...request.skills, ...request.disables]) {
     const colonIdx = subject.indexOf(":");
-    if (colonIdx !== -1 && remotePluginNames.has(subject.slice(0, colonIdx))) {
+    if (
+      colonIdx !== -1 &&
+      remoteAndCuratedPluginNames.has(subject.slice(0, colonIdx))
+    ) {
       remoteFailureSubjectsSet.add(subject);
     }
   }
@@ -1476,39 +1544,24 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
   if (listed && !remotePluginDisabled) {
     const rpcTimeoutMs =
       options?.remoteRpcTimeoutMs ?? REMOTE_PLUGIN_RPC_TIMEOUT_MS;
-    const remoteResult: RemoteCatalogObservation = yield* Effect.tryPromise({
-      try: (signal) =>
-        readRemoteCatalogRpc({
-          cli,
-          codexHome: roots.codexHome,
-          signal,
-          wantedRemotePlugins,
-          remoteCatalogPlugins,
-          configuredRemotePlugins,
-          everything: request.everything,
-        }),
-      catch: (error) =>
-        new UnreadError({
-          message: errorMessage(error),
-        }),
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: rpcTimeoutMs,
-        orElse: () =>
-          Effect.fail(
-            new UnreadError({
-              message: `codex app-server remote plugin RPC timed out after ${String(rpcTimeoutMs)}ms`,
-            }),
-          ),
-      }),
-      Effect.catch((error) =>
-        Effect.succeed<RemoteCatalogObservation>({
-          status: "failed",
-          source: "codex app-server plugin/installed",
-          error,
-        }),
-      ),
-    );
+    const remoteResult: RemoteCatalogObservation =
+      yield* readRemoteCatalogRpcEffect({
+        cli,
+        codexHome: roots.codexHome,
+        timeoutMs: rpcTimeoutMs,
+        wantedRemotePlugins,
+        remoteCatalogPlugins,
+        configuredRemotePlugins,
+        everything: request.everything,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.succeed<RemoteCatalogObservation>({
+            status: "failed",
+            source: "codex app-server plugin/installed",
+            error,
+          }),
+        ),
+      );
 
     if (remoteResult.status === "active") {
       const mergedIds = new Set(remoteResult.plugins.map((p) => p.pluginId));
@@ -1527,7 +1580,7 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
         seen.unread(
           "codex app-server plugin/read",
           offerError.error,
-          ["plugin"],
+          ["plugin", "skill"],
           [offerError.pluginId],
         );
       }
@@ -1536,6 +1589,14 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
       remoteListed = true;
     } else {
       remoteListed = false;
+      // Strip synthetic openai-curated entries surfaced by `--disable remote_plugin`
+      // because we do not know whether openai-curated-remote is active on this device.
+      inventory = inventory.filter(
+        (p) => p.marketplaceName !== CURATED_CATALOG,
+      );
+      availableIds = availableIds.filter(
+        (id) => !id.endsWith(CURATED_CATALOG_SUFFIX),
+      );
       seen.unread(
         remoteResult.source,
         remoteResult.error,
@@ -1967,7 +2028,11 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     if (!("enabled" in rawTable) || !listed) {
       continue;
     }
-    if (!remoteListed && configuredId.endsWith(ACCOUNT_CATALOG_SUFFIX)) {
+    if (
+      !remoteListed &&
+      (configuredId.endsWith(ACCOUNT_CATALOG_SUFFIX) ||
+        configuredId.endsWith(CURATED_CATALOG_SUFFIX))
+    ) {
       continue;
     }
     const inst = installed.get(configuredId);
@@ -2274,15 +2339,11 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     .filter(([, keys]) => keys.size > 0)
     .map(([id]) => id);
   if (pluginsWithHooks.length > 0) {
-    const approvedResult = yield* Effect.tryPromise({
-      try: (signal) =>
-        readApprovedHooksRpc(cli, roots.home, roots.codexHome, signal),
-      catch: (error) =>
-        new UnreadError({
-          message: `Native hook state is unreadable: ${errorMessage(error)}`,
-        }),
-    }).pipe(
-      Effect.timeout(HOOKS_LIST_TIMEOUT_MS),
+    const approvedResult = yield* readApprovedHooksRpcEffect(
+      cli,
+      roots.home,
+      roots.codexHome,
+    ).pipe(
       Effect.match({
         onSuccess: (approved) => ({ ok: true as const, approved }),
         onFailure: (error) => ({ ok: false as const, error }),

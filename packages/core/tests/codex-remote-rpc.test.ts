@@ -18,12 +18,23 @@ import {
 } from "../src/index.ts";
 import type { DeviceInfo, Observation, Setup } from "../src/index.ts";
 
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function withTempDir<A, E, R>(
   prefix: string,
   fn: (dir: string) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> {
   return Effect.acquireUseRelease(
-    Effect.sync(() => fs.mkdtempSync(path.join(os.tmpdir(), prefix))),
+    Effect.sync(() =>
+      fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix))),
+    ),
     fn,
     (dir) =>
       Effect.sync(() => {
@@ -37,6 +48,8 @@ interface FakeCodexBehavior {
   readonly localAvailable?: ReadonlyArray<{ readonly pluginId: string }>;
   readonly failOnAppServer?: boolean;
   readonly hangAppServer?: boolean;
+  readonly ignoreSigterm?: boolean;
+  readonly pidFile?: string;
   readonly pluginInstalledError?: {
     readonly code: number;
     readonly message: string;
@@ -95,6 +108,12 @@ if (args[0] === "app-server" && args[1] === "--stdio") {
   if (cfg.failOnAppServer) {
     console.error("app-server should not have been invoked");
     process.exit(2);
+  }
+  if (cfg.ignoreSigterm) {
+    process.on("SIGTERM", () => {});
+  }
+  if (typeof cfg.pidFile === "string") {
+    fs.writeFileSync(cfg.pidFile, String(process.pid), "utf8");
   }
   const decoder = new TextDecoder();
   let buf = "";
@@ -827,4 +846,287 @@ describe("Codex split listing and remote app-server RPC", () => {
         }),
       ).pipe(Effect.provide(CommandRunner.layer)),
     ));
+
+  test("plugin/read -32601 Method not found, non-plugin 'not found', and 401 fail closed instead of looking unavailable", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-notfound-guard-", (dir) =>
+        Effect.gen(function* () {
+          const roots = makeRoots(dir);
+          const setup = makeSetup(dir, {
+            alpha: remotePkg("alpha", true),
+          });
+          const req = requestOf(projectCodex(setup));
+          const cases: ReadonlyArray<{
+            readonly name: string;
+            readonly code: number;
+            readonly message: string;
+          }> = [
+            {
+              name: "method-not-found",
+              code: -32601,
+              message: "Method not found",
+            },
+            {
+              name: "marketplace-not-found",
+              code: -32600,
+              message: "remote marketplace 'openai-curated-remote' not found",
+            },
+            {
+              name: "unauthorized-401",
+              code: -32600,
+              message:
+                "remote catalog request failed with status 401 Unauthorized",
+            },
+          ];
+
+          for (const tc of cases) {
+            const sub = path.join(dir, tc.name);
+            fs.mkdirSync(sub, { recursive: true });
+
+            // Path A: openai-curated-remote silently omitted from plugin/installed.
+            const omittedDir = path.join(sub, "omitted");
+            fs.mkdirSync(omittedDir, { recursive: true });
+            const omitted = writeFakeCodex(omittedDir, {
+              localInstalled: [],
+              marketplaces: [],
+              marketplaceLoadErrors: [],
+              pluginReadDefault: {
+                ok: false,
+                code: tc.code,
+                message: tc.message,
+              },
+            });
+            const obsOmitted = yield* observeCodex(roots, omitted.cli, req);
+            expect(obsOmitted.unknown).toHaveLength(1);
+            expect(obsOmitted.unknown[0]?.reason).toContain(tc.message);
+
+            // Path B: openai-curated-remote present, wanted plugin probed via plugin/read.
+            const presentDir = path.join(sub, "present");
+            fs.mkdirSync(presentDir, { recursive: true });
+            const present = writeFakeCodex(presentDir, {
+              localInstalled: [],
+              marketplaces: [{ name: "openai-curated-remote", plugins: [] }],
+              pluginReadByName: {
+                alpha: { ok: false, code: tc.code, message: tc.message },
+              },
+            });
+            const obsPresent = yield* observeCodex(roots, present.cli, req);
+            expect(obsPresent.unknown).toHaveLength(1);
+            expect(
+              obsPresent.unknown[0]?.subjects?.has(
+                "alpha@openai-curated-remote",
+              ),
+            ).toBe(true);
+            expect(obsPresent.unknown[0]?.reason).toContain(tc.message);
+          }
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
+  test("failed remote RPC strips synthetic openai-curated entries, covers expected curated plugins as incomplete, and emits no curated residue", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-fail-curated-", (dir) =>
+        Effect.gen(function* () {
+          const roots = makeRoots(dir);
+          fs.writeFileSync(
+            path.join(roots.codexHome, "config.toml"),
+            `[plugins."legacy@openai-curated"]\nenabled = false\n\n[plugins."alpha@openai-curated-remote"]\nenabled = true\n`,
+            "utf8",
+          );
+          const { cli } = writeFakeCodex(dir, {
+            localInstalled: [
+              {
+                pluginId: "demo@personal",
+                name: "demo",
+                marketplaceName: "personal",
+                version: "1.0.0",
+                enabled: true,
+                source: {
+                  source: "local",
+                  path: path.join(roots.engine, "demo"),
+                },
+              },
+              {
+                pluginId: "legacy@openai-curated",
+                name: "legacy",
+                marketplaceName: "openai-curated",
+                version: "1.0.0",
+                enabled: false,
+                source: { source: "local", path: "/nonexistent/curated" },
+              },
+            ],
+            localAvailable: [{ pluginId: "fallback@openai-curated" }],
+            pluginInstalledError: { code: -32603, message: "502 Bad Gateway" },
+          });
+          const setup = makeSetup(dir, {
+            alpha: remotePkg("alpha", true),
+            fallback: {
+              entryKind: "package",
+              name: "fallback",
+              visibility: "public",
+              note: "",
+              source: null,
+              modes: {},
+              toolNotes: "audit",
+              codex: {
+                installs: [
+                  Install.MarketplaceInstall({
+                    marketplace: "openai-curated",
+                    enabled: true,
+                  }),
+                ],
+                hooks: "off",
+                roles: null,
+                adaptation: null,
+                windowsReplace: [],
+                replace: [],
+              },
+              claude: null,
+              platforms: new Set(),
+              forbid: [],
+            },
+          });
+          const device: DeviceInfo = {
+            platform: "linux",
+            deviceList: "linux",
+            roots,
+            hosts: [{ host: "codex", cli }],
+            absent: [],
+            wsl: false,
+          };
+          const obs = yield* observeCodex(
+            roots,
+            cli,
+            requestOf(projectCodex(setup)),
+          );
+          expect(
+            obs.facts.has(
+              factKeyId({
+                host: "codex",
+                surface: "plugin",
+                subject: "legacy@openai-curated",
+              }),
+            ),
+          ).toBe(false);
+          expect(obs.offered.has("fallback@openai-curated")).toBe(false);
+          expect(obs.notes.filter((n) => n.kind === "residue")).toEqual([]);
+          expect(obs.unknown).toHaveLength(1);
+          expect(obs.unknown[0]?.subjects?.has("fallback@openai-curated")).toBe(
+            true,
+          );
+          expect(
+            obs.unknown[0]?.subjects?.has("alpha@openai-curated-remote"),
+          ).toBe(true);
+
+          const diff = yield* diffSetup(setup, device, {
+            observations: { codex: obs },
+          });
+          const fallbackDiff = diff.differences.find(
+            (d) =>
+              d.key?.surface === "plugin" &&
+              d.key.subject === "fallback@openai-curated",
+          );
+          expect(fallbackDiff?.kind).toBe("incomplete");
+          const legacyDiff = diff.differences.find(
+            (d) => d.key?.subject === "legacy@openai-curated",
+          );
+          expect(legacyDiff).toBeUndefined();
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
+  test("plugin/read failure marks dependent skills incomplete and mid-session disabled error propagates original RPC text", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-offer-skills-", (dir) =>
+        Effect.gen(function* () {
+          const roots = makeRoots(dir);
+          const { cli } = writeFakeCodex(dir, {
+            localInstalled: [],
+            marketplaces: [{ name: "openai-curated-remote", plugins: [] }],
+            pluginReadByName: {
+              broken: {
+                ok: false,
+                code: -32603,
+                message: "upstream 502 on plugin/read",
+              },
+              unauth: {
+                ok: false,
+                code: -32600,
+                message:
+                  "chatgpt authentication required for remote plugin catalog",
+              },
+            },
+          });
+          const pkgWithSkill = (name: string) => ({
+            ...remotePkg(name, true),
+            modes: { run: "off" as const },
+          });
+          const setup = makeSetup(dir, {
+            broken: pkgWithSkill("broken"),
+            unauth: remotePkg("unauth", true),
+          });
+          const device: DeviceInfo = {
+            platform: "linux",
+            deviceList: "linux",
+            roots,
+            hosts: [{ host: "codex", cli }],
+            absent: [],
+            wsl: false,
+          };
+          const obs = yield* observeCodex(
+            roots,
+            cli,
+            requestOf(projectCodex(setup)),
+          );
+          const unauthUnknown = obs.unknown.find((u) =>
+            u.subjects?.has("unauth@openai-curated-remote"),
+          );
+          expect(unauthUnknown?.reason).toContain(
+            "chatgpt authentication required for remote plugin catalog",
+          );
+
+          const diff = yield* diffSetup(setup, device, {
+            observations: { codex: obs },
+          });
+          const skillDiff = diff.differences.find(
+            (d) => d.key?.surface === "skill" && d.key.subject === "broken:run",
+          );
+          expect(skillDiff?.kind).toBe("incomplete");
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
+  test.skipIf(process.platform === "win32")(
+    "timeout escalates SIGTERM-ignoring app-server to SIGKILL and waits for child exit before returning",
+    () =>
+      Effect.runPromise(
+        withTempDir("dotfiles-remote-sigkill-", (dir) =>
+          Effect.gen(function* () {
+            const roots = makeRoots(dir);
+            const pidFile = path.join(dir, "child.pid");
+            const { cli } = writeFakeCodex(dir, {
+              localInstalled: [],
+              hangAppServer: true,
+              ignoreSigterm: true,
+              pidFile,
+            });
+            const setup = makeSetup(dir, {
+              alpha: remotePkg("alpha", true),
+            });
+            const obs = yield* observeCodex(
+              roots,
+              cli,
+              requestOf(projectCodex(setup)),
+              undefined,
+              { remoteRpcTimeoutMs: 150 },
+            );
+            expect(obs.unknown).toHaveLength(1);
+            expect(obs.unknown[0]?.reason).toContain("timed out");
+            const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+            expect(Number.isInteger(pid) && pid > 0).toBe(true);
+            expect(isPidAlive(pid)).toBe(false);
+          }),
+        ).pipe(Effect.provide(CommandRunner.layer)),
+      ),
+  );
 });

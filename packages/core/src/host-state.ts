@@ -1071,6 +1071,7 @@ export interface ObserveRequest {
   readonly disables: ReadonlySet<string>;
   readonly remoteCatalogPlugins?: ReadonlySet<string> | undefined;
   readonly wantedRemotePlugins?: ReadonlySet<string> | undefined;
+  readonly curatedCatalogPlugins?: ReadonlySet<string> | undefined;
 }
 
 export function requestOf(expected: FactSet): ObserveRequest {
@@ -1079,6 +1080,7 @@ export function requestOf(expected: FactSet): ObserveRequest {
   const disables = new Set<string>();
   const remoteCatalogPlugins = new Set<string>();
   const wantedRemotePlugins = new Set<string>();
+  const curatedCatalogPlugins = new Set<string>();
   for (const fact of expected.values()) {
     if (fact.key.surface === "tree") {
       trees.add(fact.key.subject);
@@ -1087,14 +1089,14 @@ export function requestOf(expected: FactSet): ObserveRequest {
       if (FactValue.$is("SkillMode")(fact.value) && fact.value.mode === "off") {
         disables.add(fact.key.subject);
       }
-    } else if (
-      fact.key.host === "codex" &&
-      fact.key.surface === "plugin" &&
-      fact.key.subject.endsWith("@openai-curated-remote")
-    ) {
-      remoteCatalogPlugins.add(fact.key.subject);
-      if (FactValue.$is("PluginValue")(fact.value) && fact.value.enabled) {
-        wantedRemotePlugins.add(fact.key.subject);
+    } else if (fact.key.host === "codex" && fact.key.surface === "plugin") {
+      if (fact.key.subject.endsWith("@openai-curated-remote")) {
+        remoteCatalogPlugins.add(fact.key.subject);
+        if (FactValue.$is("PluginValue")(fact.value) && fact.value.enabled) {
+          wantedRemotePlugins.add(fact.key.subject);
+        }
+      } else if (fact.key.subject.endsWith("@openai-curated")) {
+        curatedCatalogPlugins.add(fact.key.subject);
       }
     }
   }
@@ -1105,6 +1107,7 @@ export function requestOf(expected: FactSet): ObserveRequest {
     disables,
     remoteCatalogPlugins,
     wantedRemotePlugins,
+    curatedCatalogPlugins,
   };
 }
 
