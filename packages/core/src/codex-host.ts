@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import {
   CATALOGS,
   Detail,
@@ -59,7 +59,12 @@ const ENGINE_MP = ENGINE_MARKETPLACE.codex;
 const FETCHED_RECORD = ".codex-marketplace-install.json";
 const PLUGIN_LISTING_TIMEOUT_MS = 300_000;
 const HOOKS_LIST_TIMEOUT_MS = 120_000;
+const REMOTE_PLUGIN_RPC_TIMEOUT_MS = 60_000;
 const ACCOUNT_CATALOG = "openai-curated-remote";
+const CURATED_CATALOG = "openai-curated";
+const ACCOUNT_CATALOG_SUFFIX = `@${ACCOUNT_CATALOG}`;
+const CURATED_CATALOG_SUFFIX = `@${CURATED_CATALOG}`;
+const REMOTE_PROBE_SENTINEL = "__dotfiles_remote_probe__";
 export const EVERY_SKILL = "*";
 
 function keyOf(surface: Surface, subject: string): FactKey {
@@ -241,21 +246,91 @@ export const readApprovedHooks = (
     }),
   );
 
-async function readApprovedHooksRpc(
+class JsonRpcResponseError extends Schema.TaggedError<
+  JsonRpcResponseError,
+  { readonly brand: unique symbol }
+>()("JsonRpcResponseError", {
+  message: Schema.String,
+  code: Schema.optional(Schema.Finite),
+}) {}
+
+function jsonRpcResponseError(
+  method: string,
+  raw: unknown,
+): JsonRpcResponseError {
+  const record = isPlainRecord(raw) ? raw : null;
+  const code =
+    record !== null &&
+    typeof record["code"] === "number" &&
+    Number.isFinite(record["code"])
+      ? record["code"]
+      : undefined;
+  const detail =
+    record !== null && typeof record["message"] === "string"
+      ? record["message"]
+      : JSON.stringify(raw);
+  return new JsonRpcResponseError({
+    message: `${method} failed: ${detail}`,
+    code,
+  });
+}
+
+function quoteCmdArg(arg: string): string {
+  if (!/[\s"&|<>^()]/u.test(arg) && arg.length > 0) {
+    return arg;
+  }
+  return `"${arg.replaceAll('"', '\\"')}"`;
+}
+
+function buildAppServerSpawn(
   cli: ReadonlyArray<string>,
-  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+): {
+  readonly args: Array<string>;
+  readonly windowsVerbatimArguments: boolean;
+} {
+  const command = [...cli, "app-server", "--stdio"];
+  const exe = cli[0];
+  if (process.platform === "win32" && exe !== undefined) {
+    const ext = path.extname(exe).toLowerCase();
+    if (ext === ".cmd" || ext === ".bat") {
+      const comspec = env["COMSPEC"] ?? "cmd.exe";
+      return {
+        args: [comspec, "/d", "/s", "/c", command.map(quoteCmdArg).join(" ")],
+        windowsVerbatimArguments: true,
+      };
+    }
+  }
+  return { args: command, windowsVerbatimArguments: false };
+}
+
+type CodexAppServerRequest = (
+  method: string,
+  params: Record<string, unknown>,
+) => Promise<unknown>;
+
+async function withCodexAppServerSession<T>(
+  cli: ReadonlyArray<string>,
   codexHome: string,
   signal: AbortSignal,
-): Promise<ReadonlySet<string>> {
+  run: (request: CodexAppServerRequest) => Promise<T>,
+  capabilities?: Record<string, unknown>,
+): Promise<T> {
   const env = nativeCliEnvironment();
   env["CODEX_HOME"] = codexHome;
 
-  const proc = Bun.spawn([...cli, "app-server", "--stdio"], {
+  const spawn = buildAppServerSpawn(cli, env);
+  const proc = Bun.spawn(spawn.args, {
     stdin: "pipe",
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
     env,
+    ...(spawn.windowsVerbatimArguments
+      ? { windowsVerbatimArguments: true }
+      : {}),
   });
+
+  const stderrPromise = new Response(proc.stderr).text().catch(() => "");
 
   const onAbort = () => {
     try {
@@ -264,7 +339,11 @@ async function readApprovedHooksRpc(
       // ignore
     }
   };
-  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -274,14 +353,14 @@ async function readApprovedHooksRpc(
     while (true) {
       const nl = buffer.indexOf("\n");
       if (nl !== -1) {
-        const line = buffer.slice(0, nl);
+        const line = buffer.slice(0, nl).replace(/\r$/u, "");
         buffer = buffer.slice(nl + 1);
         return line;
       }
       const chunk = await reader.read();
       if (chunk.done) {
         if (buffer.length > 0) {
-          const rest = buffer;
+          const rest = buffer.replace(/\r$/u, "");
           buffer = "";
           return rest;
         }
@@ -291,101 +370,70 @@ async function readApprovedHooksRpc(
     }
   };
 
-  const send = (message: Record<string, unknown>) => {
-    void proc.stdin.write(`${JSON.stringify(message)}\n`);
+  const send = async (message: Record<string, unknown>) => {
+    await proc.stdin.write(`${JSON.stringify(message)}\n`);
+    await proc.stdin.flush();
   };
 
-  const request = async (
-    id: number,
-    method: string,
-    params: Record<string, unknown>,
-  ): Promise<unknown> => {
-    send({ id, method, params });
+  let nextId = 0;
+  const request: CodexAppServerRequest = async (method, params) => {
+    nextId += 1;
+    const id = nextId;
+    await send({ jsonrpc: "2.0", id, method, params });
     while (true) {
       const line = await nextLine();
       if (line === null) {
-        throw new Error(`App server ended before replying to ${method}`);
+        const stderrText = await Promise.race([
+          stderrPromise,
+          Bun.sleep(500).then(() => ""),
+        ]);
+        const detail = stderrText
+          .split(/\r?\n/u)
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0)
+          .at(-1);
+        throw new Error(
+          detail !== undefined && detail.length > 0
+            ? `App server ended before replying to ${method}: ${detail}`
+            : `App server ended before replying to ${method}`,
+        );
       }
       if (line.trim() === "") {
         continue;
       }
-      const msg: unknown = JSON.parse(line);
+      let msg: unknown;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
       if (!isPlainRecord(msg)) {
         throw new Error("App server returned a non-object message");
       }
       if (msg["id"] !== id) {
         continue;
       }
-      if ("error" in msg) {
-        throw new Error(`${method} failed: ${JSON.stringify(msg["error"])}`);
+      if (
+        "error" in msg &&
+        msg["error"] !== undefined &&
+        msg["error"] !== null
+      ) {
+        throw jsonRpcResponseError(method, msg["error"]);
       }
       return msg["result"];
     }
   };
 
   try {
-    await request(1, "initialize", {
+    const initParams: Record<string, unknown> = {
       clientInfo: { name: "dotfiles_observer", version: "1.0.0" },
-      capabilities: { experimentalApi: true },
-    });
-    send({ method: "initialized" });
-    const response = await request(2, "hooks/list", { cwds: [home] });
-    if (!isPlainRecord(response) || !Array.isArray(response["data"])) {
-      throw new Error("hooks/list returned invalid data");
+    };
+    if (capabilities !== undefined) {
+      initParams["capabilities"] = capabilities;
     }
-    const entries: ReadonlyArray<unknown> = response["data"];
-    const first = entries[0];
-    if (
-      entries.length !== 1 ||
-      !isPlainRecord(first) ||
-      typeof first["cwd"] !== "string" ||
-      path.resolve(first["cwd"]) !== path.resolve(home)
-    ) {
-      throw new Error("hooks/list did not return the requested home");
-    }
-    if (!Array.isArray(first["errors"]) || !Array.isArray(first["warnings"])) {
-      throw new Error("hooks/list returned invalid hook loading diagnostics");
-    }
-    if (first["errors"].length > 0 || first["warnings"].length > 0) {
-      throw new Error("hooks/list reported hook loading errors or warnings");
-    }
-    if (!Array.isArray(first["hooks"])) {
-      throw new Error("hooks/list returned an invalid hook list");
-    }
-    const approved = new Set<string>();
-    const seenKeys = new Set<string>();
-    for (const hook of first["hooks"]) {
-      if (!isPlainRecord(hook)) {
-        throw new Error("hooks/list returned a non-object hook");
-      }
-      const key = hook["key"];
-      if (typeof key !== "string" || key.length === 0 || seenKeys.has(key)) {
-        throw new Error("hooks/list returned an invalid or duplicate hook key");
-      }
-      seenKeys.add(key);
-      if (
-        typeof hook["enabled"] !== "boolean" ||
-        typeof hook["trustStatus"] !== "string" ||
-        !VALID_TRUST_STATUSES.has(hook["trustStatus"])
-      ) {
-        throw new Error("hooks/list returned an invalid hook state");
-      }
-      if (hook["source"] !== "plugin") {
-        continue;
-      }
-      const plugin = hook["pluginId"];
-      if (
-        typeof plugin !== "string" ||
-        plugin.length === 0 ||
-        !key.startsWith(`${plugin}:`)
-      ) {
-        throw new Error("hooks/list returned an invalid plugin hook identity");
-      }
-      if (hook["enabled"] && hook["trustStatus"] === "trusted") {
-        approved.add(key);
-      }
-    }
-    return approved;
+    await request("initialize", initParams);
+    await send({ jsonrpc: "2.0", method: "initialized", params: {} });
+    return await run(request);
   } finally {
     signal.removeEventListener("abort", onAbort);
     try {
@@ -416,6 +464,86 @@ async function readApprovedHooksRpc(
       await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(2000)]);
     }
   }
+}
+
+async function readApprovedHooksRpc(
+  cli: ReadonlyArray<string>,
+  home: string,
+  codexHome: string,
+  signal: AbortSignal,
+): Promise<ReadonlySet<string>> {
+  return await withCodexAppServerSession(
+    cli,
+    codexHome,
+    signal,
+    async (request) => {
+      const response = await request("hooks/list", { cwds: [home] });
+      if (!isPlainRecord(response) || !Array.isArray(response["data"])) {
+        throw new Error("hooks/list returned invalid data");
+      }
+      const entries: ReadonlyArray<unknown> = response["data"];
+      const first = entries[0];
+      if (
+        entries.length !== 1 ||
+        !isPlainRecord(first) ||
+        typeof first["cwd"] !== "string" ||
+        path.resolve(first["cwd"]) !== path.resolve(home)
+      ) {
+        throw new Error("hooks/list did not return the requested home");
+      }
+      if (
+        !Array.isArray(first["errors"]) ||
+        !Array.isArray(first["warnings"])
+      ) {
+        throw new Error("hooks/list returned invalid hook loading diagnostics");
+      }
+      if (first["errors"].length > 0 || first["warnings"].length > 0) {
+        throw new Error("hooks/list reported hook loading errors or warnings");
+      }
+      if (!Array.isArray(first["hooks"])) {
+        throw new Error("hooks/list returned an invalid hook list");
+      }
+      const approved = new Set<string>();
+      const seenKeys = new Set<string>();
+      for (const hook of first["hooks"]) {
+        if (!isPlainRecord(hook)) {
+          throw new Error("hooks/list returned a non-object hook");
+        }
+        const key = hook["key"];
+        if (typeof key !== "string" || key.length === 0 || seenKeys.has(key)) {
+          throw new Error(
+            "hooks/list returned an invalid or duplicate hook key",
+          );
+        }
+        seenKeys.add(key);
+        if (
+          typeof hook["enabled"] !== "boolean" ||
+          typeof hook["trustStatus"] !== "string" ||
+          !VALID_TRUST_STATUSES.has(hook["trustStatus"])
+        ) {
+          throw new Error("hooks/list returned an invalid hook state");
+        }
+        if (hook["source"] !== "plugin") {
+          continue;
+        }
+        const plugin = hook["pluginId"];
+        if (
+          typeof plugin !== "string" ||
+          plugin.length === 0 ||
+          !key.startsWith(`${plugin}:`)
+        ) {
+          throw new Error(
+            "hooks/list returned an invalid plugin hook identity",
+          );
+        }
+        if (hook["enabled"] && hook["trustStatus"] === "trusted") {
+          approved.add(key);
+        }
+      }
+      return approved;
+    },
+    { experimentalApi: true },
+  );
 }
 
 export function projectCodex(setup: Setup): FactSet {
@@ -933,11 +1061,306 @@ function readFileBytesIfExists(filePath: string):
   }
 }
 
+function isRemoteDisabledOrUnauthError(error: unknown): boolean {
+  if (!(error instanceof JsonRpcResponseError)) {
+    return false;
+  }
+  return /remote plugins are not enabled|chatgpt authentication required/iu.test(
+    error.message,
+  );
+}
+
+function isRemoteNotFoundError(error: unknown): boolean {
+  if (!(error instanceof JsonRpcResponseError)) {
+    return false;
+  }
+  return /\b404\b|not found/iu.test(error.message);
+}
+
+function parseRemotePlugin(raw: unknown): CodexPluginRecord | null {
+  if (!isPlainRecord(raw)) {
+    throw new TypeError("remote plugin entry is not an object");
+  }
+  if (raw["installed"] === false) {
+    return null;
+  }
+  const id = raw["id"];
+  const name = raw["name"];
+  const enabled = raw["enabled"];
+  const localVersion = getStringProp(raw, "localVersion");
+  const version =
+    localVersion !== undefined && localVersion.length > 0
+      ? localVersion
+      : getStringProp(raw, "version");
+  if (
+    typeof id !== "string" ||
+    id.length === 0 ||
+    typeof name !== "string" ||
+    name.length === 0 ||
+    typeof version !== "string" ||
+    typeof enabled !== "boolean"
+  ) {
+    throw new TypeError("remote plugin entry is missing required fields");
+  }
+  const remotePluginId = getStringProp(raw, "remotePluginId");
+  return {
+    pluginId: id,
+    name,
+    marketplaceName: ACCOUNT_CATALOG,
+    version,
+    enabled,
+    source:
+      remotePluginId !== undefined
+        ? { source: "remote", remotePluginId }
+        : { source: "remote" },
+  };
+}
+
+function findRemoteMarketplaceLoadError(rawErrors: unknown): string | null {
+  if (!Array.isArray(rawErrors)) {
+    return null;
+  }
+  for (const entry of rawErrors) {
+    if (typeof entry === "string" && entry.includes(ACCOUNT_CATALOG)) {
+      return entry;
+    }
+    if (!isPlainRecord(entry)) {
+      continue;
+    }
+    const name =
+      getStringProp(entry, "name") ??
+      getStringProp(entry, "marketplaceName") ??
+      getStringProp(entry, "marketplacePath") ??
+      "";
+    const message = getStringProp(entry, "message") ?? "";
+    if (
+      name === ACCOUNT_CATALOG ||
+      name.includes(ACCOUNT_CATALOG) ||
+      message.includes(ACCOUNT_CATALOG) ||
+      JSON.stringify(entry).includes(ACCOUNT_CATALOG)
+    ) {
+      return message || JSON.stringify(entry);
+    }
+  }
+  return null;
+}
+
+type PluginReadOutcome =
+  | { readonly kind: "found" }
+  | { readonly kind: "not-found" }
+  | { readonly kind: "disabled" }
+  | { readonly kind: "error"; readonly error: unknown };
+
+async function probeRemotePlugin(
+  rpcRequest: CodexAppServerRequest,
+  pluginName: string,
+): Promise<PluginReadOutcome> {
+  try {
+    const response = await rpcRequest("plugin/read", {
+      remoteMarketplaceName: ACCOUNT_CATALOG,
+      pluginName,
+    });
+    if (!isPlainRecord(response) || !isPlainRecord(response["plugin"])) {
+      return {
+        kind: "error",
+        error: new TypeError("plugin/read returned invalid plugin shape"),
+      };
+    }
+    return { kind: "found" };
+  } catch (error) {
+    if (isRemoteDisabledOrUnauthError(error)) {
+      return { kind: "disabled" };
+    }
+    if (isRemoteNotFoundError(error)) {
+      return { kind: "not-found" };
+    }
+    return { kind: "error", error };
+  }
+}
+
+type RemoteCatalogObservation =
+  | {
+      readonly status: "active";
+      readonly plugins: ReadonlyArray<CodexPluginRecord>;
+      readonly offered: ReadonlySet<string>;
+      readonly offerErrors: ReadonlyArray<{
+        readonly pluginId: string;
+        readonly error: unknown;
+      }>;
+    }
+  | { readonly status: "inactive" }
+  | {
+      readonly status: "failed";
+      readonly source: string;
+      readonly error: unknown;
+    };
+
+async function readRemoteCatalogRpc(options: {
+  readonly cli: ReadonlyArray<string>;
+  readonly codexHome: string;
+  readonly signal: AbortSignal;
+  readonly wantedRemotePlugins: ReadonlySet<string>;
+  readonly remoteCatalogPlugins: ReadonlySet<string>;
+  readonly configuredRemotePlugins: ReadonlySet<string>;
+  readonly everything: boolean;
+}): Promise<RemoteCatalogObservation> {
+  return await withCodexAppServerSession(
+    options.cli,
+    options.codexHome,
+    options.signal,
+    async (rpcRequest) => {
+      const response = await rpcRequest("plugin/installed", {});
+      if (
+        !isPlainRecord(response) ||
+        !Array.isArray(response["marketplaces"])
+      ) {
+        return {
+          status: "failed",
+          source: "codex app-server plugin/installed",
+          error: new TypeError("plugin/installed returned invalid shape"),
+        };
+      }
+      const loadError = findRemoteMarketplaceLoadError(
+        response["marketplaceLoadErrors"],
+      );
+      if (loadError !== null) {
+        return {
+          status: "failed",
+          source: "codex app-server plugin/installed",
+          error: new UnreadError({ message: loadError }),
+        };
+      }
+
+      const marketplaces: ReadonlyArray<unknown> = response["marketplaces"];
+      const remoteMp = marketplaces.find(
+        (mp): mp is Record<string, unknown> =>
+          isPlainRecord(mp) && mp["name"] === ACCOUNT_CATALOG,
+      );
+
+      if (remoteMp !== undefined) {
+        if (!Array.isArray(remoteMp["plugins"])) {
+          return {
+            status: "failed",
+            source: "codex app-server plugin/installed",
+            error: new TypeError(
+              "openai-curated-remote marketplace missing plugins list",
+            ),
+          };
+        }
+        const plugins: Array<CodexPluginRecord> = [];
+        for (const rawPlugin of remoteMp["plugins"]) {
+          const parsed = parseRemotePlugin(rawPlugin);
+          if (parsed !== null) {
+            plugins.push(parsed);
+          }
+        }
+        const installedIds = new Set(plugins.map((p) => p.pluginId));
+        const offered = new Set<string>();
+        const offerErrors: Array<{
+          readonly pluginId: string;
+          readonly error: unknown;
+        }> = [];
+        for (const wantedId of options.wantedRemotePlugins) {
+          if (installedIds.has(wantedId)) {
+            continue;
+          }
+          const pluginName = wantedId.slice(0, -ACCOUNT_CATALOG_SUFFIX.length);
+          const outcome = await probeRemotePlugin(rpcRequest, pluginName);
+          if (outcome.kind === "found") {
+            offered.add(wantedId);
+          } else if (outcome.kind === "not-found") {
+            // Unavailable on this account; omit from offered.
+          } else if (outcome.kind === "disabled") {
+            offerErrors.push({
+              pluginId: wantedId,
+              error: new UnreadError({
+                message: "remote plugins reported disabled during plugin/read",
+              }),
+            });
+          } else {
+            offerErrors.push({ pluginId: wantedId, error: outcome.error });
+          }
+        }
+        return { status: "active", plugins, offered, offerErrors };
+      }
+
+      const needsProbe =
+        options.remoteCatalogPlugins.size > 0 ||
+        options.configuredRemotePlugins.size > 0 ||
+        options.everything;
+      if (!needsProbe) {
+        return { status: "inactive" };
+      }
+
+      const probeId =
+        options.wantedRemotePlugins.values().next().value ??
+        options.remoteCatalogPlugins.values().next().value ??
+        options.configuredRemotePlugins.values().next().value ??
+        null;
+      const probeName =
+        probeId !== null
+          ? probeId.slice(0, -ACCOUNT_CATALOG_SUFFIX.length)
+          : REMOTE_PROBE_SENTINEL;
+      const probeOutcome = await probeRemotePlugin(rpcRequest, probeName);
+      if (probeOutcome.kind === "disabled") {
+        return { status: "inactive" };
+      }
+      if (probeOutcome.kind === "error") {
+        return {
+          status: "failed",
+          source: "codex app-server plugin/read",
+          error: probeOutcome.error,
+        };
+      }
+
+      const offered = new Set<string>();
+      const offerErrors: Array<{
+        readonly pluginId: string;
+        readonly error: unknown;
+      }> = [];
+      if (
+        probeOutcome.kind === "found" &&
+        probeId !== null &&
+        options.wantedRemotePlugins.has(probeId)
+      ) {
+        offered.add(probeId);
+      }
+      for (const wantedId of options.wantedRemotePlugins) {
+        if (wantedId === probeId) {
+          continue;
+        }
+        const pluginName = wantedId.slice(0, -ACCOUNT_CATALOG_SUFFIX.length);
+        const outcome = await probeRemotePlugin(rpcRequest, pluginName);
+        if (outcome.kind === "found") {
+          offered.add(wantedId);
+        } else if (outcome.kind === "not-found") {
+          // Unavailable on this account; omit from offered.
+        } else if (outcome.kind === "disabled") {
+          offerErrors.push({
+            pluginId: wantedId,
+            error: new UnreadError({
+              message: "remote plugins reported disabled during plugin/read",
+            }),
+          });
+        } else {
+          offerErrors.push({ pluginId: wantedId, error: outcome.error });
+        }
+      }
+      return { status: "active", plugins: [], offered, offerErrors };
+    },
+  );
+}
+
+export interface ObserveCodexOptions {
+  readonly remoteRpcTimeoutMs?: number | undefined;
+}
+
 export const observeCodex = Effect.fn("observeCodex")(function* (
   roots: DeviceRoots,
   cli: ReadonlyArray<string>,
   request: ObserveRequest,
   treeOptions?: TreeHashOptions,
+  options?: ObserveCodexOptions,
 ) {
   const seen = new Observer(HOST, roots);
   const homeEnv: Record<string, string | undefined> = {
@@ -952,12 +1375,37 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     Effect.orElseSucceed(() => "unknown"),
   );
 
+  const configPath = path.join(roots.codexHome, "config.toml");
+  const config = readConfigToml(configPath, seen);
+
+  const configPlugins = isPlainRecord(config["plugins"])
+    ? config["plugins"]
+    : {};
+  const configMarketplaces = isPlainRecord(config["marketplaces"])
+    ? config["marketplaces"]
+    : {};
+  const configFeatures = isPlainRecord(config["features"])
+    ? config["features"]
+    : {};
+  const remotePluginDisabled = configFeatures["remote_plugin"] === false;
+
   let rawInventory: ReadonlyArray<CodexPluginRecord> | null = null;
   let availableIds: Array<string> = [];
-  yield* runCliOutput([...cli, "plugin", "list", "--available", "--json"], {
-    timeoutMs: PLUGIN_LISTING_TIMEOUT_MS,
-    env: homeEnv,
-  }).pipe(
+  yield* runCliOutput(
+    [
+      ...cli,
+      "--disable",
+      "remote_plugin",
+      "plugin",
+      "list",
+      "--available",
+      "--json",
+    ],
+    {
+      timeoutMs: PLUGIN_LISTING_TIMEOUT_MS,
+      env: homeEnv,
+    },
+  ).pipe(
     Effect.tap((stdout) =>
       Effect.try({
         try: () => {
@@ -982,12 +1430,11 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     ),
     Effect.catch((error) =>
       Effect.sync(() => {
-        seen.unread("codex plugin list --available --json", error, [
-          "plugin",
-          "tree",
-          "hook",
-          "skill",
-        ]);
+        seen.unread(
+          "codex --disable remote_plugin plugin list --available --json",
+          error,
+          ["plugin", "tree", "hook", "skill"],
+        );
         rawInventory = null;
         availableIds = [];
       }),
@@ -996,16 +1443,107 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
 
   const listed = rawInventory !== null;
   let inventory: ReadonlyArray<CodexPluginRecord> = rawInventory ?? [];
+  let remoteListed = true;
 
-  const configPath = path.join(roots.codexHome, "config.toml");
-  const config = readConfigToml(configPath, seen);
+  const remoteCatalogPlugins =
+    request.remoteCatalogPlugins ?? new Set<string>();
+  const wantedRemotePlugins = request.wantedRemotePlugins ?? new Set<string>();
+  const configuredRemotePlugins = new Set<string>(
+    Object.keys(configPlugins).filter((id) =>
+      id.endsWith(ACCOUNT_CATALOG_SUFFIX),
+    ),
+  );
+  const knownRemotePlugins = new Set<string>([
+    ...remoteCatalogPlugins,
+    ...wantedRemotePlugins,
+    ...configuredRemotePlugins,
+  ]);
+  const remotePluginNames = new Set<string>();
+  for (const id of knownRemotePlugins) {
+    if (id.endsWith(ACCOUNT_CATALOG_SUFFIX)) {
+      remotePluginNames.add(id.slice(0, -ACCOUNT_CATALOG_SUFFIX.length));
+    }
+  }
+  const remoteFailureSubjectsSet = new Set<string>(knownRemotePlugins);
+  for (const subject of [...request.skills, ...request.disables]) {
+    const colonIdx = subject.indexOf(":");
+    if (colonIdx !== -1 && remotePluginNames.has(subject.slice(0, colonIdx))) {
+      remoteFailureSubjectsSet.add(subject);
+    }
+  }
+  const remoteFailureSubjects = [...remoteFailureSubjectsSet];
 
-  const configPlugins = isPlainRecord(config["plugins"])
-    ? config["plugins"]
-    : {};
-  const configMarketplaces = isPlainRecord(config["marketplaces"])
-    ? config["marketplaces"]
-    : {};
+  if (listed && !remotePluginDisabled) {
+    const rpcTimeoutMs =
+      options?.remoteRpcTimeoutMs ?? REMOTE_PLUGIN_RPC_TIMEOUT_MS;
+    const remoteResult: RemoteCatalogObservation = yield* Effect.tryPromise({
+      try: (signal) =>
+        readRemoteCatalogRpc({
+          cli,
+          codexHome: roots.codexHome,
+          signal,
+          wantedRemotePlugins,
+          remoteCatalogPlugins,
+          configuredRemotePlugins,
+          everything: request.everything,
+        }),
+      catch: (error) =>
+        new UnreadError({
+          message: errorMessage(error),
+        }),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: rpcTimeoutMs,
+        orElse: () =>
+          Effect.fail(
+            new UnreadError({
+              message: `codex app-server remote plugin RPC timed out after ${String(rpcTimeoutMs)}ms`,
+            }),
+          ),
+      }),
+      Effect.catch((error) =>
+        Effect.succeed<RemoteCatalogObservation>({
+          status: "failed",
+          source: "codex app-server plugin/installed",
+          error,
+        }),
+      ),
+    );
+
+    if (remoteResult.status === "active") {
+      const mergedIds = new Set(remoteResult.plugins.map((p) => p.pluginId));
+      inventory = [
+        ...inventory.filter(
+          (p) =>
+            p.marketplaceName !== CURATED_CATALOG && !mergedIds.has(p.pluginId),
+        ),
+        ...remoteResult.plugins,
+      ];
+      availableIds = [
+        ...availableIds.filter((id) => !id.endsWith(CURATED_CATALOG_SUFFIX)),
+        ...remoteResult.offered,
+      ];
+      for (const offerError of remoteResult.offerErrors) {
+        seen.unread(
+          "codex app-server plugin/read",
+          offerError.error,
+          ["plugin"],
+          [offerError.pluginId],
+        );
+      }
+      remoteListed = true;
+    } else if (remoteResult.status === "inactive") {
+      remoteListed = true;
+    } else {
+      remoteListed = false;
+      seen.unread(
+        remoteResult.source,
+        remoteResult.error,
+        ["plugin", "skill"],
+        remoteFailureSubjects,
+      );
+    }
+  }
 
   const listingSkills = inventory.filter((p) => p.enabled);
   inventory = inventory.map((plugin) => {
@@ -1429,6 +1967,9 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     if (!("enabled" in rawTable) || !listed) {
       continue;
     }
+    if (!remoteListed && configuredId.endsWith(ACCOUNT_CATALOG_SUFFIX)) {
+      continue;
+    }
     const inst = installed.get(configuredId);
     if (inst === undefined) {
       seen.note(
@@ -1527,7 +2068,9 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     } else if (!listed) {
       continue;
     } else if (!named.has(pluginName)) {
-      staleToggles.set(pluginName, (staleToggles.get(pluginName) ?? 0) + 1);
+      if (remoteListed) {
+        staleToggles.set(pluginName, (staleToggles.get(pluginName) ?? 0) + 1);
+      }
     } else if (every.has(pluginName) && !request.skills.has(name)) {
       const set = modesBySkill.get(name) ?? new Set<SkillMode>();
       set.add(mode);
