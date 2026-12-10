@@ -276,6 +276,44 @@ describe("inspectCodexRuntime", () => {
     });
   });
 
+  test("an unscoped plugin listing failure turns an unregistered verified runtime into incomplete, not changed", async () => {
+    const home = makeHome();
+    const pin = installed(home);
+    const unscopedCause = {
+      source: "codex --disable remote_plugin plugin list --available --json",
+      reason: "command timed out",
+      surfaces: new Set(["plugin", "tree", "hook", "skill"] as const),
+      subjects: null,
+      missingTree: null,
+    };
+    const incompleteRows = await Effect.runPromise(
+      inspectCodexRuntime(pin, home.roots, new Set(), "x86_64", [
+        unscopedCause,
+      ]),
+    );
+    expect(incompleteRows).toHaveLength(1);
+    expect(incompleteRows[0]?.kind).toBe("incomplete");
+    expect(incompleteRows[0]?.observed).toBeNull();
+    expect(incompleteRows[0]?.cause).toBe(unscopedCause);
+    expect(incompleteRows[0]?.detail).toContain("command timed out");
+
+    const scopedCause = {
+      source: "codex app-server plugin/read",
+      reason: "502 Bad Gateway",
+      surfaces: new Set(["plugin", "skill"] as const),
+      subjects: new Set(["gmail@openai-curated-remote"]),
+      missingTree: null,
+    };
+    const changedRows = await Effect.runPromise(
+      inspectCodexRuntime(pin, home.roots, new Set(), "x86_64", [scopedCause]),
+    );
+    expect(only(changedRows)).toEqual({
+      kind: "changed",
+      observed: catalog("26.1.1", false),
+      detail: "",
+    });
+  });
+
   test("a copy identical to the pin that this device did not record is changed, by Python's tree", async () => {
     const home = makeHome();
     unpack(home.bundle, "26.1.1");

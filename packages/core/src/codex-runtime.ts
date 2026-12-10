@@ -19,7 +19,7 @@ import {
   isPlainRecord,
   parseDigest,
 } from "./host-state.ts";
-import type { DeviceRoots, Digest, FactKey } from "./host-state.ts";
+import type { DeviceRoots, Digest, FactKey, Unknown } from "./host-state.ts";
 import { ConcurrentEditError } from "./installed-image.ts";
 import { osErrorText } from "./portable.ts";
 import { compareCodePoints } from "./py-json.ts";
@@ -582,6 +582,7 @@ function difference(
   expected: FactValue,
   observed: FactValue | null,
   detail = "",
+  cause: Unknown | null = null,
 ): Difference {
   return {
     kind,
@@ -592,7 +593,7 @@ function difference(
     follows: null,
     host: null,
     detail,
-    cause: null,
+    cause,
   };
 }
 
@@ -603,13 +604,15 @@ function difference(
 //               unfinished install; a bundle at the pin that Codex has not registered.
 //   local-edit  a link on the way; a folder this device did not install that differs from the pin; a bundle
 //               it installed that has since been edited, naming up to five paths.
-//   incomplete  an unreadable receipt or folder, or a machine the runtime is not built for.
+//   incomplete  an unreadable receipt or folder, a machine the runtime is not built for, or an unscoped
+//               plugin listing failure when the verified bundle appears unregistered.
 // The catalog counts as registered when Codex offers any '<plugin>@openai-primary-runtime'.
 export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
   pin: RuntimePin | null,
   roots: DeviceRoots,
   offered: ReadonlySet<string>,
   machine: string = os.machine(),
+  unknown: ReadonlyArray<Unknown> = [],
 ): Effect.fn.Return<ReadonlyArray<Difference>> {
   if (pin === null) {
     return [];
@@ -652,19 +655,36 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
     ],
     Verified: ({ copy }) => {
       const problem = verifiedProblem(pin, paths, receipt, copy);
-      return copy.version === pin.version && registered && problem === ""
-        ? []
-        : [
+      if (copy.version === pin.version && problem === "") {
+        if (registered) {
+          return [];
+        }
+        const pluginListingFailure = unknown.find(
+          (u) => u.surfaces.has("plugin") && u.subjects === null,
+        );
+        if (pluginListingFailure !== undefined) {
+          return [
             difference(
-              "changed",
+              "incomplete",
               expected,
-              FactValue.RuntimeCatalog({
-                version: copy.version,
-                registered,
-                problem,
-              }),
+              null,
+              `${pluginListingFailure.source}: ${pluginListingFailure.reason}`,
+              pluginListingFailure,
             ),
           ];
+        }
+      }
+      return [
+        difference(
+          "changed",
+          expected,
+          FactValue.RuntimeCatalog({
+            version: copy.version,
+            registered,
+            problem,
+          }),
+        ),
+      ];
     },
   });
 });

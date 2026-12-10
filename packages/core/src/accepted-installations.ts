@@ -32,8 +32,15 @@ import {
   isPlainRecord,
   namedFor,
   pinsEqual,
+  unknownCovers,
 } from "./host-state.ts";
-import type { DeviceRoots, FactKey, Host, Observation } from "./host-state.ts";
+import type {
+  DeviceRoots,
+  FactKey,
+  Host,
+  Observation,
+  Unknown,
+} from "./host-state.ts";
 import {
   ABSENT,
   ConcurrentEditError,
@@ -1392,6 +1399,36 @@ export class AcceptedInstallations {
     const artifacts = this.artifacts(observations);
     const differences: Array<Difference> = [];
     for (const artifact of artifacts) {
+      if (artifact.key !== null) {
+        const observation = observations[artifact.key.host];
+        const fact = {
+          key: artifact.key,
+          value: artifact.expected ?? FactValue.TreeValue({ digest: "" }),
+          entry: artifact.entry?.name ?? null,
+          follows:
+            artifact.key.surface === "tree"
+              ? {
+                  host: artifact.key.host,
+                  surface: "plugin" as const,
+                  subject: artifact.key.subject,
+                }
+              : null,
+        };
+        const cause = observation?.unknown.find((u) => unknownCovers(u, fact));
+        if (cause !== undefined) {
+          differences.push(
+            ownedDifference(
+              "incomplete",
+              artifact.key,
+              artifact.expected,
+              artifact.entry,
+              `${cause.source}: ${cause.reason}`,
+              cause,
+            ),
+          );
+          continue;
+        }
+      }
       let outcome: Assessment;
       try {
         outcome = this.assess(artifact);
@@ -1446,6 +1483,7 @@ function ownedDifference(
   expected: FactValue | null,
   entry: EntryRef | null,
   detail: string,
+  cause: Unknown | null = null,
 ): Difference {
   return {
     kind,
@@ -1456,7 +1494,7 @@ function ownedDifference(
     follows: null,
     host: null,
     detail,
-    cause: null,
+    cause,
   };
 }
 

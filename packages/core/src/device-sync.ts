@@ -139,6 +139,7 @@ export const planSync = Effect.fn("planSync")(function* (
         device.roots,
         codexObservation.offered,
         options?.runtimeMachine,
+        codexObservation.unknown,
       )),
     );
   }

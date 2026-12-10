@@ -648,7 +648,7 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
             fakeCodexScript,
             `const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("codex-cli 1.2.3"); process.exit(0); }
-if (args[0] === "plugin") {
+if (args[0] === "--disable" && args[1] === "remote_plugin" && args[2] === "plugin") {
   console.log(JSON.stringify({
     installed: [{
       pluginId: "demo@personal",
@@ -660,6 +660,27 @@ if (args[0] === "plugin") {
     }],
     available: []
   }));
+  process.exit(0);
+}
+if (args[0] === "app-server" && args[1] === "--stdio") {
+  const decoder = new TextDecoder();
+  let buf = "";
+  for await (const chunk of Bun.stdin.stream()) {
+    buf += decoder.decode(chunk, { stream: true });
+    let nl = buf.indexOf("\\n");
+    while (nl !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf("\\n");
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === "initialize") {
+        console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "fake" } }));
+      } else if (msg.method === "plugin/installed") {
+        console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { marketplaces: [], marketplaceLoadErrors: [] } }));
+      }
+    }
+  }
   process.exit(0);
 }
 process.exit(1);
@@ -829,39 +850,75 @@ process.exit(1);
         runtime: null,
         accountHomes: {},
       };
+      const installed = [listedPlugin(marketplace, "remote")];
+      const stateFile = path.join(dir, "fake-codex-state.json");
+      const syncState = () => {
+        fs.writeFileSync(stateFile, JSON.stringify({ installed }), "utf8");
+      };
+      syncState();
+      const fakeCodexScript = path.join(dir, "fake-codex-wildcard.ts");
+      fs.writeFileSync(
+        fakeCodexScript,
+        `import * as fs from "node:fs";
+const args = process.argv.slice(2);
+const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, "utf8"));
+if (args[0] === "--version") { console.log("codex-cli 1.2.3"); process.exit(0); }
+if (args[0] === "--disable" && args[1] === "remote_plugin" && args[2] === "plugin") {
+  const local = state.installed.filter((p: { marketplaceName: string }) => p.marketplaceName !== ${JSON.stringify(marketplace)});
+  console.log(JSON.stringify({ installed: local, available: [] }));
+  process.exit(0);
+}
+if (args[0] === "app-server" && args[1] === "--stdio") {
+  const decoder = new TextDecoder();
+  let buf = "";
+  for await (const chunk of Bun.stdin.stream()) {
+    buf += decoder.decode(chunk, { stream: true });
+    let nl = buf.indexOf("\\n");
+    while (nl !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      nl = buf.indexOf("\\n");
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === "initialize") {
+        console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "fake" } }));
+      } else if (msg.method === "plugin/installed") {
+        const remote = state.installed
+          .filter((p: { marketplaceName: string }) => p.marketplaceName === ${JSON.stringify(marketplace)})
+          .map((p: { pluginId: string; name: string; version: string; enabled: boolean }) => ({
+            id: p.pluginId,
+            name: p.name,
+            version: p.version,
+            localVersion: p.version,
+            enabled: p.enabled,
+            installed: true,
+            source: { type: "remote" },
+          }));
+        console.log(JSON.stringify({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            marketplaces: [{ name: ${JSON.stringify(marketplace)}, plugins: remote }],
+            marketplaceLoadErrors: [],
+          },
+        }));
+      }
+    }
+  }
+  process.exit(0);
+}
+process.exit(1);
+`,
+        "utf8",
+      );
       const device: DeviceInfo = {
         platform: "linux",
         deviceList: "wsl",
         roots,
-        hosts: [{ host: "codex", cli: ["codex"] }],
+        hosts: [{ host: "codex", cli: [process.execPath, fakeCodexScript] }],
         absent: [],
         wsl: true,
       };
-      const installed = [listedPlugin(marketplace, "remote")];
-      const runner = Layer.succeed(CommandRunner, {
-        run: ({ cmd }) => {
-          switch (cmd.slice(1).join(" ")) {
-            case "--version":
-              return Effect.succeed({
-                exitCode: 0,
-                stdout: "codex-cli 1.2.3",
-                stderr: "",
-              });
-            case "plugin list --available --json":
-              return Effect.succeed({
-                exitCode: 0,
-                stdout: JSON.stringify({ installed, available: [] }),
-                stderr: "",
-              });
-            default:
-              return Effect.succeed({
-                exitCode: 1,
-                stdout: "",
-                stderr: "unexpected fixture command",
-              });
-          }
-        },
-      });
       const options = { configurations: false, approvedHooks: null };
       const cacheRoot = path.join(roots.codexHome, "plugins", "cache");
       return {
@@ -871,10 +928,16 @@ process.exit(1);
         cache: (market: string) =>
           path.join(cacheRoot, market, "visualize", version),
         plan: (proposed = setup) =>
-          planSync(proposed, device, options).pipe(Effect.provide(runner)),
+          Effect.suspend(() => {
+            syncState();
+            return planSync(proposed, device, options);
+          }).pipe(Effect.provide(CommandRunner.layer)),
         apply: (plan: Plan) =>
-          applySync(setup, device, plan, options).pipe(
-            Effect.provide(Layer.merge(runner, ProcessLock.layer)),
+          Effect.suspend(() => {
+            syncState();
+            return applySync(setup, device, plan, options);
+          }).pipe(
+            Effect.provide(Layer.merge(CommandRunner.layer, ProcessLock.layer)),
           ),
       };
     }
