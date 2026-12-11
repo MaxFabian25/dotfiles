@@ -594,7 +594,7 @@ describe("a pull delivers home files", () => {
     return p;
   }
 
-  test("after a sync that nothing blocked, and only on Linux or through the Windows selection", async () => {
+  test("after a sync that nothing blocked, and only on Linux and macOS or through the Windows selection", async () => {
     const p = withTool();
     const tool = path.join(p.home, ".local/bin/tool");
     const { fakeSync } = await import("./pull-fixtures.ts");
@@ -605,9 +605,9 @@ describe("a pull delivers home files", () => {
       ).toBe(status);
       expect(fs.existsSync(tool)).toBe(false);
     }
-    for (const platform of ["win32", "darwin"] as const) {
-      expect((await runPull(p, { apply: true, platform })).exitCode).toBe(0);
-    }
+    expect(
+      (await runPull(p, { apply: true, platform: "win32" })).exitCode,
+    ).toBe(0);
     expect(fs.existsSync(tool)).toBe(false);
     const checked = listener();
     expect((await runPull(p, { heard: checked })).exitCode).toBe(1);

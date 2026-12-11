@@ -839,7 +839,9 @@ const deliverHome = Effect.fn("deliverHome")(function* (
   const privateRoot = options.privateRoot;
   if (
     privateRoot === null ||
-    (options.platform !== "linux" && options.platform !== "win32")
+    (options.platform !== "linux" &&
+      options.platform !== "darwin" &&
+      options.platform !== "win32")
   ) {
     return null;
   }
