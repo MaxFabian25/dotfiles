@@ -5,8 +5,8 @@ intent = "sha256:a1977d1be585976998961efcffe9d2085c032fd5ce132f001c82305da6e9db2
 placements = { agents = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d", claude = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d" }
 
 [browser-and-computer-use]
-intent = "sha256:3d041ed2c7d3fa40bf2cc46b675a4720f7e713a9fa27a3de92e6b3161836ed50"
-placements = { agents = "sha256:efe5cbf5cf2ad61884605a8a3039adcd759ace93513442c2d8e70da90ce65883", claude = "sha256:efe5cbf5cf2ad61884605a8a3039adcd759ace93513442c2d8e70da90ce65883" }
+intent = "sha256:783e08eab006bb058adbe13bd968b281df6056c8d28046129617981bcf6bf12c"
+placements = { agents = "sha256:87ea2b4fab3deafb8992e6c1d5718ecc3025e1a1e3a14741173438570d6383c9", claude = "sha256:87ea2b4fab3deafb8992e6c1d5718ecc3025e1a1e3a14741173438570d6383c9" }
 
 [build-iterated-agentic-loop]
 intent = "sha256:50dc05abdc9538dfb77c63c9fe87b73e9efebdbf9b48444f4e9f27038e35e06f"
@@ -14,8 +14,8 @@ codex = { version = "1.0.0", tree = "sha256:5caa85c44063da3ed0ea688bc7d337ffe673
 claude = { version = "1.0.0", tree = "sha256:5caa85c44063da3ed0ea688bc7d337ffe67340c6b7046b50e6255fc466536465" }
 
 [cli-creator]
-intent = "sha256:f36b68f12ecbf6f2a91315a1560269ad7688c9173a9a69ebaeb1c8127198ec28"
-placements = { claude = "sha256:3eeebddff685b9ac62063a0dd93f698473c60ba93d8c0051cfa52e175737b504", codex = "sha256:883d8c49c89302f2189a310c76ec001b6f1236a85ed87cb197c8a22f039bb7c6" }
+intent = "sha256:4d8d3b6f9e654128b9683f8a4e7798a8d618343468ebcaa0ef086e7fa2db3eea"
+placements = { claude = "sha256:4bc35b38a4df2107fec05646bcc8d3aaa8642286491512b7253f1b8c9659ab86", codex = "sha256:883d8c49c89302f2189a310c76ec001b6f1236a85ed87cb197c8a22f039bb7c6" }
 
 [codex]
 intent = "sha256:31768ccdb8852caff58d0db5329109e7ed2d4f292e9a3024df2bad725c82f7f8"

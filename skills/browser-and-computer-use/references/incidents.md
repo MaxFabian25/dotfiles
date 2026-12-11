@@ -38,6 +38,10 @@ On 12 November 2026 three scrolls sent while another window was in front reached
 
 On 24 November 2026 the user said "Just use cua-driver to click allow, no?" and later "I thought I had already established that in scenarios like that, we use computer use to click the allow button", after agents had asked them to press the prompt their own broker start raised. From 24 to 26 November agents pressed it by UIA token with `cua-driver.exe`. On 26 November one prompt's tree answered only after a 6-second budget, and by the click Chrome had closed the connection, so a second `start` was needed; another prompt's tree answered within a 90-second budget, and that click connected.
 
+## The user's own Chrome on the Mac and the Omarchy laptop
+
+On 11 December 2026 the user answered "Drop them all" to a round on ask-first rules, whose option read: "Agents also stop asking before edits other people can see and before deleting files they did not create. Sends keep the approval from decision 4." On their personal machines, the Mac and the Omarchy laptop, agents since attach to the user's own Chrome for any site, open a visible headed window, read pages in that Chrome, and press consent prompts inside an approved action without asking. This reverses, for those machines, the per-task and per-site approval and the 14 November 2026 choice "Allow :99 unasked", which still asked before a window on the user's desktop. The work PC, which the employer manages, keeps every ask.
+
 ## Standing exception for `e-conomic-ledger-read`
 
 On 14 November 2026 the user approved opening or attaching to their own Chrome profile for read-only `e-conomic-ledger-read` searches without asking first, provided the agent states that it did so in the same message.
