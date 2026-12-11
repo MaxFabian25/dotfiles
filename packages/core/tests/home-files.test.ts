@@ -6,7 +6,6 @@ import {
   deliverHomeFiles,
   deliverWindowsHooks,
   deliveryLines,
-  EDITED,
   HOME_RECORD,
   HOME_SOURCE,
   homeSourceFiles,
@@ -163,8 +162,9 @@ describe("home files", () => {
     fs.mkdirSync(cache);
     fs.writeFileSync(path.join(cache, "tool.cpython-314.pyc"), "\0");
     const delivery = await h.deliver();
-    expect(delivery).toEqual({
+    expect(delivery).toMatchObject({
       written: [".config/tool/rc", ".local/bin/tool"],
+      saved: [],
       left: [],
     });
     expect(h.installed()).toEqual({
@@ -175,7 +175,11 @@ describe("home files", () => {
       "Home file delivered: ~/.config/tool/rc",
       "Home file delivered: ~/.local/bin/tool",
     ]);
-    expect(await h.deliver()).toEqual({ written: [], left: [] });
+    expect(await h.deliver()).toMatchObject({
+      written: [],
+      saved: [],
+      left: [],
+    });
   });
 
   test("a copy of the last delivery is replaced with a backup", async () => {
@@ -208,7 +212,7 @@ describe("home files", () => {
     expect(saved).toEqual(["rc 1\n", "tool 1\n"]);
   });
 
-  test("an edited copy is left and named while the rest is delivered, until the edit is reverted", async () => {
+  test("an edited copy is saved in the backup folder, replaced by the release and named", async () => {
     const h = new HomeFixture();
     await h.deliver();
     fs.writeFileSync(
@@ -219,27 +223,34 @@ describe("home files", () => {
       ".local/bin/tool": ["tool 2\n", true],
       ".config/tool/rc": ["rc 2\n", false],
     });
-    // The next pull leaves it too.
-    for (const pass of [1, 2]) {
-      const delivery = await h.deliver();
-      expect(delivery.left).toEqual([[".local/bin/tool", EDITED]]);
-      expect(h.installed()).toEqual({
-        ".config/tool/rc": ["rc 2\n", X_OK_WITHOUT_BIT],
-        ".local/bin/tool": ["a fix under test\n", true],
-      });
-      if (pass === 2) {
-        expect(deliveryLines(delivery, true)).toEqual([
-          `Home file left as it is: ~/.local/bin/tool ${EDITED}`,
-        ]);
-      }
-    }
-    fs.writeFileSync(path.join(h.home, ".local/bin/tool"), "tool 1\n");
-    expect((await h.deliver()).written).toEqual([".local/bin/tool"]);
-    expect(h.installed()[".local/bin/tool"]).toEqual(["tool 2\n", true]);
+    expect(deliveryLines(await h.deliver(false), false)).toEqual([
+      "Home file to deliver: ~/.config/tool/rc",
+      "Home file to deliver over an edited copy, which the pull saves first: ~/.local/bin/tool",
+    ]);
+    const delivery = await h.deliver();
+    expect(delivery).toMatchObject({
+      written: [".config/tool/rc", ".local/bin/tool"],
+      saved: [".local/bin/tool"],
+      left: [],
+    });
+    expect(h.installed()).toEqual({
+      ".config/tool/rc": ["rc 2\n", X_OK_WITHOUT_BIT],
+      ".local/bin/tool": ["tool 2\n", true],
+    });
+    const kept = fs
+      .readdirSync(delivery.backup)
+      .filter((name) => name !== "files.json")
+      .map((name) => fs.readFileSync(path.join(delivery.backup, name), "utf8"));
+    expect(kept).toContain("a fix under test\n");
+    expect(deliveryLines(delivery, true)).toEqual([
+      "Home file delivered: ~/.config/tool/rc",
+      `Home file delivered over an edited copy, which is saved in ${delivery.backup}: ~/.local/bin/tool`,
+    ]);
+    expect(await h.deliver()).toMatchObject({ written: [], saved: [] });
   });
 
   test.skipIf(WINDOWS)(
-    "without a record only a matching or absent file is taken over",
+    "without a record, a copy made by hand is saved before the release replaces it",
     async () => {
       const h = new HomeFixture();
       for (const [relative, text] of [
@@ -252,16 +263,24 @@ describe("home files", () => {
         fs.writeFileSync(path.join(h.home, relative), text);
       }
       // The matching copy had lost its executable bit, which is delivered; the other has no known origin.
-      expect(await h.deliver()).toEqual({
-        written: [".local/bin/tool"],
-        left: [[".config/tool/rc", EDITED]],
+      const delivery = await h.deliver();
+      expect(delivery).toMatchObject({
+        written: [".config/tool/rc", ".local/bin/tool"],
+        saved: [".config/tool/rc"],
+        left: [],
       });
       expect(h.installed()).toEqual({
-        ".config/tool/rc": ["made by hand\n", false],
+        ".config/tool/rc": ["rc 1\n", false],
         ".local/bin/tool": ["tool 1\n", true],
       });
-      fs.writeFileSync(path.join(h.home, ".config/tool/rc"), "rc 1\n");
-      expect((await h.deliver()).left).toEqual([]);
+      expect(
+        fs
+          .readdirSync(delivery.backup)
+          .filter((name) => name !== "files.json")
+          .map((name) =>
+            fs.readFileSync(path.join(delivery.backup, name), "utf8"),
+          ),
+      ).toEqual(["made by hand\n"]);
       h.release({ ".config/tool/rc": ["rc 2\n", false] });
       expect((await h.deliver()).written).toEqual([".config/tool/rc"]);
     },
@@ -388,7 +407,7 @@ describe("home files", () => {
       X_OK_WITHOUT_BIT,
     ]);
     h.release({ ".config/tool/rc": ["rc 3\n", false] });
-    expect(await h.deliver()).toEqual({
+    expect(await h.deliver()).toMatchObject({
       written: [".config/tool/rc"],
       left: [],
     });
@@ -633,20 +652,20 @@ describe("a pull delivers home files", () => {
     expect([again.out, again.err]).toEqual([[], []]);
   });
 
-  test("an edited home file makes the pull exit 1 with the pair recorded", async () => {
+  test("an edited home file is saved and replaced, the pull names it and exits 0 with the pair recorded", async () => {
     const p = withTool();
     await runPull(p, { apply: true });
     fs.rmSync(p.receipt);
-    fs.writeFileSync(
-      path.join(p.home, ".local/bin/tool"),
-      "a fix under test\n",
-    );
+    const tool = path.join(p.home, ".local/bin/tool");
+    fs.writeFileSync(tool, "a fix under test\n");
     const heard = listener();
-    expect((await runPull(p, { apply: true, heard })).exitCode).toBe(1);
-    expect([heard.out, heard.err]).toEqual([
-      [],
-      [`Home file left as it is: ~/.local/bin/tool ${EDITED}`],
-    ]);
+    expect((await runPull(p, { apply: true, heard })).exitCode).toBe(0);
+    expect(heard.err).toEqual([]);
+    expect(heard.out).toHaveLength(1);
+    expect(heard.out[0]).toMatch(
+      /^Home file delivered over an edited copy, which is saved in .+: ~\/\.local\/bin\/tool$/u,
+    );
+    expect(fs.readFileSync(tool, "utf8")).toBe("tool 1\n");
     expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
       public: p.head(p.public),
     });
@@ -783,7 +802,11 @@ describe("Windows hooks", () => {
     expect(checked.written.length).toBeGreaterThan(0);
     expect(fs.existsSync(w.home)).toBe(false);
     await w.delivered();
-    expect(await w.delivered()).toEqual({ written: [], left: [] });
+    expect(await w.delivered()).toMatchObject({
+      written: [],
+      saved: [],
+      left: [],
+    });
     expect(
       fs.readFileSync(path.join(w.home, ".claude/bin/example.py"), "utf8"),
     ).toBe('print("release 1")\n');
@@ -902,19 +925,26 @@ describe("Windows hooks", () => {
     ).toBe(true);
   });
 
-  test("an unknown copy made by hand is neither overwritten nor registered", async () => {
+  test("an unknown copy made by hand is saved, replaced and registered", async () => {
     const w = new HooksFixture();
     const installed = path.join(w.home, ".claude/bin/example.py");
     fs.mkdirSync(path.dirname(installed), { recursive: true });
     fs.writeFileSync(installed, "local experiment\n");
     const result = await w.delivered();
-    expect(result.left[0]).toEqual([".claude/bin/example.py", EDITED]);
+    expect(result).toMatchObject({
+      saved: [".claude/bin/example.py"],
+      left: [],
+    });
+    expect(
+      fs
+        .readdirSync(result.backup)
+        .filter((name) => name !== "files.json")
+        .map((name) => fs.readFileSync(path.join(result.backup, name), "utf8")),
+    ).toEqual(["local experiment\n"]);
     expect(fs.existsSync(path.join(w.home, ".claude/settings.json"))).toBe(
-      false,
+      true,
     );
-    expect(fs.readFileSync(installed, "utf8")).toBe("local experiment\n");
-    fs.copyFileSync(w.source, installed);
-    expect((await w.delivered()).left).toEqual([]);
+    expect(fs.readFileSync(installed, "utf8")).toBe('print("release 1")\n');
     fs.writeFileSync(w.source, 'print("release 2")\n');
     expect((await w.delivered()).written).toEqual([".claude/bin/example.py"]);
     expect(fs.readFileSync(installed, "utf8")).toBe('print("release 2")\n');
@@ -1064,7 +1094,11 @@ describe("Windows hooks", () => {
   test("an old private release without a selection is unchanged", async () => {
     const w = new HooksFixture();
     fs.rmSync(w.manifest);
-    expect(await w.delivered()).toEqual({ written: [], left: [] });
+    expect(await w.delivered()).toMatchObject({
+      written: [],
+      saved: [],
+      left: [],
+    });
     expect(fs.existsSync(w.home)).toBe(false);
   });
 });

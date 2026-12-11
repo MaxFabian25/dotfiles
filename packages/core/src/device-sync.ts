@@ -27,13 +27,14 @@ import type { DeviceInfo, Difference, DiffResult } from "./drift.ts";
 import { factKeyId, requestOf } from "./host-state.ts";
 import type { FactSet, Host, Observation, Surface } from "./host-state.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
-import { lockHeldText } from "./portable.ts";
+import { lockHeldText, osErrorText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
 import { comparisonKey } from "./python-canonical.ts";
 import { inspectProfilePlugins } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
 import { validateRuntime } from "./runtime-validation.ts";
+import { backupDirectory } from "./sync-files.ts";
 import { HostApply } from "./sync-hosts.ts";
 import type { RuntimeInstaller } from "./sync-hosts.ts";
 
@@ -210,6 +211,33 @@ export class SyncApplyError extends Schema.TaggedError<
   SyncApplyError,
   { readonly brand: unique symbol }
 >()("SyncApplyError", { message: Schema.String }) {}
+
+/** Before an apply: each installed copy the plan names as edited outside a release, moved to a dated folder under
+ * CODEX_HOME/sync-backups/dotfiles, as [from, to], so that the plan made after it installs the release there. */
+export const setAsideEdits = Effect.fn("setAsideEdits")(function* (
+  setup: Setup,
+  device: DeviceInfo,
+  plan: Plan,
+) {
+  if (!plan.blocked.some((d) => d.kind === "local-edit")) {
+    return [];
+  }
+  const folder = path.join(
+    backupDirectory(device.roots, yield* Clock.currentTimeNanos),
+    "edited",
+  );
+  const owner = new AcceptedInstallations(
+    setupForPlatform(setup, device.platform),
+    device,
+  );
+  return yield* Effect.try({
+    try: () => owner.setAside(plan.observations, folder),
+    catch: (error) =>
+      new SyncApplyError({
+        message: `Could not move an edited copy to ${folder}: ${osErrorText(error)}`,
+      }),
+  });
+});
 
 export interface ApplyResult {
   // The plan made again after the apply.

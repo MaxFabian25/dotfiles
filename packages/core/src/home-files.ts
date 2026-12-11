@@ -16,8 +16,6 @@ import type { FilesError } from "./sync-files.ts";
 
 export const HOME_SOURCE = "config/agent-env/home";
 export const HOME_RECORD = "home-files.json";
-export const EDITED =
-  "differs from the release and from the copy last delivered";
 
 export class HomeFilesError extends Schema.TaggedError<
   HomeFilesError,
@@ -26,10 +24,13 @@ export class HomeFilesError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-/** What a delivery did: the paths under home it replaced or created (with apply off, the ones waiting for that), and
- * the paths it left as they are, with the reason. */
+/** What a delivery did: the paths under home it replaced or created (with apply off, the ones waiting for that), of
+ * those the ones that held a copy edited on the device, which it saves in backup first, and the paths it left as they
+ * are, with the reason. */
 export interface Delivery {
   readonly written: ReadonlyArray<string>;
+  readonly saved: ReadonlyArray<string>;
+  readonly backup: string;
   readonly left: ReadonlyArray<readonly [string, string]>;
 }
 
@@ -38,8 +39,15 @@ export function deliveryLines(
   applied: boolean,
 ): Array<string> {
   const verb = applied ? "delivered" : "to deliver";
+  const saved = new Set(delivery.saved);
   return [
-    ...delivery.written.map((relative) => `Home file ${verb}: ~/${relative}`),
+    ...delivery.written.map((relative) =>
+      !saved.has(relative)
+        ? `Home file ${verb}: ~/${relative}`
+        : applied
+          ? `Home file delivered over an edited copy, which is saved in ${delivery.backup}: ~/${relative}`
+          : `Home file to deliver over an edited copy, which the pull saves first: ~/${relative}`,
+    ),
     ...delivery.left.map(
       ([relative, reason]) =>
         `Home file left as it is: ~/${relative} ${reason}`,
@@ -181,11 +189,10 @@ export interface DeliverOptions {
 }
 
 /** Deliver the private checkout's home files: each file under config/agent-env/home goes to the same path under home,
- * with the source's executable bit. A copy someone edited on the machine is left as it is and named, and the rest is
- * delivered. The record lists, for each path, the digests a copy there may hold and still be the pull's own: what was
- * last delivered and, from just before a replacement until the next delivery finds it done, what replaces it. So a
- * pull killed between the two leaves a copy the next pull still knows. A machine's first delivery has no record, so
- * there only a file that already matches is taken over. */
+ * with the source's executable bit. A copy someone edited on the machine, or one no delivery made, is saved in the run's
+ * backup folder before the release replaces it, and named. The record lists, for each path, the digests a copy there
+ * may hold and still be the pull's own: what was last delivered and, from just before a replacement until the next
+ * delivery finds it done, what replaces it. So a pull killed between the two leaves a copy the next pull still knows. */
 export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   privateRoot: string,
   home: string,
@@ -211,6 +218,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
     path.join(state, "home-file-backups", utcStamp(yield* wallClockNanos)),
   );
   const written: Array<string> = [];
+  const overEdits: Array<string> = [];
   const left: Array<readonly [string, string]> = [];
   for (const [relative, source] of Object.entries(sources)) {
     const destination = path.join(home, ...relative.split("/"));
@@ -223,13 +231,10 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
       }
       const current = yield* contents(destination);
       const ours = known[relative] ?? [];
-      if (
+      const edited =
         current !== null &&
         !sameBytes(current, data) &&
-        !ours.includes(digest(current))
-      ) {
-        return EDITED;
-      }
+        !ours.includes(digest(current));
       if (
         sameBytes(current, data) &&
         executable(destination) === wantExecutable
@@ -254,6 +259,9 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
         known[relative] = [digest(data)];
       }
       written.push(relative);
+      if (edited) {
+        overEdits.push(relative);
+      }
       return null;
     });
     const reason = yield* step.pipe(
@@ -279,5 +287,10 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
         }),
     });
   }
-  return { written, left } satisfies Delivery;
+  return {
+    written,
+    saved: overEdits,
+    backup: files.backup,
+    left,
+  } satisfies Delivery;
 });

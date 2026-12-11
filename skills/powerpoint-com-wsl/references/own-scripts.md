@@ -23,8 +23,9 @@ Read this before writing or debugging PowerShell COM scripts for PowerPoint, ope
   a user who asks to see the deck its PDF. Once the job is done, copy the deck to a folder of its
   own in the Windows user's temp folder and open the copy with `Start-Process`, which keeps the
   build's file free for the next build. Before you close the user's PowerPoint, list each open
-  deck's `Name` and `Saved` through `GetActiveObject` and ask the user, because a deck whose
-  `Saved` is 0 rather than -1 holds unsaved work.
+  deck's `Name` and `Saved` through `GetActiveObject`. A deck whose `Saved` is 0 rather than -1
+  holds unsaved work, so first keep it with `SaveCopyAs` in a dated folder of your own in the
+  Windows user's temp folder, then close without saving and tell the user where the copies are.
 - **PowerPoint judges a repair.** A schema validator and PowerPoint are separate checks, and
   PowerPoint's verdict decides: a file a validator rejects can open cleanly, and a build step that
   repairs what the validator named can leave a file PowerPoint refuses to open. After any repair,

@@ -308,7 +308,7 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
     return { sources, registrations, replaces };
   });
   if (planned === null) {
-    return { written: [], left: [] } satisfies Delivery;
+    return { written: [], saved: [], backup: "", left: [] } satisfies Delivery;
   }
   const delivery = yield* deliverHomeFiles(privateRoot, home, state, {
     apply: options.apply,
@@ -316,7 +316,7 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
   });
   if (delivery.left.length > 0) {
     return {
-      written: delivery.written,
+      ...delivery,
       left: [
         ...delivery.left,
         [
@@ -374,5 +374,5 @@ export const deliverWindowsHooks = Effect.fn("deliverWindowsHooks")(function* (
       yield* files.write(target, after, before);
     }
   }
-  return { written, left: delivery.left } satisfies Delivery;
+  return { ...delivery, written } satisfies Delivery;
 });

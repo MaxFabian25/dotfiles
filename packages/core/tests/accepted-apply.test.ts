@@ -30,6 +30,7 @@ import {
   image,
   planExitCode,
   projectClaude,
+  setAsideEdits,
   setupForPlatform,
 } from "../src/index.ts";
 import type {
@@ -1904,6 +1905,75 @@ describe("applySync", () => {
       lockHeldText(lockPath),
     );
     expect([installed(f), receiptPaths(f)]).toEqual([null, []]);
+  });
+
+  test("after the edited plugin folder, loose skill and rules file move to a dated backup, the release installs in their place", async () => {
+    const f = fixture();
+    await sync(f);
+    const plugin = installed(f) ?? "";
+    write(path.join(plugin, "ordinary.txt"), "my edit\n");
+    write(path.join(f.loose, "SKILL.md"), "My loose skill.\n");
+    write(f.rules, "My rules.\n");
+    const current = await plan(f);
+    expect(planExitCode(current)).toBe(2);
+    const moved = await Effect.runPromise(
+      setAsideEdits(f.setup, f.device, current),
+    );
+    expect(moved.map(([from]) => from).sort()).toEqual(
+      [plugin, f.loose, f.rules].sort(),
+    );
+    const folder = path.dirname(moved[0]?.[1] ?? "");
+    expect(path.basename(folder)).toBe("edited");
+    expect(path.dirname(path.dirname(folder))).toBe(
+      path.join(f.roots.codexHome, "sync-backups", "dotfiles"),
+    );
+    const kept = Object.fromEntries(moved.map(([from, to]) => [from, to]));
+    expect(read(path.join(kept[plugin] ?? "", "ordinary.txt"))).toBe(
+      "my edit\n",
+    );
+    expect(read(path.join(kept[f.loose] ?? "", "SKILL.md"))).toBe(
+      "My loose skill.\n",
+    );
+    expect(read(kept[f.rules] ?? "")).toBe("My rules.\n");
+    expect(JSON.parse(read(path.join(folder, "moved.json")))).toEqual(
+      Object.fromEntries(moved.map(([from, to]) => [path.basename(to), from])),
+    );
+    const outcome = await applied(f, await plan(f));
+    expect(
+      Result.isSuccess(outcome) && planExitCode(outcome.success.plan),
+    ).toBe(0);
+    expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).not.toBe(
+      "my edit\n",
+    );
+    expect(read(path.join(f.loose, "SKILL.md"))).toBe("A loose skill.\n");
+    expect(read(f.rules)).toBe("Managed rules.\n");
+  });
+
+  test("moves nothing aside when nothing was edited", async () => {
+    const f = fixture();
+    await sync(f);
+    const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
+    const before = fs.readdirSync(backups);
+    expect(
+      await Effect.runPromise(setAsideEdits(f.setup, f.device, await plan(f))),
+    ).toEqual([]);
+    expect(fs.readdirSync(backups)).toEqual(before);
+  });
+
+  test("stops with the file system's words when the backup folder cannot be made, and moves nothing", async () => {
+    const f = fixture();
+    await sync(f);
+    write(f.rules, "My rules.\n");
+    const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
+    fs.rmSync(backups, { recursive: true, force: true });
+    write(backups, "not a folder\n");
+    const outcome = await Effect.runPromise(
+      Effect.result(setAsideEdits(f.setup, f.device, await plan(f))),
+    );
+    expect(Result.isFailure(outcome) && outcome.failure.message).toMatch(
+      /^Could not move an edited copy to .+edited: \S/u,
+    );
+    expect(read(f.rules)).toBe("My rules.\n");
   });
 
   test("applies the plan it was given when the device still reads as planned", async () => {

@@ -20,7 +20,7 @@ Both paths share the same prompt-shaping guidance in `references/prompting.md` a
 - Do not silently switch to the API-key fallback. Switch only when the codex CLI is missing, the user asks for explicit CLI/API/model controls, or a confirmed `gpt-image-1.5` true-transparency request requires it — and tell the user it costs per image via `OPENAI_API_KEY`.
 - For transparent images, prefer the bridge with a flat chroma-key background, then remove the key locally with `scripts/remove_chroma_key.mjs` (see below). Use the API `gpt-image-1.5 --background transparent` path only after the user confirms, because `gpt-image-2` does not support `background=transparent`.
 - Many distinct assets means one bridge call per asset (or one `generate-batch` job in the fallback). `n`/variants is for variations of a single prompt, not for distinct assets.
-- Never modify `scripts/image_gen.mjs`, which is built from `packages/skills/src/imagegen/scripts/image_gen.ts` in the dotfiles repository. If something is missing, ask first.
+- Never modify `scripts/image_gen.mjs`, which is built from `packages/skills/src/imagegen/scripts/image_gen.ts` in the dotfiles repository. If something is missing, change that source and rebuild with `bun scripts/build-skills.ts imagegen` in that repository.
 
 ## Quick start (codex bridge)
 

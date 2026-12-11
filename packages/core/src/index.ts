@@ -57,6 +57,7 @@ export {
   planExitCode,
   planSummary,
   planSync,
+  setAsideEdits,
 } from "./device-sync.ts";
 export type {
   ApplyResult,
@@ -455,7 +456,6 @@ export type { McpOptions, McpOutcome } from "./cua-mcp.ts";
 export {
   deliverHomeFiles,
   deliveryLines,
-  EDITED,
   HOME_RECORD,
   HOME_SOURCE,
   HomeFilesError,

@@ -351,6 +351,43 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
   });
 
+  test("content no receipt vouches for is moved aside, after which the release is created in its place", async () => {
+    const f = fixture();
+    accept(f, "plugin:codex:kit@personal");
+    write(path.join(f.loose, "SKILL.md"), "Someone else's skill.\n");
+    write(f.rules, "Someone else's rules.\n");
+    const folder = path.join(f.dir, "edited");
+    const moved = owner(f).setAside({ codex: inStep(f) }, folder);
+    expect(moved).toEqual([
+      [f.loose, path.join(folder, "0001-loose")],
+      [f.rules, path.join(folder, "0002-AGENTS.md")],
+    ]);
+    expect(fs.readFileSync(path.join(folder, "0002-AGENTS.md"), "utf8")).toBe(
+      "Someone else's rules.\n",
+    );
+    expect(await inspect(f)).toEqual([
+      "missing codex:LOOSE_SKILL:{codex_home}/skills/loose: Create an absent managed artifact",
+      `missing rules:${f.rules}: Create an absent managed artifact`,
+    ]);
+  });
+
+  test("a linked working copy is not moved aside, with or without a receipt", async () => {
+    const f = fixture();
+    accept(f, "plugin:codex:kit@personal");
+    const elsewhere = path.join(f.dir, "working-copy");
+    fs.cpSync(f.loose, elsewhere, { recursive: true });
+    write(path.join(elsewhere, "SKILL.md"), "Mine.\n");
+    fs.rmSync(f.loose, { recursive: true });
+    // A junction on Windows, which needs no developer mode; other platforms ignore the type.
+    fs.symlinkSync(elsewhere, f.loose, "junction");
+    const folder = path.join(f.dir, "edited");
+    expect(owner(f).setAside({ codex: inStep(f) }, folder)).toEqual([]);
+    expect(fs.existsSync(folder)).toBe(false);
+    expect(fs.readFileSync(path.join(f.loose, "SKILL.md"), "utf8")).toBe(
+      "Mine.\n",
+    );
+  });
+
   test("an edited loose skill whose release changed blocks as the pull does (test_the_check_blocks_an_edited_loose_skill_whose_release_changed_as_the_pull_does)", async () => {
     const f = fixture();
     acceptAll(f);

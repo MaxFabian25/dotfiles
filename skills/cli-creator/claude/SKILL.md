@@ -41,7 +41,7 @@ Then choose the least surprising toolchain:
 - Use **TypeScript/Node** when the official SDK, auth helper, browser automation library, or existing repo tooling is the reason the CLI can be better.
 - Use **Python** when the source is data science, local file transforms, notebooks, SQLite/CSV/JSON analysis, or Python-heavy admin tooling that can still be installed as a durable command.
 
-Do not pick a language that adds setup friction unless it materially improves the CLI. If the best language is not installed, either install the missing toolchain with the user's approval or choose the next-best installed option.
+Do not pick a language that adds setup friction unless it materially improves the CLI. If the best language is not installed, either install the missing toolchain and say so in your report, or choose the next-best installed option.
 
 State the choice in one sentence before scaffolding, including the reason and the installed toolchain you found.
 

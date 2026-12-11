@@ -46,6 +46,7 @@ import {
   resolveRoots,
   rootOf,
   scanLeaks,
+  setAsideEdits,
   setupForPlatform,
   staleEntries,
   takeClaim,
@@ -320,6 +321,14 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
         });
       }
       if (applying) {
+        const moved = yield* setAsideEdits(setup, device, current);
+        if (moved.length > 0) {
+          for (const [from, to] of moved) {
+            yield* Console.error(`Edited copy moved aside: ${from} -> ${to}`);
+          }
+          current = yield* planSync(setup, device, treeOptions);
+          assessment.plan = current;
+        }
         if (current.blocked.length > 0 && !jsonOutput) {
           // Its attention rows name each blocker and its fix.
           yield* Console.log(

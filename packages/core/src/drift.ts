@@ -78,9 +78,9 @@ export function verdictOf(kind: DifferenceKind): Verdict {
 }
 
 const APPROVE_HINT =
-  ' · approve them only for a change the user approved, as dotfiles-private\'s skills/release-dotfiles/references/pulls.md says under "Trusted Codex hooks"';
+  " · the merged release that installed them is the user's approval, so trust them again as dotfiles-private's skills/release-dotfiles/references/pulls.md says under \"Trusted Codex hooks\"";
 const KEEP_HINT =
-  " · sync never overwrites an edit, so ask the user whether to keep it or move it aside, then pull again";
+  " · an applying pull moves an edited plugin, role, loose skill or rules file to a dated backup and installs the release; for anything else, copy it to a backup, undo the edit, then pull again";
 const REREAD_HINT = " · fix the read this names, then pull again";
 
 export interface EntryRef {
