@@ -53,9 +53,9 @@ intent = "sha256:857a5c91db4a9dbd15da44b615788faecc783f3b6d718255114eee89064ba8b
 placements = { claude = "sha256:e49ee306687cbced35071d79dd0b870f991965f6bc2cb36fa3a25052eb72b9aa" }
 
 [impeccable]
-intent = "sha256:ae739bba51609b849b54b4336d164220f36aefaadae8d828dd9dc897e60cabaf"
-codex = { version = "4.13.1", tree = "sha256:c83ea836ec4cc12beca3e3751bafa5e0198695ccf86e739e8b59d7a50eeaaa5e" }
-claude = { version = "4.13.1", tree = "sha256:c83ea836ec4cc12beca3e3751bafa5e0198695ccf86e739e8b59d7a50eeaaa5e" }
+intent = "sha256:55d2ebc1fc5907151e34f61b13d7e8969cfc984709fc41d7fb37a571b6fc6ff0"
+codex = { version = "4.13.8", tree = "sha256:43927aee8bc1ef8eef2d9e236f4e2a9d88f8f44073fea9772ef777797e2b4693" }
+claude = { version = "4.13.8", tree = "sha256:43927aee8bc1ef8eef2d9e236f4e2a9d88f8f44073fea9772ef777797e2b4693" }
 hooks = 3
 
 [improve]
