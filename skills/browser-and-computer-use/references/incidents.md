@@ -4,6 +4,8 @@
 
 With these a delegated Codex task opened and read a page on 7 November 2026.
 
+On 11 December 2026 two Sol delegates that T3 ran with full access set them anyway. To keep the paths short, they pointed them at `/proc/$$/cwd` on WSL and `/proc/$$/fd/9` on Omarchy. On both machines Chrome stopped with `Zygote process exited prematurely with exit code -1 (namespace sandbox)`. The same commands without the variables opened the page on both machines. From a Claude Code session, `TMPDIR` and `XDG_CONFIG_HOME` on `/proc/$$/cwd` together reproduced the failure, and each one alone did not.
+
 ## A short path for a Chrome profile or a socket
 
 On 7 November 2026 a Chrome whose profile sat deep in a project folder died with `Socket path too long`.
