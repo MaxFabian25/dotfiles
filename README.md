@@ -204,7 +204,7 @@ land through GitHub's merge button.
 bun packages/cli/src/index.ts pull --root . --private ../dotfiles-private --update --apply
 ```
 
-On Linux, a pull that sync did not block also copies each file under the private checkout's
+On Linux and macOS, a pull that sync did not block also copies each file under the private checkout's
 `config/agent-env/home/` to the same path under the home folder, with the source's executable bit.
 It replaces a copy only when the file is absent or still holds what a pull last delivered
 there, which `~/.local/state/dotfiles/home-files.json` records, and it saves each replaced copy under

@@ -1271,6 +1271,28 @@ describe("pull", () => {
     });
   });
 
+  test("a pull on macOS delivers home files, and a check-only pull there only reports them", async () => {
+    const p = pair();
+    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
+    const delivered = path.join(p.home, ".local/bin/tool");
+
+    const check = await runPull(p, { apply: false, platform: "darwin" });
+    expect(check.steps).toContainEqual({
+      step: "home-files",
+      outcome: "changes",
+      detail: "1 written, 0 left",
+    });
+    expect(fs.existsSync(delivered)).toBe(false);
+
+    const applied = await runPull(p, { apply: true, platform: "darwin" });
+    expect(applied.steps).toContainEqual({
+      step: "home-files",
+      outcome: "changes",
+      detail: "1 written, 0 left",
+    });
+    expect(fs.readFileSync(delivered, "utf8")).toBe("tool 1\n");
+  });
+
   test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {
     const p = pair();
     commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
