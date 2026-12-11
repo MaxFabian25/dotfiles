@@ -928,9 +928,8 @@ describe("pull", () => {
     async () => {
       const p = pair();
       commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
-      const target = path.join(p.home, ".local/bin/tool");
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, "local edit\n");
+      // A folder in the file's place is left; an edited copy would be saved and replaced.
+      fs.mkdirSync(path.join(p.home, ".local/bin/tool"), { recursive: true });
       const syncLayer = Layer.succeed(
         SyncStep,
         SyncStep.of({
