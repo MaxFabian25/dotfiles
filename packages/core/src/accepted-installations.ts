@@ -904,6 +904,23 @@ export class AcceptedInstallations {
     return { accepted, read, verified };
   }
 
+  // A file this engine installed and recorded where it is, edited since. Apply keeps a copy it has read
+  // back and installs the release over it. Content the engine never recorded there stays unverified.
+  handEdited(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+    actual: unknown,
+  ): boolean {
+    return (
+      artifact.kind === "file" &&
+      accepted !== null &&
+      samePath(accepted.path, artifact.current) &&
+      isPlainRecord(actual) &&
+      actual["kind"] === "file" &&
+      !this.unchanged(artifact, actual, accepted.image)
+    );
+  }
+
   baseline(
     artifact: Artifact,
     accepted: AcceptedRecord | null,
@@ -913,6 +930,7 @@ export class AcceptedInstallations {
     const actual = read(artifact.current);
     if (
       isMissing(actual) ||
+      this.handEdited(artifact, accepted, actual) ||
       (accepted !== null &&
         samePath(accepted.path, artifact.current) &&
         this.unchanged(artifact, actual, accepted.image)) ||
@@ -1157,6 +1175,12 @@ export class AcceptedInstallations {
       if (!this.unchanged(artifact, actual, accepted.image)) {
         if (isMissing(actual)) {
           return assessed("missing", "Recreate an absent managed artifact");
+        }
+        if (this.handEdited(artifact, accepted, actual)) {
+          return assessed(
+            "changed",
+            "Back up the hand edit, then install the release over it",
+          );
         }
         if (accepted.intent !== artifact.intent) {
           return assessed(

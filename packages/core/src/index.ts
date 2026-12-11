@@ -455,11 +455,11 @@ export type { McpOptions, McpOutcome } from "./cua-mcp.ts";
 export {
   deliverHomeFiles,
   deliveryLines,
-  EDITED,
   HOME_RECORD,
   HOME_SOURCE,
   HomeFilesError,
   homeSourceFiles,
+  UNDELIVERED,
 } from "./home-files.ts";
 export type { DeliverOptions, Delivery } from "./home-files.ts";
 export { installTools, MiseInstallError } from "./mise-tools.ts";

@@ -1636,7 +1636,7 @@ describe("a plugin", () => {
     );
   });
 
-  test("whose folder was edited blocks the next sync (test_preplan_ordinary_edit_is_blocked)", async () => {
+  test("whose folder was edited blocks the next sync, which writes no backup (test_preplan_ordinary_edit_is_blocked)", async () => {
     const f = fixture();
     await sync(f);
     write(path.join(installed(f) ?? "", "ordinary.txt"), "my edit\n");
@@ -1656,6 +1656,97 @@ describe("a plugin", () => {
     expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).toBe(
       "my edit\n",
     );
+    expect(handEditBackups(f)).toEqual([]);
+  });
+});
+
+const HAND_EDIT =
+  /^Hand edit backed up before the release replaces it: (.+) holds what (.+) held$/u;
+
+// The backups the runs so far named, oldest first, each for the rules file.
+function handEditBackups(f: Fixture): ReadonlyArray<string> {
+  return f.warnings.flatMap((line) => {
+    const named = HAND_EDIT.exec(line);
+    if (named === null) {
+      return [];
+    }
+    expect(named[2]).toBe(fs.realpathSync(f.rules));
+    return [named[1] ?? ""];
+  });
+}
+
+describe("a hand-edited file", () => {
+  test("gets a backup of its own for each edit, and no run overwrites an earlier one", async () => {
+    const f = fixture();
+    await sync(f);
+    for (const text of ["First edit.\n", "Second edit.\n"]) {
+      write(f.rules, text);
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+      expect(read(f.rules)).toBe("Managed rules.\n");
+    }
+    const kept = handEditBackups(f);
+    expect(new Set(kept).size).toBe(2);
+    expect(kept.map(read)).toEqual(["First edit.\n", "Second edit.\n"]);
+  });
+
+  test("stays in place, still backed up, when a run stops after the backup and before the install, and the next run replaces it", async () => {
+    const f = fixture();
+    await sync(f);
+    write(f.rules, "Edited by hand.\n");
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      if (path.basename(String(target)) === path.basename(f.rules)) {
+        throw new Error("stopped before the install");
+      }
+      realRename(source, target);
+    });
+    try {
+      expect(await stopped(f)).toContain("stopped before the install");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(read(f.rules)).toBe("Edited by hand.\n");
+    expect(handEditBackups(f).map(read)).toEqual(["Edited by hand.\n"]);
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(read(f.rules)).toBe("Managed rules.\n");
+    expect(handEditBackups(f).map(read)).toEqual([
+      "Edited by hand.\n",
+      "Edited by hand.\n",
+    ]);
+  });
+
+  test("stays in place when its backup does not read back as the edit", async () => {
+    const f = fixture();
+    await sync(f);
+    write(f.rules, "Edited by hand.\n");
+    const copy = new RegExp(`^\\d{4}-${path.basename(f.rules)}$`, "u");
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(
+      (file, data, options) => {
+        realWrite(
+          file,
+          copy.test(path.basename(String(file))) ? "torn\n" : data,
+          options,
+        );
+      },
+    );
+    try {
+      expect(await stopped(f)).toContain(
+        "The backup of a hand edit does not hold it",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(read(f.rules)).toBe("Edited by hand.\n");
+    expect(handEditBackups(f)).toEqual([]);
+  });
+
+  test("that no run installed stays refused as unverified content", async () => {
+    const f = fixture();
+    write(f.rules, "Someone else's rules.\n");
+    expect(await stopped(f)).toContain(
+      `Unverified existing content preserved: rules:`,
+    );
+    expect(read(f.rules)).toBe("Someone else's rules.\n");
+    expect(handEditBackups(f)).toEqual([]);
   });
 });
 
@@ -1913,6 +2004,20 @@ describe("applySync", () => {
       Result.isSuccess(outcome) && planExitCode(outcome.success.plan),
     ).toBe(0);
     expect(installed(f)).not.toBeNull();
+  });
+
+  test("backs up a hand-edited file it installed, names the backup, and installs the release over it", async () => {
+    const f = fixture();
+    await sync(f);
+    write(f.rules, "Edited by hand.\n");
+    const current = await plan(f);
+    expect(current.blocked).toEqual([]);
+    const outcome = await applied(f, current);
+    expect(
+      Result.isSuccess(outcome) && planExitCode(outcome.success.plan),
+    ).toBe(0);
+    expect(read(f.rules)).toBe("Managed rules.\n");
+    expect(handEditBackups(f).map(read)).toEqual(["Edited by hand.\n"]);
   });
 
   test("stops when the device changed after its plan was made, and writes nothing", async () => {
