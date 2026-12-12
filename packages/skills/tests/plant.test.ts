@@ -184,6 +184,17 @@ describe("baseline coverage", () => {
     }
   });
 
+  test("Bun preserves the failure when every selected test fails", () => {
+    fs.writeFileSync(
+      path.join(root, "code/value.ts"),
+      TS_SOURCE.replace("n * 2", "n * 4"),
+    );
+    const result = plant([TS_TRIPLED], ["--", "-t", "doubles"], ts);
+    expect([result.status, result.lines]).toEqual([2, []]);
+    expect(result.error).toContain("(fail) doubles");
+    expect(result.error).not.toContain(empty);
+  });
+
   const lint = { source: ".ignored/value.ts", test: ".ignored/lint.ts" };
   const control = ["no-debugger", "n * 2", "{ debugger; return n * 2; }"];
   const cases = [TS_TRIPLED, control];
@@ -216,6 +227,32 @@ describe("baseline coverage", () => {
       ["MISSED triples", "0 of 1 plants caught"],
     ]);
     expect(result.error).toContain("Verified lint control");
+  }, 30000);
+
+  test("after the control, only an exit-one diagnostic on the tested path earns credit", () => {
+    for (const [status, target] of [
+      [2, "value.ts"],
+      [1, "other.ts"],
+      [1, "value.ts"],
+    ] as const) {
+      setup(`const source = await Bun.file("value.ts").text();
+        if (source.includes("debugger")) {
+          console.log("FAIL  no-debugger  value.ts"); process.exit(1);
+        }
+        if (source.includes("n * 3")) {
+          console.log("FAIL  no-triples  ${target}"); process.exit(${String(status)});
+        }`);
+      const result = plant(cases, flag, lint);
+      const caught = status === 1 && target === "value.ts";
+      expect(result.error).toContain("Verified lint control");
+      expect(result.status).toBe(caught ? 0 : 1);
+      expect(result.lines[0]).toStartWith(
+        caught ? "CAUGHT triples" : "CRASHED triples",
+      );
+      expect(result.lines[1]).toBe(
+        caught ? "1 of 1 plants caught" : "0 of 1 plants caught",
+      );
+    }
   }, 30000);
 
   test("a silent, misdirected or broken checker cannot earn a score", () => {

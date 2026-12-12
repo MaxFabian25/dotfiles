@@ -58,7 +58,9 @@ const BUN_RAN = /^Ran \d+ tests? across /m; // bun test's summary line
 const emptySelection = (output: string) =>
   /^Ran 0 tests? (?:in|across) /m.test(output) ||
   /^error: regex .* matched 0 tests\. Searched /m.test(output) ||
-  (BUN_RAN.test(output) && /^ *0 pass\r?$/m.test(output));
+  (BUN_RAN.test(output) &&
+    /^ *0 pass\r?$/m.test(output) &&
+    /^ *0 fail\r?$/m.test(output));
 // A failed check of a TEST that prints its own lines, such as "FAIL  totals match  expected 3, got 4"
 const FAILED_CHECK = /^FAIL {2}(\S.*?)(?: {2}|$)/gm;
 const FRESH = "{fresh}"; // in a TEST argument, the path of a folder that does not exist yet
@@ -486,6 +488,10 @@ export const main = (argv: ReadonlyArray<string>) =>
       return 2;
     }
     const scored = plants.success.filter(([name]) => name !== rule);
+    const target = path
+      .relative(path.dirname(test), source)
+      .split(path.sep)
+      .join("/");
     if (rule !== undefined) {
       const control = plants.success.find(([name]) => name === rule);
       if (
@@ -499,10 +505,6 @@ export const main = (argv: ReadonlyArray<string>) =>
         );
         return 2;
       }
-      const target = path
-        .relative(path.dirname(test), source)
-        .split(path.sep)
-        .join("/");
       const diagnostic = `FAIL  ${rule}  ${target}`;
       const probe = yield* Effect.result(
         runCopy(original.replace(control[1], () => control[2])),
@@ -556,7 +558,22 @@ export const main = (argv: ReadonlyArray<string>) =>
       } else if (status.value === 0) {
         yield* stdio.out(`MISSED ${label}\n`);
       } else {
-        const line = outcome(label, output);
+        let evidence = output;
+        if (rule !== undefined) {
+          const diagnostics = splitLines(output).filter((line) => {
+            const match = /^FAIL  (\S+)  (.+)$/.exec(line);
+            return match?.[2] === target;
+          });
+          if (status.value !== 1 || !diagnostics.length) {
+            const last = splitLines(output.trim()).at(-1) || "no output";
+            yield* stdio.out(
+              `CRASHED ${label}: expected exit 1 and a diagnostic on ${target}, got exit ${String(status.value)}: ${last}\n`,
+            );
+            continue;
+          }
+          evidence = diagnostics.join("\n");
+        }
+        const line = outcome(label, evidence);
         caught += line.startsWith("CAUGHT ") ? 1 : 0;
         yield* stdio.out(`${line}\n`);
       }

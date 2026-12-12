@@ -45,6 +45,8 @@ Have TEST translate the linter's diagnostic for that rule and file to
 `FAIL  no-debugger  src/value.ts` (two spaces between fields) and exit 1. Use the actual path
 relative to TEST's directory with forward slashes. Reserve exit 2 for checker errors.
 The clean copy must pass and the control must produce that new diagnostic before scoring.
+For each scored change, report the rule that fired on the same path. A checker error or
+a diagnostic on another file alone counts as a crash and earns no credit.
 Every lint copy uses a visible project folder, even when ROOT is hidden. If an ignore pattern
 still matches a subdirectory, use the smallest self-contained ROOT enclosing SOURCE and TEST
 or change the fixture's ignore settings. Keep the same relative path for every check.
