@@ -31,6 +31,7 @@ import {
   planExitCode,
   projectClaude,
   setupForPlatform,
+  versionFolder,
 } from "../src/index.ts";
 import type {
   BuiltTree,
@@ -42,7 +43,7 @@ import type {
 } from "../src/index.ts";
 import { lockHeldText } from "../src/portable.ts";
 import { ownPendingWork } from "../src/accepted-installations.ts";
-import { bindings } from "../src/installed-image.ts";
+import { bindings, imageDigest } from "../src/installed-image.ts";
 import {
   asRecord,
   check,
@@ -51,6 +52,7 @@ import {
   field,
   fixture,
   installed,
+  kitFolder,
   noValidation,
   observe,
   deniedText,
@@ -2094,11 +2096,19 @@ describe("a Claude Code plugin", () => {
 
 describe("applySync", () => {
   // The plans made under the lock observe the stand-in home as plan() does.
-  const applied = (f: Fixture, current: Plan, lockPath?: string) =>
+  const applied = (
+    f: Fixture,
+    current: Plan,
+    lockPath?: string,
+    moved: Array<[string, string]> = [],
+  ) =>
     Effect.runPromise(
       Effect.gen(function* () {
         const attempt = Effect.result(
           applySync(f.setup, f.device, current, {
+            backupEdits: (from, to) => {
+              moved.push([from, to]);
+            },
             configurations: f.configurations,
             validate: noValidation,
             approvedHooks: null,
@@ -2129,6 +2139,848 @@ describe("applySync", () => {
       lockHeldText(lockPath),
     );
     expect([installed(f), receiptPaths(f)]).toEqual([null, []]);
+  });
+
+  test("installs over an edited plugin, skill and rules file and reports each backup", async () => {
+    const f = fixture();
+    await sync(f);
+    const plugin = installed(f) ?? "";
+    write(path.join(plugin, "ordinary.txt"), "my edit\n");
+    write(path.join(f.loose, "SKILL.md"), "My loose skill.\n");
+    write(f.rules, "My rules.\n");
+    const current = await plan(f);
+    expect(planExitCode(current)).toBe(2);
+    const moved: Array<[string, string]> = [];
+    const outcome = await applied(f, current, undefined, moved);
+    expect(moved.map(([from]) => from).sort()).toEqual(
+      [plugin, f.loose].sort(),
+    );
+    const folder = path.dirname(moved[0]?.[1] ?? "");
+    expect(path.basename(folder)).toBe("edited");
+    expect(path.dirname(path.dirname(folder))).toBe(
+      path.join(f.roots.codexHome, "sync-backups", "dotfiles"),
+    );
+    const kept = Object.fromEntries(moved.map(([from, to]) => [from, to]));
+    expect(read(path.join(kept[plugin] ?? "", "ordinary.txt"))).toBe(
+      "my edit\n",
+    );
+    expect(read(path.join(kept[f.loose] ?? "", "SKILL.md"))).toBe(
+      "My loose skill.\n",
+    );
+    expect(handEditBackups(f).map(read)).toEqual(["My rules.\n"]);
+    expect(JSON.parse(read(path.join(folder, "moved.json")))).toEqual(
+      Object.fromEntries(moved.map(([from, to]) => [path.basename(to), from])),
+    );
+    expect(
+      Result.isSuccess(outcome) && planExitCode(outcome.success.plan),
+    ).toBe(0);
+    expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).not.toBe(
+      "my edit\n",
+    );
+    expect(read(path.join(f.loose, "SKILL.md"))).toBe("A loose skill.\n");
+    expect(read(f.rules)).toBe("Managed rules.\n");
+  });
+
+  for (const change of ["version", "same version", "install note"]) {
+    test(`backs up a recorded plugin edit on a change of ${change}`, async () => {
+      const f = fixture();
+      await sync(f);
+      const plugin = installed(f) ?? "";
+      write(path.join(plugin, "ordinary.txt"), "Mine.\n");
+      if (change === "install note") {
+        f.setup = {
+          ...f.setup,
+          noteRules: [{ match: "Read", note: "updated note" }],
+        };
+      } else {
+        reviseKit(
+          f,
+          { "ordinary.txt": "New release.\n" },
+          change === "version" ? "2.0.0" : "1.0.0",
+        );
+      }
+      const moved: Array<[string, string]> = [];
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(
+        Result.isFailure(result)
+          ? result.failure.message
+          : planExitCode(result.success.plan),
+      ).toBe(0);
+      expect(moved.map(([from]) => from)).toEqual([plugin]);
+      expect(read(path.join(moved[0]?.[1] ?? "", "ordinary.txt"))).toBe(
+        "Mine.\n",
+      );
+      const folder = installed(f) ?? "";
+      if (change === "install note") {
+        expect(read(path.join(folder, "skills", "one", "SKILL.md"))).toContain(
+          "updated note",
+        );
+      } else {
+        expect(read(path.join(folder, "ordinary.txt"))).toBe("New release.\n");
+      }
+      assertCodexKeepsTheFolder(f, folder);
+      expect(planExitCode(await plan(f))).toBe(0);
+    });
+  }
+
+  test("an upgrade recognises the catalog copy, pristine release and overlaid target as known images", async () => {
+    for (const kind of ["catalog", "pristine", "target"]) {
+      const f = fixture();
+      await sync(f);
+      const plugin = installed(f) ?? "";
+      reviseKit(f, { "ordinary.txt": "New release.\n" });
+      if (kind === "target") {
+        write(path.join(plugin, "ordinary.txt"), "New release.\n");
+      } else {
+        const source = kind === "catalog" ? catalogSource(f) : f.kitSource;
+        fs.rmSync(plugin, { recursive: true });
+        fs.cpSync(source, plugin, { recursive: true });
+      }
+      const moved: Array<[string, string]> = [];
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(moved).toEqual([]);
+      expect(
+        Result.isSuccess(result) && planExitCode(result.success.plan),
+      ).toBe(0);
+      expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).toBe(
+        "New release.\n",
+      );
+    }
+  });
+
+  test("a changed or independently owned version exposed under an edited plugin stops the upgrade", async () => {
+    for (const extra of [
+      "local.txt",
+      ".git/index",
+      "project/node_modules/local",
+    ]) {
+      const f = fixture();
+      await sync(f);
+      const plugin = installed(f) ?? "";
+      const file = write(path.join(plugin, "ordinary.txt"), "Mine.\n");
+      const other = write(
+        path.join(path.dirname(plugin), "1.0.0", extra),
+        "Independent.\n",
+      );
+      reviseKit(f, {}, "2.0.0");
+      const moved: Array<[string, string]> = [];
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(Result.isFailure(result)).toBe(true);
+      expect(moved).toEqual([]);
+      expect(read(other)).toBe("Independent.\n");
+      expect(read(file)).toBe("Mine.\n");
+    }
+  });
+
+  // With no install overlay the first release is the plain version folder. Each
+  // subsequent release at that manifest version leaves another real copy behind.
+  async function revisedKit(revisions: number) {
+    const f = fixture();
+    f.setup = { ...f.setup, noteRules: [] };
+    await sync(f);
+    const cache = kitFolder(f);
+    const first = path.join(cache, "1.0.0");
+    expect(installed(f)).toBe(first);
+    for (let i = 1; i <= revisions; i++) {
+      reviseKit(f, { "ordinary.txt": `Revision ${String(i)}.\n` });
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+    }
+    const active = installed(f) ?? "";
+    expect(path.basename(active)).toStartWith("1.0.0+notes.");
+    expect(fs.readdirSync(cache)).toHaveLength(revisions + 1);
+    reviseKit(f, { "ordinary.txt": "Version two.\n" }, "2.0.0");
+    return { f, cache, first, active };
+  }
+
+  for (const revisions of [1, 2]) {
+    test(`an edited plugin upgrades and repeats silently (same-version revisions: ${String(revisions)})`, async () => {
+      const { f, active, cache } = await revisedKit(revisions);
+      write(
+        path.join(active, "ordinary.txt"),
+        new Uint8Array([0, 13, 10, 255]),
+      );
+      const edited = image(active);
+      const moved: Array<[string, string]> = [];
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(
+        Result.isFailure(result)
+          ? result.failure.message
+          : planExitCode(result.success.plan),
+      ).toBe(0);
+      expect(moved.map(([from]) => from)).toEqual([active]);
+      const backup = moved[0]?.[1] ?? "";
+      expect(image(backup)).toEqual(edited);
+      expect(fs.readdirSync(cache)).toEqual(["2.0.0"]);
+      expect(read(path.join(cache, "2.0.0", "ordinary.txt"))).toBe(
+        "Version two.\n",
+      );
+      const calls = codexCalls(f);
+      expect(
+        Result.isSuccess(await applied(f, await plan(f), undefined, moved)),
+      ).toBe(true);
+      expect(moved).toHaveLength(1);
+      expect(codexCalls(f)).toEqual(calls);
+      expect(image(backup)).toEqual(edited);
+    });
+  }
+
+  test("a clean active plugin upgrades across three verified cache folders", async () => {
+    const { f, cache } = await revisedKit(2);
+    const moved: Array<[string, string]> = [];
+    const result = await applied(f, await plan(f), undefined, moved);
+    expect(Result.isSuccess(result) && planExitCode(result.success.plan)).toBe(
+      0,
+    );
+    expect(moved).toEqual([]);
+    expect(fs.readdirSync(cache)).toEqual(["2.0.0"]);
+  });
+
+  const kitIdentity = "plugin:codex:kit@personal";
+
+  function legacyReceipt(f: Fixture) {
+    const stored = receipt(f, kitIdentity);
+    const accepted = record(stored, "accepted");
+    delete accepted["cached_versions"];
+    write(receiptFile(f, kitIdentity), JSON.stringify({ ...stored, accepted }));
+    expect(
+      field(receipt(f, kitIdentity), "accepted", "cached_versions"),
+    ).toBeUndefined();
+  }
+
+  test("legacy cache evidence carries the pristine version through two edited overlays", async () => {
+    const f = fixture();
+    await sync(f);
+    legacyReceipt(f);
+    const moved: Array<[string, string]> = [];
+    for (const version of ["1.0.0", "2.0.0"]) {
+      write(
+        path.join(installed(f) ?? "", "ordinary.txt"),
+        `Edit before ${version}.\n`,
+      );
+      reviseKit(f, { "ordinary.txt": `Revision at ${version}.\n` }, version);
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(
+        Result.isSuccess(result) && planExitCode(result.success.plan),
+      ).toBe(0);
+    }
+    expect(moved.map(([, to]) => read(path.join(to, "ordinary.txt")))).toEqual([
+      "Edit before 1.0.0.\n",
+      "Edit before 2.0.0.\n",
+    ]);
+  });
+
+  for (const marker of [".in_use", ".orphaned_at"]) {
+    test(`legacy cache evidence never authorizes ${marker} ignored by a release digest`, async () => {
+      const f = fixture();
+      await sync(f);
+      legacyReceipt(f);
+      const first = path.join(kitFolder(f), "1.0.0");
+      const file = write(path.join(first, marker), "Local content.\n");
+      reviseKit(f, {}, "2.0.0");
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        first,
+      );
+      expect(read(file)).toBe("Local content.\n");
+    });
+  }
+
+  test("a name carrying its own digest cannot authorize removal of an unverified cache folder", async () => {
+    const { f, cache } = await revisedKit(1);
+    const extra = path.join(f.dir, "unverified");
+    write(path.join(extra, "local.txt"), "Independent.\n");
+    const folder = path.join(
+      cache,
+      versionFolder("0.8.0", imageDigest(image(extra)), new Date()),
+    );
+    fs.renameSync(extra, folder);
+    const result = await applied(f, await plan(f));
+    expect(Result.isFailure(result) && result.failure.message).toContain(
+      folder,
+    );
+    expect(read(path.join(folder, "local.txt"))).toBe("Independent.\n");
+  });
+
+  for (const code of ["ETIMEDOUT", "EACCES"]) {
+    test(`a cache read failure (${code}) reports the failing read and preserves all versions`, async () => {
+      const { f, first, active, cache } = await revisedKit(2);
+      const file = path.join(first, "ordinary.txt");
+      write(path.join(active, "ordinary.txt"), "Edited.\n");
+      const before = snapshot(cache);
+      const current = await plan(f);
+      const failedRead = new Proxy(fs.readFileSync, {
+        apply(readFile, _receiver, args: Parameters<typeof fs.readFileSync>) {
+          if (args[0] === file) {
+            throw Object.assign(new Error(`${code} reading ${file}`), { code });
+          }
+          return readFile(...args);
+        },
+      });
+      const spy = spyOn(fs, "readFileSync").mockImplementation(failedRead);
+      try {
+        const result = await applied(f, current);
+        expect(Result.isFailure(result) && result.failure.message).toContain(
+          `${code} reading ${file}`,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(snapshot(cache)).toEqual(before);
+    });
+  }
+
+  for (const extra of [
+    ".git/index",
+    "project/node_modules/demo/index.js",
+    "local-work.txt",
+    "__pycache__/.git/index",
+    "__pycache__/local-work.txt",
+  ]) {
+    test(`preserves ${extra} in the oldest cache folder before moving any edit`, async () => {
+      const { f, active, first, cache } = await revisedKit(2);
+      write(path.join(active, "ordinary.txt"), "Active edit.\n");
+      write(path.join(f.loose, "SKILL.md"), "Loose edit.\n");
+      write(path.join(first, ...extra.split("/")), "Independent.\n");
+      const before = snapshot(cache);
+      const records = snapshot(f.receipts);
+      const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
+      const saved = snapshot(backups);
+      const calls = codexCalls(f);
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        first,
+      );
+      expect(snapshot(cache)).toEqual(before);
+      expect(snapshot(f.receipts)).toEqual(records);
+      expect(snapshot(backups)).toEqual(saved);
+      expect(codexCalls(f)).toEqual(calls);
+      expect(skillText(f)).toBe("Loose edit.\n");
+    });
+  }
+
+  for (const version of ["1.0.0", "2.0.0"]) {
+    test(`a clean active plugin with an older cache edit blocks a ${version} release before a loose skill moves`, async () => {
+      const { f, first } = await revisedKit(2);
+      reviseKit(f, { "ordinary.txt": "Next release.\n" }, version);
+      const file = write(path.join(first, "ordinary.txt"), "Independent.\n");
+      write(path.join(f.loose, "SKILL.md"), "Keep me.\n");
+      const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
+      const before = snapshot(backups);
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        first,
+      );
+      expect(snapshot(backups)).toEqual(before);
+      expect(skillText(f)).toBe("Keep me.\n");
+      expect(read(file)).toBe("Independent.\n");
+    });
+  }
+
+  test("a cached version with only generated Python bytecode still upgrades", async () => {
+    const { f, first } = await revisedKit(1);
+    write(
+      path.join(first, "__pycache__", "demo.cpython-313.pyc"),
+      "Generated.\n",
+    );
+    const result = await applied(f, await plan(f));
+    expect(Result.isSuccess(result) && planExitCode(result.success.plan)).toBe(
+      0,
+    );
+  });
+
+  test("an old receipt with no proof for an earlier revision preserves that cached version", async () => {
+    const { f, first, active, cache } = await revisedKit(1);
+    legacyReceipt(f);
+    write(path.join(active, "ordinary.txt"), "Active edit.\n");
+    const before = snapshot(cache);
+    const result = await applied(f, await plan(f));
+    expect(Result.isFailure(result) && result.failure.message).toEndWith(first);
+    expect(snapshot(cache)).toEqual(before);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a nested link in an older cache blocks native removal",
+    async () => {
+      const { f, first } = await revisedKit(2);
+      const link = path.join(first, "skills", "link");
+      fs.symlinkSync(f.rules, link);
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        link,
+      );
+      expect(fs.readlinkSync(link)).toBe(f.rules);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a linked cached version stays in place even when its target has the recorded bytes",
+    async () => {
+      const { f, cache } = await revisedKit(2);
+      const middle = path.join(cache, fs.readdirSync(cache).sort()[1] ?? "");
+      const outside = path.join(f.dir, "outside");
+      fs.renameSync(middle, outside);
+      fs.symlinkSync(outside, middle, "dir");
+      const before = snapshot(outside);
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toEndWith(
+        middle,
+      );
+      expect(fs.readlinkSync(middle)).toBe(outside);
+      expect(snapshot(outside)).toEqual(before);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a linked plugin cache blocks the first native install",
+    async () => {
+      const f = fixture();
+      const outside = path.join(f.dir, "outside");
+      fs.mkdirSync(outside);
+      const cache = kitFolder(f);
+      fs.mkdirSync(path.dirname(cache), { recursive: true });
+      fs.symlinkSync(outside, cache, "dir");
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toEndWith(
+        cache,
+      );
+      expect(fs.readlinkSync(cache)).toBe(outside);
+      expect(fs.readdirSync(outside)).toEqual([]);
+    },
+  );
+
+  test("an older cache edit arriving after the backup restores the active edit", async () => {
+    const { f, first, active } = await revisedKit(2);
+    const file = write(path.join(active, "ordinary.txt"), "Edited.\n");
+    const late = path.join(first, "late.txt");
+    const moved: Array<[string, string]> = [];
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      realRename(from, to);
+      if (from === active) write(late, "Late edit.\n");
+    });
+    try {
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        first,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(moved).toEqual([]);
+    expect(read(file)).toBe("Edited.\n");
+    expect(read(late)).toBe("Late edit.\n");
+  });
+
+  for (const change of ["changed", "appeared", "disappeared"]) {
+    test(`native install rechecks a cache folder that ${change} after preparation`, async () => {
+      const { f, cache, first } = await revisedKit(2);
+      const folder = change === "appeared" ? path.join(cache, "0.9.0") : first;
+      const file = path.join(folder, "local-work.txt");
+      const calls = codexCalls(f);
+      const message = await stopped(f, undefined, () => {
+        if (change === "disappeared")
+          fs.renameSync(folder, path.join(f.dir, "elsewhere"));
+        else write(file, "Independent.\n");
+      });
+      expect(message).toEndWith(folder);
+      if (change !== "disappeared") expect(read(file)).toBe("Independent.\n");
+      expect(
+        codexCalls(f)
+          .slice(calls.length)
+          .filter((args) => args[1] === "add"),
+      ).toEqual([]);
+    });
+  }
+
+  test("native install rechecks the receipt that supplied the cache evidence", async () => {
+    const { f, cache } = await revisedKit(2);
+    const file = receiptFile(f, kitIdentity);
+    const before = snapshot(cache);
+    const message = await stopped(f, undefined, () => {
+      legacyReceipt(f);
+    });
+    expect(message).toContain(file);
+    expect(snapshot(cache)).toEqual(before);
+  });
+
+  test("native install rechecks the receipt from before the active folder moved", async () => {
+    const { f, first, active } = await revisedKit(2);
+    const file = write(path.join(active, "ordinary.txt"), "Edit.\n");
+    const saved = receiptFile(f, kitIdentity);
+    const moved: Array<[string, string]> = [];
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      realRename(from, to);
+      if (from === active) {
+        write(
+          saved,
+          JSON.stringify({ ...receipt(f, kitIdentity), competing: true }),
+        );
+      }
+    });
+    try {
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        saved,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(receipt(f, kitIdentity)["competing"]).toBe(true);
+    expect(read(path.join(first, "ordinary.txt"))).toBe(
+      "ordinary release bytes\n",
+    );
+    expect(fs.existsSync(file)).toBe(false);
+    expect(read(path.join(moved[0]?.[1] ?? "", "ordinary.txt"))).toBe(
+      "Edit.\n",
+    );
+  });
+
+  test("a changed plugin intent cannot stand in for a shared-setting blocker", async () => {
+    const f = fixture();
+    const npmrc = releaseSetting(f);
+    await sync(f);
+    const plugin = installed(f) ?? "";
+    const file = write(path.join(plugin, "ordinary.txt"), "Mine.\n");
+    write(npmrc, "min-release-age=0\n");
+    reviseKit(f, {}, "2.0.0");
+    const before = fs.readdirSync(
+      path.join(f.roots.codexHome, "sync-backups", "dotfiles"),
+    );
+    expect(Result.isFailure(await applied(f, await plan(f)))).toBe(true);
+    expect(read(file)).toBe("Mine.\n");
+    expect(read(npmrc)).toBe("min-release-age=0\n");
+    expect(
+      fs.readdirSync(path.join(f.roots.codexHome, "sync-backups", "dotfiles")),
+    ).toEqual(before);
+  });
+
+  for (const fault of ["failed rename", "held rename", "short write"]) {
+    test(`restores the recorded skill and retries after a ${fault}, keeping the completed plugin backup`, async () => {
+      const f = fixture();
+      await sync(f);
+      const before = receipt(f, LOOSE);
+      const plugin = installed(f) ?? "";
+      write(path.join(plugin, "ordinary.txt"), "Edited plugin.\n");
+      if (fault === "failed rename") reviseKit(f, {}, "2.0.0");
+      write(path.join(f.loose, "SKILL.md"), "Edited skill.\n");
+      reviseLoose(f, "New skill.\n");
+      const moved: Array<[string, string]> = [];
+      const intoPlace = movingIntoPlace(f.loose);
+      const denied = refusing(
+        f,
+        (from, to) => fault !== "short write" && intoPlace(from, to),
+      );
+      if (fault === "failed rename")
+        f.held = { retries: false, attempts: 1, delaySeconds: 0 };
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(
+        (file, data, options) => {
+          if (
+            fault === "short write" &&
+            String(file).endsWith(path.join("staged", "SKILL.md"))
+          ) {
+            realWrite(file, "New");
+            throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+          }
+          realWrite(file, data, options);
+        },
+      );
+      try {
+        const result = await applied(f, await plan(f), undefined, moved);
+        if (fault === "held rename") {
+          expect(Result.isSuccess(result) && result.success.held.length).toBe(
+            1,
+          );
+        } else {
+          expect(Result.isFailure(result)).toBe(true);
+        }
+      } finally {
+        spy.mockRestore();
+        denied.restore();
+      }
+      expect(skillText(f)).toBe("Edited skill.\n");
+      expect(receipt(f, LOOSE)).toEqual(before);
+      expect(unnamedWorkFolders(f)).toEqual([]);
+      expect(moved.map(([from]) => from)).toEqual([plugin]);
+      expect(read(path.join(moved[0]?.[1] ?? "", "ordinary.txt"))).toBe(
+        "Edited plugin.\n",
+      );
+      const retry = await applied(f, await plan(f), undefined, moved);
+      expect(Result.isSuccess(retry) && planExitCode(retry.success.plan)).toBe(
+        0,
+      );
+      expect(moved.map(([from]) => from)).toEqual([plugin, f.loose]);
+      expect(read(path.join(moved[1]?.[1] ?? "", "SKILL.md"))).toBe(
+        "Edited skill.\n",
+      );
+      expect(skillText(f)).toBe("New skill.\n");
+    });
+  }
+
+  test("recovery leaves a competing pending receipt and its stage alone", async () => {
+    const f = fixture({ plugin: false });
+    await sync(f);
+    write(path.join(f.loose, "SKILL.md"), "Edited skill.\n");
+    const file = receiptFile(f, LOOSE);
+    let competing = "";
+    const denied = refusing(f, movingIntoPlace(f.loose), () => {
+      editReceipt(f, LOOSE, (value) => {
+        value["pending"] = {
+          ...record(value, "pending"),
+          owner: "another run",
+        };
+      });
+      competing = read(file);
+    });
+    try {
+      expect(Result.isFailure(await applied(f, await plan(f)))).toBe(true);
+    } finally {
+      denied.restore();
+    }
+    expect(competing).not.toBe("");
+    expect(read(file)).toBe(competing);
+    expect(
+      read(path.join(String(pendingOf(f, LOOSE)["staged"]), "SKILL.md")),
+    ).toBe("A loose skill.\n");
+  });
+
+  test("recovery preserves a completed stage shortened by another writer", async () => {
+    const f = fixture({ plugin: false });
+    await sync(f);
+    write(path.join(f.loose, "SKILL.md"), "Edited skill.\n");
+    const moved: Array<[string, string]> = [];
+    const refused = refusing(f, movingIntoPlace(f.loose), () => {
+      write(
+        path.join(String(pendingOf(f, LOOSE)["staged"]), "SKILL.md"),
+        "A loose",
+      );
+    });
+    try {
+      expect(
+        Result.isFailure(await applied(f, await plan(f), undefined, moved)),
+      ).toBe(true);
+    } finally {
+      refused.restore();
+    }
+    expect(fs.existsSync(f.loose)).toBe(false);
+    expect(
+      read(path.join(String(pendingOf(f, LOOSE)["staged"]), "SKILL.md")),
+    ).toBe("A loose");
+    expect(read(path.join(moved[0]?.[1] ?? "", "SKILL.md"))).toBe(
+      "Edited skill.\n",
+    );
+  });
+
+  test("a receipt changed during staging stays in charge of the missing skill", async () => {
+    const f = fixture({ plugin: false });
+    await sync(f);
+    write(path.join(f.loose, "SKILL.md"), "Edited skill.\n");
+    const file = receiptFile(f, LOOSE);
+    let competing = "";
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(
+      (where, data, options) => {
+        realWrite(where, data, options);
+        if (String(where).endsWith(path.join("staged", "SKILL.md"))) {
+          editReceipt(f, LOOSE, (value) => {
+            value["pending"] = {
+              ...record(value, "pending"),
+              owner: "another run",
+            };
+          });
+          competing = read(file);
+        }
+      },
+    );
+    const moved: Array<[string, string]> = [];
+    try {
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "Receipt changed",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(competing).not.toBe("");
+    expect(read(file)).toBe(competing);
+    expect(fs.existsSync(f.loose)).toBe(false);
+    expect(read(path.join(moved[0]?.[1] ?? "", "SKILL.md"))).toBe(
+      "Edited skill.\n",
+    );
+  });
+
+  test("recovery preserves a competing live skill, pending work and the edited backup", async () => {
+    const f = fixture({ plugin: false });
+    await sync(f);
+    const file = write(path.join(f.loose, "SKILL.md"), "Edited skill.\n");
+    const refused = refusing(f, movingIntoPlace(f.loose), () => {
+      write(file, "Concurrent skill.\n");
+    });
+    const moved: Array<[string, string]> = [];
+    try {
+      expect(
+        Result.isFailure(await applied(f, await plan(f), undefined, moved)),
+      ).toBe(true);
+    } finally {
+      refused.restore();
+    }
+    expect(skillText(f)).toBe("Concurrent skill.\n");
+    expect(
+      read(path.join(String(pendingOf(f, LOOSE)["staged"]), "SKILL.md")),
+    ).toBe("A loose skill.\n");
+    expect(read(path.join(moved[0]?.[1] ?? "", "SKILL.md"))).toBe(
+      "Edited skill.\n",
+    );
+  });
+
+  for (const marker of [
+    ".git",
+    "example/.git",
+    "node_modules",
+    "example/node_modules",
+  ]) {
+    test(`keeps an independent ${marker} tree and other edits live`, async () => {
+      const f = fixture();
+      await sync(f);
+      const plugin = installed(f) ?? "";
+      const root = marker.startsWith("example/") ? plugin : f.loose;
+      const independent = write(
+        path.join(root, ...marker.split("/"), "index"),
+        "Local data.\n",
+      );
+      if (root === plugin) reviseKit(f, {}, "2.0.0");
+      write(f.rules, "Local rules.\n");
+      const moved: Array<[string, string]> = [];
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(Result.isFailure(result)).toBe(true);
+      expect(moved).toEqual([]);
+      expect(read(independent)).toBe("Local data.\n");
+      expect(read(f.rules)).toBe("Local rules.\n");
+    });
+  }
+
+  test("moves nothing aside when nothing was edited", async () => {
+    const f = fixture();
+    await sync(f);
+    const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
+    const before = fs.readdirSync(backups);
+    expect(Result.isSuccess(await applied(f, await plan(f)))).toBe(true);
+    expect(fs.readdirSync(backups)).toEqual(before);
+  });
+
+  test("stops with the file system's words when the backup folder cannot be made, and moves nothing", async () => {
+    const f = fixture();
+    await sync(f);
+    const skill = write(path.join(f.loose, "SKILL.md"), "My skill.\n");
+    const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
+    fs.rmSync(backups, { recursive: true, force: true });
+    write(backups, "not a folder\n");
+    const outcome = await applied(f, await plan(f));
+    expect(Result.isFailure(outcome) && outcome.failure.message).toMatch(
+      /^Could not move an edited copy to .+edited: \S/u,
+    );
+    expect(read(skill)).toBe("My skill.\n");
+  });
+
+  test("edited rules and a skill stay live when a shared setting blocks this pull and the next", async () => {
+    const f = fixture();
+    const npmrc = releaseSetting(f);
+    await sync(f);
+    write(f.rules, "My rules.\n");
+    const skill = write(path.join(f.loose, "SKILL.md"), "My skill.\n");
+    write(npmrc, "min-release-age=0\n");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = await plan(f);
+      expect(current.blocked.map((d) => d.kind)).toEqual([
+        "local-edit",
+        "local-edit",
+      ]);
+      const result = await applied(f, current);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "Sync is blocked",
+      );
+      expect(read(f.rules)).toBe("My rules.\n");
+      expect(read(skill)).toBe("My skill.\n");
+      expect(read(npmrc)).toBe("min-release-age=0\n");
+    }
+  });
+
+  test("a failure moving the last edit restores earlier ones under the sync lock", async () => {
+    const f = fixture();
+    await sync(f);
+    const skill = path.join(f.loose, "SKILL.md");
+    write(skill, "My skill.\n");
+    const plugin = installed(f) ?? "";
+    const edited = write(path.join(plugin, "ordinary.txt"), "My plugin.\n");
+    const current = await plan(f);
+    const lockPath = path.join(f.roots.codexHome, "dotfiles", "sync.lock");
+    const locked = await applied(f, current, lockPath);
+    expect(Result.isFailure(locked) && locked.failure.message).toBe(
+      lockHeldText(lockPath),
+    );
+    expect(read(skill)).toBe("My skill.\n");
+    let firstMoved = false;
+    const denied = refusing(f, (from) => {
+      if (from !== f.loose) return false;
+      firstMoved = !fs.existsSync(plugin);
+      return true;
+    });
+    try {
+      const result = await applied(f, current);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "Could not move an edited copy",
+      );
+      expect(firstMoved).toBe(true);
+      expect(read(skill)).toBe("My skill.\n");
+      expect(read(edited)).toBe("My plugin.\n");
+    } finally {
+      denied.restore();
+    }
+  });
+
+  test("a new block during re-planning restores the skill and preserves the newer setting", async () => {
+    const f = fixture();
+    const npmrc = releaseSetting(f);
+    await sync(f);
+    const skill = write(path.join(f.loose, "SKILL.md"), "My skill.\n");
+    const current = await plan(f);
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      realRename(source, target);
+      if (source === f.loose) write(npmrc, "min-release-age=0\n");
+    });
+    try {
+      const result = await applied(f, current);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "blocked after backing up edits",
+      );
+      expect(read(skill)).toBe("My skill.\n");
+      expect(read(npmrc)).toBe("min-release-age=0\n");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("a new copy that appears during recovery stays and the backup is reported", async () => {
+    const f = fixture();
+    await sync(f);
+    const plugin = installed(f) ?? "";
+    const edited = write(path.join(plugin, "ordinary.txt"), "My plugin.\n");
+    write(path.join(f.loose, "SKILL.md"), "My skill.\n");
+    const current = await plan(f);
+    const denied = refusing(f, (from) => {
+      if (from !== f.loose) return false;
+      write(edited, "Newer plugin.\n");
+      return true;
+    });
+    try {
+      const moved: Array<[string, string]> = [];
+      const result = await applied(f, current, undefined, moved);
+      expect(Result.isFailure(result)).toBe(true);
+      expect(read(edited)).toBe("Newer plugin.\n");
+      expect(moved.map(([from]) => from)).toEqual([plugin]);
+      expect(read(path.join(moved[0]?.[1] ?? "", "ordinary.txt"))).toBe(
+        "My plugin.\n",
+      );
+    } finally {
+      denied.restore();
+    }
   });
 
   test("applies the plan it was given when the device still reads as planned", async () => {

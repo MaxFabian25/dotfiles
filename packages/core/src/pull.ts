@@ -881,7 +881,7 @@ const deliverHome = Effect.fn("deliverHome")(function* (
     detail: `${String(delivery.written.length)} written, ${String(delivery.left.length)} left`,
     left,
     attention: options.apply
-      ? lines.slice(lines.length - delivery.left.length)
+      ? deliveryLines({ ...delivery, written: [] }, true)
       : lines,
   } as const;
 });

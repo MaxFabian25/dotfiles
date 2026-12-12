@@ -1303,9 +1303,14 @@ describe("pull", () => {
     if (receipt.status === "running") {
       throw new Error("expected finished receipt");
     }
-    expect(
-      receipt.attention.filter((entry) => entry.step === "home-files"),
-    ).toEqual([]);
+    const notices = receipt.attention.filter(
+      (entry) => entry.step === "home-files",
+    );
+    expect(notices).toHaveLength(1);
+    const prefix = "Home file edited by hand, backed up: ~/.local/bin/tool to ";
+    expect(notices[0]?.detail).toStartWith(prefix);
+    const backup = notices[0]?.detail.slice(prefix.length) ?? "";
+    expect(fs.readFileSync(backup, "utf8")).toBe("local edit\n");
   });
 
   test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {

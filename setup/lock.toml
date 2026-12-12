@@ -49,8 +49,8 @@ placements = { agents = "sha256:bf8c77865a17361d10850fe1c3a5dfa4abfaab6371025eb2
 intent = "sha256:1bfca8d696fcf219546f3bdda4239b23b68b1b88147a3bf57e3821a57947d67c"
 
 [imagegen]
-intent = "sha256:857a5c91db4a9dbd15da44b615788faecc783f3b6d718255114eee89064ba8bf"
-placements = { claude = "sha256:e49ee306687cbced35071d79dd0b870f991965f6bc2cb36fa3a25052eb72b9aa" }
+intent = "sha256:f64f42b2a776a27b285bcd291cf1770498a86edb193ffb50959c0c782ccc1031"
+placements = { claude = "sha256:08e7e6d08f9ca71c371712ea4a79f449af00a9955f7749a3fdf9e852ae3f7084" }
 
 [impeccable]
 intent = "sha256:55d2ebc1fc5907151e34f61b13d7e8969cfc984709fc41d7fb37a571b6fc6ff0"
@@ -95,8 +95,8 @@ intent = "sha256:984a46c0433257d79370ce3a77c21b02eb7ede01cc9418e4ec846865dfdd0f6
 placements = { agents = "sha256:08ccea49e5762c04a978a8d82dd29cd2772ba25e4a3bb3b2303fe6ba3bd9ab7b", claude = "sha256:08ccea49e5762c04a978a8d82dd29cd2772ba25e4a3bb3b2303fe6ba3bd9ab7b" }
 
 [powerpoint-com-wsl]
-intent = "sha256:3efada483d0879e6dd3e21bdaf951b813a25c720869621875bb560689e4dfbbe"
-placements = { agents = "sha256:cd47c1be432210cdfbc999c24d3e0dcc23c969aa3cb8ce9c2c5bf510a9664e7e", claude = "sha256:cd47c1be432210cdfbc999c24d3e0dcc23c969aa3cb8ce9c2c5bf510a9664e7e" }
+intent = "sha256:7b45fb8d0999e53990bf362c4d4466333594485028d7713cd16364e80e647aa5"
+placements = { agents = "sha256:a87e24325f294a38f5c598b1490a77ab8771fd4bade844086e23731c0fdfac19", claude = "sha256:a87e24325f294a38f5c598b1490a77ab8771fd4bade844086e23731c0fdfac19" }
 
 [private-equity]
 intent = "sha256:0ed2c0e168ba151097399cfcf6e5e064dd1089b87cda571324a89ceb9f30f5d8"
@@ -107,9 +107,9 @@ codex = { version = "0.4.6+dotfiles.20261212.explicit.8db0e32a004dd719", tree = 
 claude = { version = "0.4.6+codex-aligned.8f1c61baaf61", tree = "sha256:fc07ea0ec416da666d19e51dad9fc1cc476e7b3161fc18f08bb5ae53fed2bd0f" }
 
 [pstack]
-intent = "sha256:93fce1902ce36f4667538e0ec46a4692ca690848b9c8f6a338506126a31f7163"
+intent = "sha256:65483f6033703127d3556bf8652d5ef292f708f4a08934073fe28ba9c76dca85"
 codex = { version = "0.15.51+upstream.ecaecf2a4bcd.codex3.explicit.ebd02c92e347c9ca", tree = "sha256:80737f41dd75329cb2ef039cd82eeb54b27cf2f2ce9ecc9c1a44a072888d27ae" }
-claude = { version = "0.15.51+codex-aligned.3eaa117177f6", tree = "sha256:7629afa335a1a2a72bac981387bdf092177b2d71bed8561d4b366c22d2f6ed5c" }
+claude = { version = "0.15.51+codex-aligned.80c55076f00a", tree = "sha256:1ad252f74711b417aa788b6d0e73a85e7b8e666b39608ac29f1d94a77ddf09ae" }
 roles = { "comment-sicko.toml" = "sha256:48e7d91b0420f7b04a8ea378a4bd01cc2233d6ca5b6569e444fed27490fabf0a", "poteto-agent.toml" = "sha256:7693b7e8153d0e9f33b9b81a4491a0211d98cdf316b36af09eb861a4cd0a5688" }
 
 [show-me]

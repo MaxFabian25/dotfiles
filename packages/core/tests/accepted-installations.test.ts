@@ -365,6 +365,33 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
   });
 
+  test("planning leaves unrecorded paths out of the automatic backup list", () => {
+    const f = fixture();
+    accept(f, "plugin:codex:kit@personal");
+    write(path.join(f.loose, "SKILL.md"), "Someone else's skill.\n");
+    write(f.rules, "Someone else's rules.\n");
+    expect(owner(f).editedFolders({ codex: inStep(f) })).toEqual([]);
+    expect(fs.readFileSync(path.join(f.loose, "SKILL.md"), "utf8")).toBe(
+      "Someone else's skill.\n",
+    );
+    expect(fs.readFileSync(f.rules, "utf8")).toBe("Someone else's rules.\n");
+  });
+
+  test("a linked working copy stays in place even with an installation receipt", () => {
+    const f = fixture();
+    acceptAll(f);
+    const elsewhere = path.join(f.dir, "working-copy");
+    fs.cpSync(f.loose, elsewhere, { recursive: true });
+    write(path.join(elsewhere, "SKILL.md"), "Mine.\n");
+    fs.rmSync(f.loose, { recursive: true });
+    // A junction on Windows, which needs no developer mode; other platforms ignore the type.
+    fs.symlinkSync(elsewhere, f.loose, "junction");
+    expect(owner(f).editedFolders({ codex: inStep(f) })).toEqual([]);
+    expect(fs.readFileSync(path.join(f.loose, "SKILL.md"), "utf8")).toBe(
+      "Mine.\n",
+    );
+  });
+
   test("an edited loose skill whose release changed blocks as the pull does (test_the_check_blocks_an_edited_loose_skill_whose_release_changed_as_the_pull_does)", async () => {
     const f = fixture();
     acceptAll(f);

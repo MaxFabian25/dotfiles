@@ -50,6 +50,7 @@ import {
   contents,
   desiredFieldsImage,
   exists,
+  hasUnowned,
   image,
   imageDigest,
   isDirectory,
@@ -146,6 +147,10 @@ const AcceptedRecordSchema = Schema.StructWithRest(
     source: Schema.optional(
       Schema.NullOr(Schema.Struct({ path: Schema.String, image: ImageJson })),
     ),
+    // Full image digests of verified Codex versions left beside the accepted one.
+    cached_versions: Schema.optional(
+      Schema.Record(Schema.String, Schema.String),
+    ),
     legacy: Schema.optional(Schema.Unknown),
   }),
   OtherKeys,
@@ -181,6 +186,14 @@ export interface Receipt {
   readonly pending: PendingRecord | null;
   // The receipt as stored, which an aligned build's first directory receipt keeps as its legacy record.
   readonly stored: unknown;
+}
+
+export interface EditedFolder {
+  readonly artifact: Artifact;
+  readonly actual: Image;
+  readonly receipt: Receipt;
+  // A changed plugin intent needs the build to distinguish an edit from the incoming release.
+  readonly upgrade: boolean;
 }
 
 const RawReceipt = Schema.Struct({
@@ -968,13 +981,7 @@ export class AcceptedInstallations {
       target !== null && same(atTarget, target)
         ? read(artifact.current)
         : this.baseline(artifact, accepted, read, verified);
-    if (
-      Object.keys(treeEntries(atTarget)).some((entry) =>
-        entry
-          .split("/")
-          .some((part) => part === ".git" || part === "node_modules"),
-      )
-    ) {
+    if (hasUnowned(atTarget)) {
       throw new ConcurrentEditError({
         message: `Unowned tree content preserved: ${artifact.destination}`,
       });
@@ -1083,13 +1090,7 @@ export class AcceptedInstallations {
         message: `Claude runtime metadata is not source content: ${artifact.identity}`,
       });
     }
-    if (
-      entries.some((entry) =>
-        entry
-          .split("/")
-          .some((part) => part === ".git" || part === "node_modules"),
-      )
-    ) {
+    if (hasUnowned(target)) {
       throw new ReadError({
         message: `Excluded source content is not ownership evidence: ${artifact.identity}`,
       });
@@ -1182,6 +1183,12 @@ export class AcceptedInstallations {
           return assessed(
             "changed",
             "Back up the hand edit, then install the release over it",
+          );
+        }
+        if (hasUnowned(actual)) {
+          return assessed(
+            "local-edit",
+            `Unowned tree content preserved: ${artifact.current}`,
           );
         }
         if (accepted.intent !== artifact.intent) {
@@ -1352,6 +1359,67 @@ export class AcceptedInstallations {
       }
     }
     return outcome;
+  }
+
+  // Files have their own verified copy step. Move only folders previously
+  // installed at this path, never a link, an unfinished swap or a run folder.
+  editedFolders(
+    observations: Readonly<Partial<Record<Host, Observation>>>,
+  ): ReadonlyArray<EditedFolder> {
+    const edits: Array<EditedFolder> = [];
+    for (const artifact of this.artifacts(observations)) {
+      if (
+        (artifact.kind !== "plugin" && artifact.kind !== "loose") ||
+        isLinked(artifact.current)
+      ) {
+        continue;
+      }
+      let receipt: Receipt | null;
+      let actual: Image;
+      try {
+        receipt = this.receipt(artifact);
+        const accepted = receipt?.accepted;
+        if (
+          receipt?.pending !== null ||
+          !accepted ||
+          !samePath(accepted.path, artifact.current) ||
+          !isPlainRecord(accepted.image) ||
+          accepted.image["kind"] !== "tree"
+        ) {
+          continue;
+        }
+        actual = this.read(artifact);
+        if (
+          actual.kind !== "tree" ||
+          hasUnowned(actual) ||
+          this.unchanged(artifact, actual, accepted.image)
+        ) {
+          continue;
+        }
+        if (artifact.kind === "plugin" && accepted.intent !== artifact.intent) {
+          if (
+            !same(actual, accepted.source?.image ?? null) &&
+            !namedFor(path.basename(artifact.current), imageDigest(actual))
+          ) {
+            edits.push({ artifact, receipt, actual, upgrade: true });
+          }
+          continue;
+        }
+      } catch {
+        // An unreadable receipt or copy stays for the plan to report.
+        continue;
+      }
+      let edited: boolean;
+      try {
+        edited = this.assess(artifact).kind === "local-edit";
+      } catch (error) {
+        edited = error instanceof ConcurrentEditError;
+      }
+      if (edited) {
+        edits.push({ artifact, receipt, actual, upgrade: false });
+      }
+    }
+    return edits;
   }
 
   expand(value: string): string {

@@ -35,7 +35,8 @@ function device() {
   write(path.join(privateRoot, "rules", "AGENTS.md"), "Shared rules.\n");
   const home = path.join(dir, "home");
   fs.mkdirSync(home);
-  const run = (
+  const command = (
+    name: "sync" | "lock",
     args: ReadonlyArray<string>,
     extra: Readonly<Record<string, string>> = {},
   ): Run => {
@@ -47,7 +48,7 @@ function device() {
       [
         process.execPath,
         CLI,
-        "sync",
+        name,
         ...args,
         "--public",
         publicRoot,
@@ -55,8 +56,11 @@ function device() {
         privateRoot,
       ],
       {
+        cwd: home,
         env: {
           HOME: home,
+          APPDATA: home,
+          LOCALAPPDATA: home,
           PATH: folders.join(path.delimiter),
           CODEX_CLI: "",
           CLAUDE_CLI: "",
@@ -72,7 +76,11 @@ function device() {
       stderr: child.stderr.toString(),
     };
   };
-  return { engine, publicRoot, privateRoot, home, run };
+  const run = (
+    args: ReadonlyArray<string>,
+    extra?: Readonly<Record<string, string>>,
+  ) => command("sync", args, extra);
+  return { engine, publicRoot, privateRoot, home, run, command };
 }
 
 const ATTENTION = [
@@ -84,6 +92,105 @@ const SUMMARY =
   "Managed changes: 0; blocking issues: 2; unmanaged differences left untouched: 0.";
 // Each run starts the CLI in a fresh Bun process, which takes seconds on a busy machine.
 const CHILD_RUNS = { timeout: 60_000 };
+
+test.skipIf(process.platform === "win32")(
+  "sync --apply leaves edits while a host is absent, then installs and reports file and folder backups",
+  () => {
+    const d = device();
+    write(
+      path.join(d.engine, "skills", "loose", "SKILL.md"),
+      "Released skill.\n",
+    );
+    write(
+      path.join(d.publicRoot, "skills", "loose.toml"),
+      `public = true
+[source]
+local = "skills/loose"
+tree = "sha256:${"0".repeat(64)}"
+[place]
+agents = true
+`,
+    );
+    const lock = d.command("lock", [
+      "--refresh-owned",
+      "--write",
+      "--entry",
+      "loose",
+      "--output",
+      path.join(d.home, "build"),
+    ]);
+    expect([lock.code, lock.stderr]).toEqual([0, ""]);
+    const fake = write(
+      path.join(d.home, "host"),
+      `#!/bin/sh
+echo '{"installed":[],"available":[]}'
+`,
+    );
+    fs.chmodSync(fake, 0o700);
+    write(
+      path.join(d.home, ".codex", "config.toml"),
+      "[features]\nremote_plugin = false\n",
+    );
+    const hosts = { CODEX_CLI: fake, CLAUDE_CLI: fake };
+    const first = d.run(["--apply"], hosts);
+    expect(first.code).toBe(0);
+    const skill = path.join(d.home, ".agents", "skills", "loose");
+    const file = path.join(skill, "SKILL.md");
+    expect(fs.readFileSync(file, "utf8")).toBe("Released skill.\n");
+    write(file, "My skill.\n");
+    const rules = write(
+      path.join(d.home, ".codex", "AGENTS.md"),
+      "My rules.\n",
+    );
+    const ending = path.join(d.home, "ending.json");
+    const blocked = d.run(["--apply"], { CODEX_CLI: fake });
+    expect(blocked.stdout).toContain("host-absent");
+    expect(blocked.code).toBe(3);
+    expect(fs.readFileSync(rules, "utf8")).toBe("My rules.\n");
+    expect(fs.readFileSync(file, "utf8")).toBe("My skill.\n");
+    expect(blocked.stderr).not.toContain("Edited copy moved aside");
+    expect(blocked.stderr).not.toContain("Hand edit backed up");
+    const installed = d.run(["--apply", "--ending", ending], hosts);
+    const folder = /Edited copy moved aside: (.+) -> (.+)/u.exec(
+      installed.stderr,
+    );
+    expect(folder?.[1]).toBe(fs.realpathSync(skill));
+    const saved = path.join(folder?.[2] ?? "", "SKILL.md");
+    expect(fs.readFileSync(saved, "utf8")).toBe("My skill.\n");
+    expect(fs.readFileSync(file, "utf8")).toBe("Released skill.\n");
+    const notice =
+      /Hand edit backed up before the release replaces it: (.+) holds what (.+) held/u.exec(
+        installed.stderr,
+      );
+    expect(notice?.[2]).toBe(fs.realpathSync(rules));
+    const backup = notice?.[1] ?? "";
+    expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
+    expect(fs.readFileSync(rules, "utf8")).toBe("Shared rules.\n");
+    expect(JSON.parse(fs.readFileSync(ending, "utf8"))).toMatchObject({
+      status: 0,
+      report: {
+        blockingIssues: 0,
+        attention: [
+          {
+            kind: "edited-backup",
+            detail: notice?.[0],
+          },
+          {
+            kind: "edited-backup",
+            detail: folder?.[0],
+          },
+        ],
+      },
+    });
+    const again = d.run(["--apply"], hosts);
+    expect(again.code).toBe(0);
+    expect(again.stderr).not.toContain("Hand edit backed up");
+    expect(again.stderr).not.toContain("Edited copy moved aside");
+    expect(fs.readFileSync(saved, "utf8")).toBe("My skill.\n");
+    expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
+  },
+  CHILD_RUNS,
+);
 
 describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
   test(

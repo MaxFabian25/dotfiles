@@ -271,6 +271,7 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
   const applying = booleans.has("--apply");
   const candidate = booleans.has("--candidate");
   const assessment: { plan?: Plan } = {};
+  const backups: Array<string> = [];
   const runEffect = Effect.gen(function* () {
     yield* refuseLinkedAgentHomes();
     const roots = resolveRoots({
@@ -320,23 +321,32 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
         });
       }
       if (applying) {
-        if (current.blocked.length > 0 && !jsonOutput) {
-          // Its attention rows name each blocker and its fix.
-          yield* Console.log(
-            renderDiff(current.result, { notes: showNotes }).replace(
-              /\n$/u,
-              "",
-            ),
-          );
-        }
         const applied = yield* applySync(setup, device, current, {
           ...treeOptions,
+          backupEdits: (from, to) => {
+            backups.push(`Edited copy moved aside: ${from} -> ${to}`);
+          },
+          warn: (line, kind) => {
+            if (kind === "edited-backup") {
+              backups.push(line);
+            } else {
+              process.stderr.write(`${line}\n`);
+            }
+          },
           installTools: installTools(
             deviceRoots.home,
             stateFolder(deviceRoots.home),
           ),
           command: ["dotfiles", ...args].join(" ").slice(0, 300),
-        });
+        }).pipe(
+          Effect.tapError(() =>
+            current.blocked.length > 0 && !jsonOutput
+              ? Console.log(
+                  renderDiff(current.result, { notes: showNotes }).trimEnd(),
+                )
+              : Effect.void,
+          ),
+        );
         current = applied.plan;
         assessment.plan = current;
         if (applied.backup !== null) {
@@ -379,6 +389,9 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
       }),
     ),
   );
+  for (const detail of backups) {
+    yield* Console.error(detail);
+  }
   if (ending === undefined) {
     return result.status;
   }
@@ -392,13 +405,20 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
             managedChanges: plan.changes.length,
             blockingIssues: plan.blocked.length,
             summary: planSummary(plan),
-            attention: plan.blocked.map(({ kind, detail, entry, host }) => ({
-              step: "sync",
-              kind,
-              detail,
-              ...(entry === null ? {} : { entry: entry.name }),
-              ...(host === null ? {} : { host }),
-            })),
+            attention: [
+              ...plan.blocked.map(({ kind, detail, entry, host }) => ({
+                step: "sync",
+                kind,
+                detail,
+                ...(entry === null ? {} : { entry: entry.name }),
+                ...(host === null ? {} : { host }),
+              })),
+              ...backups.map((detail) => ({
+                step: "sync",
+                kind: "edited-backup",
+                detail,
+              })),
+            ],
           },
         };
   return yield* Effect.try({

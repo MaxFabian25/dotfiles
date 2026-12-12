@@ -78,9 +78,9 @@ export function verdictOf(kind: DifferenceKind): Verdict {
 }
 
 const APPROVE_HINT =
-  ' · approve them only for a change the user approved, as dotfiles-private\'s skills/release-dotfiles/references/pulls.md says under "Trusted Codex hooks"';
+  ' · verify the installed hooks against the exact merged release before trusting them, as dotfiles-private\'s skills/release-dotfiles/references/pulls.md says under "Trusted Codex hooks"';
 const KEEP_HINT =
-  " · sync backs up and replaces a hand-edited file only where its receipt records that file, and leaves this content as it is, so ask the user whether to keep it or move it aside, then pull again";
+  " · an applying pull backs up edits to recorded files, plugin folders and loose skills; preserve unrecorded content and reconcile only the managed part of a shared file before retrying";
 const REREAD_HINT = " · fix the read this names, then pull again";
 
 export interface EntryRef {

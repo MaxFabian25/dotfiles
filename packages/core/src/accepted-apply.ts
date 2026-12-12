@@ -19,6 +19,7 @@ import type {
   AcceptedInstallations,
   AcceptedRecord,
   Artifact,
+  EditedFolder,
   PendingRecord,
   Read,
   Receipt,
@@ -29,6 +30,8 @@ import { patchFields } from "./configuration.ts";
 import { isInstallManaged } from "./description.ts";
 import {
   bytesDigest,
+  canonicalJsonDigest,
+  errorMessage,
   isPlainRecord,
   stringifyCanonicalJson,
   versionFolder,
@@ -38,9 +41,11 @@ import {
   ABSENT,
   ConcurrentEditError,
   bindings,
+  codexVersionImage,
   contents,
   exists,
   fieldsImageOf,
+  hasUnowned,
   image,
   imageDigest,
   isFile,
@@ -73,6 +78,7 @@ import { BuildError } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
 import { ChangedDuringWriteError, FilesError, followed } from "./sync-files.ts";
 import type { Files } from "./sync-files.ts";
+import type { HostPlan } from "./sync-hosts.ts";
 
 const PYTHON_CACHE = "__pycache__";
 // The manifests Codex 0.171.0-alpha.12 reads a plugin's version from: the root plugin.json when it
@@ -149,7 +155,7 @@ export interface PreparedArtifact {
   readonly pending: PendingRecord | null;
   // A replacement this sync takes over for a newer release.
   readonly takenOver: PendingRecord | null;
-  // Aligned builds: the receipt and the earlier folders' contents prepare saw, checked again on apply.
+  // The receipt and earlier folders prepare verified for an aligned build or a Codex cache.
   readonly receipt: Receipt | null;
   readonly retained: ReadonlyArray<readonly [string, Image]>;
 }
@@ -185,10 +191,19 @@ export type NativeInstall = (host: Host, identity: string) => void;
 /** Names source, or the release when null, as the plugin's source in the personal catalog. */
 export type CatalogPoint = (identity: string, source: string | null) => void;
 
+export type SyncWarning = (line: string, kind?: "edited-backup") => void;
+
 export interface ApplyOptions {
   // Where a step's notes go, a line each, as Python prints them to stderr.
-  readonly warn?: ((line: string) => void) | undefined;
+  readonly warn?: SyncWarning | undefined;
   readonly held?: HeldRetries | undefined;
+}
+
+interface MovedEdit {
+  readonly edit: EditedFolder;
+  readonly to: string;
+  pending?: PendingRecord;
+  interruptedSource?: string;
 }
 
 type Fields = Record<string, unknown>;
@@ -292,12 +307,6 @@ function versioned(tree: string, version: string): void {
   }
 }
 
-function hasUnowned(value: unknown): boolean {
-  return Object.keys(treeEntries(value)).some((entry) =>
-    entry.split("/").some((part) => part === ".git" || part === "node_modules"),
-  );
-}
-
 // Whether a tree is the expected one, whole or with entries gone, as a removal that stopped part-way
 // leaves it.
 function remnant(actual: Image, expected: unknown): boolean {
@@ -363,8 +372,9 @@ export class AcceptedApply {
   // The plugins this sync has still to install with the host's own command.
   private installing = new Set<string>();
   private readonly staged: Array<string> = [];
+  private readonly moved = new Map<string, MovedEdit>();
   private refusedMove: StillHeldError | null = null;
-  private readonly warn: (line: string) => void;
+  private readonly warn: SyncWarning;
   private readonly held: HeldRetries;
 
   constructor(owner: AcceptedInstallations, options?: ApplyOptions) {
@@ -385,6 +395,107 @@ export class AcceptedApply {
 
   private get roots() {
     return this.owner.roots;
+  }
+
+  // Check again after building, immediately before the move. A moved folder can be
+  // restored only while both its receipt and its bytes are still accounted for.
+  moveEdit(edit: EditedFolder, to: string): void {
+    const { artifact, receipt, actual } = edit;
+    if (
+      !same(this.owner.receipt(artifact)?.stored ?? null, receipt.stored) ||
+      !same(this.read(artifact), actual)
+    ) {
+      throw new ConcurrentEditError({
+        message: `Edited folder changed before backup: ${artifact.current}`,
+      });
+    }
+    fs.renameSync(artifact.current, to);
+    this.moved.set(artifact.identity, { edit, to });
+  }
+
+  // Unwind partial moves and unstarted replacements under the lock. A completed
+  // install can be in a different version folder, leaving the old path vacant.
+  finishEdits(
+    failed: boolean,
+    report: (from: string, to: string) => void,
+  ): void {
+    for (const move of [...this.moved.values()].reverse()) {
+      const from = move.edit.artifact.current;
+      if (failed) {
+        try {
+          if (this.restoreEdit(move)) continue;
+        } catch (error) {
+          this.warn(
+            `Could not restore ${from} from ${move.to}: ${failureText(error)}`,
+          );
+        }
+      }
+      report(from, move.to);
+    }
+  }
+
+  private ownsReceipt({
+    edit: { artifact, receipt },
+    pending,
+  }: MovedEdit): boolean {
+    const expected =
+      pending === undefined
+        ? receipt.stored
+        : {
+            schema: 1,
+            identity: artifact.identity,
+            accepted: receipt.accepted,
+            pending,
+          };
+    return same(this.owner.receipt(artifact)?.stored ?? null, expected);
+  }
+
+  private restoreEdit(move: MovedEdit): boolean {
+    const {
+      edit: { artifact, receipt, actual },
+      to,
+      pending,
+    } = move;
+    const from = artifact.current;
+    const vacant = () =>
+      fs.lstatSync(from, { throwIfNoEntry: false }) === undefined;
+    if (
+      !vacant() ||
+      !this.ownsReceipt(move) ||
+      !same(this.read(artifact, to), actual)
+    ) {
+      return false;
+    }
+    if (pending !== undefined) {
+      // The skill was absent only because this run moved it. Its new pending
+      // receipt would reject the restored edit on every subsequent pull.
+      if (
+        !same(pending.bindings, rebound(pending.bindings)) ||
+        this.owner.stopped(artifact, pending) !== "unstarted"
+      ) {
+        return false;
+      }
+      const staged = image(pending.staged);
+      if (!isMissing(staged) && !same(staged, pending.target.image)) {
+        // A prefix is evidence of a short write only if our copy actually failed.
+        const source = move.interruptedSource;
+        if (source === undefined) return false;
+        const target = this.owner.target(artifact, source, null);
+        if (
+          !same(target, pending.target.image) ||
+          !unfinishedStage(staged, target, pending.staged, source)
+        ) {
+          return false;
+        }
+      }
+      // A short write may have filled the disk. Release only this verified
+      // stage before writing back the pre-move receipt.
+      this.removeWork(artifact, from, pending.staged, staged);
+      this.writeReceipt(artifact, receipt.stored);
+    }
+    if (!vacant()) return false;
+    fs.renameSync(to, from);
+    return true;
   }
 
   private read(artifact: Artifact, where?: string): Image {
@@ -429,6 +540,87 @@ export class AcceptedApply {
         (item) => item.artifact.identity === identity,
       )
     );
+  }
+
+  // The plan cannot see a new plugin's exact bytes until the builder applies the host overlay.
+  needsBackup(edit: EditedFolder, builder: PackageBuilder): boolean {
+    if (!edit.upgrade) return true;
+    const { artifact, actual } = edit;
+    return !this.incomingImages(artifact, builder).some((known) =>
+      same(actual, known),
+    );
+  }
+
+  private incomingImages(artifact: Artifact, builder: PackageBuilder) {
+    const name = artifact.entry?.name ?? "";
+    const pkg = this.owner.setup.packages[name];
+    if (pkg === undefined) throw new ApplyError({ message: `'${name}'` });
+    const codex = builder.codex(pkg);
+    const release =
+      artifact.key?.host === "claude"
+        ? builder.claude(pkg, codex)[artifact.key.subject]
+        : codex;
+    const { pristine, source } = this.pluginSource(artifact, builder, release);
+    return [pristine, this.owner.target(artifact, source, null)];
+  }
+
+  // Moving even one folder can expose a different version to Codex. Check every
+  // affected plugin, including a clean upgrade alongside an edited loose skill.
+  checkBeforeMoves(
+    plan: HostPlan,
+    edits: ReadonlyArray<EditedFolder>,
+    builder: PackageBuilder,
+  ): void {
+    const changing = new Set(
+      plan.changes.flatMap(({ key }) =>
+        key?.host === "codex" && key.surface === "tree" ? [key.subject] : [],
+      ),
+    );
+    for (const artifact of this.owner.artifacts(plan.observations)) {
+      if (artifact.kind !== "plugin" || artifact.key?.host !== "codex")
+        continue;
+      const edit = edits.find(
+        (item) => item.artifact.identity === artifact.identity,
+      );
+      if (!edit && !changing.has(artifact.key.subject)) continue;
+      const accepted = this.owner.receipt(artifact)?.accepted ?? null;
+      this.verifiedVersions(
+        artifact,
+        accepted,
+        () => this.incomingImages(artifact, builder),
+        edit,
+      );
+    }
+  }
+
+  private pluginSource(
+    artifact: Artifact,
+    builder: PackageBuilder,
+    release: BuiltTree | undefined,
+  ): { readonly pristine: Image; readonly source: string } {
+    const name = artifact.entry?.name ?? "";
+    const host = artifact.key?.host ?? "codex";
+    if (release === undefined) {
+      throw new ApplyError({
+        message: `'${host === "codex" ? name : (artifact.key?.subject ?? "")}'`,
+      });
+    }
+    if (
+      this.roots.treeDigestSync(release.root) !==
+      this.owner.setup.lock[name]?.trees[host]?.digest
+    ) {
+      throw new BuildError({
+        message: `Prepared plugin differs from its pinned tree: ${artifact.identity}`,
+      });
+    }
+    const pristine = image(release.root);
+    if (artifact.kind === "directory") {
+      return { pristine, source: release.root };
+    }
+    const source = path.join(this.stage(`${name}-`), "tree");
+    copyTree(release.root, source);
+    this.overlay(builder, artifact, source);
+    return { pristine, source };
   }
 
   // prepare up to the runtime configuration's validation: each artifact that is not in step built,
@@ -506,27 +698,7 @@ export class AcceptedApply {
         const name = artifact.entry?.name ?? "";
         const host = artifact.key?.host ?? "codex";
         const release = host === "codex" ? built[name] : claude[subject];
-        if (release === undefined) {
-          throw new ApplyError({
-            message: `'${host === "codex" ? name : subject}'`,
-          });
-        }
-        if (
-          this.roots.treeDigestSync(release.root) !==
-          setup.lock[name]?.trees[host]?.digest
-        ) {
-          throw new BuildError({
-            message: `Prepared plugin differs from its pinned tree: ${artifact.identity}`,
-          });
-        }
-        pristine = image(release.root);
-        if (artifact.kind === "directory") {
-          source = release.root;
-        } else {
-          source = path.join(this.stage(`${name}-`), "tree");
-          copyTree(release.root, source);
-          this.overlay(builder, artifact, source);
-        }
+        ({ pristine, source } = this.pluginSource(artifact, builder, release));
       } else if (
         artifact.kind === "opencode" ||
         artifact.kind === "antigravity"
@@ -727,8 +899,15 @@ export class AcceptedApply {
       if (accepted?.source) {
         known.push([accepted.path, accepted.source.image]);
       }
+      const retained =
+        artifact.key?.host === "codex"
+          ? this.verifiedVersions(artifact, accepted, () => [pristine, target])
+          : [];
+      known.push(...retained);
       return {
         ...base,
+        receipt,
+        retained,
         before: this.owner.baseline(artifact, accepted, read, known),
         beforePath: artifact.current,
         bindings: current,
@@ -779,6 +958,124 @@ export class AcceptedApply {
       destinationBefore: atTarget,
       takenOver: pending,
     };
+  }
+
+  // 'codex plugin add' can remove every sibling, not just the loaded folder.
+  private cacheVersions(
+    artifact: Artifact,
+  ): ReadonlyArray<readonly [string, Image]> {
+    const root = path.dirname(artifact.destination);
+    try {
+      const stat = fs.lstatSync(root, { throwIfNoEntry: false });
+      if (stat === undefined) return [];
+      if (!stat.isDirectory()) {
+        throw new ConcurrentEditError({
+          message: `Unverified plugin cache preserved: ${root}`,
+        });
+      }
+      return fs
+        .readdirSync(root)
+        .sort(compareCodePoints)
+        .map((name) => {
+          const where = path.join(root, name);
+          return [where, codexVersionImage(where)] as const;
+        });
+    } catch (error) {
+      if (error instanceof ConcurrentEditError) throw error;
+      throw new ConcurrentEditError({
+        message: `Could not verify plugin cache ${root}: ${errorMessage(error)}`,
+      });
+    }
+  }
+
+  private verifiedVersions(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+    incoming: () => ReadonlyArray<Image | null>,
+    edit?: EditedFolder,
+  ): ReadonlyArray<readonly [string, Image]> {
+    const versions = this.cacheVersions(artifact);
+    for (const [where, actual] of versions) {
+      const current = samePath(where, artifact.current);
+      if (current && edit && same(actual, edit.actual)) continue;
+      if (accepted && this.recordedVersion(where, actual, accepted)) continue;
+      if (
+        (current || samePath(where, artifact.destination)) &&
+        incoming().some((known) => same(actual, known))
+      )
+        continue;
+      throw new ConcurrentEditError({
+        message: `Unverified cached version preserved: ${where}`,
+      });
+    }
+    return versions;
+  }
+
+  private recordedVersion(
+    where: string,
+    actual: Image,
+    accepted: AcceptedRecord,
+  ): boolean {
+    if (!samePath(path.dirname(where), path.dirname(accepted.path)))
+      return false;
+    if (samePath(where, accepted.path)) {
+      return (
+        same(actual, accepted.image) ||
+        same(actual, accepted.source?.image ?? null)
+      );
+    }
+    if (accepted.cached_versions !== undefined) {
+      return (
+        accepted.cached_versions[path.basename(where)] === imageDigest(actual)
+      );
+    }
+    // Older receipts carry only the pinned release behind the install overlay.
+    // The lock omits Claude runtime markers; they are unowned in a Codex cache.
+    const provenance = accepted.provenance;
+    if (
+      !isPlainRecord(provenance) ||
+      canonicalJsonDigest(provenance) !== accepted.intent ||
+      Object.keys(treeEntries(actual)).some(
+        (name) =>
+          name.split("/").includes(".in_use") ||
+          path.basename(name) === ".orphaned_at",
+      )
+    ) {
+      return false;
+    }
+    const lock = provenance["lock"];
+    const trees = isPlainRecord(lock) ? lock["trees"] : null;
+    const codex = isPlainRecord(trees) ? trees["codex"] : null;
+    return (
+      isPlainRecord(codex) &&
+      path.basename(where) === codex["version"] &&
+      this.roots.treeDigestSync(where) === codex["digest"]
+    );
+  }
+
+  private checkNativeCache(prepared: PreparedArtifact): void {
+    const { artifact, retained } = prepared;
+    const receipt =
+      this.moved.get(artifact.identity)?.edit.receipt ?? prepared.receipt;
+    if (
+      !same(
+        this.owner.receipt(artifact)?.stored ?? null,
+        receipt?.stored ?? null,
+      )
+    ) {
+      throw new ConcurrentEditError({
+        message: `Plugin receipt changed after preparation: ${this.owner.receiptPath(artifact.identity)}`,
+      });
+    }
+    const before = new Map(retained);
+    const now = new Map(this.cacheVersions(artifact));
+    for (const where of new Set([...before.keys(), ...now.keys()])) {
+      if (!same(before.get(where) ?? null, now.get(where) ?? null)) {
+        throw new ConcurrentEditError({
+          message: `Plugin cache changed after preparation: ${where}`,
+        });
+      }
+    }
   }
 
   private settledRead(
@@ -907,6 +1204,15 @@ export class AcceptedApply {
     accepted: unknown,
     pending: unknown = null,
   ): void {
+    this.writeReceipt(artifact, {
+      schema: 1,
+      identity: artifact.identity,
+      accepted,
+      pending,
+    });
+  }
+
+  private writeReceipt(artifact: Artifact, value: unknown): void {
     const directory = this.owner.directory;
     fs.mkdirSync(path.dirname(directory), { recursive: true });
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -916,19 +1222,19 @@ export class AcceptedApply {
       `.receipt-${crypto.randomBytes(6).toString("hex")}`,
     );
     try {
-      fs.writeFileSync(
-        temporary,
-        stringifyCanonicalJson({
-          schema: 1,
-          identity: artifact.identity,
-          accepted,
-          pending,
-        }),
-        { mode: 0o600, flag: "wx" },
-      );
+      fs.writeFileSync(temporary, stringifyCanonicalJson(value), {
+        mode: 0o600,
+        flag: "wx",
+      });
       fs.chmodSync(temporary, 0o600);
       whileHeld(
         () => {
+          const move = this.moved.get(artifact.identity);
+          if (move && !this.ownsReceipt(move)) {
+            throw new ConcurrentEditError({
+              message: `Receipt changed after backup: ${artifact.identity}`,
+            });
+          }
           fs.renameSync(temporary, target);
         },
         undefined,
@@ -989,6 +1295,7 @@ export class AcceptedApply {
       const copy = files.keepSync(destination, before);
       this.warn(
         `Hand edit backed up before the release replaces it: ${copy} holds what ${destination} held`,
+        "edited-backup",
       );
     }
     const work = path.join(
@@ -1010,6 +1317,15 @@ export class AcceptedApply {
           };
     try {
       this.save(artifact, accepted, pending);
+      const move = this.moved.get(artifact.identity);
+      if (
+        move &&
+        artifact.kind === "loose" &&
+        prepared.pending === null &&
+        same(installed, ABSENT)
+      ) {
+        move.pending = pending;
+      }
       this.check(prepared);
       const actual = this.owner.knownPending(artifact, pending);
       if (!same(actual, prepared.target)) {
@@ -1406,7 +1722,15 @@ export class AcceptedApply {
       }
     }
     if (!exists(staged)) {
-      copyTree(source, staged);
+      try {
+        copyTree(source, staged);
+      } catch (error) {
+        const move = this.moved.get(artifact.identity);
+        if (move?.pending === pending && errorCodeOf(error) !== "EEXIST") {
+          move.interruptedSource = source;
+        }
+        throw error;
+      }
     }
     if (!same(image(staged), prepared.target)) {
       throw new ConcurrentEditError({
@@ -1580,12 +1904,14 @@ export class AcceptedApply {
       });
     }
     let loaded = artifact.current;
+    let retained = prepared.retained;
     if (artifact.native) {
       if (native === undefined) {
         throw new ApplyError({
           message: `Native installer required: ${artifact.identity}`,
         });
       }
+      if (key.host === "codex") this.checkNativeCache(prepared);
       native(key.host, key.subject);
       this.installing.delete(artifact.identity);
       loaded = artifact.destination;
@@ -1599,6 +1925,7 @@ export class AcceptedApply {
           message: `Unknown native output preserved: ${artifact.identity}`,
         });
       }
+      retained = [[loaded, output]];
     }
     const record =
       key.host === "claude" ? this.claudeRecord(artifact, loaded) : null;
@@ -1660,6 +1987,16 @@ export class AcceptedApply {
     };
     if (source !== null) {
       accepted["source"] = source;
+    }
+    if (key.host === "codex") {
+      accepted["cached_versions"] = Object.fromEntries(
+        retained
+          .filter(([where]) => !samePath(where, folder))
+          .map(([where, actual]) => [
+            path.basename(where),
+            imageDigest(actual),
+          ]),
+      );
     }
     this.save(artifact, accepted);
   }

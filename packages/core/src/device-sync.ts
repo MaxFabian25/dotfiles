@@ -3,11 +3,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
-import { Clock, Effect, Schema } from "effect";
-import type { HeldMoveError } from "./accepted-apply.ts";
+import { Clock, Effect, Exit, Schema } from "effect";
+import { AcceptedApply, failureText } from "./accepted-apply.ts";
+import type { HeldMoveError, SyncWarning } from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
 import type {
   AcceptedInstallationsOptions,
+  EditedFolder,
   RuntimeValidator,
 } from "./accepted-installations.ts";
 import { projectClaude } from "./claude-host.ts";
@@ -34,6 +36,7 @@ import { inspectProfilePlugins } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
 import { validateRuntime } from "./runtime-validation.ts";
+import { backupDirectory } from "./sync-files.ts";
 import { HostApply } from "./sync-hosts.ts";
 import type { RuntimeInstaller } from "./sync-hosts.ts";
 
@@ -211,6 +214,80 @@ export class SyncApplyError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SyncApplyError", { message: Schema.String }) {}
 
+const blockedSync = () =>
+  new SyncApplyError({
+    message:
+      "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals or hosts that are not installed; no host files changed, and each attention row names its fix",
+  });
+
+const backupCandidates = Effect.fnUntraced(function* (
+  checked: Plan,
+  writes: AcceptedApply,
+  builder: PackageBuilder,
+) {
+  if (
+    checked.blocked.length === 0 &&
+    !checked.changes.some(
+      (d) => d.key?.surface === "tree" && d.kind === "changed",
+    )
+  ) {
+    return [];
+  }
+
+  // An upgrade can need a backup without being a blocker. Every actual blocker
+  // must still correspond to an independently verified, movable edit.
+  const candidates = writes.owner.editedFolders(checked.observations);
+  const blocked = new Set(
+    checked.blocked.map(({ key }) => key && factKeyId(key)),
+  );
+  for (const { artifact, upgrade } of candidates) {
+    if (
+      !upgrade &&
+      (artifact.key === null || !blocked.delete(factKeyId(artifact.key)))
+    ) {
+      return yield* blockedSync();
+    }
+  }
+  if (blocked.size > 0) return yield* blockedSync();
+  return yield* Effect.try({
+    try: () => {
+      const edits = candidates.filter((edit) =>
+        writes.needsBackup(edit, builder),
+      );
+      if (edits.length > 0) writes.checkBeforeMoves(checked, edits, builder);
+      return edits;
+    },
+    catch: (error) => new SyncApplyError({ message: failureText(error) }),
+  });
+});
+
+function moveEditedCopies(
+  writes: AcceptedApply,
+  edits: ReadonlyArray<EditedFolder>,
+  folder: string,
+): void {
+  const moves = edits.map((edit, index) => ({
+    edit,
+    to: path.join(
+      folder,
+      `${String(index + 1).padStart(4, "0")}-${path.basename(edit.artifact.current)}`,
+    ),
+  }));
+  fs.mkdirSync(path.dirname(folder), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(folder, { mode: 0o700 });
+  const origins = Object.fromEntries(
+    moves.map(({ edit, to }) => [path.basename(to), edit.artifact.current]),
+  );
+  fs.writeFileSync(
+    path.join(folder, "moved.json"),
+    `${JSON.stringify(origins, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  for (const move of moves) {
+    writes.moveEdit(move.edit, move.to);
+  }
+}
+
 export interface ApplyResult {
   // The plan made again after the apply.
   readonly plan: Plan;
@@ -221,12 +298,15 @@ export interface ApplyResult {
 }
 
 export interface ApplySyncOptions extends PlanOptions {
+  // Opt in to backing up edits by providing a destination for the move notices.
+  // Callers that cannot report backups keep the read-only plan's blockers.
+  readonly backupEdits?: (from: string, to: string) => void;
   readonly builder?: PackageBuilder | undefined;
   readonly installTools?: Effect.Effect<void, Error> | undefined;
   readonly installRuntime?: RuntimeInstaller | undefined;
   // The proposed runtime configuration's validation; validateRuntime with proposed by default.
   readonly validateProposed?: RuntimeValidator | undefined;
-  readonly warn?: ((line: string) => void) | undefined;
+  readonly warn?: SyncWarning | undefined;
   readonly held?: HeldRetries | undefined;
   // What the lock's holder note names this run as.
   readonly command?: string | undefined;
@@ -270,13 +350,14 @@ export const applySync = Effect.fn("applySync")(function* (
   current: Plan,
   options?: ApplySyncOptions,
 ) {
-  if (current.blocked.length > 0) {
-    return yield* new SyncApplyError({
-      message:
-        "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals or hosts that are not installed; no host files changed, and each attention row names its fix",
-    });
+  if (
+    current.blocked.length > 0 &&
+    (options?.backupEdits === undefined ||
+      current.blocked.some((row) => row.kind !== "local-edit"))
+  ) {
+    return yield* blockedSync();
   }
-  if (current.changes.length === 0) {
+  if (current.changes.length === 0 && current.blocked.length === 0) {
     return { plan: current, backup: null, held: [] } satisfies ApplyResult;
   }
   const configurations = options?.configurations ?? current.configurations;
@@ -292,7 +373,8 @@ export const applySync = Effect.fn("applySync")(function* (
   });
   const lockPath = path.join(device.roots.codexHome, "dotfiles", "sync.lock");
   const lock = yield* ProcessLock;
-  const body = Effect.gen(function* () {
+  const projected = setupForPlatform(setup, device.platform);
+  const apply = Effect.fnUntraced(function* (writes: AcceptedApply) {
     const checked = yield* planSync(setup, device, planOptions());
     const before = current.result.differences.map(differenceKey);
     const now = checked.result.differences.map(differenceKey);
@@ -305,36 +387,46 @@ export const applySync = Effect.fn("applySync")(function* (
           "The device changed after planning; run sync again to review its current state",
       });
     }
+    const epochNanos = yield* Clock.currentTimeNanos;
     const builder =
       options?.builder ??
       new PackageBuilder(setup, device.roots, device.roots.engine);
-    const epochNanos = yield* Clock.currentTimeNanos;
-    const operation = new HostApply(
-      setupForPlatform(setup, device.platform),
-      device,
-      current,
-      builder,
-      {
-        epochNanos,
-        installTools: options?.installTools,
-        installRuntime: options?.installRuntime,
-        warn: options?.warn,
-        held: options?.held,
-      },
-    );
+    let ready = checked;
+    const edits = options?.backupEdits
+      ? yield* backupCandidates(checked, writes, builder)
+      : [];
+    if (edits.length > 0) {
+      const folder = path.join(
+        backupDirectory(device.roots, epochNanos),
+        "edited",
+      );
+      yield* Effect.try({
+        try: () => moveEditedCopies(writes, edits, folder),
+        catch: (error) =>
+          new SyncApplyError({
+            message: `Could not move an edited copy to ${folder}: ${failureText(error)}`,
+          }),
+      });
+      ready = yield* planSync(setup, device, planOptions());
+      if (ready.blocked.length > 0) {
+        return yield* new SyncApplyError({
+          message: `Sync is blocked after backing up edits: ${ready.blocked.map((d) => d.detail).join("; ")}`,
+        });
+      }
+    }
+    const operation = new HostApply(projected, device, ready, builder, {
+      writes,
+      epochNanos,
+      installTools: options?.installTools,
+      installRuntime: options?.installRuntime,
+      warn: options?.warn,
+      held: options?.held,
+    });
     const validate: RuntimeValidator =
       options?.validateProposed ??
       ((items, roots) => validateRuntime(items, roots, { proposed: true }));
-    yield* Effect.gen(function* () {
-      yield* operation.prepare(validate);
-      yield* operation.run();
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          operation.close();
-        }),
-      ),
-    );
+    yield* operation.prepare(validate);
+    yield* operation.run();
     const after = yield* planSync(setup, device, planOptions());
     const backup = operation.files.backup;
     return {
@@ -343,6 +435,31 @@ export const applySync = Effect.fn("applySync")(function* (
       held: [...operation.held],
     } satisfies ApplyResult;
   });
+  const body = Effect.acquireUseRelease(
+    Effect.sync(
+      () =>
+        new AcceptedApply(
+          new AcceptedInstallations(projected, device, { configurations }),
+          options,
+        ),
+    ),
+    apply,
+    (writes, exit) =>
+      Effect.sync(() => {
+        try {
+          if (options?.backupEdits) {
+            writes.finishEdits(
+              Exit.isFailure(exit) ||
+                exit.value.held.length > 0 ||
+                exit.value.plan.blocked.length > 0,
+              options.backupEdits,
+            );
+          }
+        } finally {
+          writes.close();
+        }
+      }),
+  );
   return yield* lock
     .withLock(lockPath, body, {
       record: { command: options?.command ?? "dotfiles sync --apply" },
