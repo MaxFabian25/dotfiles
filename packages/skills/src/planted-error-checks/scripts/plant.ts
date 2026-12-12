@@ -25,7 +25,7 @@ runs git in its copy fails there. With --keep-git the copies keep \`.git\`; a RO
 linked worktree, then stops the run, because its copies would share the original's index and branches.
 TEST runs from its own folder in the copy: a \`.py\` file as \`python3 -I -B TEST\` (\`python\` on Windows), a
 \`*.test.*\` or \`*.spec.*\` file as \`bun --no-env-file test ./TEST\`, and any other file as \`bun --no-env-file TEST\`.
-So it must find SOURCE by a path relative to itself. It runs with NO_COLOR set and PYTHON_COLORS left out, so its
+So it must find SOURCE by a path relative to itself. It sets NO_COLOR and removes FORCE_COLOR and PYTHON_COLORS so
 headings stay plain. Everything after \`--\` is passed to TEST as its arguments. In each of them, \`{fresh}\` becomes
 the path of a folder that does not exist yet, a new one for each run, for a TEST that writes its results to a folder
 it must create itself. The folder goes when its run ends.
@@ -55,12 +55,22 @@ const FAILED = /^(?:FAIL|ERROR): (\S+)/gm; // unittest's heading of a failed tes
 const RAN = /^Ran \d+ tests? in /m; // unittest's last line but one, which only its runs hold
 const BUN_FAILED = /^\(fail\) (.+?)(?: \[\d+(?:\.\d+)?m?s\])?$/gm; // bun test's line for a failed test
 const BUN_RAN = /^Ran \d+ tests? across /m; // bun test's summary line
-const emptySelection = (output: string) =>
-  /^Ran 0 tests? (?:in|across) /m.test(output) ||
-  /^error: regex .* matched 0 tests\. Searched /m.test(output) ||
-  (BUN_RAN.test(output) &&
-    /^ *0 pass\r?$/m.test(output) &&
-    /^ *0 fail\r?$/m.test(output));
+const emptySelection = ({ output, status }: RunResult) => {
+  const passed = Option.contains(status, 0);
+  if (/^Ran 0 tests? in /m.test(output)) {
+    return passed || Option.contains(status, 5);
+  }
+  if (/^error: regex .* matched 0 tests\. Searched /m.test(output)) {
+    return passed || Option.contains(status, 1);
+  }
+  return (
+    passed &&
+    (/^Ran 0 tests? across /m.test(output) ||
+      (BUN_RAN.test(output) &&
+        /^ *0 pass\r?$/m.test(output) &&
+        /^ *0 fail\r?$/m.test(output)))
+  );
+};
 // A failed check of a TEST that prints its own lines, such as "FAIL  totals match  expected 3, got 4"
 const FAILED_CHECK = /^FAIL {2}(\S.*?)(?: {2}|$)/gm;
 const FRESH = "{fresh}"; // in a TEST argument, the path of a folder that does not exist yet
@@ -285,12 +295,11 @@ const run = (
     const copy = path.join(folder, copyName);
     const fresh = path.join(folder, `${copyName}.fresh`);
     const outputFile = path.join(folder, "output");
-    // Without colour, because with FORCE_COLOR set unittest colours the headings that FAILED reads. The Python
-    // runs TEST starts read PYTHON_COLORS before NO_COLOR.
     const environment: Record<string, string | undefined> = {
       ...machine.environment,
       NO_COLOR: "1",
     };
+    delete environment["FORCE_COLOR"];
     delete environment["PYTHON_COLORS"];
     const started = yield* Effect.try({
       try: () => {
@@ -472,7 +481,7 @@ export const main = (argv: ReadonlyArray<string>) =>
       return 2;
     }
     const { original, result } = unchanged.success;
-    if (emptySelection(result.output)) {
+    if (emptySelection(result)) {
       yield* stdio.err("No tests ran: check the filter and ignored paths.\n");
       return 2;
     }

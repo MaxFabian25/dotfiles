@@ -170,6 +170,41 @@ describe("baseline coverage", () => {
     expect(result.error).toContain(empty);
   });
 
+  withPython("a unittest setup error keeps its traceback at zero tests", () => {
+    fs.writeFileSync(
+      path.join(root, "code/test_value.py"),
+      TEST.replace(
+        "    def test_double",
+        '    @classmethod\n    def setUpClass(cls):\n        raise RuntimeError("fixture could not start")\n\n    def test_double',
+      ),
+    );
+    const result = plant([TRIPLED]);
+    expect([result.status, result.lines]).toEqual([2, []]);
+    expect(result.error).toContain("RuntimeError: fixture could not start");
+    expect(result.error).not.toContain(empty);
+  });
+
+  const forced = { ...ts, env: { FORCE_COLOR: "1" } };
+  for (const [label, file, args] of [
+    ["skipped", TS_TEST.replaceAll("test(", "test.skip("), []],
+    ["unmatched", TS_TEST, ["--", "-t", "absent", "--pass-with-no-tests"]],
+  ] as const) {
+    test(`Bun with forced colour stops on ${label} tests`, () => {
+      fs.writeFileSync(path.join(root, "code/value.test.ts"), file);
+      const result = plant([TS_TRIPLED], args, forced);
+      expect([result.status, result.lines]).toEqual([2, []]);
+      expect(result.error).toContain(empty);
+    });
+  }
+
+  test("Bun with forced colour still names the failing test", () => {
+    const result = plant([TS_TRIPLED], [], forced);
+    expect([result.status, result.lines]).toEqual([
+      0,
+      ["CAUGHT triples: doubles failed", "1 of 1 plants caught"],
+    ]);
+  });
+
   test("Bun must execute a test, including when a filter matches nothing", () => {
     expect(plant([TS_TRIPLED], ["--", "-t", "doubles"], ts).status).toBe(0);
     for (const [file, args] of [
