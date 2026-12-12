@@ -37,6 +37,7 @@ docs fresh, accurate, and easy to find, not Markdown syntax.
 - Explain how to use the package or library. Put the simplest use case first.
 - Include or link relevant sample code, copyable commands, interfaces, and detailed documentation.
 - Include setup, testing, debugging, and release guidance only when readers need it.
+- When a README walks readers through a task, [test the task from the page](diataxis.md#test-the-task-from-the-page).
 
 Complete this branch when affected docstrings, READMEs, guides, and examples are updated in the
 same change as the code, stale or redundant docs within authorised scope are removed (while legal,
