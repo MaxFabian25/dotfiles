@@ -14,7 +14,7 @@ import { runScript, splitLines, Stdio } from "../../lib/cli.ts";
 
 export const USAGE = `Plant one defect at a time in a copy of a source file and run its test file on each copy.
 
-Usage: bun --no-env-file --config=/dev/null plant.mjs [--keep-git] SOURCE TEST PLANTS_JSON [ROOT] [-- TEST_ARGUMENT...]
+Usage: bun --no-env-file --config=/dev/null plant.mjs [--keep-git] [--lint-control=RULE] SOURCE TEST PLANTS_JSON [ROOT] [-- TEST_ARGUMENT...]
 
 On native Windows, use --config=NUL.
 
@@ -29,6 +29,12 @@ So it must find SOURCE by a path relative to itself. It runs with NO_COLOR set a
 headings stay plain. Everything after \`--\` is passed to TEST as its arguments. In each of them, \`{fresh}\` becomes
 the path of a folder that does not exist yet, a new one for each run, for a TEST that writes its results to a folder
 it must create itself. The folder goes when its run ends.
+
+An empty Bun or unittest selection stops the run. For a linter, use --lint-control=RULE.
+Include one extra plant labelled RULE. It must cause TEST to exit 1 and print exactly
+"FAIL  RULE  PATH" for that violation, where PATH is SOURCE relative to TEST's folder
+with forward slashes. The control is checked before scoring and excluded from the score.
+Lint runs put ROOT under a visible name in each isolated copy, preserving relative paths.
 
 TEST runs at low priority where the system allows it. On stderr, the script warns at start when the machine's
 1-minute load is above its number of CPUs, and once the unchanged copy has passed it gives that run's wall and CPU
@@ -49,12 +55,17 @@ const FAILED = /^(?:FAIL|ERROR): (\S+)/gm; // unittest's heading of a failed tes
 const RAN = /^Ran \d+ tests? in /m; // unittest's last line but one, which only its runs hold
 const BUN_FAILED = /^\(fail\) (.+?)(?: \[\d+(?:\.\d+)?m?s\])?$/gm; // bun test's line for a failed test
 const BUN_RAN = /^Ran \d+ tests? across /m; // bun test's summary line
+const emptySelection = (output: string) =>
+  /^Ran 0 tests? (?:in|across) /m.test(output) ||
+  /^error: regex .* matched 0 tests\. Searched /m.test(output) ||
+  (BUN_RAN.test(output) && /^ *0 pass\r?$/m.test(output));
 // A failed check of a TEST that prints its own lines, such as "FAIL  totals match  expected 3, got 4"
 const FAILED_CHECK = /^FAIL {2}(\S.*?)(?: {2}|$)/gm;
 const FRESH = "{fresh}"; // in a TEST argument, the path of a folder that does not exist yet
 const TAIL = 40; // lines of a failed unchanged run that stderr shows
 const NAMED = 3; // failed tests a CAUGHT line names
 const KEEP_GIT = "--keep-git"; // before `--`, keeps .git in each copy
+const LINT_CONTROL = "--lint-control=";
 const LEFT_OUT = ["__pycache__", ".venv", ".git"]; // names each copy leaves out, .git unless KEEP_GIT
 
 export class PlantError extends Schema.TaggedError<
@@ -255,6 +266,7 @@ const run = (
   text: string,
   testArguments: ReadonlyArray<string>,
   leftOut: ReadonlySet<string>,
+  copyName: string,
 ) =>
   Effect.gen(function* () {
     const machine = yield* Machine;
@@ -268,8 +280,8 @@ const run = (
           fs.rmSync(made, { recursive: true, force: true });
         }),
     );
-    const copy = path.join(folder, path.basename(root));
-    const fresh = path.join(folder, `${path.basename(root)}.fresh`);
+    const copy = path.join(folder, copyName);
+    const fresh = path.join(folder, `${copyName}.fresh`);
     const outputFile = path.join(folder, "output");
     // Without colour, because with FORCE_COLOR set unittest colours the headings that FAILED reads. The Python
     // runs TEST starts read PYTHON_COLORS before NO_COLOR.
@@ -375,11 +387,21 @@ export const main = (argv: ReadonlyArray<string>) =>
     const before = split === -1 ? argv : argv.slice(0, split);
     const testArguments = split === -1 ? [] : argv.slice(split + 1);
     const keepGit = before.includes(KEEP_GIT);
-    const positional = before.filter((argument) => argument !== KEEP_GIT);
+    const flags = before.filter((argument) =>
+      argument.startsWith(LINT_CONTROL),
+    );
+    const rule = flags[0]?.slice(LINT_CONTROL.length);
+    const positional = before.filter(
+      (argument) => argument !== KEEP_GIT && !argument.startsWith(LINT_CONTROL),
+    );
     const leftOut = new Set(
       LEFT_OUT.filter((name) => !(keepGit && name === ".git")),
     );
-    if (positional.length !== 3 && positional.length !== 4) {
+    if (
+      (positional.length !== 3 && positional.length !== 4) ||
+      flags.length > 1 ||
+      (rule !== undefined && !/^\S+$/.test(rule))
+    ) {
       yield* stdio.err(`${USAGE}\n`);
       return 2;
     }
@@ -413,6 +435,9 @@ export const main = (argv: ReadonlyArray<string>) =>
       yield* stdio.err(`${plants.failure.message}\n`);
       return 2;
     }
+    const copyName = rule === undefined ? path.basename(root) : "project";
+    const runCopy = (text: string) =>
+      run(root, source, test, text, testArguments, leftOut, copyName);
     lowerPriority();
     const warning = overload(machine.loadAverage(), machine.cpuCount());
     if (Option.isSome(warning)) {
@@ -433,14 +458,7 @@ export const main = (argv: ReadonlyArray<string>) =>
                 "'utf-8' codec can't decode the file, which is not UTF-8",
             }),
         });
-        const result = yield* run(
-          root,
-          source,
-          test,
-          original,
-          testArguments,
-          leftOut,
-        );
+        const result = yield* runCopy(original);
         return { original, result };
       }),
     );
@@ -452,6 +470,10 @@ export const main = (argv: ReadonlyArray<string>) =>
       return 2;
     }
     const { original, result } = unchanged.success;
+    if (emptySelection(result.output)) {
+      yield* stdio.err("No tests ran: check the filter and ignored paths.\n");
+      return 2;
+    }
     if (Option.isNone(result.status) || result.status.value !== 0) {
       const detail = Option.match(result.status, {
         onNone: () => result.output,
@@ -463,14 +485,52 @@ export const main = (argv: ReadonlyArray<string>) =>
       );
       return 2;
     }
-    const applying = plants.success.filter(([, old, replacement]) =>
+    const scored = plants.success.filter(([name]) => name !== rule);
+    if (rule !== undefined) {
+      const control = plants.success.find(([name]) => name === rule);
+      if (
+        !control ||
+        scored.length === 0 ||
+        scored.length + 1 !== plants.success.length ||
+        !applies(original, control[1], control[2])
+      ) {
+        yield* stdio.err(
+          `Provide one applicable lint control labelled ${rule} and at least one other plant.\n`,
+        );
+        return 2;
+      }
+      const target = path
+        .relative(path.dirname(test), source)
+        .split(path.sep)
+        .join("/");
+      const diagnostic = `FAIL  ${rule}  ${target}`;
+      const probe = yield* Effect.result(
+        runCopy(original.replace(control[1], () => control[2])),
+      );
+      if (
+        Result.isFailure(probe) ||
+        !Option.contains(probe.success.status, 1) ||
+        !splitLines(probe.success.output).includes(diagnostic) ||
+        splitLines(result.output).includes(diagnostic)
+      ) {
+        const detail = Result.isFailure(probe)
+          ? probe.failure.message
+          : splitLines(probe.success.output).slice(-TAIL).join("\n");
+        yield* stdio.err(
+          `Lint control failed: expected exit 1 and a new "${diagnostic}". Check ignored paths and the checker.\n${detail}\n`,
+        );
+        return 2;
+      }
+      yield* stdio.err(`Verified lint control: ${rule} on ${target}.\n`);
+    }
+    const applying = scored.filter(([, old, replacement]) =>
       applies(original, old, replacement),
     ).length;
     yield* stdio.err(
-      `${estimate(wall, result.cpuSeconds, applying, plants.success.length)}\n`,
+      `${estimate(wall, result.cpuSeconds, applying, scored.length)}\n`,
     );
     let caught = 0;
-    for (const [label, old, replacement] of plants.success) {
+    for (const [label, old, replacement] of scored) {
       if (!applies(original, old, replacement)) {
         yield* stdio.out(
           `NOT APPLIED ${label}: the text to replace occurs ${String(count(original, old))} times` +
@@ -480,14 +540,7 @@ export const main = (argv: ReadonlyArray<string>) =>
         continue;
       }
       const planted = yield* Effect.result(
-        run(
-          root,
-          source,
-          test,
-          original.replace(old, () => replacement),
-          testArguments,
-          leftOut,
-        ),
+        runCopy(original.replace(old, () => replacement)),
       );
       if (Result.isFailure(planted)) {
         yield* stdio.out(
@@ -509,9 +562,9 @@ export const main = (argv: ReadonlyArray<string>) =>
       }
     }
     yield* stdio.out(
-      `${String(caught)} of ${String(plants.success.length)} plants caught\n`,
+      `${String(caught)} of ${String(scored.length)} plants caught\n`,
     );
-    return caught === plants.success.length ? 0 : 1;
+    return caught === scored.length ? 0 : 1;
   });
 
 if (import.meta.main) {

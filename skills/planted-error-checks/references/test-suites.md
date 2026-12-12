@@ -33,3 +33,18 @@ faults go, and each test is a check.
   running a `bunfig.toml` preload from the current folder; on Windows, write `--config=NUL`, because
   Bun there refuses `/dev/null`. TEST may be a Python file, a Bun test
   file (`*.test.ts`) or a script of its own. It runs each plant without a sandbox of its own.
+
+## Prove that the checker saw the file
+
+An empty Bun or unittest selection stops the run before scoring. A custom test script can
+still report results without printing a count. For lint checks, pass `--lint-control=no-debugger`
+before SOURCE and add a separate known violation to the list, for example
+`["no-debugger", "return 42;", "debugger; return 42;"]`. Include the plants to score as usual.
+
+Have TEST translate the linter's diagnostic for that rule and file to
+`FAIL  no-debugger  src/value.ts` (two spaces between fields) and exit 1. Use the actual path
+relative to TEST's directory with forward slashes. Reserve exit 2 for checker errors.
+The clean copy must pass and the control must produce that new diagnostic before scoring.
+Every lint copy uses a visible project folder, even when ROOT is hidden. If an ignore pattern
+still matches a subdirectory, use the smallest self-contained ROOT enclosing SOURCE and TEST
+or change the fixture's ignore settings. Keep the same relative path for every check.
