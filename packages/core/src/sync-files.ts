@@ -126,6 +126,7 @@ function replace(
  * own error, for a sync's apply, which puts a replacement back on either. */
 export class Files {
   readonly saved = new Map<string, Uint8Array | null>();
+  private readonly copies = new Map<string, string>();
   readonly changed: Array<string> = [];
   readonly backup: string;
   readonly held: HeldRetries | undefined;
@@ -142,25 +143,52 @@ export class Files {
     });
   }
 
-  rememberSync(target: string): Uint8Array | null {
+  rememberSync(target: string, flag: "w" | "wx" = "w"): Uint8Array | null {
     const resolved = followed(target);
     const before = readIfFile(resolved);
     if (!this.saved.has(resolved)) {
-      this.saved.set(resolved, before);
       // As Python's mkdir(parents=True, mode=0o700) does, the mode is the backup folder's own, not its parents'.
       fs.mkdirSync(path.dirname(this.backup), { recursive: true });
       fs.mkdirSync(this.backup, { recursive: true, mode: 0o700 });
       if (before !== null) {
         const copy = path.join(
           this.backup,
-          `${String(this.saved.size).padStart(4, "0")}-${path.basename(resolved)}`,
+          `${String(this.saved.size + 1).padStart(4, "0")}-${path.basename(resolved)}`,
         );
-        fs.writeFileSync(copy, before);
+        fs.writeFileSync(copy, before, { flag });
         fs.chmodSync(copy, 0o600);
+        this.copies.set(resolved, copy);
       }
+      this.saved.set(resolved, before);
       this.writeReceipt();
     }
     return before;
+  }
+
+  keep(target: string, expected: Uint8Array) {
+    return Effect.try({
+      try: () => this.keepSync(target, expected),
+      catch: (error) =>
+        error instanceof ChangedDuringWriteError
+          ? error
+          : failure(target)(error),
+    });
+  }
+
+  /** Keep a hand edit before a write replaces it: target's bytes, which must be expected, go to a new file in the
+   * backup folder, which is read back. Returns that copy's path. Throws ChangedDuringWriteError where the copy does
+   * not hold expected, and the file system's own error where the copy's name is taken. */
+  keepSync(target: string, expected: Uint8Array): string {
+    const resolved = followed(target);
+    this.rememberSync(resolved, "wx");
+    const copy = this.copies.get(resolved);
+    if (copy === undefined || !sameBytes(readIfFile(copy), expected)) {
+      throw new ChangedDuringWriteError({
+        path: resolved,
+        message: `The backup of a hand edit does not hold it: ${copy ?? resolved}`,
+      });
+    }
+    return copy;
   }
 
   private writeReceipt(): void {

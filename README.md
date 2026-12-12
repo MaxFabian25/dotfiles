@@ -36,7 +36,10 @@ bun packages/cli/src/index.ts sync --public ./setup --private ../dotfiles-privat
 ```
 
 The default is check-only. Exit codes distinguish no drift, managed changes, attention, and incomplete
-reads. Unknown installations and local edits are not permission to overwrite their files. Hook approval
+reads. Unknown installations and local edits to installed folders are not permission to overwrite them.
+A single file the sync installed and recorded, such as the rules or `~/.config/pstack/models.md`, is the
+exception: an apply writes its hand edit to a new file in the run's backup folder, reads it back, prints
+`Hand edit backed up before the release replaces it:` with that path, and installs the release. Hook approval
 is a separate native application decision, not something this tool grants. An apply does take back Codex's
 trust in the hooks of a plugin whose entry keeps them untrusted, and leaves the hooks' other settings.
 
@@ -206,12 +209,14 @@ bun packages/cli/src/index.ts pull --root . --private ../dotfiles-private --upda
 
 On Linux and macOS, a pull that sync did not block also copies each file under the private checkout's
 `config/agent-env/home/` to the same path under the home folder, with the source's executable bit.
-It replaces a copy only when the file is absent or still holds what a pull last delivered
-there, which `~/.local/state/dotfiles/home-files.json` records, and it saves each replaced copy under
-`~/.local/state/dotfiles/home-file-backups/`. A copy that was edited on the device stays as it is: the pull
-prints `Home file left as it is` with its path, applies the rest, records the pair and exits 1. A first pull
-has no record, so it takes over only the copies that already match. A pull removes no file that a release
-dropped from that folder. Without `--apply` it prints `Home file to deliver` for each file and exits 1.
+It saves each copy it replaces under `~/.local/state/dotfiles/home-file-backups/`, and
+`~/.local/state/dotfiles/home-files.json` records what a pull last delivered at each path. A copy that was edited
+on the device after a delivery is backed up first: the pull writes the edit to a new file in that run's backup
+folder, reads it back, prints `Home file edited by hand, backed up:` with the path and the backup, and then
+installs the release. A path the record does not name, as on a first pull, is taken over only where its file
+already matches; other content there stays, and the pull prints `Home file left as it is`, applies the rest,
+records the pair and exits 1. A pull removes no file that a release dropped from that folder. Without `--apply`
+it prints `Home file to deliver` for each file and exits 1.
 
 After the home files, a Linux pull points the `cua-driver` MCP server of Claude Code (`~/.claude.json`) and Codex
 (`~/.codex/config.toml`) at `~/.local/bin/cua-driver-defaults` when the private `config/cua-driver/mcp.toml` says

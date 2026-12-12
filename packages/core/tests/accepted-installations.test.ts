@@ -310,14 +310,28 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
   });
 
-  test("edits to the rules and a loose skill are protected (test_role_rules_and_loose_preplan_edits_are_protected)", async () => {
+  test("an edited loose skill blocks, and the edited rules file is a change that backs up the edit", async () => {
     const f = fixture();
     acceptAll(f);
     write(f.rules, "Edited rules.\n");
     write(path.join(f.loose, "notes.md"), "mine\n");
     expect(await inspect(f)).toEqual([
       "local-edit codex:LOOSE_SKILL:{codex_home}/skills/loose: Installed bytes differ from the accepted image",
-      `local-edit rules:${f.rules}: Installed bytes differ from the accepted image`,
+      `changed rules:${f.rules}: Back up the hand edit, then install the release over it`,
+    ]);
+  });
+
+  test("an edited rules file whose release changed is a change that backs up the edit", async () => {
+    const f = fixture();
+    acceptAll(f);
+    const o = owner(f);
+    const identity = `rules:${f.rules}`;
+    const receipt = storedReceipt(o, identity);
+    receipt.accepted["intent"] = `sha256:${"0".repeat(64)}`;
+    writeReceipt(o, identity, receipt);
+    write(f.rules, "Edited rules.\n");
+    expect(await inspect(f)).toEqual([
+      `changed ${identity}: Back up the hand edit, then install the release over it`,
     ]);
   });
 
