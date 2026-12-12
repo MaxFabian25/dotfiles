@@ -1675,7 +1675,7 @@ function handEditBackups(f: Fixture, target = f.rules): ReadonlyArray<string> {
 }
 
 describe("a hand-edited file", () => {
-  test("a receipted Codex role is backed up for the same and a new release", async () => {
+  function roleFixture() {
     const f = fixture();
     const name = "helper.toml";
     const target = path.join(f.roots.codexHome, "agents", name);
@@ -1703,8 +1703,14 @@ describe("a hand-edited file", () => {
         },
       };
     };
-    const first = 'description = "first"\n';
-    const second = 'description = "second"\n';
+    return { f, target, installRole };
+  }
+
+  const first = 'description = "first"\n';
+  const second = 'description = "second"\n';
+
+  test("a receipted Codex role is backed up for the same and a new release", async () => {
+    const { f, target, installRole } = roleFixture();
     installRole(first);
     await sync(f);
     expect(read(target)).toBe(first);
@@ -1721,6 +1727,82 @@ describe("a hand-edited file", () => {
       'description = "by hand"\n',
     ]);
   });
+
+  for (const [action, restored] of [
+    ["restoring the accepted version", first],
+    ["editing the role again", 'description = "later edit"\n'],
+  ] as const) {
+    test(`retries a failed role write after ${action}`, async () => {
+      const { f, target, installRole } = roleFixture();
+      installRole(first);
+      await sync(f);
+      const edit = 'description = "by hand"\n';
+      write(target, edit);
+      installRole(second);
+      const failure = refusing(
+        f,
+        (_, to) => path.basename(to) === "helper.toml",
+      );
+      try {
+        expect(await stopped(f)).toContain("helper.toml");
+        expect(failure.refusals.length).toBeGreaterThan(0);
+      } finally {
+        failure.restore();
+      }
+      expect(read(target)).toBe(edit);
+      expect(handEditBackups(f, target).map(read)).toEqual([edit]);
+      write(target, restored);
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+      expect(read(target)).toBe(second);
+      expect(handEditBackups(f, target).map(read)).toEqual(
+        restored === first ? [edit] : [edit, restored],
+      );
+    });
+  }
+
+  for (const change of ["file", "receipt", "unreadable receipt"]) {
+    test(`keeps an uncertain replacement when the write races a changed ${change}`, async () => {
+      const { f, target, installRole } = roleFixture();
+      installRole(first);
+      await sync(f);
+      write(target, "by hand\n");
+      const file = receiptFile(f, "codex:AGENT:helper.toml");
+      let held = "";
+      const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (path.basename(String(to)) !== "helper.toml") {
+          realRename(from, to);
+          return;
+        }
+        if (change === "file") {
+          write(target, "changed while writing\n");
+        } else if (change === "receipt") {
+          const value = receipt(f, "codex:AGENT:helper.toml");
+          value["pending"] = {
+            ...record(value, "pending"),
+            before_path: "changed",
+          };
+          write(file, JSON.stringify(value));
+        } else {
+          write(file, "incomplete");
+        }
+        held = read(file);
+        throw accessDenied(String(from), String(to));
+      });
+      try {
+        expect(await stopped(f)).toContain("helper.toml");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(read(file)).toBe(held);
+      expect(read(target)).toBe(
+        change === "file" ? "changed while writing\n" : "by hand\n",
+      );
+      expect(handEditBackups(f, target).map(read)).toEqual(["by hand\n"]);
+      if (change === "unreadable receipt") {
+        expect(f.warnings.join("\n")).toContain("Pending replacement retained");
+      }
+    });
+  }
 
   test("gets a backup of its own for each edit, and no run overwrites an earlier one", async () => {
     const f = fixture();

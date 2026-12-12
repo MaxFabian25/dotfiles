@@ -974,7 +974,8 @@ export class AcceptedApply {
       this.accept(artifact, record, accepted, prepared.pending);
       return;
     }
-    if (this.owner.handEdited(artifact, accepted, installed)) {
+    const handEdited = this.owner.handEdited(artifact, accepted, installed);
+    if (handEdited) {
       const before = contents(destination);
       if (
         before === null ||
@@ -1023,6 +1024,9 @@ export class AcceptedApply {
         throw error;
       }
       this.tryPutBack(artifact, pending);
+      if (handEdited) {
+        this.restoreUnstartedFile(artifact, accepted, pending);
+      }
       if (
         error === this.refusedMove &&
         this.refusedMove !== null &&
@@ -1038,6 +1042,29 @@ export class AcceptedApply {
       });
     }
     this.accept(artifact, record, accepted, pending);
+  }
+
+  private restoreUnstartedFile(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+    pending: PendingRecord,
+  ): void {
+    try {
+      const current = this.owner.receipt(artifact);
+      if (
+        current !== null &&
+        same(current.accepted, accepted) &&
+        same(current.pending, pending) &&
+        same(pending.bindings, rebound(pending.bindings)) &&
+        this.owner.stopped(artifact, pending) === "unstarted"
+      ) {
+        this.save(artifact, accepted);
+      }
+    } catch (error) {
+      this.warn(
+        `Pending replacement retained for ${artifact.identity}: ${failureText(error)}`,
+      );
+    }
   }
 
   private writeFile(
