@@ -22,7 +22,7 @@ uv = "0.13.13"
 pnpm = "12.28.0"
 "npm:@yarnpkg/cli-dist" = "4.19.0"
 "npm:npm" = "12.2.3"
-"npm:@openai/codex" = "0.177.0-alpha.1"
+"npm:@openai/codex" = "0.177.3"
 "npm:agent-browser" = "0.45.0"
 opencode = "2.5.0"
 powershell = { version = "7.6.9", os = ["macos"] }
