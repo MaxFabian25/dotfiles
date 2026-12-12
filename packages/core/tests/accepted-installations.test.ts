@@ -370,7 +370,7 @@ describe("AcceptedInstallations.inspect", () => {
     accept(f, "plugin:codex:kit@personal");
     write(path.join(f.loose, "SKILL.md"), "Someone else's skill.\n");
     write(f.rules, "Someone else's rules.\n");
-    expect(owner(f).editedPaths({ codex: inStep(f) })).toEqual([]);
+    expect(owner(f).editedFolders({ codex: inStep(f) })).toEqual([]);
     expect(fs.readFileSync(path.join(f.loose, "SKILL.md"), "utf8")).toBe(
       "Someone else's skill.\n",
     );
@@ -386,7 +386,7 @@ describe("AcceptedInstallations.inspect", () => {
     fs.rmSync(f.loose, { recursive: true });
     // A junction on Windows, which needs no developer mode; other platforms ignore the type.
     fs.symlinkSync(elsewhere, f.loose, "junction");
-    expect(owner(f).editedPaths({ codex: inStep(f) })).toEqual([]);
+    expect(owner(f).editedFolders({ codex: inStep(f) })).toEqual([]);
     expect(fs.readFileSync(path.join(f.loose, "SKILL.md"), "utf8")).toBe(
       "Mine.\n",
     );

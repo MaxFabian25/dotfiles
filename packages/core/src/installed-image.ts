@@ -388,6 +388,12 @@ export function treeEntries(value: unknown): Readonly<Record<string, unknown>> {
   return isPlainRecord(entries) ? entries : {};
 }
 
+export function hasUnowned(value: unknown): boolean {
+  return Object.keys(treeEntries(value)).some((entry) =>
+    entry.split("/").some((part) => part === ".git" || part === "node_modules"),
+  );
+}
+
 // pathlib's resolve(): links followed as far as the path exists, the rest kept as written.
 export function physical(target: string): string {
   const absolute = path.resolve(target);

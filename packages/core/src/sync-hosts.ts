@@ -124,6 +124,7 @@ export type RuntimeInstaller = (
 ) => Effect.Effect<string, Error, ProcessLock>;
 
 export interface HostApplyOptions extends HostStepOptions {
+  readonly writes?: AcceptedApply;
   // When the backup folder's stamp is taken, as nanoseconds since the epoch.
   readonly epochNanos: bigint;
   readonly installTools?: Effect.Effect<void, Error> | undefined;
@@ -746,13 +747,15 @@ export class HostApply extends HostSteps {
     );
     this.builder = builder;
     this.options = options;
-    this.owner = new AcceptedInstallations(setup, device, {
-      configurations: current.configurations,
-    });
-    this.writes = new AcceptedApply(this.owner, {
-      warn: this.warn,
-      held: options.held,
-    });
+    this.writes =
+      options.writes ??
+      new AcceptedApply(
+        new AcceptedInstallations(setup, device, {
+          configurations: current.configurations,
+        }),
+        options,
+      );
+    this.owner = this.writes.owner;
   }
 
   private get built(): Readonly<Record<string, BuiltTree>> {

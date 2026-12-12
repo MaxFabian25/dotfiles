@@ -19,6 +19,7 @@ import type {
   AcceptedInstallations,
   AcceptedRecord,
   Artifact,
+  EditedFolder,
   PendingRecord,
   Read,
   Receipt,
@@ -29,6 +30,7 @@ import { patchFields } from "./configuration.ts";
 import { isInstallManaged } from "./description.ts";
 import {
   bytesDigest,
+  canonicalJsonDigest,
   isPlainRecord,
   stringifyCanonicalJson,
   versionFolder,
@@ -41,6 +43,7 @@ import {
   contents,
   exists,
   fieldsImageOf,
+  hasUnowned,
   image,
   imageDigest,
   isFile,
@@ -193,6 +196,13 @@ export interface ApplyOptions {
   readonly held?: HeldRetries | undefined;
 }
 
+interface MovedEdit {
+  readonly edit: EditedFolder;
+  readonly to: string;
+  pending?: PendingRecord;
+  interruptedSource?: string;
+}
+
 type Fields = Record<string, unknown>;
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -294,12 +304,6 @@ function versioned(tree: string, version: string): void {
   }
 }
 
-function hasUnowned(value: unknown): boolean {
-  return Object.keys(treeEntries(value)).some((entry) =>
-    entry.split("/").some((part) => part === ".git" || part === "node_modules"),
-  );
-}
-
 // Whether a tree is the expected one, whole or with entries gone, as a removal that stopped part-way
 // leaves it.
 function remnant(actual: Image, expected: unknown): boolean {
@@ -365,6 +369,7 @@ export class AcceptedApply {
   // The plugins this sync has still to install with the host's own command.
   private installing = new Set<string>();
   private readonly staged: Array<string> = [];
+  private readonly moved = new Map<string, MovedEdit>();
   private refusedMove: StillHeldError | null = null;
   private readonly warn: SyncWarning;
   private readonly held: HeldRetries;
@@ -387,6 +392,107 @@ export class AcceptedApply {
 
   private get roots() {
     return this.owner.roots;
+  }
+
+  // Check again after building, immediately before the move. A moved folder can be
+  // restored only while both its receipt and its bytes are still accounted for.
+  moveEdit(edit: EditedFolder, to: string): void {
+    const { artifact, receipt, actual } = edit;
+    if (
+      !same(this.owner.receipt(artifact)?.stored ?? null, receipt.stored) ||
+      !same(this.read(artifact), actual)
+    ) {
+      throw new ConcurrentEditError({
+        message: `Edited folder changed before backup: ${artifact.current}`,
+      });
+    }
+    fs.renameSync(artifact.current, to);
+    this.moved.set(artifact.identity, { edit, to });
+  }
+
+  // Unwind partial moves and unstarted replacements under the lock. A completed
+  // install can be in a different version folder, leaving the old path vacant.
+  finishEdits(
+    failed: boolean,
+    report: (from: string, to: string) => void,
+  ): void {
+    for (const move of [...this.moved.values()].reverse()) {
+      const from = move.edit.artifact.current;
+      if (failed) {
+        try {
+          if (this.restoreEdit(move)) continue;
+        } catch (error) {
+          this.warn(
+            `Could not restore ${from} from ${move.to}: ${failureText(error)}`,
+          );
+        }
+      }
+      report(from, move.to);
+    }
+  }
+
+  private ownsReceipt({
+    edit: { artifact, receipt },
+    pending,
+  }: MovedEdit): boolean {
+    const expected =
+      pending === undefined
+        ? receipt.stored
+        : {
+            schema: 1,
+            identity: artifact.identity,
+            accepted: receipt.accepted,
+            pending,
+          };
+    return same(this.owner.receipt(artifact)?.stored ?? null, expected);
+  }
+
+  private restoreEdit(move: MovedEdit): boolean {
+    const {
+      edit: { artifact, receipt, actual },
+      to,
+      pending,
+    } = move;
+    const from = artifact.current;
+    const vacant = () =>
+      fs.lstatSync(from, { throwIfNoEntry: false }) === undefined;
+    if (
+      !vacant() ||
+      !this.ownsReceipt(move) ||
+      !same(this.read(artifact, to), actual)
+    ) {
+      return false;
+    }
+    if (pending !== undefined) {
+      // The skill was absent only because this run moved it. Its new pending
+      // receipt would reject the restored edit on every subsequent pull.
+      if (
+        !same(pending.bindings, rebound(pending.bindings)) ||
+        this.owner.stopped(artifact, pending) !== "unstarted"
+      ) {
+        return false;
+      }
+      const staged = image(pending.staged);
+      if (!isMissing(staged) && !same(staged, pending.target.image)) {
+        // A prefix is evidence of a short write only if our copy actually failed.
+        const source = move.interruptedSource;
+        if (source === undefined) return false;
+        const target = this.owner.target(artifact, source, null);
+        if (
+          !same(target, pending.target.image) ||
+          !unfinishedStage(staged, target, pending.staged, source)
+        ) {
+          return false;
+        }
+      }
+      // A short write may have filled the disk. Release only this verified
+      // stage before writing back the pre-move receipt.
+      this.removeWork(artifact, from, pending.staged, staged);
+      this.writeReceipt(artifact, receipt.stored);
+    }
+    if (!vacant()) return false;
+    fs.renameSync(to, from);
+    return true;
   }
 
   private read(artifact: Artifact, where?: string): Image {
@@ -431,6 +537,55 @@ export class AcceptedApply {
         (item) => item.artifact.identity === identity,
       )
     );
+  }
+
+  // The plan cannot see a new plugin's exact bytes until the builder applies the host overlay.
+  needsBackup(edit: EditedFolder, builder: PackageBuilder): boolean {
+    if (!edit.upgrade) return true;
+    const { artifact, actual } = edit;
+    const name = artifact.entry?.name ?? "";
+    const pkg = this.owner.setup.packages[name];
+    if (pkg === undefined) throw new ApplyError({ message: `'${name}'` });
+    const codex = builder.codex(pkg);
+    const release =
+      artifact.key?.host === "claude"
+        ? builder.claude(pkg, codex)[artifact.key.subject]
+        : codex;
+    const { pristine, source } = this.pluginSource(artifact, builder, release);
+    return (
+      !same(actual, pristine) &&
+      !same(actual, this.owner.target(artifact, source, null))
+    );
+  }
+
+  private pluginSource(
+    artifact: Artifact,
+    builder: PackageBuilder,
+    release: BuiltTree | undefined,
+  ): { readonly pristine: Image; readonly source: string } {
+    const name = artifact.entry?.name ?? "";
+    const host = artifact.key?.host ?? "codex";
+    if (release === undefined) {
+      throw new ApplyError({
+        message: `'${host === "codex" ? name : (artifact.key?.subject ?? "")}'`,
+      });
+    }
+    if (
+      this.roots.treeDigestSync(release.root) !==
+      this.owner.setup.lock[name]?.trees[host]?.digest
+    ) {
+      throw new BuildError({
+        message: `Prepared plugin differs from its pinned tree: ${artifact.identity}`,
+      });
+    }
+    const pristine = image(release.root);
+    if (artifact.kind === "directory") {
+      return { pristine, source: release.root };
+    }
+    const source = path.join(this.stage(`${name}-`), "tree");
+    copyTree(release.root, source);
+    this.overlay(builder, artifact, source);
+    return { pristine, source };
   }
 
   // prepare up to the runtime configuration's validation: each artifact that is not in step built,
@@ -508,27 +663,7 @@ export class AcceptedApply {
         const name = artifact.entry?.name ?? "";
         const host = artifact.key?.host ?? "codex";
         const release = host === "codex" ? built[name] : claude[subject];
-        if (release === undefined) {
-          throw new ApplyError({
-            message: `'${host === "codex" ? name : subject}'`,
-          });
-        }
-        if (
-          this.roots.treeDigestSync(release.root) !==
-          setup.lock[name]?.trees[host]?.digest
-        ) {
-          throw new BuildError({
-            message: `Prepared plugin differs from its pinned tree: ${artifact.identity}`,
-          });
-        }
-        pristine = image(release.root);
-        if (artifact.kind === "directory") {
-          source = release.root;
-        } else {
-          source = path.join(this.stage(`${name}-`), "tree");
-          copyTree(release.root, source);
-          this.overlay(builder, artifact, source);
-        }
+        ({ pristine, source } = this.pluginSource(artifact, builder, release));
       } else if (
         artifact.kind === "opencode" ||
         artifact.kind === "antigravity"
@@ -729,6 +864,12 @@ export class AcceptedApply {
       if (accepted?.source) {
         known.push([accepted.path, accepted.source.image]);
       }
+      if (accepted !== null && this.moved.has(artifact.identity)) {
+        const exposed = this.read(artifact);
+        if (this.previousRelease(artifact, accepted, exposed)) {
+          known.push([artifact.current, exposed]);
+        }
+      }
       return {
         ...base,
         before: this.owner.baseline(artifact, accepted, read, known),
@@ -781,6 +922,34 @@ export class AcceptedApply {
       destinationBefore: atTarget,
       takenOver: pending,
     };
+  }
+
+  // Moving an overlaid Codex folder can reveal the pristine version beside it.
+  // Verify that exact sibling against the earlier receipt's lock, not the new pin.
+  private previousRelease(
+    artifact: Artifact,
+    accepted: AcceptedRecord,
+    actual: Image,
+  ): boolean {
+    const provenance = accepted.provenance;
+    if (
+      artifact.key?.host !== "codex" ||
+      actual.kind !== "tree" ||
+      hasUnowned(actual) ||
+      !samePath(path.dirname(artifact.current), path.dirname(accepted.path)) ||
+      !isPlainRecord(provenance) ||
+      canonicalJsonDigest(provenance) !== accepted.intent
+    ) {
+      return false;
+    }
+    const lock = provenance["lock"];
+    const trees = isPlainRecord(lock) ? lock["trees"] : null;
+    const codex = isPlainRecord(trees) ? trees["codex"] : null;
+    return (
+      isPlainRecord(codex) &&
+      path.basename(artifact.current) === codex["version"] &&
+      this.roots.treeDigestSync(artifact.current) === codex["digest"]
+    );
   }
 
   private settledRead(
@@ -909,6 +1078,15 @@ export class AcceptedApply {
     accepted: unknown,
     pending: unknown = null,
   ): void {
+    this.writeReceipt(artifact, {
+      schema: 1,
+      identity: artifact.identity,
+      accepted,
+      pending,
+    });
+  }
+
+  private writeReceipt(artifact: Artifact, value: unknown): void {
     const directory = this.owner.directory;
     fs.mkdirSync(path.dirname(directory), { recursive: true });
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -918,19 +1096,19 @@ export class AcceptedApply {
       `.receipt-${crypto.randomBytes(6).toString("hex")}`,
     );
     try {
-      fs.writeFileSync(
-        temporary,
-        stringifyCanonicalJson({
-          schema: 1,
-          identity: artifact.identity,
-          accepted,
-          pending,
-        }),
-        { mode: 0o600, flag: "wx" },
-      );
+      fs.writeFileSync(temporary, stringifyCanonicalJson(value), {
+        mode: 0o600,
+        flag: "wx",
+      });
       fs.chmodSync(temporary, 0o600);
       whileHeld(
         () => {
+          const move = this.moved.get(artifact.identity);
+          if (move && !this.ownsReceipt(move)) {
+            throw new ConcurrentEditError({
+              message: `Receipt changed after backup: ${artifact.identity}`,
+            });
+          }
           fs.renameSync(temporary, target);
         },
         undefined,
@@ -1013,6 +1191,15 @@ export class AcceptedApply {
           };
     try {
       this.save(artifact, accepted, pending);
+      const move = this.moved.get(artifact.identity);
+      if (
+        move &&
+        artifact.kind === "loose" &&
+        prepared.pending === null &&
+        same(installed, ABSENT)
+      ) {
+        move.pending = pending;
+      }
       this.check(prepared);
       const actual = this.owner.knownPending(artifact, pending);
       if (!same(actual, prepared.target)) {
@@ -1409,7 +1596,15 @@ export class AcceptedApply {
       }
     }
     if (!exists(staged)) {
-      copyTree(source, staged);
+      try {
+        copyTree(source, staged);
+      } catch (error) {
+        const move = this.moved.get(artifact.identity);
+        if (move?.pending === pending && errorCodeOf(error) !== "EEXIST") {
+          move.interruptedSource = source;
+        }
+        throw error;
+      }
     }
     if (!same(image(staged), prepared.target)) {
       throw new ConcurrentEditError({
