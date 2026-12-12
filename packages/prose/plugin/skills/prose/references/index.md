@@ -39,7 +39,7 @@ Each reference owns its rules and scope.
 | --- | --- |
 | Technical or code-adjacent prose (literals, paths, placeholders, claims, versions, release notes) | [Technical and code prose](technical-and-code-prose.md) |
 | Storage terminology, technical dates, example addresses, CLI syntax, internal APIs, code examples, or comments | [Technical formats, commands, and code samples](technical-formats-and-code-samples.md) |
-| Tutorials, how-tos, explanations, or reference documentation | [Diátaxis](diataxis.md) and [technical prose](technical-and-code-prose.md) |
+| Tutorials, how-tos, setup guides, runbooks, explanations, or reference documentation | [Diátaxis](diataxis.md) and [technical prose](technical-and-code-prose.md) |
 | Authored English developer documentation | [Google developer style and house adaptations](google-developer-documentation-style.md), [Google UI terminology and word-list lookup](google-developer-ui-and-word-list.md) when naming Google UI or checking word-list entries, [technical prose](technical-and-code-prose.md), and [terminology](terminology-selection.md) |
 | Public API references in English | [API reference prose](api-reference-prose.md) and [technical prose](technical-and-code-prose.md) |
 | Instructions, procedures, requirements, or warnings | [Instructional prose](instructional-prose.md) |
