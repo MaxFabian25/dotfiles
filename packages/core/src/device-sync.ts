@@ -250,7 +250,13 @@ const backupCandidates = Effect.fnUntraced(function* (
   }
   if (blocked.size > 0) return yield* blockedSync();
   return yield* Effect.try({
-    try: () => candidates.filter((edit) => writes.needsBackup(edit, builder)),
+    try: () => {
+      const edits = candidates.filter((edit) =>
+        writes.needsBackup(edit, builder),
+      );
+      if (edits.length > 0) writes.checkBeforeMoves(checked, edits, builder);
+      return edits;
+    },
     catch: (error) => new SyncApplyError({ message: failureText(error) }),
   });
 });

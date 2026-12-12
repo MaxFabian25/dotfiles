@@ -147,6 +147,10 @@ const AcceptedRecordSchema = Schema.StructWithRest(
     source: Schema.optional(
       Schema.NullOr(Schema.Struct({ path: Schema.String, image: ImageJson })),
     ),
+    // Full image digests of verified Codex versions left beside the accepted one.
+    cached_versions: Schema.optional(
+      Schema.Record(Schema.String, Schema.String),
+    ),
     legacy: Schema.optional(Schema.Unknown),
   }),
   OtherKeys,

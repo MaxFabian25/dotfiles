@@ -31,6 +31,7 @@ import {
   planExitCode,
   projectClaude,
   setupForPlatform,
+  versionFolder,
 } from "../src/index.ts";
 import type {
   BuiltTree,
@@ -42,7 +43,7 @@ import type {
 } from "../src/index.ts";
 import { lockHeldText } from "../src/portable.ts";
 import { ownPendingWork } from "../src/accepted-installations.ts";
-import { bindings } from "../src/installed-image.ts";
+import { bindings, imageDigest } from "../src/installed-image.ts";
 import {
   asRecord,
   check,
@@ -51,6 +52,7 @@ import {
   field,
   fixture,
   installed,
+  kitFolder,
   noValidation,
   observe,
   deniedText,
@@ -2268,6 +2270,368 @@ describe("applySync", () => {
       expect(read(other)).toBe("Independent.\n");
       expect(read(file)).toBe("Mine.\n");
     }
+  });
+
+  // With no install overlay the first release is the plain version folder. Each
+  // subsequent release at that manifest version leaves another real copy behind.
+  async function revisedKit(revisions: number) {
+    const f = fixture();
+    f.setup = { ...f.setup, noteRules: [] };
+    await sync(f);
+    const cache = kitFolder(f);
+    const first = path.join(cache, "1.0.0");
+    expect(installed(f)).toBe(first);
+    for (let i = 1; i <= revisions; i++) {
+      reviseKit(f, { "ordinary.txt": `Revision ${String(i)}.\n` });
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+    }
+    const active = installed(f) ?? "";
+    expect(path.basename(active)).toStartWith("1.0.0+notes.");
+    expect(fs.readdirSync(cache)).toHaveLength(revisions + 1);
+    reviseKit(f, { "ordinary.txt": "Version two.\n" }, "2.0.0");
+    return { f, cache, first, active };
+  }
+
+  for (const revisions of [1, 2]) {
+    test(`an edited plugin upgrades and repeats silently (same-version revisions: ${String(revisions)})`, async () => {
+      const { f, active, cache } = await revisedKit(revisions);
+      write(
+        path.join(active, "ordinary.txt"),
+        new Uint8Array([0, 13, 10, 255]),
+      );
+      const edited = image(active);
+      const moved: Array<[string, string]> = [];
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(
+        Result.isFailure(result)
+          ? result.failure.message
+          : planExitCode(result.success.plan),
+      ).toBe(0);
+      expect(moved.map(([from]) => from)).toEqual([active]);
+      const backup = moved[0]?.[1] ?? "";
+      expect(image(backup)).toEqual(edited);
+      expect(fs.readdirSync(cache)).toEqual(["2.0.0"]);
+      expect(read(path.join(cache, "2.0.0", "ordinary.txt"))).toBe(
+        "Version two.\n",
+      );
+      const calls = codexCalls(f);
+      expect(
+        Result.isSuccess(await applied(f, await plan(f), undefined, moved)),
+      ).toBe(true);
+      expect(moved).toHaveLength(1);
+      expect(codexCalls(f)).toEqual(calls);
+      expect(image(backup)).toEqual(edited);
+    });
+  }
+
+  test("a clean active plugin upgrades across three verified cache folders", async () => {
+    const { f, cache } = await revisedKit(2);
+    const moved: Array<[string, string]> = [];
+    const result = await applied(f, await plan(f), undefined, moved);
+    expect(Result.isSuccess(result) && planExitCode(result.success.plan)).toBe(
+      0,
+    );
+    expect(moved).toEqual([]);
+    expect(fs.readdirSync(cache)).toEqual(["2.0.0"]);
+  });
+
+  const kitIdentity = "plugin:codex:kit@personal";
+
+  function legacyReceipt(f: Fixture) {
+    const stored = receipt(f, kitIdentity);
+    const accepted = record(stored, "accepted");
+    delete accepted["cached_versions"];
+    write(receiptFile(f, kitIdentity), JSON.stringify({ ...stored, accepted }));
+    expect(
+      field(receipt(f, kitIdentity), "accepted", "cached_versions"),
+    ).toBeUndefined();
+  }
+
+  test("legacy cache evidence carries the pristine version through two edited overlays", async () => {
+    const f = fixture();
+    await sync(f);
+    legacyReceipt(f);
+    const moved: Array<[string, string]> = [];
+    for (const version of ["1.0.0", "2.0.0"]) {
+      write(
+        path.join(installed(f) ?? "", "ordinary.txt"),
+        `Edit before ${version}.\n`,
+      );
+      reviseKit(f, { "ordinary.txt": `Revision at ${version}.\n` }, version);
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(
+        Result.isSuccess(result) && planExitCode(result.success.plan),
+      ).toBe(0);
+    }
+    expect(moved.map(([, to]) => read(path.join(to, "ordinary.txt")))).toEqual([
+      "Edit before 1.0.0.\n",
+      "Edit before 2.0.0.\n",
+    ]);
+  });
+
+  for (const marker of [".in_use", ".orphaned_at"]) {
+    test(`legacy cache evidence never authorizes ${marker} ignored by a release digest`, async () => {
+      const f = fixture();
+      await sync(f);
+      legacyReceipt(f);
+      const first = path.join(kitFolder(f), "1.0.0");
+      const file = write(path.join(first, marker), "Local content.\n");
+      reviseKit(f, {}, "2.0.0");
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        first,
+      );
+      expect(read(file)).toBe("Local content.\n");
+    });
+  }
+
+  test("a name carrying its own digest cannot authorize removal of an unverified cache folder", async () => {
+    const { f, cache } = await revisedKit(1);
+    const extra = path.join(f.dir, "unverified");
+    write(path.join(extra, "local.txt"), "Independent.\n");
+    const folder = path.join(
+      cache,
+      versionFolder("0.8.0", imageDigest(image(extra)), new Date()),
+    );
+    fs.renameSync(extra, folder);
+    const result = await applied(f, await plan(f));
+    expect(Result.isFailure(result) && result.failure.message).toContain(
+      folder,
+    );
+    expect(read(path.join(folder, "local.txt"))).toBe("Independent.\n");
+  });
+
+  for (const code of ["ETIMEDOUT", "EACCES"]) {
+    test(`a cache read failure (${code}) reports the failing read and preserves all versions`, async () => {
+      const { f, first, active, cache } = await revisedKit(2);
+      const file = path.join(first, "ordinary.txt");
+      write(path.join(active, "ordinary.txt"), "Edited.\n");
+      const before = snapshot(cache);
+      const current = await plan(f);
+      const failedRead = new Proxy(fs.readFileSync, {
+        apply(readFile, _receiver, args: Parameters<typeof fs.readFileSync>) {
+          if (args[0] === file) {
+            throw Object.assign(new Error(`${code} reading ${file}`), { code });
+          }
+          return readFile(...args);
+        },
+      });
+      const spy = spyOn(fs, "readFileSync").mockImplementation(failedRead);
+      try {
+        const result = await applied(f, current);
+        expect(Result.isFailure(result) && result.failure.message).toContain(
+          `${code} reading ${file}`,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(snapshot(cache)).toEqual(before);
+    });
+  }
+
+  for (const extra of [
+    ".git/index",
+    "project/node_modules/demo/index.js",
+    "local-work.txt",
+    "__pycache__/.git/index",
+    "__pycache__/local-work.txt",
+  ]) {
+    test(`preserves ${extra} in the oldest cache folder before moving any edit`, async () => {
+      const { f, active, first, cache } = await revisedKit(2);
+      write(path.join(active, "ordinary.txt"), "Active edit.\n");
+      write(path.join(f.loose, "SKILL.md"), "Loose edit.\n");
+      write(path.join(first, ...extra.split("/")), "Independent.\n");
+      const before = snapshot(cache);
+      const records = snapshot(f.receipts);
+      const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
+      const saved = snapshot(backups);
+      const calls = codexCalls(f);
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        first,
+      );
+      expect(snapshot(cache)).toEqual(before);
+      expect(snapshot(f.receipts)).toEqual(records);
+      expect(snapshot(backups)).toEqual(saved);
+      expect(codexCalls(f)).toEqual(calls);
+      expect(skillText(f)).toBe("Loose edit.\n");
+    });
+  }
+
+  for (const version of ["1.0.0", "2.0.0"]) {
+    test(`a clean active plugin with an older cache edit blocks a ${version} release before a loose skill moves`, async () => {
+      const { f, first } = await revisedKit(2);
+      reviseKit(f, { "ordinary.txt": "Next release.\n" }, version);
+      const file = write(path.join(first, "ordinary.txt"), "Independent.\n");
+      write(path.join(f.loose, "SKILL.md"), "Keep me.\n");
+      const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
+      const before = snapshot(backups);
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        first,
+      );
+      expect(snapshot(backups)).toEqual(before);
+      expect(skillText(f)).toBe("Keep me.\n");
+      expect(read(file)).toBe("Independent.\n");
+    });
+  }
+
+  test("a cached version with only generated Python bytecode still upgrades", async () => {
+    const { f, first } = await revisedKit(1);
+    write(
+      path.join(first, "__pycache__", "demo.cpython-313.pyc"),
+      "Generated.\n",
+    );
+    const result = await applied(f, await plan(f));
+    expect(Result.isSuccess(result) && planExitCode(result.success.plan)).toBe(
+      0,
+    );
+  });
+
+  test("an old receipt with no proof for an earlier revision preserves that cached version", async () => {
+    const { f, first, active, cache } = await revisedKit(1);
+    legacyReceipt(f);
+    write(path.join(active, "ordinary.txt"), "Active edit.\n");
+    const before = snapshot(cache);
+    const result = await applied(f, await plan(f));
+    expect(Result.isFailure(result) && result.failure.message).toEndWith(first);
+    expect(snapshot(cache)).toEqual(before);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a nested link in an older cache blocks native removal",
+    async () => {
+      const { f, first } = await revisedKit(2);
+      const link = path.join(first, "skills", "link");
+      fs.symlinkSync(f.rules, link);
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        link,
+      );
+      expect(fs.readlinkSync(link)).toBe(f.rules);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a linked cached version stays in place even when its target has the recorded bytes",
+    async () => {
+      const { f, cache } = await revisedKit(2);
+      const middle = path.join(cache, fs.readdirSync(cache).sort()[1] ?? "");
+      const outside = path.join(f.dir, "outside");
+      fs.renameSync(middle, outside);
+      fs.symlinkSync(outside, middle, "dir");
+      const before = snapshot(outside);
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toEndWith(
+        middle,
+      );
+      expect(fs.readlinkSync(middle)).toBe(outside);
+      expect(snapshot(outside)).toEqual(before);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a linked plugin cache blocks the first native install",
+    async () => {
+      const f = fixture();
+      const outside = path.join(f.dir, "outside");
+      fs.mkdirSync(outside);
+      const cache = kitFolder(f);
+      fs.mkdirSync(path.dirname(cache), { recursive: true });
+      fs.symlinkSync(outside, cache, "dir");
+      const result = await applied(f, await plan(f));
+      expect(Result.isFailure(result) && result.failure.message).toEndWith(
+        cache,
+      );
+      expect(fs.readlinkSync(cache)).toBe(outside);
+      expect(fs.readdirSync(outside)).toEqual([]);
+    },
+  );
+
+  test("an older cache edit arriving after the backup restores the active edit", async () => {
+    const { f, first, active } = await revisedKit(2);
+    const file = write(path.join(active, "ordinary.txt"), "Edited.\n");
+    const late = path.join(first, "late.txt");
+    const moved: Array<[string, string]> = [];
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      realRename(from, to);
+      if (from === active) write(late, "Late edit.\n");
+    });
+    try {
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        first,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(moved).toEqual([]);
+    expect(read(file)).toBe("Edited.\n");
+    expect(read(late)).toBe("Late edit.\n");
+  });
+
+  for (const change of ["changed", "appeared", "disappeared"]) {
+    test(`native install rechecks a cache folder that ${change} after preparation`, async () => {
+      const { f, cache, first } = await revisedKit(2);
+      const folder = change === "appeared" ? path.join(cache, "0.9.0") : first;
+      const file = path.join(folder, "local-work.txt");
+      const calls = codexCalls(f);
+      const message = await stopped(f, undefined, () => {
+        if (change === "disappeared")
+          fs.renameSync(folder, path.join(f.dir, "elsewhere"));
+        else write(file, "Independent.\n");
+      });
+      expect(message).toEndWith(folder);
+      if (change !== "disappeared") expect(read(file)).toBe("Independent.\n");
+      expect(
+        codexCalls(f)
+          .slice(calls.length)
+          .filter((args) => args[1] === "add"),
+      ).toEqual([]);
+    });
+  }
+
+  test("native install rechecks the receipt that supplied the cache evidence", async () => {
+    const { f, cache } = await revisedKit(2);
+    const file = receiptFile(f, kitIdentity);
+    const before = snapshot(cache);
+    const message = await stopped(f, undefined, () => {
+      legacyReceipt(f);
+    });
+    expect(message).toContain(file);
+    expect(snapshot(cache)).toEqual(before);
+  });
+
+  test("native install rechecks the receipt from before the active folder moved", async () => {
+    const { f, first, active } = await revisedKit(2);
+    const file = write(path.join(active, "ordinary.txt"), "Edit.\n");
+    const saved = receiptFile(f, kitIdentity);
+    const moved: Array<[string, string]> = [];
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      realRename(from, to);
+      if (from === active) {
+        write(
+          saved,
+          JSON.stringify({ ...receipt(f, kitIdentity), competing: true }),
+        );
+      }
+    });
+    try {
+      const result = await applied(f, await plan(f), undefined, moved);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        saved,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(receipt(f, kitIdentity)["competing"]).toBe(true);
+    expect(read(path.join(first, "ordinary.txt"))).toBe(
+      "ordinary release bytes\n",
+    );
+    expect(fs.existsSync(file)).toBe(false);
+    expect(read(path.join(moved[0]?.[1] ?? "", "ordinary.txt"))).toBe(
+      "Edit.\n",
+    );
   });
 
   test("a changed plugin intent cannot stand in for a shared-setting blocker", async () => {

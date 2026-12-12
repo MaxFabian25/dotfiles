@@ -168,6 +168,10 @@ function partsOf(relative: string): ReadonlyArray<string> {
   return relative.split("/");
 }
 
+function unownedPart(name: string): boolean {
+  return name === ".git" || name === "node_modules";
+}
+
 function compareParts(a: string, b: string): number {
   const left = partsOf(process.platform === "win32" ? a.toLowerCase() : a);
   const right = partsOf(process.platform === "win32" ? b.toLowerCase() : b);
@@ -182,7 +186,7 @@ function compareParts(a: string, b: string): number {
 
 // Every entry below root as POSIX relative paths, in pathlib's sorted rglob order. Links are listed,
 // never followed.
-function walk(root: string): ReadonlyArray<string> {
+function walk(root: string, codexVersion: boolean): ReadonlyArray<string> {
   const found: Array<string> = [];
   const visit = (folder: string, prefix: string) => {
     for (const name of fs.readdirSync(folder)) {
@@ -190,6 +194,19 @@ function walk(root: string): ReadonlyArray<string> {
       found.push(relative);
       const full = path.join(folder, name);
       const stat = fs.lstatSync(full);
+      // The native installer deletes the entire version. Do not descend into
+      // independent trees, or let a Python cache hide ordinary work from it.
+      if (
+        codexVersion &&
+        (unownedPart(name) ||
+          (stat.isFile() &&
+            partsOf(relative).includes(PYTHON_CACHE) &&
+            !name.endsWith(".pyc")))
+      ) {
+        throw new ConcurrentEditError({
+          message: `Unowned tree content preserved: ${full}`,
+        });
+      }
       if (stat.isDirectory()) {
         visit(full, relative);
       }
@@ -328,8 +345,21 @@ export function image(
       message: `Unsupported installed entry: ${target}`,
     });
   }
+  return treeImage(target, false);
+}
+
+export function codexVersionImage(target: string): Image {
+  if (!fs.lstatSync(target).isDirectory()) {
+    throw new ConcurrentEditError({
+      message: `Unverified plugin cache entry preserved: ${target}`,
+    });
+  }
+  return treeImage(target, true);
+}
+
+function treeImage(target: string, codexVersion: boolean): Image {
   const entries: Record<string, TreeEntry> = {};
-  for (const relative of walk(target)) {
+  for (const relative of walk(target, codexVersion)) {
     const full = path.join(target, ...relative.split("/"));
     const entry = fs.lstatSync(full);
     if (entry.isSymbolicLink()) {
@@ -390,7 +420,7 @@ export function treeEntries(value: unknown): Readonly<Record<string, unknown>> {
 
 export function hasUnowned(value: unknown): boolean {
   return Object.keys(treeEntries(value)).some((entry) =>
-    entry.split("/").some((part) => part === ".git" || part === "node_modules"),
+    partsOf(entry).some(unownedPart),
   );
 }
 
