@@ -969,9 +969,26 @@ export class AcceptedApply {
       provenance: artifact.provenance,
     };
     const accepted = this.owner.receipt(artifact)?.accepted ?? null;
-    if (same(this.read(artifact, destination), prepared.target)) {
+    const installed = this.read(artifact, destination);
+    if (same(installed, prepared.target)) {
       this.accept(artifact, record, accepted, prepared.pending);
       return;
+    }
+    if (this.owner.handEdited(artifact, accepted, installed)) {
+      const before = contents(destination);
+      if (
+        before === null ||
+        installed.kind !== "file" ||
+        bytesDigest(before) !== installed.sha256
+      ) {
+        throw new ConcurrentEditError({
+          message: `Content changed before backup: ${artifact.identity}`,
+        });
+      }
+      const copy = files.keepSync(destination, before);
+      this.warn(
+        `Hand edit backed up before the release replaces it: ${copy} holds what ${destination} held`,
+      );
     }
     const work = path.join(
       path.dirname(destination),
@@ -998,7 +1015,7 @@ export class AcceptedApply {
         if (prepared.source !== null) {
           this.tree(prepared, prepared.source, pending, accepted, actual);
         } else {
-          this.writeFile(prepared, actual, accepted, files);
+          this.writeFile(prepared, actual, files);
         }
       }
     } catch (error) {
@@ -1026,7 +1043,6 @@ export class AcceptedApply {
   private writeFile(
     prepared: PreparedArtifact,
     actual: Image,
-    accepted: AcceptedRecord | null,
     files: Files,
   ): void {
     const artifact = prepared.artifact;
@@ -1076,12 +1092,6 @@ export class AcceptedApply {
       throw new ConcurrentEditError({
         message: `Content changed before write: ${artifact.identity}`,
       });
-    }
-    if (before !== null && this.owner.handEdited(artifact, accepted, actual)) {
-      const copy = files.keepSync(destination, before);
-      this.warn(
-        `Hand edit backed up before the release replaces it: ${copy} holds what ${destination} held`,
-      );
     }
     files.writeSync(destination, data, before);
   }

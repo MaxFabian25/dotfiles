@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
@@ -157,6 +164,50 @@ class HomeFixture {
 }
 
 describe("home files", () => {
+  test.each(["collision", "permission failure"])(
+    "a first delivery stopped by a %s cannot claim an independent file on retry",
+    async (failure) => {
+      const h = new HomeFixture();
+      const relative = ".local/bin/tool";
+      const target = path.join(h.home, relative);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const folder = fs.realpathSync(path.dirname(target));
+      const write = fs.writeFileSync;
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(
+        (file, data, options) => {
+          if (
+            path.dirname(String(file)) === folder &&
+            path.basename(String(file)).startsWith(".sync-")
+          ) {
+            if (failure === "permission failure") {
+              throw Object.assign(new Error("permission denied"), {
+                code: "EACCES",
+              });
+            }
+            write(target, "independent\n");
+          }
+          write(file, data, options);
+        },
+      );
+      try {
+        expect((await h.deliver()).left.map(([name]) => name)).toEqual([
+          relative,
+        ]);
+      } finally {
+        spy.mockRestore();
+      }
+      if (failure === "permission failure") {
+        write(target, "independent\n", { flag: "wx" });
+      }
+      expect(await h.deliver()).toEqual({
+        written: [],
+        edited: [],
+        left: [[relative, UNDELIVERED]],
+      });
+      expect(fs.readFileSync(target, "utf8")).toBe("independent\n");
+    },
+  );
+
   test("a first delivery creates each file with the source's executable bit, and bytecode is no home file", async () => {
     const h = new HomeFixture();
     const cache = path.join(h.private, HOME_SOURCE, ".local/bin/__pycache__");

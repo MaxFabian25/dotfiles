@@ -1291,6 +1291,21 @@ describe("pull", () => {
       detail: "1 written, 0 left",
     });
     expect(fs.readFileSync(delivered, "utf8")).toBe("tool 1\n");
+    fs.writeFileSync(delivered, "local edit\n");
+    const afterEdit = await runPull(p, {
+      runId: runIdOf("backed-up-home-file"),
+      apply: true,
+      platform: "darwin",
+    });
+    expect(afterEdit.exitCode).toBe(0);
+    expect(fs.readFileSync(delivered, "utf8")).toBe("tool 1\n");
+    const receipt = readPullRun(p, "backed-up-home-file");
+    if (receipt.status === "running") {
+      throw new Error("expected finished receipt");
+    }
+    expect(
+      receipt.attention.filter((entry) => entry.step === "home-files"),
+    ).toEqual([]);
   });
 
   test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {

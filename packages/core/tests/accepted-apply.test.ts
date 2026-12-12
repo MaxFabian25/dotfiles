@@ -1663,19 +1663,65 @@ describe("a plugin", () => {
 const HAND_EDIT =
   /^Hand edit backed up before the release replaces it: (.+) holds what (.+) held$/u;
 
-// The backups the runs so far named, oldest first, each for the rules file.
-function handEditBackups(f: Fixture): ReadonlyArray<string> {
+function handEditBackups(f: Fixture, target = f.rules): ReadonlyArray<string> {
   return f.warnings.flatMap((line) => {
     const named = HAND_EDIT.exec(line);
     if (named === null) {
       return [];
     }
-    expect(named[2]).toBe(fs.realpathSync(f.rules));
+    expect(named[2]).toBe(fs.realpathSync(target));
     return [named[1] ?? ""];
   });
 }
 
 describe("a hand-edited file", () => {
+  test("a receipted Codex role is backed up for the same and a new release", async () => {
+    const f = fixture();
+    const name = "helper.toml";
+    const target = path.join(f.roots.codexHome, "agents", name);
+    const installRole = (text: string) => {
+      reviseKit(f, { [`agents/codex/${name}`]: text });
+      const pkg = f.setup.packages["kit"];
+      const locked = f.setup.lock["kit"];
+      if (!pkg?.codex || !locked) {
+        throw new Error("Missing kit fixture");
+      }
+      const kit = {
+        ...pkg,
+        codex: { ...pkg.codex, roles: { directory: "agents/codex" } },
+      };
+      f.setup = {
+        ...f.setup,
+        packages: { kit },
+        lock: {
+          ...f.setup.lock,
+          kit: {
+            ...locked,
+            intent: computeIntent(kit, {}),
+            roles: { [name]: bytesDigest(new TextEncoder().encode(text)) },
+          },
+        },
+      };
+    };
+    const first = 'description = "first"\n';
+    const second = 'description = "second"\n';
+    installRole(first);
+    await sync(f);
+    expect(read(target)).toBe(first);
+    for (const release of [first, second]) {
+      write(target, 'description = "by hand"\n');
+      if (release !== first) {
+        installRole(release);
+      }
+      expect(planExitCode((await sync(f)).plan)).toBe(0);
+      expect(read(target)).toBe(release);
+    }
+    expect(handEditBackups(f, target).map(read)).toEqual([
+      'description = "by hand"\n',
+      'description = "by hand"\n',
+    ]);
+  });
+
   test("gets a backup of its own for each edit, and no run overwrites an earlier one", async () => {
     const f = fixture();
     await sync(f);
@@ -1737,6 +1783,12 @@ describe("a hand-edited file", () => {
     }
     expect(read(f.rules)).toBe("Edited by hand.\n");
     expect(handEditBackups(f)).toEqual([]);
+    write(f.rules, "Changed again after the failed backup.\n");
+    expect(planExitCode((await sync(f)).plan)).toBe(0);
+    expect(handEditBackups(f).map(read)).toEqual([
+      "Changed again after the failed backup.\n",
+    ]);
+    expect(read(f.rules)).toBe("Managed rules.\n");
   });
 
   test("that no run installed stays refused as unverified content", async () => {

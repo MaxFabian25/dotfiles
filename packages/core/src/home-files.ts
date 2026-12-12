@@ -191,9 +191,8 @@ export interface DeliverOptions {
  * with the source's executable bit. A copy someone edited on the machine after a delivery goes to a backup that is
  * read back before the release replaces it, and each backup is named. The record lists, for each path, the digests a
  * copy there may hold and still be the pull's own: what was last delivered and, from just before a replacement until
- * the next delivery finds it done, what replaces it. So a pull killed between the two leaves a copy the next pull still
- * knows, and one killed after a backup finds the edit again and backs it up again. A path with no record, as on a
- * machine's first delivery, is taken over only where its file already matches, and other content there is left. */
+ * the next delivery finds it done, what replaces it. A first delivery records a digest only after the write or a
+ * matching read. A failed first write cannot authorize replacing an independent file on the next pull. */
 export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   privateRoot: string,
   home: string,
@@ -209,7 +208,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
           ? error
           : new HomeFilesError({ message: osErrorText(error) }),
     });
-  const known: Record<string, ReadonlyArray<string>> = {
+  let known: Record<string, ReadonlyArray<string>> = {
     ...(yield* io(() => readRecord(record))),
   };
   let saved = JSON.stringify(sortedKeys(known));
@@ -248,10 +247,13 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
       }
       if (options.apply) {
         if (!ours.includes(digest(data))) {
-          const ahead = [...ours, digest(data)];
-          // Before the file, and a record that cannot be written leaves the file.
-          yield* io(() => writeRecord(record, { ...known, [relative]: ahead }));
-          known[relative] = ahead;
+          // Verify that the record is writable even on a first delivery, without claiming the path.
+          const ahead =
+            ours.length === 0
+              ? known
+              : { ...known, [relative]: [...ours, digest(data)] };
+          yield* io(() => writeRecord(record, ahead));
+          known = ahead;
           saved = JSON.stringify(sortedKeys(known));
         }
         if (foreign) {

@@ -912,9 +912,11 @@ export class AcceptedInstallations {
     actual: unknown,
   ): boolean {
     return (
-      artifact.kind === "file" &&
+      (artifact.kind === "file" || artifact.kind === "role") &&
       accepted !== null &&
       samePath(accepted.path, artifact.current) &&
+      isPlainRecord(accepted.image) &&
+      accepted.image["kind"] === "file" &&
       isPlainRecord(actual) &&
       actual["kind"] === "file" &&
       !this.unchanged(artifact, actual, accepted.image)
