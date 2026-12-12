@@ -41,5 +41,3 @@ On 24 November 2026 the user said "Just use cua-driver to click allow, no?" and 
 ## Standing exception for `e-conomic-ledger-read`
 
 On 14 November 2026 the user approved opening or attaching to their own Chrome profile for read-only `e-conomic-ledger-read` searches without asking first, provided the agent states that it did so in the same message.
-
-On 2026-12-11 the owner widened this to every task: agents may attach to their Chrome without asking and say so in the same message. They gave agents standing permission for everything but money, payroll and other people's files ("Also deploys and deletes").

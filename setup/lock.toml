@@ -5,8 +5,8 @@ intent = "sha256:a1977d1be585976998961efcffe9d2085c032fd5ce132f001c82305da6e9db2
 placements = { agents = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d", claude = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d" }
 
 [browser-and-computer-use]
-intent = "sha256:64b474e2df7cfd8d338bc7ad4640332660488fc2a1fd6263ec5bf801aadbf4ef"
-placements = { agents = "sha256:81dec0797ad41fbe82fccf64b4f0dc45be177f4df731ca1a1adcc2fbd02c7a3a", claude = "sha256:81dec0797ad41fbe82fccf64b4f0dc45be177f4df731ca1a1adcc2fbd02c7a3a" }
+intent = "sha256:3d041ed2c7d3fa40bf2cc46b675a4720f7e713a9fa27a3de92e6b3161836ed50"
+placements = { agents = "sha256:efe5cbf5cf2ad61884605a8a3039adcd759ace93513442c2d8e70da90ce65883", claude = "sha256:efe5cbf5cf2ad61884605a8a3039adcd759ace93513442c2d8e70da90ce65883" }
 
 [build-iterated-agentic-loop]
 intent = "sha256:50dc05abdc9538dfb77c63c9fe87b73e9efebdbf9b48444f4e9f27038e35e06f"

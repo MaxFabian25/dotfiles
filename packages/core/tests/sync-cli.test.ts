@@ -55,8 +55,11 @@ function device() {
         privateRoot,
       ],
       {
+        cwd: home,
         env: {
           HOME: home,
+          APPDATA: home,
+          LOCALAPPDATA: home,
           PATH: folders.join(path.delimiter),
           CODEX_CLI: "",
           CLAUDE_CLI: "",
@@ -84,6 +87,58 @@ const SUMMARY =
   "Managed changes: 0; blocking issues: 2; unmanaged differences left untouched: 0.";
 // Each run starts the CLI in a fresh Bun process, which takes seconds on a busy machine.
 const CHILD_RUNS = { timeout: 60_000 };
+
+test.skipIf(process.platform === "win32")(
+  "sync --apply leaves the live edit while a host is absent, then installs and reports one backup",
+  () => {
+    const d = device();
+    const fake = write(
+      path.join(d.home, "host"),
+      `#!/bin/sh
+echo '{"installed":[],"available":[]}'
+`,
+    );
+    fs.chmodSync(fake, 0o700);
+    write(
+      path.join(d.home, ".codex", "config.toml"),
+      "[features]\nremote_plugin = false\n",
+    );
+    const rules = write(
+      path.join(d.home, ".codex", "AGENTS.md"),
+      "My rules.\n",
+    );
+    const ending = path.join(d.home, "ending.json");
+    const blocked = d.run(["--apply"], { CODEX_CLI: fake });
+    expect(blocked.stdout).toContain("host-absent");
+    expect(blocked.stdout).toContain("local-edit");
+    expect(blocked.code).toBe(3);
+    expect(fs.readFileSync(rules, "utf8")).toBe("My rules.\n");
+    expect(blocked.stderr).not.toContain("moved aside");
+    const hosts = { CODEX_CLI: fake, CLAUDE_CLI: fake };
+    const installed = d.run(["--apply", "--ending", ending], hosts);
+    expect(installed.stderr).toContain(`Edited copy moved aside: ${rules} -> `);
+    const backup = /moved aside: .* -> (.+)/u.exec(installed.stderr)?.[1] ?? "";
+    expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
+    expect(fs.readFileSync(rules, "utf8")).toBe("Shared rules.\n");
+    expect(JSON.parse(fs.readFileSync(ending, "utf8"))).toMatchObject({
+      status: 0,
+      report: {
+        blockingIssues: 0,
+        attention: [
+          {
+            kind: "edited-backup",
+            detail: `Edited copy moved aside: ${rules} -> ${backup}`,
+          },
+        ],
+      },
+    });
+    const again = d.run(["--apply"], hosts);
+    expect(again.code).toBe(0);
+    expect(again.stderr).not.toContain("moved aside");
+    expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
+  },
+  CHILD_RUNS,
+);
 
 describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
   test(

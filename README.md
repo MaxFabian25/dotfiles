@@ -36,11 +36,13 @@ bun packages/cli/src/index.ts sync --public ./setup --private ../dotfiles-privat
 ```
 
 The default is check-only. Exit codes distinguish no drift, managed changes, attention, and incomplete
-reads. A check reports unknown installations and local edits and changes nothing. An apply first moves each
-edited or unknown plugin folder, Codex role, loose skill and rules file to
-`CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`, prints `Edited copy moved aside` with both paths, and
-then installs the release in its place. It leaves an edited configuration field, a link and an edit in a folder
-another program runs from, which still block the apply. Hook approval is a separate native application
+reads. A check reports unknown installations and local edits and changes nothing. An apply first checks
+that it can replace all edited copies. An edited configuration field, a link or an edit in a separate run
+folder still blocks the apply. Under the sync lock, it moves edited or unknown plugin folders, Codex roles,
+loose skills, rules and whole configuration files to `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`.
+It installs the release and reports both paths in the log and the pull receipt. If a move or installation
+fails, it restores missing paths and keeps backups for paths that already have a replacement.
+Hook approval is a separate native application
 decision, not something this tool grants. An apply does take back Codex's trust in the hooks of a plugin whose
 entry keeps them untrusted, and leaves the hooks' other settings.
 

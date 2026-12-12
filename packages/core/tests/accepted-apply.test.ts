@@ -30,7 +30,6 @@ import {
   image,
   planExitCode,
   projectClaude,
-  setAsideEdits,
   setupForPlatform,
 } from "../src/index.ts";
 import type {
@@ -1870,11 +1869,19 @@ describe("a Claude Code plugin", () => {
 
 describe("applySync", () => {
   // The plans made under the lock observe the stand-in home as plan() does.
-  const applied = (f: Fixture, current: Plan, lockPath?: string) =>
+  const applied = (
+    f: Fixture,
+    current: Plan,
+    lockPath?: string,
+    moved: Array<[string, string]> = [],
+  ) =>
     Effect.runPromise(
       Effect.gen(function* () {
         const attempt = Effect.result(
           applySync(f.setup, f.device, current, {
+            backupEdits: (from, to) => {
+              moved.push([from, to]);
+            },
             configurations: f.configurations,
             validate: noValidation,
             approvedHooks: null,
@@ -1916,9 +1923,8 @@ describe("applySync", () => {
     write(f.rules, "My rules.\n");
     const current = await plan(f);
     expect(planExitCode(current)).toBe(2);
-    const moved = await Effect.runPromise(
-      setAsideEdits(f.setup, f.device, current),
-    );
+    const moved: Array<[string, string]> = [];
+    const outcome = await applied(f, current, undefined, moved);
     expect(moved.map(([from]) => from).sort()).toEqual(
       [plugin, f.loose, f.rules].sort(),
     );
@@ -1938,7 +1944,6 @@ describe("applySync", () => {
     expect(JSON.parse(read(path.join(folder, "moved.json")))).toEqual(
       Object.fromEntries(moved.map(([from, to]) => [path.basename(to), from])),
     );
-    const outcome = await applied(f, await plan(f));
     expect(
       Result.isSuccess(outcome) && planExitCode(outcome.success.plan),
     ).toBe(0);
@@ -1954,9 +1959,7 @@ describe("applySync", () => {
     await sync(f);
     const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
     const before = fs.readdirSync(backups);
-    expect(
-      await Effect.runPromise(setAsideEdits(f.setup, f.device, await plan(f))),
-    ).toEqual([]);
+    expect(Result.isSuccess(await applied(f, await plan(f)))).toBe(true);
     expect(fs.readdirSync(backups)).toEqual(before);
   });
 
@@ -1967,13 +1970,112 @@ describe("applySync", () => {
     const backups = path.join(f.roots.codexHome, "sync-backups", "dotfiles");
     fs.rmSync(backups, { recursive: true, force: true });
     write(backups, "not a folder\n");
-    const outcome = await Effect.runPromise(
-      Effect.result(setAsideEdits(f.setup, f.device, await plan(f))),
-    );
+    const outcome = await applied(f, await plan(f));
     expect(Result.isFailure(outcome) && outcome.failure.message).toMatch(
       /^Could not move an edited copy to .+edited: \S/u,
     );
     expect(read(f.rules)).toBe("My rules.\n");
+  });
+
+  test("edited rules stay live when a shared setting blocks this pull and the next", async () => {
+    const f = fixture();
+    const npmrc = releaseSetting(f);
+    await sync(f);
+    write(f.rules, "My rules.\n");
+    write(npmrc, "min-release-age=0\n");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = await plan(f);
+      expect(current.blocked.map((d) => d.kind)).toEqual([
+        "local-edit",
+        "local-edit",
+      ]);
+      const result = await applied(f, current);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "Sync is blocked",
+      );
+      expect(read(f.rules)).toBe("My rules.\n");
+      expect(read(npmrc)).toBe("min-release-age=0\n");
+    }
+  });
+
+  test("a failure moving the last edit restores earlier ones under the sync lock", async () => {
+    const f = fixture();
+    await sync(f);
+    const skill = path.join(f.loose, "SKILL.md");
+    write(skill, "My skill.\n");
+    write(f.rules, "My rules.\n");
+    const current = await plan(f);
+    const lockPath = path.join(f.roots.codexHome, "dotfiles", "sync.lock");
+    const locked = await applied(f, current, lockPath);
+    expect(Result.isFailure(locked) && locked.failure.message).toBe(
+      lockHeldText(lockPath),
+    );
+    expect(read(skill)).toBe("My skill.\n");
+    let firstMoved = false;
+    const denied = refusing(f, (from) => {
+      if (from !== f.rules) return false;
+      firstMoved = !fs.existsSync(f.loose);
+      return true;
+    });
+    try {
+      const result = await applied(f, current);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "Could not move an edited copy",
+      );
+      expect(firstMoved).toBe(true);
+      expect(read(skill)).toBe("My skill.\n");
+      expect(read(f.rules)).toBe("My rules.\n");
+    } finally {
+      denied.restore();
+    }
+  });
+
+  test("a new block during re-planning restores the rules and preserves the newer setting", async () => {
+    const f = fixture();
+    const npmrc = releaseSetting(f);
+    await sync(f);
+    write(f.rules, "My rules.\n");
+    const current = await plan(f);
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      realRename(source, target);
+      if (source === f.rules) write(npmrc, "min-release-age=0\n");
+    });
+    try {
+      const result = await applied(f, current);
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "blocked after backing up edits",
+      );
+      expect(read(f.rules)).toBe("My rules.\n");
+      expect(read(npmrc)).toBe("min-release-age=0\n");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("a new copy that appears during recovery stays and the backup is reported", async () => {
+    const f = fixture();
+    await sync(f);
+    const skill = path.join(f.loose, "SKILL.md");
+    write(skill, "My skill.\n");
+    write(f.rules, "My rules.\n");
+    const current = await plan(f);
+    const denied = refusing(f, (from) => {
+      if (from !== f.rules) return false;
+      write(skill, "Newer skill.\n");
+      return true;
+    });
+    try {
+      const moved: Array<[string, string]> = [];
+      const result = await applied(f, current, undefined, moved);
+      expect(Result.isFailure(result)).toBe(true);
+      expect(read(skill)).toBe("Newer skill.\n");
+      expect(moved.map(([from]) => from)).toEqual([f.loose]);
+      expect(read(path.join(moved[0]?.[1] ?? "", "SKILL.md"))).toBe(
+        "My skill.\n",
+      );
+    } finally {
+      denied.restore();
+    }
   });
 
   test("applies the plan it was given when the device still reads as planned", async () => {

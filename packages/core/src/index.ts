@@ -57,7 +57,6 @@ export {
   planExitCode,
   planSummary,
   planSync,
-  setAsideEdits,
 } from "./device-sync.ts";
 export type {
   ApplyResult,

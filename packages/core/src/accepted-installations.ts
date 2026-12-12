@@ -1336,16 +1336,12 @@ export class AcceptedInstallations {
     return outcome;
   }
 
-  // Moves each installed copy that was edited outside a release into folder, so that the next plan
-  // installs the release in its place, and returns each move as [from, to]. It moves a plugin, role,
-  // loose skill or rules file whose own path holds the edit. It leaves a configuration's fields, which
-  // share their file with settings the release does not own, a replacement under way, a link, and an
-  // edit elsewhere, such as in the folder Claude Code runs a plugin from, for the plan to report.
-  setAside(
+  // Only edits at a managed whole path can move. A shared field, pending swap,
+  // linked copy or edit in a separate run folder still needs attention.
+  editedPaths(
     observations: Readonly<Partial<Record<Host, Observation>>>,
-    folder: string,
-  ): ReadonlyArray<readonly [string, string]> {
-    const moved: Array<readonly [string, string]> = [];
+  ): ReadonlyArray<string> {
+    const paths: Array<string> = [];
     for (const artifact of this.artifacts(observations)) {
       if (!WHOLE_PATH_KINDS.has(artifact.kind) || isLinked(artifact.current)) {
         continue;
@@ -1377,24 +1373,11 @@ export class AcceptedInstallations {
       } catch (error) {
         edited = error instanceof ConcurrentEditError;
       }
-      if (!edited) {
-        continue;
+      if (edited) {
+        paths.push(artifact.current);
       }
-      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-      const to = path.join(
-        folder,
-        `${String(moved.length + 1).padStart(4, "0")}-${path.basename(artifact.current)}`,
-      );
-      fs.renameSync(artifact.current, to);
-      moved.push([artifact.current, to]);
-      // Written after each move, so that a later move that fails leaves the record of the earlier ones.
-      fs.writeFileSync(
-        path.join(folder, "moved.json"),
-        `${JSON.stringify(Object.fromEntries(moved.map(([from, to]) => [path.basename(to), from])), null, 2)}\n`,
-        { mode: 0o600 },
-      );
     }
-    return moved;
+    return paths;
   }
 
   expand(value: string): string {
