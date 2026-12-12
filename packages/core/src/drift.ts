@@ -78,7 +78,7 @@ export function verdictOf(kind: DifferenceKind): Verdict {
 }
 
 const APPROVE_HINT =
-  ' · verify the installed hooks against the exact merged release before trusting them as described in dotfiles-private\'s skills/release-dotfiles/references/pulls.md under "Trusted Codex hooks"';
+  ' · verify the installed hooks against the exact merged release before trusting them, as dotfiles-private\'s skills/release-dotfiles/references/pulls.md says under "Trusted Codex hooks"';
 const KEEP_HINT =
   " · an applying pull backs up edits to recorded files, plugin folders and loose skills; preserve unrecorded content and reconcile only the managed part of a shared file before retrying";
 const REREAD_HINT = " · fix the read this names, then pull again";
