@@ -170,19 +170,28 @@ describe("baseline coverage", () => {
     expect(result.error).toContain(empty);
   });
 
-  withPython("a unittest setup error keeps its traceback at zero tests", () => {
-    fs.writeFileSync(
-      path.join(root, "code/test_value.py"),
-      TEST.replace(
-        "    def test_double",
-        '    @classmethod\n    def setUpClass(cls):\n        raise RuntimeError("fixture could not start")\n\n    def test_double',
-      ),
+  for (const [label, runner] of [
+    ["native exit", "unittest.main()"],
+    ["exit 5", "unittest.main(exit=False)\nsys.exit(5)"],
+    ["exit disabled", "unittest.main(exit=False)"],
+  ] as const) {
+    withPython(
+      `a unittest setup error keeps its traceback at zero tests (${label})`,
+      () => {
+        fs.writeFileSync(
+          path.join(root, "code/test_value.py"),
+          TEST.replace(
+            "    def test_double",
+            '    @classmethod\n    def setUpClass(cls):\n        raise RuntimeError("fixture could not start")\n\n    def test_double',
+          ).replace("unittest.main()", runner),
+        );
+        const result = plant([TRIPLED]);
+        expect([result.status, result.lines]).toEqual([2, []]);
+        expect(result.error).toContain("RuntimeError: fixture could not start");
+        expect(result.error).not.toContain(empty);
+      },
     );
-    const result = plant([TRIPLED]);
-    expect([result.status, result.lines]).toEqual([2, []]);
-    expect(result.error).toContain("RuntimeError: fixture could not start");
-    expect(result.error).not.toContain(empty);
-  });
+  }
 
   const forced = { ...ts, env: { FORCE_COLOR: "1" } };
   for (const [label, file, args] of [

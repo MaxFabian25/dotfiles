@@ -55,21 +55,25 @@ const FAILED = /^(?:FAIL|ERROR): (\S+)/gm; // unittest's heading of a failed tes
 const RAN = /^Ran \d+ tests? in /m; // unittest's last line but one, which only its runs hold
 const BUN_FAILED = /^\(fail\) (.+?)(?: \[\d+(?:\.\d+)?m?s\])?$/gm; // bun test's line for a failed test
 const BUN_RAN = /^Ran \d+ tests? across /m; // bun test's summary line
-const emptySelection = ({ output, status }: RunResult) => {
+const baselineOutcome = ({ output, status }: RunResult) => {
   const passed = Option.contains(status, 0);
   if (/^Ran 0 tests? in /m.test(output)) {
-    return passed || Option.contains(status, 5);
+    // Python 3.12 exits 5 for both empty selections and setUpClass errors.
+    if (/^FAILED\b/m.test(output)) return "failed";
+    return passed || Option.contains(status, 5) ? "empty" : "failed";
   }
   if (/^error: regex .* matched 0 tests\. Searched /m.test(output)) {
-    return passed || Option.contains(status, 1);
+    return passed || Option.contains(status, 1) ? "empty" : "failed";
   }
-  return (
-    passed &&
-    (/^Ran 0 tests? across /m.test(output) ||
-      (BUN_RAN.test(output) &&
-        /^ *0 pass\r?$/m.test(output) &&
-        /^ *0 fail\r?$/m.test(output)))
-  );
+  if (!passed) return "failed";
+  if (
+    /^Ran 0 tests? across /m.test(output) ||
+    (BUN_RAN.test(output) &&
+      /^ *0 pass\r?$/m.test(output) &&
+      /^ *0 fail\r?$/m.test(output))
+  )
+    return "empty";
+  return "ready";
 };
 // A failed check of a TEST that prints its own lines, such as "FAIL  totals match  expected 3, got 4"
 const FAILED_CHECK = /^FAIL {2}(\S.*?)(?: {2}|$)/gm;
@@ -481,11 +485,12 @@ export const main = (argv: ReadonlyArray<string>) =>
       return 2;
     }
     const { original, result } = unchanged.success;
-    if (emptySelection(result)) {
+    const baseline = baselineOutcome(result);
+    if (baseline === "empty") {
       yield* stdio.err("No tests ran: check the filter and ignored paths.\n");
       return 2;
     }
-    if (Option.isNone(result.status) || result.status.value !== 0) {
+    if (baseline === "failed") {
       const detail = Option.match(result.status, {
         onNone: () => result.output,
         onSome: (status) =>

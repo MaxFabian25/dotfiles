@@ -2,7 +2,7 @@ public = true
 
 [source]
 local = "skills/planted-error-checks"
-tree = "sha256:2582a882dfb0d0d75788f9f1079e54258be359c0b753bf18e0d41d1a25815aea"
+tree = "sha256:08ccea49e5762c04a978a8d82dd29cd2772ba25e4a3bb3b2303fe6ba3bd9ab7b"
 
 [place]
 agents = true
