@@ -36,9 +36,10 @@ bun packages/cli/src/index.ts sync --public ./setup --private ../dotfiles-privat
 ```
 
 The default is check-only. Exit codes distinguish no drift, managed changes, attention, and incomplete
-reads. An apply backs up a file the sync installed and recorded, such as the rules or
-`~/.config/pstack/models.md`, reads the backup back, prints `Hand edit backed up before the release replaces it:`
-with that path and installs the release. For edited plugin and loose skill folders recorded at the same path,
+reads. When you edit a file the sync installed and recorded, such as the rules or
+`~/.config/pstack/models.md`, an apply saves and verifies a copy. It prints
+`Hand edit backed up before the release replaces it:` with the backup path and installs the release.
+For edited plugin and loose skill folders recorded at the same path,
 an apply checks for other blockers under the sync lock, then moves each edited folder to
 `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`. If a move or installation fails, sync restores missing
 folders and keeps backups where a replacement already exists. The log and pull receipt name both paths.
