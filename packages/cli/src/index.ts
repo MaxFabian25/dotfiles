@@ -326,6 +326,13 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
           backupEdits: (from, to) => {
             backups.push(`Edited copy moved aside: ${from} -> ${to}`);
           },
+          warn: (line, kind) => {
+            if (kind === "edited-backup") {
+              backups.push(line);
+            } else {
+              process.stderr.write(`${line}\n`);
+            }
+          },
           installTools: installTools(
             deviceRoots.home,
             stateFolder(deviceRoots.home),

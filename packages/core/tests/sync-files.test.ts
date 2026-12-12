@@ -161,6 +161,31 @@ describe("Files", () => {
     ).toEqual({ [settings]: { existed: true, backup: "0001-settings.json" } });
   });
 
+  test("the backup of a hand edit never replaces a copy already in the backup folder", () => {
+    const dir = root();
+    const backup = path.join(dir, "backup");
+    const rules = path.join(dir, "AGENTS.md");
+    fs.writeFileSync(rules, "edit\n");
+    fs.mkdirSync(backup);
+    fs.writeFileSync(path.join(backup, "0001-AGENTS.md"), "earlier edit\n");
+    const files = new Files(backup);
+    expect(() => files.keepSync(rules, bytes("edit\n"))).toThrow();
+    expect(fs.readFileSync(path.join(backup, "0001-AGENTS.md"), "utf8")).toBe(
+      "earlier edit\n",
+    );
+    expect(fs.readFileSync(rules, "utf8")).toBe("edit\n");
+  });
+
+  test("the backup of a hand edit is refused when the file no longer holds the edit", () => {
+    const dir = root();
+    const rules = path.join(dir, "AGENTS.md");
+    fs.writeFileSync(rules, "changed since\n");
+    const files = new Files(path.join(dir, "backup"));
+    expect(() => files.keepSync(rules, bytes("edit\n"))).toThrow(
+      ChangedDuringWriteError,
+    );
+  });
+
   test("a file edited while its new bytes are written beside it is left as edited", () => {
     const dir = root();
     const settings = path.join(dir, "settings.json");

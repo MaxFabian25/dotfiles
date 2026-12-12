@@ -928,8 +928,9 @@ describe("pull", () => {
     async () => {
       const p = pair();
       commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
-      // A folder in the file's place is left; an edited copy would be saved and replaced.
-      fs.mkdirSync(path.join(p.home, ".local/bin/tool"), { recursive: true });
+      const target = path.join(p.home, ".local/bin/tool");
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, "local edit\n");
       const syncLayer = Layer.succeed(
         SyncStep,
         SyncStep.of({
@@ -1290,6 +1291,26 @@ describe("pull", () => {
       detail: "1 written, 0 left",
     });
     expect(fs.readFileSync(delivered, "utf8")).toBe("tool 1\n");
+    fs.writeFileSync(delivered, "local edit\n");
+    const afterEdit = await runPull(p, {
+      runId: runIdOf("backed-up-home-file"),
+      apply: true,
+      platform: "darwin",
+    });
+    expect(afterEdit.exitCode).toBe(0);
+    expect(fs.readFileSync(delivered, "utf8")).toBe("tool 1\n");
+    const receipt = readPullRun(p, "backed-up-home-file");
+    if (receipt.status === "running") {
+      throw new Error("expected finished receipt");
+    }
+    const notices = receipt.attention.filter(
+      (entry) => entry.step === "home-files",
+    );
+    expect(notices).toHaveLength(1);
+    const prefix = "Home file edited by hand, backed up: ~/.local/bin/tool to ";
+    expect(notices[0]?.detail).toStartWith(prefix);
+    const backup = notices[0]?.detail.slice(prefix.length) ?? "";
+    expect(fs.readFileSync(backup, "utf8")).toBe("local edit\n");
   });
 
   test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {

@@ -36,15 +36,15 @@ bun packages/cli/src/index.ts sync --public ./setup --private ../dotfiles-privat
 ```
 
 The default is check-only. Exit codes distinguish no drift, managed changes, attention, and incomplete
-reads. A check reports unknown installations and local edits and changes nothing. An apply first checks
-that it can replace all edited copies. An edited configuration field, a link or an edit in a separate run
-folder still blocks the apply. Under the sync lock, it moves edited or unknown plugin folders, Codex roles,
-loose skills, rules and whole configuration files to `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`.
-It installs the release and reports both paths in the log and the pull receipt. If a move or installation
-fails, it restores missing paths and keeps backups for paths that already have a replacement.
-Hook approval is a separate native application
-decision, not something this tool grants. An apply does take back Codex's trust in the hooks of a plugin whose
-entry keeps them untrusted, and leaves the hooks' other settings.
+reads. An apply backs up a file the sync installed and recorded, such as the rules or
+`~/.config/pstack/models.md`, reads the backup back, prints `Hand edit backed up before the release replaces it:`
+with that path and installs the release. For edited plugin and loose skill folders recorded at the same path,
+an apply checks for other blockers under the sync lock, then moves each edited folder to
+`CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`. If a move or installation fails, sync restores missing
+folders and keeps backups where a replacement already exists. The log and pull receipt name both paths.
+Unknown content, links, edits to shared settings and edits in a separate run folder stay in place. Hook approval
+is a separate native application decision, not something this tool grants. An apply does take back Codex's
+trust in the hooks of a plugin whose entry keeps them untrusted, and leaves the hooks' other settings.
 
 An explicitly reviewed local plan can be applied with `--apply`. Backups and ownership receipts
 are device-local. A successful repeated apply must leave content and receipt timestamps unchanged.
@@ -212,13 +212,14 @@ bun packages/cli/src/index.ts pull --root . --private ../dotfiles-private --upda
 
 On Linux and macOS, a pull that sync did not block also copies each file under the private checkout's
 `config/agent-env/home/` to the same path under the home folder, with the source's executable bit.
-It replaces a copy only when the file is absent or still holds what a pull last delivered
-there, which `~/.local/state/dotfiles/home-files.json` records, and it saves each replaced copy under
-`~/.local/state/dotfiles/home-file-backups/`. A copy that was edited on the device, or that no pull delivered,
-is saved there too before the release replaces it, and the pull prints `Home file delivered over an edited copy`
-with the backup folder and the path. A link or folder in a file's place stays as it is: the pull prints
-`Home file left as it is` with its path, applies the rest, records the pair and exits 1. A pull removes no file
-that a release dropped from that folder. Without `--apply` it prints `Home file to deliver` for each file and exits 1.
+It saves each copy it replaces under `~/.local/state/dotfiles/home-file-backups/`, and
+`~/.local/state/dotfiles/home-files.json` records what a pull last delivered at each path. A copy that was edited
+on the device after a delivery is backed up first: the pull writes the edit to a new file in that run's backup
+folder, reads it back, prints `Home file edited by hand, backed up:` with the path and the backup, and then
+installs the release. A path the record does not name, as on a first pull, is taken over only where its file
+already matches; other content there stays, and the pull prints `Home file left as it is`, applies the rest,
+records the pair and exits 1. A pull removes no file that a release dropped from that folder. Without `--apply`
+it prints `Home file to deliver` for each file and exits 1.
 
 After the home files, a Linux pull points the `cua-driver` MCP server of Claude Code (`~/.claude.json`) and Codex
 (`~/.codex/config.toml`) at `~/.local/bin/cua-driver-defaults` when the private `config/cua-driver/mcp.toml` says

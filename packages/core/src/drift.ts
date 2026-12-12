@@ -78,9 +78,9 @@ export function verdictOf(kind: DifferenceKind): Verdict {
 }
 
 const APPROVE_HINT =
-  " · the merged release that installed them is the user's approval, so trust them again as dotfiles-private's skills/release-dotfiles/references/pulls.md says under \"Trusted Codex hooks\"";
+  ' · verify the installed hooks against the exact merged release before trusting them as described in dotfiles-private\'s skills/release-dotfiles/references/pulls.md under "Trusted Codex hooks"';
 const KEEP_HINT =
-  " · an applying pull backs up edited whole files and folders before installing the release; for a shared file, back it up and reconcile just the managed field before retrying";
+  " · an applying pull backs up edits to recorded files, plugin folders and loose skills; preserve unrecorded content and reconcile only the managed part of a shared file before retrying";
 const REREAD_HINT = " · fix the read this names, then pull again";
 
 export interface EntryRef {

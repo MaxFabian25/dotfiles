@@ -185,9 +185,11 @@ export type NativeInstall = (host: Host, identity: string) => void;
 /** Names source, or the release when null, as the plugin's source in the personal catalog. */
 export type CatalogPoint = (identity: string, source: string | null) => void;
 
+export type SyncWarning = (line: string, kind?: "edited-backup") => void;
+
 export interface ApplyOptions {
   // Where a step's notes go, a line each, as Python prints them to stderr.
-  readonly warn?: ((line: string) => void) | undefined;
+  readonly warn?: SyncWarning | undefined;
   readonly held?: HeldRetries | undefined;
 }
 
@@ -364,7 +366,7 @@ export class AcceptedApply {
   private installing = new Set<string>();
   private readonly staged: Array<string> = [];
   private refusedMove: StillHeldError | null = null;
-  private readonly warn: (line: string) => void;
+  private readonly warn: SyncWarning;
   private readonly held: HeldRetries;
 
   constructor(owner: AcceptedInstallations, options?: ApplyOptions) {
@@ -969,9 +971,28 @@ export class AcceptedApply {
       provenance: artifact.provenance,
     };
     const accepted = this.owner.receipt(artifact)?.accepted ?? null;
-    if (same(this.read(artifact, destination), prepared.target)) {
+    const installed = this.read(artifact, destination);
+    if (same(installed, prepared.target)) {
       this.accept(artifact, record, accepted, prepared.pending);
       return;
+    }
+    const handEdited = this.owner.handEdited(artifact, accepted, installed);
+    if (handEdited) {
+      const before = contents(destination);
+      if (
+        before === null ||
+        installed.kind !== "file" ||
+        bytesDigest(before) !== installed.sha256
+      ) {
+        throw new ConcurrentEditError({
+          message: `Content changed before backup: ${artifact.identity}`,
+        });
+      }
+      const copy = files.keepSync(destination, before);
+      this.warn(
+        `Hand edit backed up before the release replaces it: ${copy} holds what ${destination} held`,
+        "edited-backup",
+      );
     }
     const work = path.join(
       path.dirname(destination),
@@ -1006,6 +1027,9 @@ export class AcceptedApply {
         throw error;
       }
       this.tryPutBack(artifact, pending);
+      if (handEdited) {
+        this.restoreUnstartedFile(artifact, accepted, pending);
+      }
       if (
         error === this.refusedMove &&
         this.refusedMove !== null &&
@@ -1021,6 +1045,29 @@ export class AcceptedApply {
       });
     }
     this.accept(artifact, record, accepted, pending);
+  }
+
+  private restoreUnstartedFile(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+    pending: PendingRecord,
+  ): void {
+    try {
+      const current = this.owner.receipt(artifact);
+      if (
+        current !== null &&
+        same(current.accepted, accepted) &&
+        same(current.pending, pending) &&
+        same(pending.bindings, rebound(pending.bindings)) &&
+        this.owner.stopped(artifact, pending) === "unstarted"
+      ) {
+        this.save(artifact, accepted);
+      }
+    } catch (error) {
+      this.warn(
+        `Pending replacement retained for ${artifact.identity}: ${failureText(error)}`,
+      );
+    }
   }
 
   private writeFile(

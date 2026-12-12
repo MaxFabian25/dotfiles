@@ -103,6 +103,9 @@ echo '{"installed":[],"available":[]}'
       path.join(d.home, ".codex", "config.toml"),
       "[features]\nremote_plugin = false\n",
     );
+    const hosts = { CODEX_CLI: fake, CLAUDE_CLI: fake };
+    const first = d.run(["--apply"], hosts);
+    expect(first.code).toBe(0);
     const rules = write(
       path.join(d.home, ".codex", "AGENTS.md"),
       "My rules.\n",
@@ -110,14 +113,16 @@ echo '{"installed":[],"available":[]}'
     const ending = path.join(d.home, "ending.json");
     const blocked = d.run(["--apply"], { CODEX_CLI: fake });
     expect(blocked.stdout).toContain("host-absent");
-    expect(blocked.stdout).toContain("local-edit");
     expect(blocked.code).toBe(3);
     expect(fs.readFileSync(rules, "utf8")).toBe("My rules.\n");
-    expect(blocked.stderr).not.toContain("moved aside");
-    const hosts = { CODEX_CLI: fake, CLAUDE_CLI: fake };
+    expect(blocked.stderr).not.toContain("Hand edit backed up");
     const installed = d.run(["--apply", "--ending", ending], hosts);
-    expect(installed.stderr).toContain(`Edited copy moved aside: ${rules} -> `);
-    const backup = /moved aside: .* -> (.+)/u.exec(installed.stderr)?.[1] ?? "";
+    const notice =
+      /Hand edit backed up before the release replaces it: (.+) holds what (.+) held/u.exec(
+        installed.stderr,
+      );
+    expect(notice?.[2]).toBe(fs.realpathSync(rules));
+    const backup = notice?.[1] ?? "";
     expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
     expect(fs.readFileSync(rules, "utf8")).toBe("Shared rules.\n");
     expect(JSON.parse(fs.readFileSync(ending, "utf8"))).toMatchObject({
@@ -127,14 +132,14 @@ echo '{"installed":[],"available":[]}'
         attention: [
           {
             kind: "edited-backup",
-            detail: `Edited copy moved aside: ${rules} -> ${backup}`,
+            detail: notice?.[0],
           },
         ],
       },
     });
     const again = d.run(["--apply"], hosts);
     expect(again.code).toBe(0);
-    expect(again.stderr).not.toContain("moved aside");
+    expect(again.stderr).not.toContain("Hand edit backed up");
     expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
   },
   CHILD_RUNS,

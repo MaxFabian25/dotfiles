@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
 import { Clock, Effect, Exit, Schema } from "effect";
-import type { HeldMoveError } from "./accepted-apply.ts";
+import type { HeldMoveError, SyncWarning } from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
 import type {
   AcceptedInstallationsOptions,
@@ -290,7 +290,7 @@ export interface ApplySyncOptions extends PlanOptions {
   readonly installRuntime?: RuntimeInstaller | undefined;
   // The proposed runtime configuration's validation; validateRuntime with proposed by default.
   readonly validateProposed?: RuntimeValidator | undefined;
-  readonly warn?: ((line: string) => void) | undefined;
+  readonly warn?: SyncWarning | undefined;
   readonly held?: HeldRetries | undefined;
   // What the lock's holder note names this run as.
   readonly command?: string | undefined;
@@ -432,7 +432,15 @@ export const applySync = Effect.fn("applySync")(function* (
     } satisfies ApplyResult;
   }).pipe(
     Effect.onExit((exit) =>
-      Effect.sync(() => finishMoves(moved, Exit.isFailure(exit), options)),
+      Effect.sync(() =>
+        finishMoves(
+          moved,
+          Exit.isFailure(exit) ||
+            exit.value.held.length > 0 ||
+            exit.value.plan.blocked.length > 0,
+          options,
+        ),
+      ),
     ),
   );
   return yield* lock

@@ -94,14 +94,6 @@ export type ArtifactKind =
   | "opencode"
   | "antigravity";
 
-// The kinds whose artifact owns its whole path, which a pull may move aside when someone edited it.
-const WHOLE_PATH_KINDS: ReadonlySet<ArtifactKind> = new Set<ArtifactKind>([
-  "plugin",
-  "role",
-  "loose",
-  "file",
-]);
-
 // One thing a sync installs and keeps a receipt for: a plugin's cache folder, an aligned build, a
 // Codex role, a loose skill, the rules file, a projection or a configuration.
 export interface Artifact {
@@ -912,6 +904,25 @@ export class AcceptedInstallations {
     return { accepted, read, verified };
   }
 
+  // A file this engine installed and recorded where it is, edited since. Apply keeps a copy it has read
+  // back and installs the release over it. Content the engine never recorded there stays unverified.
+  handEdited(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+    actual: unknown,
+  ): boolean {
+    return (
+      (artifact.kind === "file" || artifact.kind === "role") &&
+      accepted !== null &&
+      samePath(accepted.path, artifact.current) &&
+      isPlainRecord(accepted.image) &&
+      accepted.image["kind"] === "file" &&
+      isPlainRecord(actual) &&
+      actual["kind"] === "file" &&
+      !this.unchanged(artifact, actual, accepted.image)
+    );
+  }
+
   baseline(
     artifact: Artifact,
     accepted: AcceptedRecord | null,
@@ -921,6 +932,7 @@ export class AcceptedInstallations {
     const actual = read(artifact.current);
     if (
       isMissing(actual) ||
+      this.handEdited(artifact, accepted, actual) ||
       (accepted !== null &&
         samePath(accepted.path, artifact.current) &&
         this.unchanged(artifact, actual, accepted.image)) ||
@@ -1166,6 +1178,12 @@ export class AcceptedInstallations {
         if (isMissing(actual)) {
           return assessed("missing", "Recreate an absent managed artifact");
         }
+        if (this.handEdited(artifact, accepted, actual)) {
+          return assessed(
+            "changed",
+            "Back up the hand edit, then install the release over it",
+          );
+        }
         if (accepted.intent !== artifact.intent) {
           return assessed(
             "changed",
@@ -1336,35 +1354,40 @@ export class AcceptedInstallations {
     return outcome;
   }
 
-  // Only edits at a managed whole path can move. A shared field, pending swap,
-  // linked copy or edit in a separate run folder still needs attention.
+  // Files have their own verified copy step. Move only folders previously
+  // installed at this path, never a link, an unfinished swap or a run folder.
   editedPaths(
     observations: Readonly<Partial<Record<Host, Observation>>>,
   ): ReadonlyArray<string> {
     const paths: Array<string> = [];
     for (const artifact of this.artifacts(observations)) {
-      if (!WHOLE_PATH_KINDS.has(artifact.kind) || isLinked(artifact.current)) {
+      if (
+        (artifact.kind !== "plugin" && artifact.kind !== "loose") ||
+        isLinked(artifact.current)
+      ) {
         continue;
       }
-      let accepted: AcceptedRecord | null;
-      let actual: Image;
       try {
         const receipt = this.receipt(artifact);
-        if (receipt !== null && receipt.pending !== null) {
+        const accepted = receipt?.accepted;
+        if (
+          receipt?.pending !== null ||
+          !accepted ||
+          !samePath(accepted.path, artifact.current) ||
+          !isPlainRecord(accepted.image) ||
+          accepted.image["kind"] !== "tree"
+        ) {
           continue;
         }
-        accepted = receipt?.accepted ?? null;
-        actual = this.read(artifact);
+        const actual = this.read(artifact);
+        if (
+          actual.kind !== "tree" ||
+          this.unchanged(artifact, actual, accepted.image)
+        ) {
+          continue;
+        }
       } catch {
         // An unreadable receipt or copy stays for the plan to report.
-        continue;
-      }
-      if (
-        isMissing(actual) ||
-        (accepted !== null &&
-          samePath(accepted.path, artifact.current) &&
-          this.unchanged(artifact, actual, accepted.image))
-      ) {
         continue;
       }
       let edited: boolean;

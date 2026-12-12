@@ -310,14 +310,28 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
   });
 
-  test("edits to the rules and a loose skill are protected (test_role_rules_and_loose_preplan_edits_are_protected)", async () => {
+  test("an edited loose skill blocks, and the edited rules file is a change that backs up the edit", async () => {
     const f = fixture();
     acceptAll(f);
     write(f.rules, "Edited rules.\n");
     write(path.join(f.loose, "notes.md"), "mine\n");
     expect(await inspect(f)).toEqual([
       "local-edit codex:LOOSE_SKILL:{codex_home}/skills/loose: Installed bytes differ from the accepted image",
-      `local-edit rules:${f.rules}: Installed bytes differ from the accepted image`,
+      `changed rules:${f.rules}: Back up the hand edit, then install the release over it`,
+    ]);
+  });
+
+  test("an edited rules file whose release changed is a change that backs up the edit", async () => {
+    const f = fixture();
+    acceptAll(f);
+    const o = owner(f);
+    const identity = `rules:${f.rules}`;
+    const receipt = storedReceipt(o, identity);
+    receipt.accepted["intent"] = `sha256:${"0".repeat(64)}`;
+    writeReceipt(o, identity, receipt);
+    write(f.rules, "Edited rules.\n");
+    expect(await inspect(f)).toEqual([
+      `changed ${identity}: Back up the hand edit, then install the release over it`,
     ]);
   });
 
@@ -351,21 +365,21 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
   });
 
-  test("a whole path without a receipt can be backed up without mutating it during planning", () => {
+  test("planning leaves unrecorded paths out of the automatic backup list", () => {
     const f = fixture();
     accept(f, "plugin:codex:kit@personal");
     write(path.join(f.loose, "SKILL.md"), "Someone else's skill.\n");
     write(f.rules, "Someone else's rules.\n");
-    expect(owner(f).editedPaths({ codex: inStep(f) })).toEqual([
-      f.loose,
-      f.rules,
-    ]);
+    expect(owner(f).editedPaths({ codex: inStep(f) })).toEqual([]);
+    expect(fs.readFileSync(path.join(f.loose, "SKILL.md"), "utf8")).toBe(
+      "Someone else's skill.\n",
+    );
     expect(fs.readFileSync(f.rules, "utf8")).toBe("Someone else's rules.\n");
   });
 
-  test("a linked working copy is not moved aside, with or without a receipt", async () => {
+  test("a linked working copy stays in place even with an installation receipt", () => {
     const f = fixture();
-    accept(f, "plugin:codex:kit@personal");
+    acceptAll(f);
     const elsewhere = path.join(f.dir, "working-copy");
     fs.cpSync(f.loose, elsewhere, { recursive: true });
     write(path.join(elsewhere, "SKILL.md"), "Mine.\n");
