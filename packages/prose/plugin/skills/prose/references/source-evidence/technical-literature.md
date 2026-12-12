@@ -13,3 +13,9 @@ requirements. It also describes design and development practices that enable loc
 Prose independently adapts the Microsoft guide's error and status-message guidance within its
 Windows Admin Center scope. The guide does not establish a general taxonomy of software
 messages.
+
+## Testing a guide
+
+Vercel's preview check asks whether a model can complete a task from the page alone. The
+[walkthrough](../diataxis.md#test-the-task-from-the-page) adapts this idea to the intended reader
+and the guide's stated prerequisites. The instructions for retesting and reporting gaps are local.

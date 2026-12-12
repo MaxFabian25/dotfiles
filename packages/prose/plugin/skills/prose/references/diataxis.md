@@ -27,6 +27,16 @@ distinct unit or subsection. Link that material from the point where the reader 
 Keep navigation suited to the product and readers. Create a type when its reader need exists, not
 only to make the set symmetrical.
 
+## Test the task from the page
+
+For a tutorial, how-to guide or runbook, start with only the stated prerequisites. Follow the
+rendered page in order, as its intended reader would. Use the existing walkthrough for this check
+when one is part of the review. Verify each promised result, including the final outcome.
+
+If a step relies on information outside the page, identify the gap and retest the affected path
+after the correction. For example, a build may depend on an environment variable that the author
+already set. If a step needs access or approval you lack, report which results remain unverified.
+
 ## Tutorials
 
 A tutorial gives a learner a practical learning experience.
@@ -37,7 +47,6 @@ A tutorial gives a learner a practical learning experience.
 - Produce visible results early and often. State the expected result after each meaningful action.
 - Prompt the learner to notice important effects.
 - Keep choices, exhaustive reference, and extended explanation in linked material.
-- Test the complete tutorial from its stated starting state.
 
 Complete this type when a learner can follow the path and obtain every promised result in the
 stated environment.
@@ -85,4 +94,5 @@ Complete this type when the reader can relate the subject to its context, reason
 without performing a task.
 
 Complete this branch when every unit has one recorded primary type and meets its type criterion.
+For each task, report the outcome of the walkthrough and any unverified steps.
 Place secondary material in a distinct unit and link it from the point of need.

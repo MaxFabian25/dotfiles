@@ -160,6 +160,171 @@ const plantWith = async (
   return { status, lines: splitLines(stdio.text()) };
 };
 
+describe("baseline coverage", () => {
+  const ts = { source: "value.ts", test: "value.test.ts" };
+  const empty = "No tests ran: check the filter and ignored paths.";
+
+  withPython("an empty unittest selection stops before scoring", () => {
+    const result = plant([TRIPLED], ["--", "-k", "unmatched"]);
+    expect([result.status, result.lines]).toEqual([2, []]);
+    expect(result.error).toContain(empty);
+  });
+
+  for (const [label, runner] of [
+    ["native exit", "unittest.main()"],
+    ["exit 5", "unittest.main(exit=False)\nsys.exit(5)"],
+    ["exit disabled", "unittest.main(exit=False)"],
+  ] as const) {
+    withPython(
+      `a unittest setup error keeps its traceback at zero tests (${label})`,
+      () => {
+        fs.writeFileSync(
+          path.join(root, "code/test_value.py"),
+          TEST.replace(
+            "    def test_double",
+            '    @classmethod\n    def setUpClass(cls):\n        raise RuntimeError("fixture could not start")\n\n    def test_double',
+          ).replace("unittest.main()", runner),
+        );
+        const result = plant([TRIPLED]);
+        expect([result.status, result.lines]).toEqual([2, []]);
+        expect(result.error).toContain("RuntimeError: fixture could not start");
+        expect(result.error).not.toContain(empty);
+      },
+    );
+  }
+
+  const forced = { ...ts, env: { FORCE_COLOR: "1" } };
+  for (const [label, file, args] of [
+    ["skipped", TS_TEST.replaceAll("test(", "test.skip("), []],
+    ["unmatched", TS_TEST, ["--", "-t", "absent", "--pass-with-no-tests"]],
+  ] as const) {
+    test(`Bun with forced colour stops on ${label} tests`, () => {
+      fs.writeFileSync(path.join(root, "code/value.test.ts"), file);
+      const result = plant([TS_TRIPLED], args, forced);
+      expect([result.status, result.lines]).toEqual([2, []]);
+      expect(result.error).toContain(empty);
+    });
+  }
+
+  test("Bun with forced colour still names the failing test", () => {
+    const result = plant([TS_TRIPLED], [], forced);
+    expect([result.status, result.lines]).toEqual([
+      0,
+      ["CAUGHT triples: doubles failed", "1 of 1 plants caught"],
+    ]);
+  });
+
+  test("Bun must execute a test, including when a filter matches nothing", () => {
+    expect(plant([TS_TRIPLED], ["--", "-t", "doubles"], ts).status).toBe(0);
+    for (const [file, args] of [
+      [TS_TEST, ["--", "-t", "unmatched"]],
+      ["export const empty = true;", []],
+      [TS_TEST.replaceAll("test(", "test.skip("), []],
+    ] as const) {
+      fs.writeFileSync(path.join(root, "code/value.test.ts"), file);
+      const result = plant([TS_TRIPLED], args, ts);
+      expect([result.status, result.lines]).toEqual([2, []]);
+      expect(result.error).toContain(empty);
+    }
+  });
+
+  test("Bun preserves the failure when every selected test fails", () => {
+    fs.writeFileSync(
+      path.join(root, "code/value.ts"),
+      TS_SOURCE.replace("n * 2", "n * 4"),
+    );
+    const result = plant([TS_TRIPLED], ["--", "-t", "doubles"], ts);
+    expect([result.status, result.lines]).toEqual([2, []]);
+    expect(result.error).toContain("(fail) doubles");
+    expect(result.error).not.toContain(empty);
+  });
+
+  const lint = { source: ".ignored/value.ts", test: ".ignored/lint.ts" };
+  const control = ["no-debugger", "n * 2", "{ debugger; return n * 2; }"];
+  const cases = [TS_TRIPLED, control];
+  const flag = ["--lint-control=no-debugger"];
+  const setup = (checker: string) => {
+    const dir = path.join(root, "code/.ignored");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "value.ts"), TS_SOURCE);
+    fs.writeFileSync(path.join(dir, "lint.ts"), checker);
+    fs.writeFileSync(path.join(dir, ".oxlintrc.json"), "{}");
+  };
+
+  test("a real lint control runs in a visible copy before scoring only the remaining plants", () => {
+    setup(String.raw`
+      import { basename } from "node:path";
+      if (basename(process.cwd()).startsWith(".")) process.exit(0);
+      const run = Bun.spawnSync([process.execPath, "--no-env-file", process.argv[2],
+        "--format", "unix", "-c", ".oxlintrc.json", "-D", "no-debugger", "value.ts"], {timeout: 10000});
+      if (/^value\.ts:.*eslint\(no-debugger\)/m.test(run.stdout.toString())) console.log("FAIL  no-debugger  value.ts");
+      console.error(run.stderr.toString());
+      process.exit(run.exitCode ?? 2);
+    `);
+    const result = plant(
+      cases,
+      [...flag, "--", path.join(REPO, "node_modules/oxlint/bin/oxlint")],
+      lint,
+    );
+    expect([result.status, result.lines], result.error).toEqual([
+      1,
+      ["MISSED triples", "0 of 1 plants caught"],
+    ]);
+    expect(result.error).toContain("Verified lint control");
+  }, 30000);
+
+  test("after the control, only an exit-one diagnostic on the tested path earns credit", () => {
+    for (const [status, target] of [
+      [2, "value.ts"],
+      [1, "other.ts"],
+      [1, "value.ts"],
+    ] as const) {
+      setup(`const source = await Bun.file("value.ts").text();
+        if (source.includes("debugger")) {
+          console.log("FAIL  no-debugger  value.ts"); process.exit(1);
+        }
+        if (source.includes("n * 3")) {
+          console.log("FAIL  no-triples  ${target}"); process.exit(${String(status)});
+        }`);
+      const result = plant(cases, flag, lint);
+      const caught = status === 1 && target === "value.ts";
+      expect(result.error).toContain("Verified lint control");
+      expect(result.status).toBe(caught ? 0 : 1);
+      expect(result.lines[0]).toStartWith(
+        caught ? "CAUGHT triples" : "CRASHED triples",
+      );
+      expect(result.lines[1]).toBe(
+        caught ? "1 of 1 plants caught" : "0 of 1 plants caught",
+      );
+    }
+  }, 30000);
+
+  test("a silent, misdirected or broken checker cannot earn a score", () => {
+    for (const [status, message] of [
+      [0, ""],
+      [1, "FAIL  no-debugger  other.ts"],
+      [1, "FAIL  wrong  value.ts"],
+      [2, "FAIL  no-debugger  value.ts"],
+      [1, "checker crashed"],
+    ] as const) {
+      setup(`if ((await Bun.file("value.ts").text()).includes("debugger")) {
+        console.log(${JSON.stringify(message)}); process.exit(${String(status)}); }`);
+      const result = plant(cases, flag, lint);
+      expect([result.status, result.lines]).toEqual([2, []]);
+      expect(result.error).toContain("Lint control failed");
+      if (message) expect(result.error).toContain(message);
+    }
+    for (const invalid of [
+      [control],
+      [TS_TRIPLED],
+      [...cases, control],
+      [TS_TRIPLED, ["no-debugger", "missing", "new"]],
+    ]) {
+      expect(plant(invalid, flag, lint).status).toBe(2);
+    }
+  }, 30000);
+});
+
 describe("plant figures", () => {
   test("the estimate multiplies the figures it prints", () => {
     expect(estimate(0.26, Option.some(0.14), 2, 3)).toBe(

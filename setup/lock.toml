@@ -91,8 +91,8 @@ codex = { version = "0.1.0+upstream.ced39776fdf8.codex1", tree = "sha256:dd58dba
 claude = { version = "0.1.0+codex-aligned.f6c9d03c5fcf", tree = "sha256:7f6768983aa85ee443f728165e7065076ccb34b10e442535e68f7380419730fc" }
 
 [planted-error-checks]
-intent = "sha256:375f7e9b789260309749900b03f167b67a286d2b705d1d08fcd1d447a9f87edc"
-placements = { agents = "sha256:4ea6ab33f279f7d943a124fbe7995a503967c973347fe637342d8f192bbe4e83", claude = "sha256:4ea6ab33f279f7d943a124fbe7995a503967c973347fe637342d8f192bbe4e83" }
+intent = "sha256:984a46c0433257d79370ce3a77c21b02eb7ede01cc9418e4ec846865dfdd0f65"
+placements = { agents = "sha256:08ccea49e5762c04a978a8d82dd29cd2772ba25e4a3bb3b2303fe6ba3bd9ab7b", claude = "sha256:08ccea49e5762c04a978a8d82dd29cd2772ba25e4a3bb3b2303fe6ba3bd9ab7b" }
 
 [powerpoint-com-wsl]
 intent = "sha256:7b45fb8d0999e53990bf362c4d4466333594485028d7713cd16364e80e647aa5"
@@ -102,9 +102,9 @@ placements = { agents = "sha256:a87e24325f294a38f5c598b1490a77ab8771fd4bade84408
 intent = "sha256:0ed2c0e168ba151097399cfcf6e5e064dd1089b87cda571324a89ceb9f30f5d8"
 
 [prose]
-intent = "sha256:af466e19ddc8c670ee1acf6953c147073e62569e44ff458255e3fed0f1c5052c"
-codex = { version = "0.4.5+dotfiles.20261205.explicit.ae076fd2eeadb83c", tree = "sha256:4c9a2e53534b936923aaddf917997bd491d47691d4d2988b733909f36bdff428" }
-claude = { version = "0.4.5+codex-aligned.614a8cfea1f6", tree = "sha256:48a006de46cb1ecc8ad25b966c1f2d62db36451cce9a093c71c5a5ecae656c9f" }
+intent = "sha256:7337c6830d06e487e6fc772e9670a4bbca8804f50610f8fba6d31c7af801b0e3"
+codex = { version = "0.4.6+dotfiles.20261212.explicit.8db0e32a004dd719", tree = "sha256:9afe2003aeacf1b8b8fd879441ef698f90127e46953125bd8e4169cbc4890302" }
+claude = { version = "0.4.6+codex-aligned.8f1c61baaf61", tree = "sha256:fc07ea0ec416da666d19e51dad9fc1cc476e7b3161fc18f08bb5ae53fed2bd0f" }
 
 [pstack]
 intent = "sha256:65483f6033703127d3556bf8652d5ef292f708f4a08934073fe28ba9c76dca85"
