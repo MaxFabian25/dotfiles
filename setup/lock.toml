@@ -14,8 +14,8 @@ codex = { version = "1.0.0", tree = "sha256:5caa85c44063da3ed0ea688bc7d337ffe673
 claude = { version = "1.0.0", tree = "sha256:5caa85c44063da3ed0ea688bc7d337ffe67340c6b7046b50e6255fc466536465" }
 
 [cli-creator]
-intent = "sha256:4d8d3b6f9e654128b9683f8a4e7798a8d618343468ebcaa0ef086e7fa2db3eea"
-placements = { claude = "sha256:4bc35b38a4df2107fec05646bcc8d3aaa8642286491512b7253f1b8c9659ab86", codex = "sha256:883d8c49c89302f2189a310c76ec001b6f1236a85ed87cb197c8a22f039bb7c6" }
+intent = "sha256:703fbb22d3b7c4d48a5574e5ac52750db59a4c8e97064b1f0a42bcb10076cb4f"
+placements = { claude = "sha256:9db0db25ca14b5da041bd191a89aab97f3baf23a65d0bb991d416b2e505cdaf8", codex = "sha256:068a08c8699e18708fd5fb1671f65bd04b27bfcd440deb96868eb170ab9212ce" }
 
 [codex]
 intent = "sha256:31768ccdb8852caff58d0db5329109e7ed2d4f292e9a3024df2bad725c82f7f8"

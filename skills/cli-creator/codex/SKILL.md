@@ -16,8 +16,7 @@ Choose a runtime that fits the source and installed toolchains. Respect the user
 Load only the runtime reference you choose:
 
 - [Rust](references/runtime-rust.md) for a standalone compiled binary.
-- [TypeScript/Node](references/runtime-typescript.md) when an SDK, auth helper, or existing Node tooling is useful.
-- [Python](references/runtime-python.md) for Python tooling or local data and file transformations.
+- [TypeScript (Effect 4 on Bun)](references/runtime-typescript.md) when an SDK, auth helper, local data/file transform, or existing Bun/TypeScript tooling is useful.
 
 Load source guidance only when it applies:
 

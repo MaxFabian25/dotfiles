@@ -1,13 +1,13 @@
-# TypeScript and Node CLI setup
+# TypeScript (Effect 4 on Bun) CLI setup
 
-Use this reference after choosing TypeScript or Node. Inspect the installed runtime, package manager, and existing repo conventions before scaffolding. If required tooling is missing, use another suitable installed runtime or obtain authorization to install it.
+Use this reference after choosing TypeScript on Bun. Check that `bun` is available and inspect existing repo conventions before scaffolding. If required tooling is missing, use another suitable installed runtime or obtain authorization to install it.
 
-Use the libraries the task needs:
+Use Effect 4 on Bun for the capabilities the task needs:
 
-- `commander` or `cac` for arguments and help.
-- Native `fetch`, the official SDK, or an existing HTTP helper for API calls.
-- `zod` where external payload validation prevents real breakage.
-- A `package.json` `bin` entry for the installed command.
-- `tsup`, `tsx`, or `tsc` following the repo's convention.
+- `bun` as the runtime, package manager (`bun.lock`), formatter (`bun fmt`), and test runner (`bun test` with `bun:test`).
+- `effect` (Effect 4) for typed services, error handling, and `Schema` (imported from `effect`) for external payload and config validation.
+- Native `fetch`, Effect's HTTP client, the official SDK, or an existing HTTP helper for API calls.
+- `bun build` (or `bun build --compile`) to bundle or compile the CLI, plus a `package.json` `bin` entry when packaged.
+- `effect-tsgo tsc --noEmit` for typechecking.
 
-Document installation using the chosen package manager, such as build followed by `pnpm link --global`, or provide a wrapper in `~/.local/bin`. Verify that the installed command finds its runtime and packaged files outside the source directory.
+Document installation via `bun build` into `~/.local/bin` (a compiled binary or a small `bun` wrapper) or `bun link`. Verify that the installed command finds its runtime and packaged files outside the source directory.

@@ -32,14 +32,13 @@ If it exists, choose a clearer install name or ask the user.
 Before choosing, inspect the user's machine and source material:
 
 ```bash
-command -v cargo rustc node pnpm npm python3 uv || true
+command -v cargo rustc bun || true
 ```
 
 Then choose the least surprising toolchain:
 
-- Default to **Rust** for a durable CLI Claude Code should run from any repo: one fast binary, strong argument parsing, good JSON handling, easy copy/install into `~/.local/bin`.
-- Use **TypeScript/Node** when the official SDK, auth helper, browser automation library, or existing repo tooling is the reason the CLI can be better.
-- Use **Python** when the source is data science, local file transforms, notebooks, SQLite/CSV/JSON analysis, or Python-heavy admin tooling that can still be installed as a durable command.
+- Default to **Rust** for a durable standalone compiled binary Claude Code should run from any repo: one fast binary, strong argument parsing, good JSON handling, easy copy/install into `~/.local/bin`.
+- Use **TypeScript (Effect 4 on Bun)** (`bun`, `effect`) when an official TypeScript SDK, auth helper, browser automation library, local data/file transform, or existing Bun/TypeScript repo tooling makes the CLI faster to build and maintain.
 
 Do not pick a language that adds setup friction unless it materially improves the CLI. If the best language is not installed, either install the missing toolchain (without asking on the Mac and the Omarchy laptop; with the user's approval on the work PC) or choose the next-best installed option.
 
@@ -95,7 +94,7 @@ Use screenshots to infer workflow, UI vocabulary, fields, and confirmation point
 
 If a live write is needed for confidence, ask first and make it reversible or draft-only.
 
-When the source is an existing script or shell history, split the working invocation into real phases: setup, discovery, download/export, transform/index, draft, upload, poll, live write. Preserve the flags, paths, and environment variables the user already relies on, then wrap the repeatable phases with stable IDs, bounded JSON, and file outputs.
+When the source is an existing script or shell history, split the working invocation into real phases: setup, discovery, download/export, transform/index, draft, upload, poll, live write. Preserve the flags, paths, and environment variables the user already relies on, then wrap the repeatable phases with stable IDs, bounded JSON, and file outputs. When migrating an existing legacy Python script into a durable CLI, rewrite it in Effect 4 on Bun or Rust rather than keeping Python as the CLI runtime.
 
 For raw escape hatches, support read-only calls first. Do not run raw non-GET/HEAD requests against a live service unless the user asked for that specific write.
 
@@ -117,29 +116,17 @@ When building in Rust, use established crates instead of custom parsers:
 
 Add a `Makefile` target such as `make install-local` that builds release and installs the binary into `~/.local/bin`.
 
-## TypeScript/Node Defaults
+## TypeScript (Effect 4 on Bun) Defaults
 
-When building in TypeScript/Node, keep the CLI installable as a normal command:
+When building in TypeScript, use Effect 4 on Bun and keep the CLI installable as a normal command:
 
-- `commander` or `cac` for commands and help
-- native `fetch`, the official SDK, or the user's existing HTTP helper for API calls
-- `zod` only where external payload validation prevents real breakage
-- `package.json` `bin` entry for the installed command
-- `tsup`, `tsx`, or `tsc` using the repo's existing convention
+- `bun` as package manager, runtime, test runner (`bun test` with `bun:test`), and formatter (`bun fmt`)
+- `effect` (Effect 4) for typed services, error handling, and `Schema` (imported from `effect`) for external payload and config validation
+- native `fetch`, Effect's HTTP client, the official SDK, or the user's existing HTTP helper for API calls
+- `bun build` (or `bun build --compile`) to bundle or compile the CLI, plus a `package.json` `bin` entry when packaged
+- `effect-tsgo tsc --noEmit` for typechecking
 
-Add an install path such as `pnpm install`, `pnpm build`, and `pnpm link --global`, or a `Makefile` target that installs a small wrapper into `~/.local/bin`.
-
-## Python Defaults
-
-When building in Python, prefer boring standard-library pieces unless the workflow needs more:
-
-- `argparse` for commands and help, or `typer` when subcommands would otherwise get messy
-- `urllib.request` / `urllib.parse`, `requests`, or `httpx` for HTTP, matching what is already installed or already used nearby
-- `json`, `csv`, `sqlite3`, `pathlib`, and `subprocess` for local files, exports, databases, and existing scripts
-- `pyproject.toml` console script or a small executable wrapper for the installed command
-- `uv` or a virtualenv only when dependencies are actually needed
-
-Add a `Makefile` target such as `make install-local` that installs the command on PATH and document whether it depends on `uv`, a virtualenv, or only system Python.
+Add an install path such as a `Makefile` target that runs `bun build` and installs the compiled binary or a small `bun` wrapper into `~/.local/bin`, or `bun link` when appropriate.
 
 ## Companion Skill
 
