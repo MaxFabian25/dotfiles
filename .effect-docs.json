@@ -1,3 +1,4 @@
 {
-  "ignorePaths": [".sync"]
+  "ignorePaths": [".sync"],
+  "allowedDocsSubdirs": ["agents"]
 }
