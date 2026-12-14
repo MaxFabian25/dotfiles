@@ -1168,22 +1168,25 @@ describe("Codex split listing and remote app-server RPC", () => {
           }
           expect(resolveCodexCli(undefined, env, "linux")).toBe(localBin);
 
-          // PATH beats user-bin fallbacks when codex is on env.PATH.
-          const pathDir = path.join(dir, "custom-bin");
-          const pathCodex = path.join(pathDir, "codex");
-          fs.mkdirSync(pathDir, { recursive: true });
-          fs.writeFileSync(pathCodex, "#!/bin/sh\n", {
-            encoding: "utf8",
-            mode: 0o755,
-          });
-          expect(
-            resolveCodexCli(undefined, { HOME: dir, PATH: pathDir }, "linux"),
-          ).toBe(pathCodex);
+          // PATH beats user-bin fallbacks when codex is on env.PATH, and win32 does not probe POSIX fallbacks.
+          // Guard with process.platform !== "win32" because Windows temp paths contain drive-letter colons
+          // (incompatible with POSIX ":" PATH splitting) and real win32 probes live Appx packages via PowerShell.
+          if (process.platform !== "win32") {
+            const pathDir = path.join(dir, "custom-bin");
+            const pathCodex = path.join(pathDir, "codex");
+            fs.mkdirSync(pathDir, { recursive: true });
+            fs.writeFileSync(pathCodex, "#!/bin/sh\n", {
+              encoding: "utf8",
+              mode: 0o755,
+            });
+            expect(
+              resolveCodexCli(undefined, { HOME: dir, PATH: pathDir }, "linux"),
+            ).toBe(pathCodex);
 
-          // win32 does not probe POSIX ~/.local/bin fallback.
-          expect(() => resolveCodexCli(undefined, env, "win32")).toThrow(
-            "codex CLI not found",
-          );
+            expect(() => resolveCodexCli(undefined, env, "win32")).toThrow(
+              "codex CLI not found",
+            );
+          }
 
           expect(() =>
             resolveCodexCli(
