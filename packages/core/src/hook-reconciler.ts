@@ -51,6 +51,7 @@ export const HookSpecSchema = Schema.Struct({
   id: Schema.NonEmptyString,
   event: HookEventSchema,
   group: HookGroupKindSchema,
+  antigravityGroup: Schema.optional(Schema.NonEmptyString),
   matcher: Schema.optional(Schema.String),
   matchers: Schema.optional(HarnessStringMapSchema),
   command: Schema.NonEmptyString,
@@ -69,6 +70,9 @@ export const HookTableSchema = Schema.Struct({
   schema: Schema.Literal(1),
   hooks: Schema.Array(HookSpecSchema),
   retiredTokens: Schema.optional(Schema.Array(Schema.NonEmptyString)),
+  retiredAntigravityGroups: Schema.optional(
+    Schema.Array(Schema.NonEmptyString),
+  ),
 });
 export type HookTable = typeof HookTableSchema.Type;
 
@@ -82,6 +86,7 @@ export interface HookRenderContext {
   readonly runtimePath?: string | undefined;
   readonly bundlePath?: string | undefined;
   readonly adapterPath?: string | undefined;
+  readonly launcherCmd?: string | undefined;
 }
 
 export interface RenderedCommandHook {
@@ -105,6 +110,18 @@ export type RenderedAntigravityHooks = Readonly<
   Record<string, Readonly<Record<string, ReadonlyArray<RenderedHookGroup>>>>
 >;
 
+export type RenderedAntigravityHooksDocument = Readonly<
+  Record<
+    string,
+    Readonly<
+      Record<
+        string,
+        ReadonlyArray<RenderedHookGroup> | ReadonlyArray<RenderedCommandHook>
+      >
+    >
+  >
+>;
+
 export interface RenderedOpencodeHookEntry {
   readonly id: string;
   readonly event: HookEvent;
@@ -126,30 +143,50 @@ export function computeWslHome(home: string): string {
   return `/mnt/${match[1].toLowerCase()}/${rest}`;
 }
 
+const HOOK_TEMPLATE_TOKEN_RE =
+  /\{(?:home|wsl_home|runtime|bundle|adapter|launcher)\}/gu;
+
 export function expandHookTemplate(
   template: string,
   ctx: HookRenderContext,
 ): string {
-  const homePosix = toPosixPath(ctx.home);
-  if (SHELL_SENSITIVE_RE.test(homePosix)) {
-    throw new HookReconcileError({
-      message: "Hook home contains shell-sensitive characters",
-    });
+  const needsHome =
+    template.includes("{home}") || template.includes("{wsl_home}");
+  let homePosix: string | undefined;
+  let wslHome: string | undefined;
+  if (needsHome) {
+    homePosix = toPosixPath(ctx.home);
+    if (SHELL_SENSITIVE_RE.test(homePosix)) {
+      throw new HookReconcileError({
+        message: "Hook home contains shell-sensitive characters",
+      });
+    }
+    wslHome = computeWslHome(homePosix);
   }
-  const wslHome = computeWslHome(homePosix);
-  let out = template
-    .replaceAll("{home}", homePosix)
-    .replaceAll("{wsl_home}", wslHome);
-  if (ctx.runtimePath !== undefined) {
-    out = out.replaceAll("{runtime}", toPosixPath(ctx.runtimePath));
-  }
-  if (ctx.bundlePath !== undefined) {
-    out = out.replaceAll("{bundle}", toPosixPath(ctx.bundlePath));
-  }
-  if (ctx.adapterPath !== undefined) {
-    out = out.replaceAll("{adapter}", toPosixPath(ctx.adapterPath));
-  }
-  return out;
+  return template.replace(HOOK_TEMPLATE_TOKEN_RE, (token) => {
+    switch (token) {
+      case "{home}":
+        return homePosix ?? token;
+      case "{wsl_home}":
+        return wslHome ?? token;
+      case "{runtime}":
+        return ctx.runtimePath !== undefined
+          ? toPosixPath(ctx.runtimePath)
+          : token;
+      case "{bundle}":
+        return ctx.bundlePath !== undefined
+          ? toPosixPath(ctx.bundlePath)
+          : token;
+      case "{adapter}":
+        return ctx.adapterPath !== undefined
+          ? toPosixPath(ctx.adapterPath)
+          : token;
+      case "{launcher}":
+        return ctx.launcherCmd !== undefined ? ctx.launcherCmd : token;
+      default:
+        return token;
+    }
+  });
 }
 
 export function validateHookTable(table: HookTable): void {
@@ -266,6 +303,91 @@ export function renderAntigravityHooks(
     list.push(group);
     byEvent[hook.event] = list;
     out[hook.id] = byEvent;
+  }
+  return out;
+}
+
+const ANTIGRAVITY_FLAT_EVENTS = new Set<HookEvent>([
+  "SessionStart",
+  "Stop",
+  "PreInvocation",
+]);
+
+export function renderAntigravityHooksDocument(
+  table: HookTable,
+  ctx: HookRenderContext & { readonly launcherCmd: string },
+): RenderedAntigravityHooksDocument {
+  const flatEvents = new Map<string, Map<string, Array<RenderedCommandHook>>>();
+  const groupedEvents = new Map<
+    string,
+    Map<string, Array<RenderedHookGroup>>
+  >();
+  const groupOrder: Array<string> = [];
+  const seenGroups = new Set<string>();
+  const recordGroup = (name: string) => {
+    if (!seenGroups.has(name)) {
+      seenGroups.add(name);
+      groupOrder.push(name);
+    }
+  };
+  for (const hook of selectHooksFor(table, "antigravity", ctx.platform)) {
+    const command = resolveHookCommand(hook, "antigravity", ctx);
+    const entry: RenderedCommandHook = {
+      type: "command",
+      command,
+      timeout: hook.timeoutSeconds ?? 10,
+    };
+    const groupName = hook.antigravityGroup ?? hook.id;
+    recordGroup(groupName);
+    if (ANTIGRAVITY_FLAT_EVENTS.has(hook.event)) {
+      let byEvent = flatEvents.get(groupName);
+      if (byEvent === undefined) {
+        byEvent = new Map();
+        flatEvents.set(groupName, byEvent);
+      }
+      const list = byEvent.get(hook.event) ?? [];
+      list.push(entry);
+      byEvent.set(hook.event, list);
+    } else {
+      const matcher = resolveHookMatcher(hook, "antigravity");
+      const group: RenderedHookGroup =
+        matcher !== undefined
+          ? { matcher, hooks: [entry] }
+          : { hooks: [entry] };
+      let byEvent = groupedEvents.get(groupName);
+      if (byEvent === undefined) {
+        byEvent = new Map();
+        groupedEvents.set(groupName, byEvent);
+      }
+      const list = byEvent.get(hook.event) ?? [];
+      list.push(group);
+      byEvent.set(hook.event, list);
+    }
+  }
+  const out: Record<
+    string,
+    Record<
+      string,
+      ReadonlyArray<RenderedHookGroup> | ReadonlyArray<RenderedCommandHook>
+    >
+  > = {};
+  for (const groupName of groupOrder) {
+    const byEvent: Record<
+      string,
+      ReadonlyArray<RenderedHookGroup> | ReadonlyArray<RenderedCommandHook>
+    > = {};
+    for (const [event, list] of groupedEvents.get(groupName) ?? []) {
+      byEvent[event] = list;
+    }
+    for (const [event, list] of flatEvents.get(groupName) ?? []) {
+      byEvent[event] = list;
+    }
+    out[groupName] = byEvent;
+  }
+  for (const retired of table.retiredAntigravityGroups ?? []) {
+    if (!(retired in out)) {
+      out[retired] = {};
+    }
   }
   return out;
 }

@@ -23,6 +23,7 @@ import {
   planProjection,
   portableProjectionId,
   readFields,
+  toPosixPath,
 } from "../src/index.ts";
 import type { LooseSkill, Package, Setup } from "../src/index.ts";
 
@@ -1607,6 +1608,353 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       } else {
         process.env["PATH"] = savedPath;
       }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("Antigravity and OpenCode project hooks directly from config/agent-env/hooks-table.json without config/antigravity/hooks.json", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-hook-table-"));
+    try {
+      const configRoot = path.join(tmp, "priv", "config");
+      const agentEnvDir = path.join(configRoot, "agent-env");
+      const agyDir = path.join(configRoot, "antigravity");
+      const ocDir = path.join(configRoot, "opencode");
+      fs.mkdirSync(agentEnvDir, { recursive: true });
+      fs.mkdirSync(agyDir, { recursive: true });
+      fs.mkdirSync(ocDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "pub", "setup"), { recursive: true });
+
+      const settings = 'enabled = true\nbaseline = "codex"\nhooks = true\n';
+      fs.writeFileSync(path.join(agyDir, "setup.toml"), settings, "utf8");
+      fs.writeFileSync(path.join(ocDir, "setup.toml"), settings, "utf8");
+      fs.writeFileSync(
+        path.join(agyDir, "hook-adapter.sh"),
+        "#!/bin/sh\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agyDir, "hook-adapter.cmd"),
+        "@echo off\r\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(ocDir, "guards.js.in"),
+        "const adapter = __DOTFILES_HOOK_ADAPTER__; const hooks = __DOTFILES_PRE_TOOL_HOOKS__;\n",
+        "utf8",
+      );
+      // Intentionally NO config/antigravity/hooks.json; only config/agent-env/hooks-table.json
+      fs.writeFileSync(
+        path.join(agentEnvDir, "hooks-table.json"),
+        JSON.stringify({
+          schema: 1,
+          hooks: [
+            {
+              id: "pre-tool-batch",
+              event: "PreToolUse",
+              group: "security",
+              antigravityGroup: "shared-guards",
+              matchers: { antigravity: "*" },
+              command: "{launcher} pre-tool-use",
+              timeoutSeconds: 10,
+              harnesses: ["antigravity"],
+            },
+            {
+              id: "session-init",
+              event: "SessionStart",
+              group: "advisory",
+              antigravityGroup: "shared-guards",
+              command: "{launcher} session-start",
+              timeoutSeconds: 5,
+              harnesses: ["antigravity"],
+            },
+            {
+              id: "shared-bridge",
+              event: "PostToolUse",
+              group: "advisory",
+              antigravityGroup: "shared-guards",
+              matchers: { codex: "^apply_patch$", antigravity: "edit_file" },
+              command: '"{runtime}" "{bundle}" hook shared-bridge',
+              commands: { antigravity: "{launcher} bridge-queue" },
+              timeoutSeconds: 20,
+              harnesses: ["codex", "antigravity"],
+            },
+            {
+              id: "claude-only-hook",
+              event: "PreToolUse",
+              group: "advisory",
+              matcher: "Bash",
+              command: "echo ignored",
+              harnesses: ["claude"],
+            },
+          ],
+          retiredAntigravityGroups: ["retired-group"],
+        }),
+        "utf8",
+      );
+
+      const home = path.join(tmp, "home");
+      fs.mkdirSync(home, { recursive: true });
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(tmp, "pub", "setup"),
+          privateRoot: path.join(tmp, "priv", "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+      const roots = DeviceRoots.current({
+        home,
+        engine: path.join(tmp, "engine"),
+      });
+
+      const agyPlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      const agyHooksCfg = agyPlan?.configurations.find(
+        (c) => c.name === "antigravity-hooks",
+      );
+      expect(
+        agyHooksCfg && ConfigurationItem.$is("JsonConfiguration")(agyHooksCfg),
+      ).toBe(true);
+      if (
+        agyHooksCfg &&
+        ConfigurationItem.$is("JsonConfiguration")(agyHooksCfg)
+      ) {
+        const expectedLauncher = `sh "${toPosixPath(path.join(home, ".gemini", "config", "hook-adapter.sh"))}"`;
+        // Sorted by group key: retired-group before shared-guards
+        expect(agyHooksCfg.fields).toEqual([
+          [["retired-group"], {}],
+          [
+            ["shared-guards"],
+            {
+              PreToolUse: [
+                {
+                  matcher: "*",
+                  hooks: [
+                    {
+                      type: "command",
+                      command: `${expectedLauncher} pre-tool-use`,
+                      timeout: 10,
+                    },
+                  ],
+                },
+              ],
+              PostToolUse: [
+                {
+                  matcher: "edit_file",
+                  hooks: [
+                    {
+                      type: "command",
+                      command: `${expectedLauncher} bridge-queue`,
+                      timeout: 20,
+                    },
+                  ],
+                },
+              ],
+              SessionStart: [
+                {
+                  type: "command",
+                  command: `${expectedLauncher} session-start`,
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
+        ]);
+      }
+
+      const ocPlan = planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      const guardsCfg = ocPlan?.configurations.find(
+        (c) => c.name === "opencode-guards-plugin",
+      );
+      expect(
+        guardsCfg && ConfigurationItem.$is("FileConfiguration")(guardsCfg),
+      ).toBe(true);
+      if (guardsCfg && ConfigurationItem.$is("FileConfiguration")(guardsCfg)) {
+        const body = new TextDecoder("utf-8").decode(guardsCfg.data);
+        expect(body).toContain(
+          `const hooks = ${JSON.stringify([{ mode: "pre-tool-use", matcher: "*" }])};`,
+        );
+      }
+
+      // Pre-migration hooks-table.json (without antigravityGroup or retiredAntigravityGroups)
+      // alongside config/antigravity/hooks.json keeps reading the legacy file for BOTH
+      // Antigravity and OpenCode until the private repo completes migration.
+      fs.writeFileSync(
+        path.join(agyDir, "hooks.json"),
+        JSON.stringify({
+          "legacy-group": {
+            PreToolUse: [
+              {
+                matcher: "legacy-*",
+                hooks: [
+                  {
+                    type: "command",
+                    command: '"{adapter}" legacy-mode',
+                    timeout: 10,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agentEnvDir, "hooks-table.json"),
+        JSON.stringify({
+          schema: 1,
+          hooks: [
+            {
+              id: "claude-only-pre-migration",
+              event: "PreToolUse",
+              group: "security",
+              matcher: "*",
+              command: "echo claude",
+              timeoutSeconds: 10,
+              harnesses: ["claude"],
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const transitionPlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      const transitionHooksCfg = transitionPlan?.configurations.find(
+        (c) => c.name === "antigravity-hooks",
+      );
+      expect(
+        transitionHooksCfg &&
+          ConfigurationItem.$is("JsonConfiguration")(transitionHooksCfg),
+      ).toBe(true);
+      if (
+        transitionHooksCfg &&
+        ConfigurationItem.$is("JsonConfiguration")(transitionHooksCfg)
+      ) {
+        expect(transitionHooksCfg.fields.map(([key]) => key)).toEqual([
+          ["legacy-group"],
+        ]);
+      }
+      const transitionOcPlan = planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      const transitionGuardsCfg = transitionOcPlan?.configurations.find(
+        (c) => c.name === "opencode-guards-plugin",
+      );
+      expect(
+        transitionGuardsCfg &&
+          ConfigurationItem.$is("FileConfiguration")(transitionGuardsCfg),
+      ).toBe(true);
+      if (
+        transitionGuardsCfg &&
+        ConfigurationItem.$is("FileConfiguration")(transitionGuardsCfg)
+      ) {
+        const body = new TextDecoder("utf-8").decode(transitionGuardsCfg.data);
+        expect(body).toContain(
+          `const hooks = ${JSON.stringify([{ mode: "legacy-mode", matcher: "legacy-*" }])};`,
+        );
+      }
+      fs.rmSync(path.join(agyDir, "hooks.json"), { force: true });
+
+      // Malformed Antigravity commands in hooks-table.json fail closed for both Antigravity and OpenCode
+      for (const badCmd of [
+        '"{runtime}" --no-env-file "{bundle}" hook shared-bridge',
+        '"{adapter}" pre-tool-use',
+        "{launcher} stop --extra",
+        "echo unsupported-mode",
+      ]) {
+        fs.writeFileSync(
+          path.join(agentEnvDir, "hooks-table.json"),
+          JSON.stringify({
+            schema: 1,
+            hooks: [
+              {
+                id: "bad-pre-tool",
+                event: "PreToolUse",
+                group: "security",
+                matcher: "*",
+                command: badCmd,
+                timeoutSeconds: 10,
+                harnesses: ["antigravity"],
+              },
+            ],
+          }),
+          "utf8",
+        );
+        expect(() =>
+          planProjection({
+            kind: "antigravity",
+            setup,
+            roots,
+            platform: "linux",
+            adopted: true,
+          }),
+        ).toThrow(/has unsupported command/u);
+        expect(() =>
+          planProjection({
+            kind: "opencode",
+            setup,
+            roots,
+            platform: "linux",
+            adopted: true,
+          }),
+        ).toThrow(/OpenCode cannot run this Antigravity PreToolUse hook/u);
+      }
+
+      // Invalid hooks-table.json fails closed with ProjectionError
+      fs.writeFileSync(
+        path.join(agentEnvDir, "hooks-table.json"),
+        JSON.stringify({ schema: 99, hooks: [] }),
+        "utf8",
+      );
+      expect(() =>
+        planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        }),
+      ).toThrow(ProjectionError);
+      expect(() =>
+        planProjection({
+          kind: "opencode",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        }),
+      ).toThrow(ProjectionError);
+    } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
