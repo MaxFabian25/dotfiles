@@ -18,7 +18,7 @@ path = "plugins/visual-pr/skills/visual-pr"
 targets = ["packages/visual/plugin/skills/visual-pr"]
 reviewed_commit = "653b6411c1f70c275a18e37673b042ff99f67ceb"
 mode = "distill"
-notes = "Tracks upstream PR-description template refinements for owned visual-visual-pr."
+notes = "Tracks upstream PR-description template refinements for owned visual-pr."
 
 [[subscriptions]]
 id = "improve-claude-md"

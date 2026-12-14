@@ -2,15 +2,7 @@ public = true
 repository = "https://github.com/openai/skills.git"
 kind = "target"
 discover_skills = false
-note = "Tracks curated defect-first review and PR-authoring skills from openai/skills."
-
-[[subscriptions]]
-id = "review-agent"
-path = "skills/.system/review-agent"
-targets = ["setup/packages/pstack.toml"]
-reviewed_commit = "49f948faa9258a0c61caceaf225e179651397431"
-mode = "distill"
-notes = "Tracks merge-base defect-first review prompt, 5-bar filter, and P0-P3 severity rules."
+note = "Tracks curated PR-authoring and review-comment skills from openai/skills."
 
 [[subscriptions]]
 id = "yeet"
