@@ -8,45 +8,18 @@ placements = { agents = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4
 intent = "sha256:802c4417beefe19a6799f455b8574946d7fa698aa3099bda890b414825fa7c1e"
 placements = { agents = "sha256:d732b5243027bde01cdc896096afa2654316c0076fbac35c83eff9b0eeb148ba", claude = "sha256:d732b5243027bde01cdc896096afa2654316c0076fbac35c83eff9b0eeb148ba" }
 
-[build-iterated-agentic-loop]
-intent = "sha256:50dc05abdc9538dfb77c63c9fe87b73e9efebdbf9b48444f4e9f27038e35e06f"
-codex = { version = "1.0.0", tree = "sha256:5caa85c44063da3ed0ea688bc7d337ffe67340c6b7046b50e6255fc466536465" }
-claude = { version = "1.0.0", tree = "sha256:5caa85c44063da3ed0ea688bc7d337ffe67340c6b7046b50e6255fc466536465" }
-
 [cli-creator]
 intent = "sha256:703fbb22d3b7c4d48a5574e5ac52750db59a4c8e97064b1f0a42bcb10076cb4f"
 placements = { claude = "sha256:9db0db25ca14b5da041bd191a89aab97f3baf23a65d0bb991d416b2e505cdaf8", codex = "sha256:068a08c8699e18708fd5fb1671f65bd04b27bfcd440deb96868eb170ab9212ce" }
 
-[codex]
-intent = "sha256:31768ccdb8852caff58d0db5329109e7ed2d4f292e9a3024df2bad725c82f7f8"
-
 [cursor-team-kit]
-intent = "sha256:0a16c3c5e4002b951e37665b340372c043a197889d7c01e4563c4a762d019379"
-codex = { version = "1.2.0+upstream.e5136d82418d.codex3.explicit.6d4bbbf5673734d3", tree = "sha256:e65410946547854f002ff8c72d340a85940451427cad4496f7301245face46fa" }
-claude = { version = "1.2.0+codex-aligned.239154d9b095", tree = "sha256:50a9b74febef3ada6f54aead502bd09b02b75879a1857fd61ce97bbfcbea5063" }
-
-[design-control-loop]
-intent = "sha256:d4a9e18040e2bc7bbe7af3f7e04dc226a5446ebb41227a23a37564b6a7239ff5"
-codex = { version = "1.0.0", tree = "sha256:8eff7791a0b3efdec3ba926a64d727ef3ffde57f43f0a24f522c791f0ad8efd8" }
-claude = { version = "1.0.0", tree = "sha256:8eff7791a0b3efdec3ba926a64d727ef3ffde57f43f0a24f522c791f0ad8efd8" }
-
-[emil-motion-skills]
-intent = "sha256:a21bf9c54fcbee621fec6f8751f9c50c902b1dacaae94ef76cd435252caf2680"
-codex = { version = "0.1.0+upstream.5206a950b715.codex1", tree = "sha256:c1435560eca36e89813482447a95be829464011cc21ad1c0601b1944ec49b95f" }
-claude = { version = "0.1.0+codex-aligned.244cc31955af", tree = "sha256:11c2feeb5450097f24d79a232992fc288c64217f0e8767c22c6b179b3b21db79" }
-
-[equity-research]
-intent = "sha256:631a5da12b61bdb0d8c17505d7261408b9d35ae3d445e30fc2e78589b463cf07"
-
-[example-skills]
-intent = "sha256:6f472bab5405540be5140cb16d982cc89f3ff3518b4fde3074e3a41ab0c8926a"
+intent = "sha256:b75a6300d917740f83f9aae20cea557826f047ec33970bb5554d3bdec1118c11"
+codex = { version = "1.2.0+upstream.e5136d82418d.codex3.explicit.bc697828bceacdb1", tree = "sha256:7db19b81c0e1caf34c2142c0e48b0c8d2b3fd81350685289a3dc2c6f7105fefd" }
+claude = { version = "1.2.0+codex-aligned.aa8185477e01", tree = "sha256:a5c251e61590c9d96b0fb573e1f91a5a27a988f084b6c8abc560b603ce69546a" }
 
 [excel-com-wsl]
 intent = "sha256:0b2e17e8cf2a671749f0553bedb814e365280b28e010d7ecba22e9699e47b56f"
 placements = { agents = "sha256:caf3b88014cb109215c9c32dfc9048836fa48bbfdbf17c16a96bdfc34b97b889", claude = "sha256:caf3b88014cb109215c9c32dfc9048836fa48bbfdbf17c16a96bdfc34b97b889" }
-
-[financial-analysis]
-intent = "sha256:1bfca8d696fcf219546f3bdda4239b23b68b1b88147a3bf57e3821a57947d67c"
 
 [imagegen]
 intent = "sha256:0554d32bcd3248f1833cf95973f06a48702809cf5207e78aeda3fa99837134b5"
@@ -58,20 +31,6 @@ codex = { version = "4.13.8", tree = "sha256:43927aee8bc1ef8eef2d9e236f4e2a9d88f
 claude = { version = "4.13.8", tree = "sha256:43927aee8bc1ef8eef2d9e236f4e2a9d88f8f44073fea9772ef777797e2b4693" }
 hooks = 3
 
-[improve]
-intent = "sha256:2e8bff9133886d1c027e2529698b62ef24130c6f9eaba7c5bc0cd7ceace86d99"
-
-[improve-claude-md]
-intent = "sha256:67525dad6f321d4858750aa809de29898db84d420c8b17a3de678ec6831bd5ec"
-codex = { version = "1.0.0", tree = "sha256:a5fed7c30445e6de4576f1e8815418880bad4cbf72f5fb3cea4a95718d43653a" }
-claude = { version = "1.0.0", tree = "sha256:a5fed7c30445e6de4576f1e8815418880bad4cbf72f5fb3cea4a95718d43653a" }
-
-[investment-banking]
-intent = "sha256:8715a3a0dfcf58db315c7ac92f2d27bbe786cd571f8ca975abb80c14cb697339"
-
-[lseg]
-intent = "sha256:02d68f5d51e66b709db8cbf4a4cd9fdc24982b25d781607bcaa9c9721925fe16"
-
 [mattpocock-skills]
 intent = "sha256:318c8516d45d58e29870730864f16d93469f46c8a22c5c66403c6475b9399186"
 codex = { version = "1.3.2+upstream.dc4eb4d7e5e8.codex7.explicit.85f899a7f291650f", tree = "sha256:ff68417d5065da15284633bcd9d271f83fc7dc31870f2cb621b20751e9d25014" }
@@ -82,14 +41,6 @@ intent = "sha256:59afaf2d57c4825fe8401817d2835a7d18b3960951646a87a6d7f94cecb01b9
 codex = { version = "1.0.0+explicit.da565e0a24bf84d3", tree = "sha256:a30f0ecc10276aa9152ef07be677e08b555160c9846c1997a5b27d12dad65055" }
 claude = { version = "1.0.0+explicit.da565e0a24bf84d3", tree = "sha256:a30f0ecc10276aa9152ef07be677e08b555160c9846c1997a5b27d12dad65055" }
 
-[nateherk-design]
-intent = "sha256:245b3884eefc0e5aabe7a4cf49182d1ed1bd28ad571fe6db80b44552d7f19691"
-
-[nextjs]
-intent = "sha256:951e2f74e276f3f56a389890fee16e0422f645886a7d9810b61b20b4a712a160"
-codex = { version = "0.1.0+upstream.ced39776fdf8.codex1", tree = "sha256:dd58dba4fb75b6bf0844de8a01fa643f8039f0e5dda0825a83f5e35d1986a371" }
-claude = { version = "0.1.0+codex-aligned.f6c9d03c5fcf", tree = "sha256:7f6768983aa85ee443f728165e7065076ccb34b10e442535e68f7380419730fc" }
-
 [planted-error-checks]
 intent = "sha256:5fe9b3178a254ebad71079bcc841c76399f4226d99f324cf387f208248fbaf44"
 placements = { agents = "sha256:fe80d11b94e1024532c54dee5469617b464a801080f4687889c7b8cf59d77134", claude = "sha256:fe80d11b94e1024532c54dee5469617b464a801080f4687889c7b8cf59d77134" }
@@ -98,37 +49,18 @@ placements = { agents = "sha256:fe80d11b94e1024532c54dee5469617b464a801080f46878
 intent = "sha256:32f1e6cc3600002f134f86a84f8357bb3580a18cf77fbb11862de995be2924f3"
 placements = { agents = "sha256:eb1d21d5ed18854a173937f1cf7eff8b216f09f335adee51c4e75cf082598aab", claude = "sha256:eb1d21d5ed18854a173937f1cf7eff8b216f09f335adee51c4e75cf082598aab" }
 
-[private-equity]
-intent = "sha256:0ed2c0e168ba151097399cfcf6e5e064dd1089b87cda571324a89ceb9f30f5d8"
-
 [prose]
 intent = "sha256:7337c6830d06e487e6fc772e9670a4bbca8804f50610f8fba6d31c7af801b0e3"
 codex = { version = "0.4.6+dotfiles.20261212.explicit.8db0e32a004dd719", tree = "sha256:9afe2003aeacf1b8b8fd879441ef698f90127e46953125bd8e4169cbc4890302" }
 claude = { version = "0.4.6+codex-aligned.8f1c61baaf61", tree = "sha256:fc07ea0ec416da666d19e51dad9fc1cc476e7b3161fc18f08bb5ae53fed2bd0f" }
 
 [pstack]
-intent = "sha256:65483f6033703127d3556bf8652d5ef292f708f4a08934073fe28ba9c76dca85"
+intent = "sha256:c00772f15c2a639115d97570e44d60c3c90568a606f80e526c8e78c5861a45c3"
 codex = { version = "0.15.51+upstream.ecaecf2a4bcd.codex3.explicit.ebd02c92e347c9ca", tree = "sha256:80737f41dd75329cb2ef039cd82eeb54b27cf2f2ce9ecc9c1a44a072888d27ae" }
-claude = { version = "0.15.51+codex-aligned.80c55076f00a", tree = "sha256:1ad252f74711b417aa788b6d0e73a85e7b8e666b39608ac29f1d94a77ddf09ae" }
+claude = { version = "0.15.51+codex-aligned.2db021f4c961", tree = "sha256:c1e2cf3d89b347e452ede727efcb19e7cdc81ef24b40f9fe98713a4d437426e3" }
 roles = { "comment-sicko.toml" = "sha256:48e7d91b0420f7b04a8ea378a4bd01cc2233d6ca5b6569e444fed27490fabf0a", "poteto-agent.toml" = "sha256:7693b7e8153d0e9f33b9b81a4491a0211d98cdf316b36af09eb861a4cd0a5688" }
-
-[show-me]
-intent = "sha256:9139f1653fbcd585ef1b4ab50408cb2a4a5f1c8e797a9c78152064d5388460bb"
-codex = { version = "1.0.1+explicit.a21a8fdc98c563e8", tree = "sha256:6bff0e682b6dba411017bc5b589e6d406d1e281000d1a8bcaff76a9db49c8259" }
-claude = { version = "1.0.1+explicit.a21a8fdc98c563e8", tree = "sha256:6bff0e682b6dba411017bc5b589e6d406d1e281000d1a8bcaff76a9db49c8259" }
-
-[sp-global]
-intent = "sha256:a790837f0cdd9bd11db9b1424f983eacd31ff011aef97854dff0b40310f708ca"
 
 [visual]
 intent = "sha256:6d7e65cb5e7d53b9ba80811e802373531ac745949b3603d7f60bc4dd1752cf66"
 codex = { version = "0.3.0+dotfiles.20261129", tree = "sha256:a63d303856658bf3429db6005dca0c7b447cb3f75c4a9c0c36419523acbc48a6" }
 claude = { version = "0.3.0+codex-aligned.39fe7823a59f", tree = "sha256:2398f6f26ea07cdf92067e68e167498289b6ed4ade965b14a3dce4435bdb8e44" }
-
-[visual-pr]
-intent = "sha256:bc36e3684cb0337c1a1f0527dcea7df32cbe1e5eb4aaef0a2bcabe91e9eda06d"
-codex = { version = "1.0.0", tree = "sha256:790b2564495eb4efa28adb87641534a2bdab8b9f6056e843fed54c4fb2ef0566" }
-claude = { version = "1.0.0", tree = "sha256:790b2564495eb4efa28adb87641534a2bdab8b9f6056e843fed54c4fb2ef0566" }
-
-[warp]
-intent = "sha256:2831d74ad293e5076a74f1dedd889a4799c9998ee95e1b38797b2f91d1c6a83e"

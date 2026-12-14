@@ -75,6 +75,7 @@ select = [
 url = "https://github.com/cursor/plugins/tree/main/pstack"
 
 [skills]
+off = ["technical-writing"]
 on = [
   "poteto-mode",
   "principle-attack-the-premise",
@@ -135,7 +136,6 @@ explicit = [
   "statechart",
   "swarm",
   "teach",
-  "technical-writing",
   "unslop",
   "why",
 ]
@@ -163,13 +163,23 @@ replace = '''1. Use the authoring route in [harnesses.md](../references/harnesse
 
 [[codex.replace]]
 path = 'skills/poteto-mode/SKILL.md'
-find = '''- Prose, your reply included → **unslop**.'''
-replace = '''- Prose, your reply included → **unslop**. Agent-facing prose, such as a skill or agent instructions, also follows the **writing-for-agents** skill.'''
+find = '''- Prose, your reply included → **unslop**. Docs, PR descriptions, commit messages → **technical-writing**.'''
+replace = '''- Prose, your reply included → **unslop**. Docs, PR descriptions, commit messages → **prose** and **unslop**. Agent-facing prose, such as a skill or agent instructions, also follows the **writing-for-agents** skill.'''
+
+[[codex.replace]]
+path = 'skills/poteto-mode/SKILL.md'
+find = '''Write short declarative sentences with no long dash and no colon as a connector.'''
+replace = '''Write short declarative sentences with no long dash and no colon as a connector (when global `AGENTS.md` reply rules are loaded, they govern goal restatement, bold-labeled bullets, and scannable length).'''
+
+[[codex.replace]]
+path = 'skills/poteto-help/SKILL.md'
+find = '''| Write docs, an RFC, a README, a PR description, or a commit message to a standard | [`/technical-writing`](../technical-writing/SKILL.md) |'''
+replace = '''| Write docs, an RFC, a README, a PR description, or a commit message to a standard | `prose` and [`/unslop`](../unslop/SKILL.md) |'''
 
 [[codex.replace]]
 path = 'skills/unslop/SKILL.md'
 find = '''Scan for the patterns below, then rewrite. Preserve meaning and match the intended tone.'''
-replace = '''Scan for the patterns below, then rewrite. Preserve meaning and match the intended tone. When the **prose** skill or a project style guide is active, follow it for punctuation, quotation marks, headings, and register.'''
+replace = '''Scan for the patterns below, then rewrite. Preserve meaning and match the intended tone. When the **prose** skill or a project style guide is active, follow it for punctuation, quotation marks, headings, and register. For rendered UI copy, **better-typography** governs curly quotation marks and em/en dashes.'''
 
 [[codex.replace]]
 path = 'skills/reframe/SKILL.md'
@@ -355,7 +365,6 @@ on = [
   "statechart",
   "swarm",
   "teach",
-  "technical-writing",
   "unslop",
   "why",
 ]
