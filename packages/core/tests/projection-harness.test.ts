@@ -1774,6 +1774,100 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         );
       }
 
+      // Pre-migration hooks-table.json (without antigravityGroup or retiredAntigravityGroups)
+      // alongside config/antigravity/hooks.json keeps reading the legacy file for Antigravity
+      // until the private repo completes migration and removes config/antigravity/hooks.json.
+      fs.writeFileSync(
+        path.join(agyDir, "hooks.json"),
+        JSON.stringify({
+          "legacy-group": {
+            PreToolUse: [
+              {
+                matcher: "*",
+                hooks: [
+                  {
+                    type: "command",
+                    command: '"{adapter}" pre-tool-use',
+                    timeout: 10,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agentEnvDir, "hooks-table.json"),
+        JSON.stringify({
+          schema: 1,
+          hooks: [
+            {
+              id: "pre-tool-batch",
+              event: "PreToolUse",
+              group: "security",
+              matcher: "*",
+              command: "{launcher} pre-tool-use",
+              timeoutSeconds: 10,
+              harnesses: ["antigravity"],
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const transitionPlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      const transitionHooksCfg = transitionPlan?.configurations.find(
+        (c) => c.name === "antigravity-hooks",
+      );
+      expect(
+        transitionHooksCfg &&
+          ConfigurationItem.$is("JsonConfiguration")(transitionHooksCfg),
+      ).toBe(true);
+      if (
+        transitionHooksCfg &&
+        ConfigurationItem.$is("JsonConfiguration")(transitionHooksCfg)
+      ) {
+        expect(transitionHooksCfg.fields.map(([key]) => key)).toEqual([
+          ["legacy-group"],
+        ]);
+      }
+      fs.rmSync(path.join(agyDir, "hooks.json"), { force: true });
+
+      // Malformed Antigravity PreToolUse command in hooks-table.json fails closed for OpenCode
+      fs.writeFileSync(
+        path.join(agentEnvDir, "hooks-table.json"),
+        JSON.stringify({
+          schema: 1,
+          hooks: [
+            {
+              id: "bad-pre-tool",
+              event: "PreToolUse",
+              group: "security",
+              matcher: "*",
+              command: "echo unsupported-mode",
+              timeoutSeconds: 10,
+              harnesses: ["antigravity"],
+            },
+          ],
+        }),
+        "utf8",
+      );
+      expect(() =>
+        planProjection({
+          kind: "opencode",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        }),
+      ).toThrow(/OpenCode cannot run this Antigravity PreToolUse hook/u);
+
       // Invalid hooks-table.json fails closed with ProjectionError
       fs.writeFileSync(
         path.join(agentEnvDir, "hooks-table.json"),

@@ -411,6 +411,13 @@ function loadHookTableFromPrivateRepo(
   }
 }
 
+function hookTableDeclaresAntigravityGroups(table: HookTable): boolean {
+  return (
+    table.retiredAntigravityGroups !== undefined ||
+    table.hooks.some((hook) => hook.antigravityGroup !== undefined)
+  );
+}
+
 function renderAntigravityHooks(value: unknown, launcher: string): unknown {
   if (typeof value === "string" && HOOK_TEMPLATE_TOKEN_RE.test(value)) {
     throw new ProjectionError({
@@ -764,11 +771,12 @@ function buildOpencodeGuards(
       }
       const rawCommand = hook.commands?.antigravity ?? hook.command;
       const modeMatch = HOOK_TABLE_LAUNCHER_CMD_RE.exec(rawCommand);
-      if (modeMatch === null || modeMatch[1] === undefined) {
-        continue;
-      }
       const matcher = hook.matchers?.antigravity ?? hook.matcher;
-      if (typeof matcher !== "string") {
+      if (
+        modeMatch === null ||
+        modeMatch[1] === undefined ||
+        typeof matcher !== "string"
+      ) {
         throw new ProjectionError({
           message: `OpenCode cannot run this Antigravity PreToolUse hook: ${JSON.stringify(rawCommand)}`,
         });
@@ -1599,15 +1607,22 @@ export function planProjection(options: {
 
   if (rawSettings["hooks"] === true) {
     const hookTable = loadHookTableFromPrivateRepo(privateRepoRoot);
+    const legacyHooksPath = path.join(configRoot, "hooks.json");
+    const useHookTable =
+      hookTable !== null &&
+      (statKind(legacyHooksPath) !== "file" ||
+        hookTableDeclaresAntigravityGroups(hookTable));
     let rawLegacyHooks: Record<string, unknown> | null = null;
-    if (hookTable === null) {
-      const hooksPath = path.join(configRoot, "hooks.json");
-      if (statKind(hooksPath) !== "file") {
+    if (!useHookTable) {
+      if (statKind(legacyHooksPath) !== "file") {
         throw new ProjectionError({
-          message: "Antigravity hooks require config/antigravity/hooks.json",
+          message:
+            "Antigravity hooks require config/agent-env/hooks-table.json or config/antigravity/hooks.json",
         });
       }
-      const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+      const rawHooks: unknown = JSON.parse(
+        fs.readFileSync(legacyHooksPath, "utf8"),
+      );
       if (
         !isPlainRecord(rawHooks) ||
         Object.keys(rawHooks).length === 0 ||
@@ -1633,7 +1648,20 @@ export function planProjection(options: {
         ? `cmd /d /c call "${validateLauncherPath(launcher.destination, platform)}"`
         : `sh "${validateLauncherPath(posixPathForHost(launcher.destination), platform)}"`;
     let renderedFields: Array<FieldEntry>;
-    if (hookTable !== null) {
+    if (useHookTable) {
+      for (const hook of hookTable.hooks) {
+        if (
+          hook.harnesses.includes("antigravity") &&
+          (hook.platforms === undefined || hook.platforms.includes(platform))
+        ) {
+          const rawCmd = hook.commands?.antigravity ?? hook.command;
+          if (HOOK_TEMPLATE_TOKEN_RE.test(rawCmd)) {
+            throw new ProjectionError({
+              message: `Antigravity hook ${JSON.stringify(hook.id)} in config/agent-env/hooks-table.json uses legacy template tokens instead of {launcher}`,
+            });
+          }
+        }
+      }
       let doc: RenderedAntigravityHooksDocument;
       try {
         doc = renderAntigravityHooksDocument(hookTable, {
