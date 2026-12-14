@@ -15,38 +15,22 @@ forbid = [
 install = [{ via = "personal", enabled = true }]
 hooks = "trusted"
 
-[[codex.windows_replace]]
-path = 'skills/impeccable/scripts/impeccable.cmd'
-find = '''where $PATH:curl.exe >nul 2>nul'''
-replace = '''echo impeccable: no engine found, and this setup never downloads one on Windows; install the pinned npm:impeccable with mise. 1>&2 & exit /b 1'''
-
-
-[[codex.windows_replace]]
-path = 'skills/impeccable/scripts/impeccable'
-find = '''if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then'''
-replace = '''echo "impeccable: this setup never downloads an engine on Windows; install the pinned npm:impeccable with mise." >&2
-exit 1
-if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then'''
-
-
 [claude]
 install = [{ via = "impeccable", enabled = true }]
 
-
-[[claude.windows_replace]]
+[[windows_replace]]
 path = 'skills/impeccable/scripts/impeccable.cmd'
 find = '''where $PATH:curl.exe >nul 2>nul'''
 replace = '''echo impeccable: no engine found, and this setup never downloads one on Windows; install the pinned npm:impeccable with mise. 1>&2 & exit /b 1'''
 
-
-[[claude.windows_replace]]
+[[windows_replace]]
 path = 'skills/impeccable/scripts/impeccable'
 find = '''if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then'''
 replace = '''echo "impeccable: this setup never downloads an engine on Windows; install the pinned npm:impeccable with mise." >&2
 exit 1
 if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/scripts/impeccable'
 find = '''set -eu'''
 replace = '''set -eu
@@ -78,124 +62,47 @@ if [ "${1:-}" = "hook" ] && [ -z "${IMPECCABLE_HOOK_SCOPED:-}" ] && [ "${IMPECCA
   exit $?
 fi'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/animate.md'
 find = '''Spawn the shipped `impeccable-motion-reviewer` fresh (`impeccable_motion_reviewer` in Codex; `/impeccable-motion-reviewer` in Grok Build; on GitHub Copilot say "Use the impeccable-motion-reviewer agent"), with no forked conversation history.'''
 replace = '''Spawn the motion reviewer fresh as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `judgment and prose` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest. Do not edit, write or delete any file.", where PATH is the absolute path of `agents/impeccable-motion-reviewer.md` in this plugin's root, two folders above this skill's folder.'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/animate.md'
 find = '''Never read its agent definition before spawning; the harness loads it.'''
 replace = '''Never read the agent's file yourself before spawning; the agent reads it.'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/live.md'
 find = '''delegate source edits to `impeccable_manual_edit_applier` / `impeccable-manual-edit-applier` with cwd,'''
 replace = '''delegate source edits to a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `feature, refactoring` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest.", where PATH is the absolute path of `agents/impeccable-manual-edit-applier.md` in this plugin's root, two folders above this skill's folder. Pass it cwd,'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/new-work-comp.md'
 find = '''spawn the shipped asset producer (`impeccable-asset-producer`; `impeccable_asset_producer` in codex; `/impeccable-asset-producer` in Grok Build; on GitHub Copilot say "Use the impeccable-asset-producer agent") with the spec path and let it produce them all;'''
 replace = '''spawn the asset producer as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `feature, refactoring` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest. `${CLAUDE_PLUGIN_ROOT}` in it means ROOT, and its links are relative to its folder.", where ROOT is the absolute path of this plugin's root, two folders above this skill's folder, and PATH is ROOT's `agents/impeccable-asset-producer.md`. Give it the spec path and let it produce them all;'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/new-work.md'
 find = '''Spawn `impeccable-finish-reviewer` (`impeccable_finish_reviewer` in Codex; `/impeccable-finish-reviewer` in Grok Build; Copilot: "Use the impeccable-finish-reviewer agent") fresh with no forked history (`fork_turns: 0` in Codex). Never read agent definitions first;'''
 replace = '''Spawn the finish reviewer fresh as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `judgment and prose` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest. Do not edit, write or delete any file.", where PATH is the absolute path of `agents/impeccable-finish-reviewer.md` in this plugin's root, two folders above this skill's folder. Never read the agent's file yourself before spawning; the agent reads it;'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/new-work.md'
 find = '''Then spawn the shipped documenter, `impeccable-documenter` (`impeccable_documenter` in Codex), in parallel'''
 replace = '''Then spawn the documenter as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `feature, refactoring` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest.", where PATH is the absolute path of `agents/impeccable-documenter.md` in this plugin's root, two folders above this skill's folder. Spawn it in parallel'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/new-work-world.md'
 find = '''each spawn is the shipped asset producer with a single-comp packet,'''
 replace = '''each spawn is the asset producer as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `feature, refactoring` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`), whose brief begins "Read PATH, skip its frontmatter and follow the rest. `${CLAUDE_PLUGIN_ROOT}` in it means ROOT, and its links are relative to its folder.", where ROOT is the absolute path of this plugin's root, two folders above this skill's folder, and PATH is ROOT's `agents/impeccable-asset-producer.md`. Give each a single-comp packet,'''
 
-[[codex.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/visualize.md'
 find = '''by the shipped asset producer or in the current thread'''
 replace = '''by the asset producer, a built-in agent spawned as the plates step of [new-work-comp.md](new-work-comp.md) says, or in the current thread'''
 
-[[codex.replace]]
-path = 'skills/impeccable/reference/component-review.md'
-find = '''then produce the new plates, with the asset producer when subagents are available.'''
-replace = '''then produce the new plates, with the asset producer when subagents are available, spawned as the plates step of [new-work-comp.md](new-work-comp.md) says.'''
-
-[[claude.replace]]
-path = 'skills/impeccable/scripts/impeccable'
-find = '''set -eu'''
-replace = '''set -eu
-
-# Skip PostToolUse design checks on scratch/task artifacts and non-UI files
-# before starting the engine (which also prevents Stop deep passes on them).
-# Set IMPECCABLE_HOOK_ALL_PATHS=1 to check all paths.
-if [ "${1:-}" = "hook" ] && [ -z "${IMPECCABLE_HOOK_SCOPED:-}" ] && [ "${IMPECCABLE_HOOK_ALL_PATHS:-}" != "1" ]; then
-  hook_in=$(cat)
-  case "$hook_in" in
-    *'"hook_event_name"'*'"PostToolUse"'*)
-      hook_rest=${hook_in#*'"file_path"'}
-      if [ "$hook_rest" != "$hook_in" ]; then
-        hook_rest=${hook_rest#*:}
-        hook_ws=$(printf ' \t\r\n')
-        hook_rest=${hook_rest#"${hook_rest%%[!"$hook_ws"]*}"}
-        case "$hook_rest" in
-          '"'*)
-            hook_path=${hook_rest#'"'}
-            hook_path=${hook_path%%'"'*}
-            case "$hook_path" in
-              tasks/*|*/tasks/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*|*/agent-home/tasks/*|*/agent-home/*/tasks/*|scratch/*|*/scratch/*|*/.t3/scratch/*|*/.t3/userdata/*|*/.gemini/antigravity/brain/*|/tmp/show-me*|*.md|*.markdown|*.txt|*.py|*.toml|*.json|*.jsonl|*.yaml|*.yml|*.sh|*.bash|*.zsh|*.rs|*.go|*.sql|*.csv|*.log|*.lock|*.bak)
-                exit 0 ;;
-            esac ;;
-        esac
-      fi ;;
-  esac
-  printf '%s\n' "$hook_in" | IMPECCABLE_HOOK_SCOPED=1 sh "$0" "$@"
-  exit $?
-fi'''
-
-[[claude.replace]]
-path = 'skills/impeccable/reference/animate.md'
-find = '''Spawn the shipped `impeccable-motion-reviewer` fresh (`impeccable_motion_reviewer` in Codex; `/impeccable-motion-reviewer` in Grok Build; on GitHub Copilot say "Use the impeccable-motion-reviewer agent"), with no forked conversation history.'''
-replace = '''Spawn the motion reviewer fresh as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `judgment and prose` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest. Do not edit, write or delete any file.", where PATH is the absolute path of `agents/impeccable-motion-reviewer.md` in this plugin's root, two folders above this skill's folder.'''
-
-[[claude.replace]]
-path = 'skills/impeccable/reference/animate.md'
-find = '''Never read its agent definition before spawning; the harness loads it.'''
-replace = '''Never read the agent's file yourself before spawning; the agent reads it.'''
-
-[[claude.replace]]
-path = 'skills/impeccable/reference/live.md'
-find = '''delegate source edits to `impeccable_manual_edit_applier` / `impeccable-manual-edit-applier` with cwd,'''
-replace = '''delegate source edits to a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `feature, refactoring` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest.", where PATH is the absolute path of `agents/impeccable-manual-edit-applier.md` in this plugin's root, two folders above this skill's folder. Pass it cwd,'''
-
-[[claude.replace]]
-path = 'skills/impeccable/reference/new-work-comp.md'
-find = '''spawn the shipped asset producer (`impeccable-asset-producer`; `impeccable_asset_producer` in codex; `/impeccable-asset-producer` in Grok Build; on GitHub Copilot say "Use the impeccable-asset-producer agent") with the spec path and let it produce them all;'''
-replace = '''spawn the asset producer as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `feature, refactoring` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest. `${CLAUDE_PLUGIN_ROOT}` in it means ROOT, and its links are relative to its folder.", where ROOT is the absolute path of this plugin's root, two folders above this skill's folder, and PATH is ROOT's `agents/impeccable-asset-producer.md`. Give it the spec path and let it produce them all;'''
-
-[[claude.replace]]
-path = 'skills/impeccable/reference/new-work.md'
-find = '''Spawn `impeccable-finish-reviewer` (`impeccable_finish_reviewer` in Codex; `/impeccable-finish-reviewer` in Grok Build; Copilot: "Use the impeccable-finish-reviewer agent") fresh with no forked history (`fork_turns: 0` in Codex). Never read agent definitions first;'''
-replace = '''Spawn the finish reviewer fresh as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `judgment and prose` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest. Do not edit, write or delete any file.", where PATH is the absolute path of `agents/impeccable-finish-reviewer.md` in this plugin's root, two folders above this skill's folder. Never read the agent's file yourself before spawning; the agent reads it;'''
-
-[[claude.replace]]
-path = 'skills/impeccable/reference/new-work.md'
-find = '''Then spawn the shipped documenter, `impeccable-documenter` (`impeccable_documenter` in Codex), in parallel'''
-replace = '''Then spawn the documenter as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `feature, refactoring` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`). Begin its brief with "Read PATH, skip its frontmatter and follow the rest.", where PATH is the absolute path of `agents/impeccable-documenter.md` in this plugin's root, two folders above this skill's folder. Spawn it in parallel'''
-
-[[claude.replace]]
-path = 'skills/impeccable/reference/new-work-world.md'
-find = '''each spawn is the shipped asset producer with a single-comp packet,'''
-replace = '''each spawn is the asset producer as a built-in agent: `general-purpose` in Claude Code, `spawn_agent` with no `agent_type` and with `fork_turns` `none` in Codex, or T3 `delegate_task` in Antigravity, at the model and effort of the first seat on the `feature, refactoring` line in your harness's section of `~/.config/pstack/models.md` (a seat reads `model@effort`; in Claude Code or Codex skip one prefixed `codex:` or `claude:`, and in Antigravity delegate a prefixed seat via `delegate_task`), whose brief begins "Read PATH, skip its frontmatter and follow the rest. `${CLAUDE_PLUGIN_ROOT}` in it means ROOT, and its links are relative to its folder.", where ROOT is the absolute path of this plugin's root, two folders above this skill's folder, and PATH is ROOT's `agents/impeccable-asset-producer.md`. Give each a single-comp packet,'''
-
-[[claude.replace]]
-path = 'skills/impeccable/reference/visualize.md'
-find = '''by the shipped asset producer or in the current thread'''
-replace = '''by the asset producer, a built-in agent spawned as the plates step of [new-work-comp.md](new-work-comp.md) says, or in the current thread'''
-
-[[claude.replace]]
+[[replace]]
 path = 'skills/impeccable/reference/component-review.md'
 find = '''then produce the new plates, with the asset producer when subagents are available.'''
 replace = '''then produce the new plates, with the asset producer when subagents are available, spawned as the plates step of [new-work-comp.md](new-work-comp.md) says.'''

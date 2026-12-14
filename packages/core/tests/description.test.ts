@@ -326,4 +326,134 @@ describe("description loader, validator, and renderer", () => {
         }),
       ),
     ));
+
+  test("top-level [[replace]] and [[windows_replace]] expand to codex and native claude installs, skip aligned claude, and fail without hosts", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-shared-replace-", (dir) =>
+        Effect.gen(function* () {
+          const pubSetup = path.join(dir, "setup");
+          fs.mkdirSync(pubSetup, { recursive: true });
+          writeMinimalPublicRoot(pubSetup);
+
+          fs.writeFileSync(
+            path.join(pubSetup, "repos", "demo.toml"),
+            [
+              "public = true",
+              'url = "https://github.com/example/demo.git"',
+              'commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+              "",
+              "[codex]",
+              'marketplace = "demo"',
+              "",
+              "[claude]",
+              'marketplace = "demo"',
+            ].join("\n"),
+            "utf8",
+          );
+
+          fs.writeFileSync(
+            path.join(pubSetup, "packages", "dual-native.toml"),
+            [
+              "public = true",
+              "",
+              "[source]",
+              'repo = "demo"',
+              'path = "plugin"',
+              "",
+              "[codex]",
+              'install = [{ via = "personal", enabled = true }]',
+              "",
+              "[claude]",
+              'install = [{ via = "demo", enabled = true }]',
+              "",
+              "[[windows_replace]]",
+              'path = "scripts/run.sh"',
+              'find = "curl"',
+              'replace = "blocked"',
+              "",
+              "[[replace]]",
+              'path = "skills/demo/SKILL.md"',
+              'find = "old"',
+              'replace = "new"',
+              "",
+              "[[codex.replace]]",
+              'path = "skills/demo/SKILL.md"',
+              'find = "extra"',
+              'replace = "codex-extra"',
+              "",
+              "[[claude.replace]]",
+              'path = "skills/demo/SKILL.md"',
+              'find = "extra"',
+              'replace = "codex-extra"',
+            ].join("\n"),
+            "utf8",
+          );
+
+          fs.writeFileSync(
+            path.join(pubSetup, "packages", "aligned-pkg.toml"),
+            [
+              "public = true",
+              "",
+              "[source]",
+              'repo = "demo"',
+              'path = "plugin"',
+              "",
+              "[codex]",
+              'install = [{ via = "personal", enabled = true }]',
+              "",
+              "[claude]",
+              'install = [{ via = "codex-aligned", enabled = true }]',
+              "",
+              "[[replace]]",
+              'path = "skills/demo/SKILL.md"',
+              'find = "a"',
+              'replace = "b"',
+            ].join("\n"),
+            "utf8",
+          );
+
+          const setup = yield* loadSetup({
+            publicRoot: pubSetup,
+            privateRoot: null,
+          });
+          const dual = setup.packages["dual-native"];
+          expect(dual?.codex?.windowsReplace).toHaveLength(1);
+          expect(dual?.claude?.windowsReplace).toHaveLength(1);
+          expect(dual?.codex?.replace.map((r) => r.find)).toEqual([
+            "old",
+            "extra",
+          ]);
+          expect(dual?.claude?.replace.map((r) => r.find)).toEqual([
+            "old",
+            "extra",
+          ]);
+
+          const aligned = setup.packages["aligned-pkg"];
+          expect(aligned?.codex?.replace.map((r) => r.find)).toEqual(["a"]);
+          expect(aligned?.claude?.replace).toEqual([]);
+
+          fs.writeFileSync(
+            path.join(pubSetup, "packages", "hostless.toml"),
+            [
+              "public = true",
+              "",
+              "[[replace]]",
+              'path = "skills/demo/SKILL.md"',
+              'find = "a"',
+              'replace = "b"',
+            ].join("\n"),
+            "utf8",
+          );
+          const err = yield* loadSetup({
+            publicRoot: pubSetup,
+            privateRoot: null,
+          }).pipe(Effect.flip);
+          expect(
+            err.problems.some((p) =>
+              p.includes("requires [codex] or [claude]"),
+            ),
+          ).toBe(true);
+        }),
+      ),
+    ));
 });

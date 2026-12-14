@@ -301,6 +301,44 @@ export type {
   Surface,
   Unknown,
 } from "./host-state.ts";
+export {
+  FEEDS_DIR_NAME,
+  FEED_ID_PATTERN,
+  FeedError,
+  ISO_DATE_PATTERN,
+  auditFeeds,
+  buildFeedPlan,
+  decodeFeedScanReport,
+  detectFrontmatterChanges,
+  extractDiscoveredSkills,
+  isExcludedPath,
+  loadFeeds,
+  markFeedReviewed,
+  matchesExcludePattern,
+  normalizeFeedRelativePath,
+  parseFeedToml,
+  parseGitRawDiff,
+  renderFeedManifest,
+  scanFeeds,
+} from "./feeds.ts";
+export type {
+  DiscoveredSkillChange,
+  FeedChangedFile,
+  FeedDiffDelta,
+  FeedKind,
+  FeedManifest,
+  FeedPlan,
+  FeedPlanItem,
+  FeedRejection,
+  FeedRoots,
+  FeedScanOptions,
+  FeedScanReport,
+  FeedSubscription,
+  FeedSubscriptionMode,
+  FeedSubscriptionScan,
+  FeedTriageAction,
+  MarkReviewedInput,
+} from "./feeds.ts";
 export { LeakScanError, parsePushUpdates, scanLeaks } from "./leaks.ts";
 export type { LeakScanOptions, PushUpdates } from "./leaks.ts";
 export {
