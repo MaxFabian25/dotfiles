@@ -38,6 +38,8 @@ const GIT_TIMEOUT_SECONDS = 180;
 const ANCESTRY_TIMEOUT_SECONDS = 30;
 const AGENT_DELIVERY_SCRIPT = path.join("scripts", "deliver-agent.ts");
 const AGENT_DELIVERY_TIMEOUT_SECONDS = 120;
+const HOOKS_RECONCILE_SCRIPT = path.join("scripts", "reconcile-hooks.ts");
+const HOOKS_RECONCILE_TIMEOUT_SECONDS = 120;
 /** Seconds a pull waits for another pull on this machine, whether a person, an agent or the schedule started it. A
  * release's own pull passes 0, because finish has waited. */
 export const LOCK_WAIT_SECONDS = 300;
@@ -707,6 +709,7 @@ export interface PullOptions {
   readonly machineStarted?: (() => number | null) | undefined;
   readonly lockPollMs?: number | undefined;
   readonly mcpLockPauseMs?: number | undefined;
+  readonly hooksReconcileTimeoutSeconds?: number | undefined;
 }
 
 /** The time as Python's datetime.now(timezone.utc).isoformat() writes it: to the microsecond, with no fraction when
@@ -859,12 +862,90 @@ const deliverHome = Effect.fn("deliverHome")(function* (
   } as const;
 });
 
+const reconcileHooks = Effect.fn("reconcileHooks")(function* (
+  options: PullOptions,
+) {
+  const privateRoot = options.privateRoot;
+  if (!options.apply || privateRoot === null || options.platform === "win32") {
+    return null;
+  }
+  const script = path.join(privateRoot, HOOKS_RECONCILE_SCRIPT);
+  if (!isFile(script)) {
+    return null;
+  }
+  const env: Record<string, string | undefined> = { ...options.env };
+  if (process.platform === "win32") {
+    for (const key of Object.keys(env)) {
+      const upper = key.toUpperCase();
+      if (upper === "HOME" || upper === "USERPROFILE") {
+        delete env[key];
+      }
+    }
+    env["USERPROFILE"] = options.home;
+  }
+  env["HOME"] = options.home;
+  const timeoutSeconds =
+    options.hooksReconcileTimeoutSeconds ?? HOOKS_RECONCILE_TIMEOUT_SECONDS;
+  const result = yield* runTree({
+    cmd: [process.execPath, "--no-env-file", script],
+    cwd: privateRoot,
+    env,
+    timeoutSeconds,
+    stdout: "pipe",
+    stderr: "pipe",
+    stopWithCaller: true,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        Effect.succeed(`timed out after ${String(timeoutSeconds)} seconds`),
+      TreeSpawnError: (error) =>
+        Effect.succeed(`did not start: ${error.message}`),
+    }),
+  );
+  if (typeof result === "string") {
+    yield* options.say.err(`Hooks not reconciled: ${result}`);
+    return {
+      outcome: "failed",
+      detail: result,
+      left: true,
+      attention: [result],
+    } as const;
+  }
+  if (result.exitCode !== 0) {
+    const detail =
+      text(result.stderr) ||
+      text(result.stdout) ||
+      `exited ${String(result.exitCode)}`;
+    yield* options.say.err(`Hooks not reconciled: ${detail}`);
+    return {
+      outcome: "failed",
+      detail,
+      left: true,
+      attention: [detail],
+    } as const;
+  }
+  const stdout = text(result.stdout);
+  const detail = stdout.length > 0 ? stdout : undefined;
+  yield* options.say.out(
+    detail === undefined ? "Hooks reconciled" : `Hooks reconciled: ${detail}`,
+  );
+  return {
+    outcome: "done",
+    detail,
+    left: false,
+    attention: [],
+  } as const;
+});
+
 const pointMcpServers = Effect.fn("pointMcpServers")(function* (
   options: PullOptions,
   state: string,
 ) {
   const privateRoot = options.privateRoot;
-  if (privateRoot === null || options.platform !== "linux") {
+  if (
+    privateRoot === null ||
+    (options.platform !== "linux" && options.platform !== "darwin")
+  ) {
     return null;
   }
   const outcome = yield* reconcileMcpServers(privateRoot, options.home, state, {
@@ -935,9 +1016,10 @@ function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
 
 /** Pull reviewed dotfiles releases and reconcile this device, in pull.py's order: the lock, the update, the clean
  * check, the tools before an applying sync, the sync, the agent bundle (on --apply when the private checkout defines
- * scripts/deliver-agent.ts), the home files and MCP servers after a sync that nothing blocked, and after an applied
- * sync the tools, the release receipt and the sweep of old plugin builds. Never fails: a stop is an ending with status
- * 3 that names its reason. */
+ * scripts/deliver-agent.ts), the home files, POSIX hook reconciliation (on --apply when the private checkout defines
+ * scripts/reconcile-hooks.ts) and MCP servers after a sync that nothing blocked, and after an applied sync the tools,
+ * the release receipt and the sweep of old plugin builds. Never fails: a stop is an ending with status 3 that names
+ * its reason. */
 export const pull = (options: PullOptions) =>
   Effect.gen(function* () {
     const steps: Array<StepRecord> = [];
@@ -1049,6 +1131,9 @@ export const pull = (options: PullOptions) =>
           record("sync", SYNC_OUTCOMES[status], STATUS_NAMES[status]);
           let left = false;
           let agentFailed = false;
+          let homeFailed = false;
+          let hooksFailed = false;
+          let mcpFailed = false;
           if (status === 0 || status === 1) {
             // Before home files so Windows hook registration sees the delivered agent bundle.
             const agent = yield* deliverAgent(options);
@@ -1075,7 +1160,23 @@ export const pull = (options: PullOptions) =>
                   detail,
                 });
               }
+              homeFailed = home.outcome === "failed";
               left = home.left || left;
+            }
+            if (!agentFailed) {
+              const hooks = yield* reconcileHooks(options);
+              if (hooks !== null) {
+                record("hooks-reconcile", hooks.outcome, hooks.detail);
+                for (const detail of hooks.attention) {
+                  attention.push({
+                    step: "hooks-reconcile",
+                    kind: hooks.outcome,
+                    detail,
+                  });
+                }
+                hooksFailed = hooks.outcome === "failed";
+                left = hooks.left || left;
+              }
             }
             // After the home files, which bring the wrapper it points the servers at.
             const servers = yield* pointMcpServers(options, state);
@@ -1088,16 +1189,27 @@ export const pull = (options: PullOptions) =>
                   detail,
                 });
               }
+              mcpFailed = servers.outcome === "failed";
               left = servers.left || left;
             }
           }
+          const postSyncFailures = [
+            ...(agentFailed ? ["agent bundle delivery"] : []),
+            ...(homeFailed ? ["home file delivery"] : []),
+            ...(hooksFailed ? ["hook reconciliation"] : []),
+            ...(mcpFailed ? ["MCP server configuration"] : []),
+          ];
           if (status === 1 && options.apply) {
             yield* options.say.err(
               "Dotfiles pull: managed changes remain after applying, listed above under drift; the pair is not recorded as applied, and the next pull retries them",
             );
-          } else if (status === 0 && agentFailed && options.apply) {
+          } else if (
+            status === 0 &&
+            postSyncFailures.length > 0 &&
+            options.apply
+          ) {
             yield* options.say.err(
-              "Dotfiles pull: agent bundle delivery failed; the pair is not recorded as applied, and the next pull retries it",
+              `Dotfiles pull: ${postSyncFailures.join(", ")} failed; the pair is not recorded as applied, and the next pull retries it`,
             );
           }
           if ((status === 0 || status === 1) && options.apply) {
@@ -1109,6 +1221,9 @@ export const pull = (options: PullOptions) =>
           if (
             status === 0 &&
             !agentFailed &&
+            !hooksFailed &&
+            !homeFailed &&
+            !mcpFailed &&
             options.apply &&
             release !== null
           ) {
@@ -1143,7 +1258,7 @@ export const pull = (options: PullOptions) =>
               `${String(swept.removed.length)} removed`,
             );
           }
-          // 1 from a pair that is applied and recorded says that a home file or an MCP server still differs from it.
+          // 1 from an applying pull says that a managed file/server still differs or a post-sync step failed.
           const exit: Status = status === 0 && left ? 1 : status;
           if (exit === 0) {
             stage = "complete";

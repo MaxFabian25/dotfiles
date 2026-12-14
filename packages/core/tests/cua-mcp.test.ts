@@ -280,10 +280,10 @@ describe.skipIf(process.platform === "win32")(
       expect(s.files()).toEqual([...s.originals]);
     });
 
-    test("nothing changes without the switch, off Linux, or after a blocked sync", async () => {
+    test("nothing changes without the switch, on Windows, or after a blocked sync", async () => {
       const s = new Servers();
       s.delivered();
-      for (const platform of ["darwin"] as const) {
+      for (const platform of ["win32"] as const) {
         expect(await s.pull({ platform })).toEqual([0, "", ""]);
       }
       for (const status of [2, 3] as const) {
@@ -488,7 +488,7 @@ describe.skipIf(process.platform === "win32")(
       }
     });
 
-    test("a switch that is not one boolean stops nothing else", async () => {
+    test("a switch that is not one boolean withholds the applied receipt and leaves configs untouched", async () => {
       const s = new Servers();
       for (const text of [
         'wrapper = "yes"\n',
@@ -499,7 +499,7 @@ describe.skipIf(process.platform === "win32")(
         const [status, , err] = await s.pull();
         expect(status).toBe(1);
         expect(err).toStartWith("MCP servers not pointed: ");
-        expect(fs.existsSync(s.pair.receipt)).toBe(true);
+        expect(fs.existsSync(s.pair.receipt)).toBe(false);
       }
       expect(s.files()).toEqual([...s.originals]);
     });

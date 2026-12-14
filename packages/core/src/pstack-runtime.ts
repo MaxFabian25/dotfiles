@@ -1,11 +1,10 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Option, Schema } from "effect";
-import {
-  isPlainRecord,
-  locateCli,
-  nativeCliEnvironment,
-} from "./host-state.ts";
+import { isPlainRecord, nativeCliEnvironment } from "./host-state.ts";
 import { discoverWindowsCodexAppCli } from "./drift.ts";
+import { which } from "./which.ts";
 
 export class PstackRuntimeError extends Schema.TaggedError<
   PstackRuntimeError,
@@ -158,29 +157,74 @@ export interface CodexRpcRequest {
   readonly params: Record<string, unknown>;
 }
 
-function resolveCodexCli(
+function existingExecutable(
+  candidate: string | undefined,
+  requireExec: boolean,
+): string | undefined {
+  if (candidate === undefined || candidate === "") {
+    return undefined;
+  }
+  try {
+    if (!fs.statSync(candidate).isFile()) {
+      return undefined;
+    }
+    if (requireExec && process.platform !== "win32") {
+      fs.accessSync(candidate, fs.constants.X_OK);
+    }
+    return candidate;
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolveCodexCli(
   explicitCli: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
 ): string {
   if (explicitCli !== undefined) {
     return explicitCli;
   }
-  const candidates = [
-    env["CODEX_CLI"] !== undefined && env["CODEX_CLI"] !== ""
-      ? undefined
-      : process.platform === "darwin"
-        ? "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
-        : process.platform === "win32"
-          ? discoverWindowsCodexAppCli()
-          : undefined,
-  ];
-  const cli = locateCli("CODEX_CLI", "codex", candidates, env);
-  if (cli === undefined) {
-    throw new PstackRuntimeError({
-      message: "codex CLI not found; install it or set CODEX_CLI",
-    });
+  const override = env["CODEX_CLI"];
+  if (override !== undefined && override !== "") {
+    const found = existingExecutable(override, false);
+    if (found === undefined) {
+      throw new PstackRuntimeError({
+        message: "codex CLI not found; install it or set CODEX_CLI",
+      });
+    }
+    return found;
   }
-  return cli;
+  let appCandidate: string | undefined;
+  if (platform === "darwin") {
+    appCandidate =
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
+  } else if (platform === "win32") {
+    appCandidate = discoverWindowsCodexAppCli();
+  }
+  const fromApp = existingExecutable(appCandidate, false);
+  if (fromApp !== undefined) {
+    return fromApp;
+  }
+  const fromPath = which("codex", { env, platform });
+  if (fromPath !== null) {
+    return fromPath;
+  }
+  if (platform !== "win32") {
+    const home = env["HOME"] || os.homedir();
+    for (const candidate of [
+      path.join(home, ".local", "bin", "codex"),
+      path.join(home, ".local", "share", "mise", "shims", "codex"),
+    ]) {
+      const found = existingExecutable(candidate, true);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+  throw new PstackRuntimeError({
+    message: "codex CLI not found; install it or set CODEX_CLI",
+  });
 }
 
 function quoteCmdArg(arg: string): string {

@@ -17,6 +17,7 @@ import {
   requestOf,
 } from "../src/index.ts";
 import type { DeviceInfo, Observation, Setup } from "../src/index.ts";
+import { resolveCodexCli } from "../src/pstack-runtime.ts";
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -1129,4 +1130,72 @@ describe("Codex split listing and remote app-server RPC", () => {
         ).pipe(Effect.provide(CommandRunner.layer)),
       ),
   );
+
+  test("resolveCodexCli probes ~/.local/bin/codex and ~/.local/share/mise/shims/codex on POSIX when PATH is empty", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-resolve-codex-", (dir) =>
+        Effect.sync(() => {
+          const env = { HOME: dir, PATH: "" };
+          expect(() => resolveCodexCli(undefined, env, "linux")).toThrow(
+            "codex CLI not found",
+          );
+
+          const miseShim = path.join(
+            dir,
+            ".local",
+            "share",
+            "mise",
+            "shims",
+            "codex",
+          );
+          fs.mkdirSync(path.dirname(miseShim), { recursive: true });
+          fs.writeFileSync(miseShim, "#!/bin/sh\n", {
+            encoding: "utf8",
+            mode: 0o755,
+          });
+          expect(resolveCodexCli(undefined, env, "linux")).toBe(miseShim);
+
+          const localBin = path.join(dir, ".local", "bin", "codex");
+          fs.mkdirSync(path.dirname(localBin), { recursive: true });
+          fs.writeFileSync(localBin, "#!/bin/sh\n", {
+            encoding: "utf8",
+            mode: 0o644,
+          });
+          // On POSIX, a non-executable ~/.local/bin/codex falls through to executable mise shim.
+          if (process.platform !== "win32") {
+            expect(resolveCodexCli(undefined, env, "linux")).toBe(miseShim);
+            fs.chmodSync(localBin, 0o755);
+          }
+          expect(resolveCodexCli(undefined, env, "linux")).toBe(localBin);
+
+          // PATH beats user-bin fallbacks when codex is on env.PATH, and win32 does not probe POSIX fallbacks.
+          // Guard with process.platform !== "win32" because Windows temp paths contain drive-letter colons
+          // (incompatible with POSIX ":" PATH splitting) and real win32 probes live Appx packages via PowerShell.
+          if (process.platform !== "win32") {
+            const pathDir = path.join(dir, "custom-bin");
+            const pathCodex = path.join(pathDir, "codex");
+            fs.mkdirSync(pathDir, { recursive: true });
+            fs.writeFileSync(pathCodex, "#!/bin/sh\n", {
+              encoding: "utf8",
+              mode: 0o755,
+            });
+            expect(
+              resolveCodexCli(undefined, { HOME: dir, PATH: pathDir }, "linux"),
+            ).toBe(pathCodex);
+
+            expect(() => resolveCodexCli(undefined, env, "win32")).toThrow(
+              "codex CLI not found",
+            );
+          }
+
+          expect(() =>
+            resolveCodexCli(
+              undefined,
+              { ...env, CODEX_CLI: path.join(dir, "missing-codex") },
+              "linux",
+            ),
+          ).toThrow("codex CLI not found");
+        }),
+      ),
+    ));
 });
