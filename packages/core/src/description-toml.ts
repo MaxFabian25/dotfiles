@@ -39,6 +39,7 @@ import {
   entryVisibility,
   installVia,
   isHooks,
+  isInstallManaged,
   isSkillRoot,
   isToolNotes,
 } from "./description.ts";
@@ -631,6 +632,9 @@ function parsePackage(
     skills.done();
   }
 
+  const sharedWindowsReplace = parseReplaces(table, "windows_replace");
+  const sharedReplace = parseReplaces(table, "replace");
+
   let codex: CodexPlacement | null = null;
   const codexTable = table.sub("codex");
   if (codexTable !== undefined) {
@@ -663,8 +667,11 @@ function parsePackage(
       hooks,
       roles: parseRoles(codexTable.sub("roles")),
       adaptation,
-      windowsReplace: parseReplaces(codexTable, "windows_replace"),
-      replace: parseReplaces(codexTable, "replace"),
+      windowsReplace: [
+        ...sharedWindowsReplace,
+        ...parseReplaces(codexTable, "windows_replace"),
+      ],
+      replace: [...sharedReplace, ...parseReplaces(codexTable, "replace")],
     };
     codexTable.done();
   }
@@ -672,13 +679,38 @@ function parsePackage(
   let claude: ClaudePlacement | null = null;
   const claudeTable = table.sub("claude");
   if (claudeTable !== undefined) {
+    const claudeInstalls = parseInstalls(claudeTable, "claude");
+    const applySharedToClaude =
+      codex === null ||
+      claudeInstalls.some(
+        (install) =>
+          Install.$is("MarketplaceInstall")(install) &&
+          isInstallManaged(install),
+      );
     claude = {
-      installs: parseInstalls(claudeTable, "claude"),
+      installs: claudeInstalls,
       modes: parseClaudeModes(claudeTable.sub("skills")),
-      windowsReplace: parseReplaces(claudeTable, "windows_replace"),
-      replace: parseReplaces(claudeTable, "replace"),
+      windowsReplace: [
+        ...(applySharedToClaude ? sharedWindowsReplace : []),
+        ...parseReplaces(claudeTable, "windows_replace"),
+      ],
+      replace: [
+        ...(applySharedToClaude ? sharedReplace : []),
+        ...parseReplaces(claudeTable, "replace"),
+      ],
     };
     claudeTable.done();
+  }
+
+  if (
+    codex === null &&
+    claude === null &&
+    (sharedReplace.length > 0 || sharedWindowsReplace.length > 0)
+  ) {
+    table.error(
+      sharedReplace.length > 0 ? "replace" : "windows_replace",
+      "requires [codex] or [claude]",
+    );
   }
 
   table.done();
