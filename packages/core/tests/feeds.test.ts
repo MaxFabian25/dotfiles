@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,6 +19,9 @@ import {
   renderFeedManifest,
   scanFeeds,
 } from "../src/feeds.ts";
+
+// E2E cases spawn multiple git fixture subprocesses, which can exceed 5 s on Windows runners.
+setDefaultTimeout(30_000);
 
 function runGitSync(cwd: string, args: ReadonlyArray<string>): string {
   const proc = Bun.spawnSync(["git", ...args], {
