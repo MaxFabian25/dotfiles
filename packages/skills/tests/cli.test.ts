@@ -38,3 +38,159 @@ test("bunScript runs a script with no .env or bunfig.toml from the folder it sta
     fs.rmSync(box, { recursive: true, force: true });
   }
 });
+
+function ustarHeader(name: string, size: number): Uint8Array {
+  const block = new Uint8Array(512);
+  const put = (text: string, offset: number, length: number) =>
+    block.set(Buffer.from(text, "utf8").subarray(0, length), offset);
+  const octal = (value: number, width: number) =>
+    `${value.toString(8).padStart(width - 1, "0")}\0`;
+  put(name, 0, 100);
+  put(octal(0o644, 8), 100, 8);
+  put(octal(0, 8), 108, 8);
+  put(octal(0, 8), 116, 8);
+  put(octal(size, 12), 124, 12);
+  put(octal(0, 12), 136, 12);
+  block.fill(0x20, 148, 156);
+  put("0", 156, 1);
+  put("ustar\0" + "00", 257, 8);
+  const sum = block.reduce((total, byte) => total + byte, 0);
+  put(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8);
+  return block;
+}
+
+function packTarGz(
+  entries: ReadonlyArray<readonly [string, string]>,
+): Uint8Array {
+  const parts: Array<Uint8Array> = [];
+  for (const [name, content] of entries) {
+    const data = Buffer.from(content, "utf8");
+    const padded = new Uint8Array(Math.ceil(data.length / 512) * 512);
+    padded.set(data);
+    parts.push(ustarHeader(name, data.length), padded);
+  }
+  parts.push(new Uint8Array(1024));
+  return Bun.gzipSync(Buffer.concat(parts));
+}
+
+test("bunScript fails by package name when a dependency exists only in the Bun cache, and passes when installed locally", async () => {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), "bun-script-cache-"));
+  const pkgName = "dotfiles-cache-only-pkg";
+  const tarball = packTarGz([
+    [
+      "package/package.json",
+      JSON.stringify({ name: pkgName, version: "1.0.0", main: "index.js" }),
+    ],
+    ["package/index.js", 'export const marker = "from-cache";\n'],
+  ]);
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === `/${pkgName}`) {
+        return Response.json({
+          name: pkgName,
+          "dist-tags": { latest: "1.0.0" },
+          versions: {
+            "1.0.0": {
+              name: pkgName,
+              version: "1.0.0",
+              main: "index.js",
+              dist: { tarball: `${url.origin}/${pkgName}-1.0.0.tgz` },
+            },
+          },
+        });
+      }
+      if (url.pathname === `/${pkgName}-1.0.0.tgz`) {
+        return new Response(new Uint8Array(tarball), {
+          headers: { "content-type": "application/gzip" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  try {
+    const cacheDir = path.join(box, "cache");
+    const bunHome = path.join(box, "bun-home");
+    const fakeHome = path.join(box, "home");
+    const seedDir = path.join(box, "seed");
+    fs.mkdirSync(seedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(seedDir, "package.json"),
+      JSON.stringify({ name: "seed", dependencies: { [pkgName]: "1.0.0" } }),
+    );
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      BUN_INSTALL_CACHE_DIR: cacheDir,
+      BUN_INSTALL: bunHome,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      NPM_CONFIG_REGISTRY: `http://127.0.0.1:${String(server.port)}`,
+    };
+    const seed = Bun.spawn(
+      [process.execPath, "--no-env-file", `--config=${os.devNull}`, "install"],
+      { cwd: seedDir, env, stdout: "pipe", stderr: "pipe" },
+    );
+    const seedExit = await seed.exited;
+    const seedErr = await new Response(seed.stderr).text();
+    expect(seedExit, seedErr).toBe(0);
+    await server.stop(true);
+
+    const project = path.join(box, "project");
+    fs.mkdirSync(project, { recursive: true });
+    const script = path.join(project, "run.mjs");
+    fs.writeFileSync(
+      script,
+      `import { marker } from "${pkgName}";\nconsole.log(\`got \${marker}\`);\n`,
+    );
+
+    // Without --install=disable, Bun resolves the missing dependency from the prepared cache.
+    const autoResolved = Bun.spawnSync(
+      [process.execPath, "--no-env-file", `--config=${os.devNull}`, script],
+      { cwd: project, env, stdout: "pipe", stderr: "pipe" },
+    );
+    expect([
+      autoResolved.exitCode,
+      autoResolved.stdout.toString(),
+      autoResolved.stderr.toString(),
+    ]).toEqual([0, "got from-cache\n", ""]);
+
+    // With bunScript (--install=disable), the missing local dependency fails and names the package.
+    const missingLocal = Bun.spawnSync(bunScript(script), {
+      cwd: project,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(missingLocal.exitCode).not.toBe(0);
+    expect(missingLocal.stderr.toString()).toContain(pkgName);
+
+    // Once installed locally, bunScript resolves the local dependency and passes.
+    const localPkg = path.join(project, "node_modules", pkgName);
+    fs.mkdirSync(localPkg, { recursive: true });
+    fs.writeFileSync(
+      path.join(localPkg, "package.json"),
+      JSON.stringify({ name: pkgName, version: "1.0.0", main: "index.js" }),
+    );
+    fs.writeFileSync(
+      path.join(localPkg, "index.js"),
+      'export const marker = "from-local";\n',
+    );
+    const localInstalled = Bun.spawnSync(bunScript(script), {
+      cwd: project,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect([
+      localInstalled.exitCode,
+      localInstalled.stdout.toString(),
+      localInstalled.stderr.toString(),
+    ]).toEqual([0, "got from-local\n", ""]);
+  } finally {
+    await server.stop(true);
+    fs.rmSync(box, { recursive: true, force: true });
+  }
+});

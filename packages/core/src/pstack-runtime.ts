@@ -177,13 +177,26 @@ function existingExecutable(
   }
 }
 
-export function resolveCodexCli(
+export type CodexLauncherCategory =
+  | "WSL standalone launcher"
+  | "CODEX_CLI override"
+  | "desktop app"
+  | "PATH"
+  | "local bin"
+  | "mise shim";
+
+export interface ResolvedCodexCli {
+  readonly cli: string;
+  readonly category: CodexLauncherCategory;
+}
+
+export function resolveCodexCliSource(
   explicitCli: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform = process.platform,
-): string {
+): ResolvedCodexCli {
   if (explicitCli !== undefined) {
-    return explicitCli;
+    return { cli: explicitCli, category: "WSL standalone launcher" };
   }
   const override = env["CODEX_CLI"];
   if (override !== undefined && override !== "") {
@@ -193,7 +206,7 @@ export function resolveCodexCli(
         message: "codex CLI not found; install it or set CODEX_CLI",
       });
     }
-    return found;
+    return { cli: found, category: "CODEX_CLI override" };
   }
   let appCandidate: string | undefined;
   if (platform === "darwin") {
@@ -204,27 +217,39 @@ export function resolveCodexCli(
   }
   const fromApp = existingExecutable(appCandidate, false);
   if (fromApp !== undefined) {
-    return fromApp;
+    return { cli: fromApp, category: "desktop app" };
   }
   const fromPath = which("codex", { env, platform });
   if (fromPath !== null) {
-    return fromPath;
+    return { cli: fromPath, category: "PATH" };
   }
   if (platform !== "win32") {
     const home = env["HOME"] || os.homedir();
-    for (const candidate of [
-      path.join(home, ".local", "bin", "codex"),
-      path.join(home, ".local", "share", "mise", "shims", "codex"),
-    ]) {
+    const fallbacks: ReadonlyArray<readonly [string, CodexLauncherCategory]> = [
+      [path.join(home, ".local", "bin", "codex"), "local bin"],
+      [
+        path.join(home, ".local", "share", "mise", "shims", "codex"),
+        "mise shim",
+      ],
+    ];
+    for (const [candidate, category] of fallbacks) {
       const found = existingExecutable(candidate, true);
       if (found !== undefined) {
-        return found;
+        return { cli: found, category };
       }
     }
   }
   throw new PstackRuntimeError({
     message: "codex CLI not found; install it or set CODEX_CLI",
   });
+}
+
+export function resolveCodexCli(
+  explicitCli: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return resolveCodexCliSource(explicitCli, env, platform).cli;
 }
 
 function quoteCmdArg(arg: string): string {
