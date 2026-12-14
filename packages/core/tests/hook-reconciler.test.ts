@@ -521,10 +521,10 @@ rl.on("line", (line) => {
 
         // Windows platform omits linux/macos-only Stop hook while keeping retired groups
         const winDoc = renderAntigravityHooksDocument(table, {
-          home: "C:/Users/tester",
+          home: "C:/Users/O'Brien",
           platform: "windows",
           launcherCmd:
-            'cmd /d /c call "C:\\Users\\tester\\.gemini\\config\\hook-adapter.cmd"',
+            'cmd /d /c call "C:\\Users\\O\'Brien\\.gemini\\config\\hook-adapter.cmd"',
         });
         expect(winDoc["turn-stop"]).toBeUndefined();
         expect(winDoc["retired-legacy-group"]).toEqual({});
@@ -532,10 +532,50 @@ rl.on("line", (line) => {
           {
             type: "command",
             command:
-              'cmd /d /c call "C:\\Users\\tester\\.gemini\\config\\hook-adapter.cmd" session-start',
+              'cmd /d /c call "C:\\Users\\O\'Brien\\.gemini\\config\\hook-adapter.cmd" session-start',
             timeout: 8,
           },
         ]);
+
+        // Per-harness commands.antigravity overrides shared top-level command
+        const sharedTable = yield* decodeHookTable({
+          schema: 1,
+          hooks: [
+            {
+              id: "shared-bridge",
+              event: "PostToolUse",
+              group: "advisory",
+              antigravityGroup: "bridge-group",
+              matchers: { codex: "^apply_patch$", antigravity: "edit_file" },
+              command: '"{runtime}" "{bundle}" hook shared-bridge',
+              commands: { antigravity: "{launcher} bridge-queue" },
+              timeoutSeconds: 20,
+              harnesses: ["codex", "antigravity"],
+            },
+          ],
+        });
+        const sharedDoc = renderAntigravityHooksDocument(sharedTable, {
+          home: "/home/user%1",
+          platform: "linux",
+          launcherCmd: 'sh "/home/user%1/.gemini/config/hook-adapter.sh"',
+        });
+        expect(sharedDoc).toEqual({
+          "bridge-group": {
+            PostToolUse: [
+              {
+                matcher: "edit_file",
+                hooks: [
+                  {
+                    type: "command",
+                    command:
+                      'sh "/home/user%1/.gemini/config/hook-adapter.sh" bridge-queue',
+                    timeout: 20,
+                  },
+                ],
+              },
+            ],
+          },
+        });
       }),
     ));
 });

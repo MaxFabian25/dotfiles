@@ -719,6 +719,8 @@ export interface PullOptions {
         label: "public" | "private",
       ) => Effect.Effect<void, Error>)
     | undefined;
+  readonly installDepsCommand?: ReadonlyArray<string> | undefined;
+  readonly installDepsTimeoutSeconds?: number | undefined;
   readonly machineStarted?: (() => number | null) | undefined;
   readonly lockPollMs?: number | undefined;
   readonly mcpLockPauseMs?: number | undefined;
@@ -746,13 +748,21 @@ const decodeAgentDeliveryOutput = Schema.decodeUnknownResult(
 
 const defaultInstallDeps = (
   repoRoot: string,
-  env: Readonly<Record<string, string | undefined>>,
-): Effect.Effect<void, PullError> =>
-  runTree({
-    cmd: [process.execPath, "install", "--frozen-lockfile"],
+  options: PullOptions,
+): Effect.Effect<void, PullError> => {
+  const timeoutSeconds =
+    options.installDepsTimeoutSeconds ?? BUN_DEPS_TIMEOUT_SECONDS;
+  return runTree({
+    cmd: [
+      ...(options.installDepsCommand ?? [
+        process.execPath,
+        "install",
+        "--frozen-lockfile",
+      ]),
+    ],
     cwd: repoRoot,
-    env,
-    timeoutSeconds: BUN_DEPS_TIMEOUT_SECONDS,
+    env: nativeCliEnvironment(options.env),
+    timeoutSeconds,
     stdout: "pipe",
     stderr: "pipe",
     stopWithCaller: true,
@@ -761,7 +771,7 @@ const defaultInstallDeps = (
       TreeTimeoutError: () =>
         Effect.fail(
           new PullError({
-            message: `timed out after ${String(BUN_DEPS_TIMEOUT_SECONDS)} seconds`,
+            message: `timed out after ${String(timeoutSeconds)} seconds`,
           }),
         ),
       TreeSpawnError: (error) =>
@@ -780,6 +790,7 @@ const defaultInstallDeps = (
       return Effect.void;
     }),
   );
+};
 
 const syncBunDeps = Effect.fn("syncBunDeps")(function* (
   repoRoot: string,
@@ -813,19 +824,20 @@ const syncBunDeps = Effect.fn("syncBunDeps")(function* (
     } as const;
   }
   const digest = digestResult.success;
+  const expectedStamp = `${digest} ${path.resolve(repoRoot)}`;
   const stampPath = path.join(state, `bun-lock-${label}.sha256`);
   const nodeModulesPath = path.join(repoRoot, "node_modules");
   const recorded = yield* contents(stampPath).pipe(
     Effect.map((bytes) => (bytes === null ? null : utf8(bytes).trim())),
     Effect.orElseSucceed(() => null),
   );
-  if (recorded === digest && fs.existsSync(nodeModulesPath)) {
+  if (recorded === expectedStamp && fs.existsSync(nodeModulesPath)) {
     return null;
   }
   const installer =
     options.installDeps ??
     ((root: string, _label: "public" | "private") =>
-      defaultInstallDeps(root, options.env));
+      defaultInstallDeps(root, options));
   const installError = yield* installer(repoRoot, label).pipe(
     Effect.as(null),
     Effect.catch((error) => Effect.succeed(error.message || String(error))),
@@ -850,7 +862,7 @@ const syncBunDeps = Effect.fn("syncBunDeps")(function* (
         `bun-lock-${label}.sha256.tmp-${String(process.pid)}-${String(now)}`,
       );
       try {
-        fs.writeFileSync(tmp, `${digest}\n`, "utf8");
+        fs.writeFileSync(tmp, `${expectedStamp}\n`, "utf8");
         whileHeld(() => fs.renameSync(tmp, stampPath));
       } catch (err) {
         try {
@@ -1254,6 +1266,8 @@ export const pull = (options: PullOptions) =>
           }
           stage = "sync";
           failingStep = "sync";
+          let left = false;
+          let publicDepsFailed = false;
           if (options.apply) {
             // A sync that wrote the mise config and stopped before its tools installed leaves Codex's launcher asking
             // mise for a Node that is not there, and every later sync then stops while reading Codex.
@@ -1271,6 +1285,25 @@ export const pull = (options: PullOptions) =>
               before === null ? "done" : "failed",
               before ?? undefined,
             );
+            // Sync public Bun dependencies before sync.run() executes the newly fast-forwarded CLI.
+            const publicDeps = yield* syncBunDeps(
+              options.root,
+              state,
+              "public",
+              options,
+            );
+            if (publicDeps !== null) {
+              record("bun-deps-public", publicDeps.outcome, publicDeps.detail);
+              for (const detail of publicDeps.attention) {
+                attention.push({
+                  step: "bun-deps-public",
+                  kind: publicDeps.outcome,
+                  detail,
+                });
+              }
+              publicDepsFailed = publicDeps.outcome === "failed";
+              left = publicDeps.left || left;
+            }
           }
           const sync = yield* SyncStep;
           // Windows gets an hour: there the first open of each of the sync's 15,400 files waits on Defender's scan.
@@ -1285,47 +1318,51 @@ export const pull = (options: PullOptions) =>
           });
           const { status } = syncEnding;
           record("sync", SYNC_OUTCOMES[status], STATUS_NAMES[status]);
-          let left = false;
-          let depsFailed = false;
+          let privateDepsFailed = false;
           let agentFailed = false;
           let homeFailed = false;
           let hooksFailed = false;
           let mcpFailed = false;
           if (status === 0 || status === 1) {
-            for (const [label, repoRoot] of [
-              ["public", options.root] as const,
-              ...(options.privateRoot !== null
-                ? [["private", options.privateRoot] as const]
-                : []),
-            ]) {
-              const deps = yield* syncBunDeps(repoRoot, state, label, options);
-              if (deps !== null) {
-                const stepName = `bun-deps-${label}`;
-                record(stepName, deps.outcome, deps.detail);
-                for (const detail of deps.attention) {
+            if (options.privateRoot !== null) {
+              const privateDeps = yield* syncBunDeps(
+                options.privateRoot,
+                state,
+                "private",
+                options,
+              );
+              if (privateDeps !== null) {
+                record(
+                  "bun-deps-private",
+                  privateDeps.outcome,
+                  privateDeps.detail,
+                );
+                for (const detail of privateDeps.attention) {
                   attention.push({
-                    step: stepName,
-                    kind: deps.outcome,
+                    step: "bun-deps-private",
+                    kind: privateDeps.outcome,
                     detail,
                   });
                 }
-                depsFailed = depsFailed || deps.outcome === "failed";
-                left = deps.left || left;
+                privateDepsFailed = privateDeps.outcome === "failed";
+                left = privateDeps.left || left;
               }
             }
             // Before home files so Windows hook registration sees the delivered agent bundle.
-            const agent = yield* deliverAgent(options);
-            if (agent !== null) {
-              record("agent-bundle", agent.outcome, agent.detail);
-              for (const detail of agent.attention) {
-                attention.push({
-                  step: "agent-bundle",
-                  kind: agent.outcome,
-                  detail,
-                });
+            if (!privateDepsFailed) {
+              const agent = yield* deliverAgent(options);
+              if (agent !== null) {
+                record("agent-bundle", agent.outcome, agent.detail);
+                for (const detail of agent.attention) {
+                  attention.push({
+                    step: "agent-bundle",
+                    kind: agent.outcome,
+                    detail,
+                  });
+                }
+                agentFailed = agent.outcome === "failed";
+                left = agent.left || left;
               }
-              agentFailed = agent.outcome === "failed";
-              left = agent.left || left;
             }
             // Before the tools, so that a failed install holds back no home file.
             const home = yield* deliverHome(options, state);
@@ -1341,7 +1378,7 @@ export const pull = (options: PullOptions) =>
               homeFailed = home.outcome === "failed";
               left = home.left || left;
             }
-            if (!agentFailed) {
+            if (!privateDepsFailed && !agentFailed) {
               const hooks = yield* reconcileHooks(options);
               if (hooks !== null) {
                 record("hooks-reconcile", hooks.outcome, hooks.detail);
@@ -1371,6 +1408,7 @@ export const pull = (options: PullOptions) =>
               left = servers.left || left;
             }
           }
+          const depsFailed = publicDepsFailed || privateDepsFailed;
           const postSyncFailures = [
             ...(depsFailed ? ["Bun dependency sync"] : []),
             ...(agentFailed ? ["agent bundle delivery"] : []),

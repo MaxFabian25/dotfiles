@@ -86,6 +86,7 @@ export interface HookRenderContext {
   readonly runtimePath?: string | undefined;
   readonly bundlePath?: string | undefined;
   readonly adapterPath?: string | undefined;
+  readonly launcherCmd?: string | undefined;
 }
 
 export interface RenderedCommandHook {
@@ -142,30 +143,50 @@ export function computeWslHome(home: string): string {
   return `/mnt/${match[1].toLowerCase()}/${rest}`;
 }
 
+const HOOK_TEMPLATE_TOKEN_RE =
+  /\{(?:home|wsl_home|runtime|bundle|adapter|launcher)\}/gu;
+
 export function expandHookTemplate(
   template: string,
   ctx: HookRenderContext,
 ): string {
-  const homePosix = toPosixPath(ctx.home);
-  if (SHELL_SENSITIVE_RE.test(homePosix)) {
-    throw new HookReconcileError({
-      message: "Hook home contains shell-sensitive characters",
-    });
+  const needsHome =
+    template.includes("{home}") || template.includes("{wsl_home}");
+  let homePosix: string | undefined;
+  let wslHome: string | undefined;
+  if (needsHome) {
+    homePosix = toPosixPath(ctx.home);
+    if (SHELL_SENSITIVE_RE.test(homePosix)) {
+      throw new HookReconcileError({
+        message: "Hook home contains shell-sensitive characters",
+      });
+    }
+    wslHome = computeWslHome(homePosix);
   }
-  const wslHome = computeWslHome(homePosix);
-  let out = template
-    .replaceAll("{home}", homePosix)
-    .replaceAll("{wsl_home}", wslHome);
-  if (ctx.runtimePath !== undefined) {
-    out = out.replaceAll("{runtime}", toPosixPath(ctx.runtimePath));
-  }
-  if (ctx.bundlePath !== undefined) {
-    out = out.replaceAll("{bundle}", toPosixPath(ctx.bundlePath));
-  }
-  if (ctx.adapterPath !== undefined) {
-    out = out.replaceAll("{adapter}", toPosixPath(ctx.adapterPath));
-  }
-  return out;
+  return template.replace(HOOK_TEMPLATE_TOKEN_RE, (token) => {
+    switch (token) {
+      case "{home}":
+        return homePosix ?? token;
+      case "{wsl_home}":
+        return wslHome ?? token;
+      case "{runtime}":
+        return ctx.runtimePath !== undefined
+          ? toPosixPath(ctx.runtimePath)
+          : token;
+      case "{bundle}":
+        return ctx.bundlePath !== undefined
+          ? toPosixPath(ctx.bundlePath)
+          : token;
+      case "{adapter}":
+        return ctx.adapterPath !== undefined
+          ? toPosixPath(ctx.adapterPath)
+          : token;
+      case "{launcher}":
+        return ctx.launcherCmd !== undefined ? ctx.launcherCmd : token;
+      default:
+        return token;
+    }
+  });
 }
 
 export function validateHookTable(table: HookTable): void {
@@ -310,10 +331,7 @@ export function renderAntigravityHooksDocument(
     }
   };
   for (const hook of selectHooksFor(table, "antigravity", ctx.platform)) {
-    const command = resolveHookCommand(hook, "antigravity", ctx).replaceAll(
-      "{launcher}",
-      ctx.launcherCmd,
-    );
+    const command = resolveHookCommand(hook, "antigravity", ctx);
     const entry: RenderedCommandHook = {
       type: "command",
       command,

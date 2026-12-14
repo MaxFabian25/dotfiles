@@ -418,6 +418,17 @@ function hookTableDeclaresAntigravityGroups(table: HookTable): boolean {
   );
 }
 
+function shouldUseHookTable(
+  hookTable: HookTable | null,
+  legacyHooksPath: string,
+): hookTable is HookTable {
+  return (
+    hookTable !== null &&
+    (statKind(legacyHooksPath) !== "file" ||
+      hookTableDeclaresAntigravityGroups(hookTable))
+  );
+}
+
 function renderAntigravityHooks(value: unknown, launcher: string): unknown {
   if (typeof value === "string" && HOOK_TEMPLATE_TOKEN_RE.test(value)) {
     throw new ProjectionError({
@@ -750,10 +761,11 @@ function buildOpencodeGuards(
   platform: Platform,
 ): ReadonlyArray<ConfigurationItem> {
   const antigravitySource = path.join(path.dirname(sourceDir), "antigravity");
+  const legacyHooksPath = path.join(antigravitySource, "hooks.json");
   const hookTable = loadHookTableFromPrivateRepo(privateRepoRoot);
   const preTool: Array<{ readonly mode: string; readonly matcher: string }> =
     [];
-  if (hookTable !== null) {
+  if (shouldUseHookTable(hookTable, legacyHooksPath)) {
     try {
       validateHookTable(hookTable);
     } catch (error) {
@@ -1608,10 +1620,7 @@ export function planProjection(options: {
   if (rawSettings["hooks"] === true) {
     const hookTable = loadHookTableFromPrivateRepo(privateRepoRoot);
     const legacyHooksPath = path.join(configRoot, "hooks.json");
-    const useHookTable =
-      hookTable !== null &&
-      (statKind(legacyHooksPath) !== "file" ||
-        hookTableDeclaresAntigravityGroups(hookTable));
+    const useHookTable = shouldUseHookTable(hookTable, legacyHooksPath);
     let rawLegacyHooks: Record<string, unknown> | null = null;
     if (!useHookTable) {
       if (statKind(legacyHooksPath) !== "file") {
@@ -1655,9 +1664,9 @@ export function planProjection(options: {
           (hook.platforms === undefined || hook.platforms.includes(platform))
         ) {
           const rawCmd = hook.commands?.antigravity ?? hook.command;
-          if (HOOK_TEMPLATE_TOKEN_RE.test(rawCmd)) {
+          if (!HOOK_TABLE_LAUNCHER_CMD_RE.test(rawCmd)) {
             throw new ProjectionError({
-              message: `Antigravity hook ${JSON.stringify(hook.id)} in config/agent-env/hooks-table.json uses legacy template tokens instead of {launcher}`,
+              message: `Antigravity hook ${JSON.stringify(hook.id)} in config/agent-env/hooks-table.json has unsupported command: ${JSON.stringify(rawCmd)}`,
             });
           }
         }
