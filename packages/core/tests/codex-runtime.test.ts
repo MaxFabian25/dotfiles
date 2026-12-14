@@ -2372,4 +2372,47 @@ describe("reviewCodexRuntime", () => {
       expect(lines.at(-1)).toContain("was left as it was");
     },
   );
+
+  test.skipIf(!onLinux)(
+    "stages extraction beside the linked worktree rather than in os.tmpdir()",
+    async () => {
+      const fixture = makeReviewFixture();
+      fixture.publishLatest("26.1.1");
+      const notADir = path.join(fixture.base, "not-a-dir");
+      write(notADir, "");
+      const previousTmpDir = process.env["TMPDIR"];
+      let sawStagingDirBesideWorktree = false;
+      process.env["TMPDIR"] = notADir;
+      try {
+        const code = await Effect.runPromise(
+          reviewCodexRuntime(fixture.setup, {
+            write: true,
+            fetch: (url, signal) => {
+              if (url !== RUNTIME_LATEST_URL) {
+                sawStagingDirBesideWorktree = fs
+                  .readdirSync(fixture.base)
+                  .some((name) => name.startsWith(".codex-runtime-review-"));
+              }
+              return fixture.server.fetch(url, signal);
+            },
+            say: () => {},
+            platform: "linux",
+          }),
+        );
+        expect(code).toBe(1);
+      } finally {
+        if (previousTmpDir === undefined) {
+          delete process.env["TMPDIR"];
+        } else {
+          process.env["TMPDIR"] = previousTmpDir;
+        }
+      }
+      expect(sawStagingDirBesideWorktree).toBe(true);
+      expect(
+        fs
+          .readdirSync(fixture.base)
+          .some((name) => name.startsWith(".codex-runtime-review-")),
+      ).toBe(false);
+    },
+  );
 });

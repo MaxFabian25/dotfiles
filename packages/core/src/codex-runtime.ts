@@ -1467,6 +1467,39 @@ export function isLinkedWorktree(
   return path.resolve(lines[0] ?? "") !== path.resolve(lines[1] ?? "");
 }
 
+function findWorktreeRoot(folder: string): string | null {
+  let current = path.resolve(folder);
+  for (;;) {
+    if (probe(path.join(current, ".git"), false) !== undefined) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
+  }
+}
+
+// Unpacking the ~1.7 GB runtime archive in os.tmpdir() hits EDQUOT/ENOSPC on Linux hosts where /tmp is a
+// small RAM-backed tmpfs with usrquota. Stage beside the linked worktree (on the user's real filesystem),
+// falling back to os.tmpdir() only if the worktree's parent is not writable.
+function makeReviewStagingDir(publicRoot: string): string {
+  const toplevel = findWorktreeRoot(publicRoot);
+  if (toplevel !== null) {
+    const parent = path.dirname(toplevel);
+    try {
+      return fs.mkdtempSync(path.join(parent, ".codex-runtime-review-"));
+    } catch (error) {
+      const code = errorCode(error);
+      if (code !== "EACCES" && code !== "EPERM" && code !== "EROFS") {
+        throw error;
+      }
+    }
+  }
+  return fs.mkdtempSync(path.join(os.tmpdir(), "codex-runtime-review-"));
+}
+
 function inspectExtractedContents(
   tree: string,
   version: string,
@@ -1707,9 +1740,7 @@ export const reviewCodexRuntime = Effect.fn("reviewCodexRuntime")(function* (
           message: `${roots.publicRoot} is not in a linked worktree, and a change in a main checkout stops every pull; run review --write in a release worktree`,
         });
       }
-      const temporary = fs.mkdtempSync(
-        path.join(os.tmpdir(), "codex-runtime-review-"),
-      );
+      const temporary = makeReviewStagingDir(roots.publicRoot);
       try {
         const archive = path.join(temporary, "archive.tar.xz");
         const tree = path.join(temporary, ROOT);
