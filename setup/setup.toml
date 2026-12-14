@@ -59,4 +59,4 @@ note = " (it sees only edits made with the file-edit tools, so after an edit thr
 
 [[tool_note]]
 match = "\\bexcept assets the user must provide\\."
-note = " The deliverable's words count too: before you write or change any text on the page, load the `unslop` skill, and the `prose` skill for English or Danish house style."
+note = " Impeccable owns holistic visual direction, composition, and critique; `interfaces` (`better-*` / `interface-review`) owns concrete craft tokens, WCAG/APCA contrast, motion values, and branch UI review. The deliverable's words count too: before you write or change any text on the page, load the `unslop` skill, and the `prose` skill for English or Danish house style."

@@ -1,6 +1,0 @@
-public = true
-url = "https://github.com/warpdotdev/claude-code-warp.git"
-commit = "53ab8d63ef74d7653002444762812d2fb5639eee"
-
-[claude]
-marketplace = "claude-code-warp"
