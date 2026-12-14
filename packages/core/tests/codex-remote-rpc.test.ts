@@ -1149,13 +1149,41 @@ describe("Codex split listing and remote app-server RPC", () => {
             "codex",
           );
           fs.mkdirSync(path.dirname(miseShim), { recursive: true });
-          fs.writeFileSync(miseShim, "#!/bin/sh\n", "utf8");
+          fs.writeFileSync(miseShim, "#!/bin/sh\n", {
+            encoding: "utf8",
+            mode: 0o755,
+          });
           expect(resolveCodexCli(undefined, env, "linux")).toBe(miseShim);
 
           const localBin = path.join(dir, ".local", "bin", "codex");
           fs.mkdirSync(path.dirname(localBin), { recursive: true });
-          fs.writeFileSync(localBin, "#!/bin/sh\n", "utf8");
+          fs.writeFileSync(localBin, "#!/bin/sh\n", {
+            encoding: "utf8",
+            mode: 0o644,
+          });
+          // On POSIX, a non-executable ~/.local/bin/codex falls through to executable mise shim.
+          if (process.platform !== "win32") {
+            expect(resolveCodexCli(undefined, env, "linux")).toBe(miseShim);
+            fs.chmodSync(localBin, 0o755);
+          }
           expect(resolveCodexCli(undefined, env, "linux")).toBe(localBin);
+
+          // PATH beats user-bin fallbacks when codex is on env.PATH.
+          const pathDir = path.join(dir, "custom-bin");
+          const pathCodex = path.join(pathDir, "codex");
+          fs.mkdirSync(pathDir, { recursive: true });
+          fs.writeFileSync(pathCodex, "#!/bin/sh\n", {
+            encoding: "utf8",
+            mode: 0o755,
+          });
+          expect(
+            resolveCodexCli(undefined, { HOME: dir, PATH: pathDir }, "linux"),
+          ).toBe(pathCodex);
+
+          // win32 does not probe POSIX ~/.local/bin fallback.
+          expect(() => resolveCodexCli(undefined, env, "win32")).toThrow(
+            "codex CLI not found",
+          );
 
           expect(() =>
             resolveCodexCli(

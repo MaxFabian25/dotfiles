@@ -157,12 +157,21 @@ export interface CodexRpcRequest {
   readonly params: Record<string, unknown>;
 }
 
-function existingFile(candidate: string | undefined): string | undefined {
+function existingExecutable(
+  candidate: string | undefined,
+  requireExec: boolean,
+): string | undefined {
   if (candidate === undefined || candidate === "") {
     return undefined;
   }
   try {
-    return fs.statSync(candidate).isFile() ? candidate : undefined;
+    if (!fs.statSync(candidate).isFile()) {
+      return undefined;
+    }
+    if (requireExec && process.platform !== "win32") {
+      fs.accessSync(candidate, fs.constants.X_OK);
+    }
+    return candidate;
   } catch {
     return undefined;
   }
@@ -178,7 +187,7 @@ export function resolveCodexCli(
   }
   const override = env["CODEX_CLI"];
   if (override !== undefined && override !== "") {
-    const found = existingFile(override);
+    const found = existingExecutable(override, false);
     if (found === undefined) {
       throw new PstackRuntimeError({
         message: "codex CLI not found; install it or set CODEX_CLI",
@@ -193,7 +202,7 @@ export function resolveCodexCli(
   } else if (platform === "win32") {
     appCandidate = discoverWindowsCodexAppCli();
   }
-  const fromApp = existingFile(appCandidate);
+  const fromApp = existingExecutable(appCandidate, false);
   if (fromApp !== undefined) {
     return fromApp;
   }
@@ -207,7 +216,7 @@ export function resolveCodexCli(
       path.join(home, ".local", "bin", "codex"),
       path.join(home, ".local", "share", "mise", "shims", "codex"),
     ]) {
-      const found = existingFile(candidate);
+      const found = existingExecutable(candidate, true);
       if (found !== undefined) {
         return found;
       }

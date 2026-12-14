@@ -1258,7 +1258,7 @@ export const pull = (options: PullOptions) =>
               `${String(swept.removed.length)} removed`,
             );
           }
-          // 1 from a pair that is applied and recorded says that a home file or an MCP server still differs from it.
+          // 1 from an applying pull says that a managed file/server still differs or a post-sync step failed.
           const exit: Status = status === 0 && left ? 1 : status;
           if (exit === 0) {
             stage = "complete";

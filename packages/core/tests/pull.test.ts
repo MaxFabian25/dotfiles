@@ -1459,6 +1459,35 @@ describe("pull", () => {
       detail: "reconciled 2 hosts",
     });
     expect(fs.existsSync(p.receipt)).toBe(true);
+
+    // Also runs on macOS ("darwin").
+    fs.rmSync(marker, { force: true });
+    const darwinEnding = await runPull(p, {
+      apply: true,
+      platform: "darwin",
+    });
+    expect(darwinEnding.exitCode).toBe(0);
+    expect(darwinEnding.steps.map(({ step }) => step)).toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(true);
+
+    // Skips hooks-reconcile when deliver-agent.ts fails (avoids cascade failure).
+    fs.rmSync(marker, { force: true });
+    commit(
+      p.private,
+      "scripts/deliver-agent.ts",
+      ['console.error("agent boom");', "process.exit(1);", ""].join("\n"),
+    );
+    const agentFailEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+    });
+    expect(agentFailEnding.exitCode).toBe(1);
+    expect(agentFailEnding.steps.map(({ step }) => step)).not.toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
   });
 
   test("a failing or timing-out scripts/reconcile-hooks.ts records failed and withholds last-applied.json", async () => {

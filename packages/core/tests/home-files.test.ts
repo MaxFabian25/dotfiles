@@ -772,7 +772,7 @@ describe("a pull delivers home files", () => {
     });
   });
 
-  test("a record that cannot be read costs neither the receipt nor the tools", async () => {
+  test("a record that cannot be read withholds the applied receipt while still running tools", async () => {
     const p = withTool();
     await runPull(p, { apply: true });
     fs.rmSync(p.receipt);
@@ -792,7 +792,7 @@ describe("a pull delivers home files", () => {
     expect(heard.err[0]).toContain(
       "Without that file a pull takes over each copy that matches the release",
     );
-    expect(fs.existsSync(p.receipt)).toBe(true);
+    expect(fs.existsSync(p.receipt)).toBe(false);
     expect(installs).toBe(2);
     expect(fs.readFileSync(path.join(p.home, ".local/bin/tool"), "utf8")).toBe(
       "tool 1\n",
