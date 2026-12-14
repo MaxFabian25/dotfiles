@@ -17,6 +17,7 @@ import {
   requestOf,
 } from "../src/index.ts";
 import type { DeviceInfo, Observation, Setup } from "../src/index.ts";
+import { resolveCodexCli } from "../src/pstack-runtime.ts";
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -1129,4 +1130,41 @@ describe("Codex split listing and remote app-server RPC", () => {
         ).pipe(Effect.provide(CommandRunner.layer)),
       ),
   );
+
+  test("resolveCodexCli probes ~/.local/bin/codex and ~/.local/share/mise/shims/codex on POSIX when PATH is empty", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-resolve-codex-", (dir) =>
+        Effect.sync(() => {
+          const env = { HOME: dir, PATH: "" };
+          expect(() => resolveCodexCli(undefined, env, "linux")).toThrow(
+            "codex CLI not found",
+          );
+
+          const miseShim = path.join(
+            dir,
+            ".local",
+            "share",
+            "mise",
+            "shims",
+            "codex",
+          );
+          fs.mkdirSync(path.dirname(miseShim), { recursive: true });
+          fs.writeFileSync(miseShim, "#!/bin/sh\n", "utf8");
+          expect(resolveCodexCli(undefined, env, "linux")).toBe(miseShim);
+
+          const localBin = path.join(dir, ".local", "bin", "codex");
+          fs.mkdirSync(path.dirname(localBin), { recursive: true });
+          fs.writeFileSync(localBin, "#!/bin/sh\n", "utf8");
+          expect(resolveCodexCli(undefined, env, "linux")).toBe(localBin);
+
+          expect(() =>
+            resolveCodexCli(
+              undefined,
+              { ...env, CODEX_CLI: path.join(dir, "missing-codex") },
+              "linux",
+            ),
+          ).toThrow("codex CLI not found");
+        }),
+      ),
+    ));
 });

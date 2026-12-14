@@ -1376,6 +1376,223 @@ describe("pull", () => {
       detail: "deliver:agent failed (build): boom",
     });
   });
+
+  test("pull --apply runs scripts/reconcile-hooks.ts on POSIX after deliver-agent and home-files, and skips on --check, win32, or blocked sync", async () => {
+    const p = pair();
+    const orderFile = path.join(p.root, "order.log");
+    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
+    commit(
+      p.private,
+      "scripts/deliver-agent.ts",
+      [
+        'import * as fs from "node:fs";',
+        `fs.appendFileSync(${JSON.stringify(orderFile)}, "deliver-agent\\n", "utf8");`,
+        'console.log(JSON.stringify({ digest: "abcdef0123456789" }));',
+        "",
+      ].join("\n"),
+    );
+    commit(
+      p.private,
+      "scripts/reconcile-hooks.ts",
+      [
+        'import * as fs from "node:fs";',
+        'import * as os from "node:os";',
+        'import * as path from "node:path";',
+        `fs.appendFileSync(${JSON.stringify(orderFile)}, "reconcile-hooks\\n", "utf8");`,
+        'const marker = path.join(os.homedir(), ".claude", "hooks-reconciled.txt");',
+        "fs.mkdirSync(path.dirname(marker), { recursive: true });",
+        'fs.writeFileSync(marker, "ok\\n", "utf8");',
+        'console.log("reconciled 2 hosts");',
+        "",
+      ].join("\n"),
+    );
+    const marker = path.join(p.home, ".claude", "hooks-reconciled.txt");
+
+    const checkEnding = await runPull(p, { apply: false, platform: "linux" });
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const winEnding = await runPull(p, { apply: true, platform: "win32" });
+    expect(winEnding.steps.map(({ step }) => step)).not.toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const blockedEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      sync: fakeSync(2).layer,
+    });
+    expect(blockedEnding.exitCode).toBe(2);
+    expect(blockedEnding.steps.map(({ step }) => step)).not.toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    fs.rmSync(orderFile, { force: true });
+    const heard = listener();
+    const applyEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      heard,
+    });
+    expect(applyEnding.exitCode).toBe(0);
+    expect(applyEnding.status).toBe("in-step");
+    expect(fs.readFileSync(marker, "utf8")).toBe("ok\n");
+    expect(fs.readFileSync(orderFile, "utf8").trim().split("\n")).toEqual([
+      "deliver-agent",
+      "reconcile-hooks",
+    ]);
+    expect(heard.out).toContain("Hooks reconciled: reconciled 2 hosts");
+    const homeIndex = applyEnding.steps.findIndex(
+      ({ step }) => step === "home-files",
+    );
+    const hooksIndex = applyEnding.steps.findIndex(
+      ({ step }) => step === "hooks-reconcile",
+    );
+    expect(hooksIndex).toBeGreaterThan(homeIndex);
+    expect(applyEnding.steps[hooksIndex]).toEqual({
+      step: "hooks-reconcile",
+      outcome: "done",
+      detail: "reconciled 2 hosts",
+    });
+    expect(fs.existsSync(p.receipt)).toBe(true);
+  });
+
+  test("a failing or timing-out scripts/reconcile-hooks.ts records failed and withholds last-applied.json", async () => {
+    const p = pair();
+    commit(
+      p.private,
+      "scripts/reconcile-hooks.ts",
+      ['console.error("reconcile-hooks boom");', "process.exit(1);", ""].join(
+        "\n",
+      ),
+    );
+    const heardFail = listener();
+    const failEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      heard: heardFail,
+    });
+    expect(failEnding.exitCode).toBe(1);
+    expect(failEnding.steps).toContainEqual({
+      step: "hooks-reconcile",
+      outcome: "failed",
+      detail: "reconcile-hooks boom",
+    });
+    expect(heardFail.err).toContain(
+      "Hooks not reconciled: reconcile-hooks boom",
+    );
+    expect(heardFail.err.join("\n")).toContain(
+      "hook reconciliation failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(p.receipt)).toBe(false);
+
+    commit(
+      p.private,
+      "scripts/reconcile-hooks.ts",
+      ["await Bun.sleep(30_000);", ""].join("\n"),
+    );
+    const heardTimeout = listener();
+    const timeoutEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      hooksReconcileTimeoutSeconds: 1,
+      heard: heardTimeout,
+    });
+    expect(timeoutEnding.exitCode).toBe(1);
+    expect(timeoutEnding.steps).toContainEqual({
+      step: "hooks-reconcile",
+      outcome: "failed",
+      detail: "timed out after 1 seconds",
+    });
+    expect(heardTimeout.err).toContain(
+      "Hooks not reconciled: timed out after 1 seconds",
+    );
+    expect(fs.existsSync(p.receipt)).toBe(false);
+  });
+
+  test("failed home-files or mcp-servers withholds last-applied.json", async () => {
+    const pHome = pair();
+    fs.mkdirSync(pHome.state, { recursive: true });
+    fs.writeFileSync(path.join(pHome.state, "home-files.json"), "{invalid");
+    const heardHome = listener();
+    const homeEnding = await runPull(pHome, {
+      apply: true,
+      platform: "linux",
+      heard: heardHome,
+    });
+    expect(homeEnding.exitCode).toBe(1);
+    expect(
+      homeEnding.steps.find(({ step }) => step === "home-files")?.outcome,
+    ).toBe("failed");
+    expect(heardHome.err.join("\n")).toContain(
+      "home file delivery failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(pHome.receipt)).toBe(false);
+
+    const pMcp = pair();
+    commit(pMcp.private, "config/cua-driver/mcp.toml", 'wrapper = "yes"\n');
+    const heardMcp = listener();
+    const mcpEnding = await runPull(pMcp, {
+      apply: true,
+      platform: "linux",
+      heard: heardMcp,
+    });
+    expect(mcpEnding.exitCode).toBe(1);
+    expect(
+      mcpEnding.steps.find(({ step }) => step === "mcp-servers")?.outcome,
+    ).toBe("failed");
+    expect(heardMcp.err.join("\n")).toContain(
+      "MCP server configuration failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(pMcp.receipt)).toBe(false);
+  });
+
+  test("a pull on macOS points the cua-driver MCP server when configured", async () => {
+    const p = pair();
+    commit(p.private, "config/cua-driver/mcp.toml", "wrapper = true\n");
+    commit(
+      p.private,
+      "config/agent-env/home/.local/bin/cua-driver-defaults",
+      "#!/bin/sh\n",
+    );
+    fs.mkdirSync(p.home, { recursive: true });
+    const claudeConfig = path.join(p.home, ".claude.json");
+    fs.writeFileSync(
+      claudeConfig,
+      JSON.stringify(
+        {
+          mcpServers: {
+            "cua-driver": {
+              command: "/usr/local/bin/cua-driver",
+              args: ["mcp"],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const ending = await runPull(p, { apply: true, platform: "darwin" });
+    expect(ending.exitCode).toBe(0);
+    expect(ending.steps).toContainEqual({
+      step: "mcp-servers",
+      outcome: "changes",
+      detail: "1 changed, 0 left",
+    });
+    const updated: unknown = JSON.parse(fs.readFileSync(claudeConfig, "utf8"));
+    expect(dig(updated, "mcpServers", "cua-driver", "command")).toBe(
+      path.join(p.home, ".local", "bin", "cua-driver-defaults"),
+    );
+    expect(
+      dig(updated, "mcpServers", "cua-driver", "env", "CUA_DRIVER_BIN"),
+    ).toBe("/usr/local/bin/cua-driver");
+    expect(fs.existsSync(p.receipt)).toBe(true);
+  });
 });
 
 describe("the Bun sync step", () => {

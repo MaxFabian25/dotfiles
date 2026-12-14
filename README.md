@@ -221,7 +221,7 @@ already matches; other content there stays, and the pull prints `Home file left 
 records the pair and exits 1. A pull removes no file that a release dropped from that folder. Without `--apply`
 it prints `Home file to deliver` for each file and exits 1.
 
-After the home files, a Linux pull points the `cua-driver` MCP server of Claude Code (`~/.claude.json`) and Codex
+After the home files, a Linux or macOS pull points the `cua-driver` MCP server of Claude Code (`~/.claude.json`) and Codex
 (`~/.codex/config.toml`) at `~/.local/bin/cua-driver-defaults` when the private `config/cua-driver/mcp.toml` says
 `wrapper = true` and that wrapper is there, and back at the driver otherwise. Each host registers the
 server by hand, so the pull writes only its command and `CUA_DRIVER_BIN`, and only from the driver run with `mcp` to
