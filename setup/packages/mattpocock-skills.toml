@@ -4,7 +4,7 @@ note = "Upstream's exported skills, except setup-matt-pocock-skills and diagnosi
 [source]
 build = "generic"
 repository = "https://github.com/mattpocock/skills.git"
-commit = "26fa27ad68141638ee4bc87a99b37dbca79a13da"
+commit = "dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf"
 manifest = ".claude-plugin/plugin.json"
 packaging = 7
 display_name = "Matt Pocock skills"
