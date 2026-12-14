@@ -6,7 +6,6 @@
 // updates a parsed copy of the document, and render() refuses to give text that does not parse back to
 // that copy, so a layout this module misreads stops the write instead of changing other settings.
 import { Schema } from "effect";
-import { floatRepr } from "./py-json.ts";
 
 export class TomlEditError extends Schema.TaggedError<
   TomlEditError,
@@ -103,11 +102,19 @@ function basicString(text: string): string {
   return `${out}"`;
 }
 
-const SPECIAL_FLOATS: Readonly<Record<string, string>> = {
-  Infinity: "inf",
-  "-Infinity": "-inf",
-  NaN: "nan",
-};
+function formatTomlFloat(value: number): string {
+  if (Number.isNaN(value)) {
+    return "nan";
+  }
+  if (!Number.isFinite(value)) {
+    return value > 0 ? "inf" : "-inf";
+  }
+  if (value === 0) {
+    return Object.is(value, -0) ? "-0.0" : "0.0";
+  }
+  const text = String(value);
+  return /^-?\d+$/u.test(text) ? `${text}.0` : text;
+}
 
 // A value as tomlkit's item() writes a new one.
 export function renderValue(value: TomlValue): string {
@@ -123,8 +130,7 @@ export function renderValue(value: TomlValue): string {
       : refuse(`a whole number was expected, not ${String(value)}`);
   }
   if (value instanceof TomlFloat) {
-    const repr = floatRepr(value.value);
-    return SPECIAL_FLOATS[repr] ?? repr;
+    return formatTomlFloat(value.value);
   }
   if (Array.isArray(value)) {
     return `[${value.map(renderValue).join(", ")}]`;

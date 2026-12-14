@@ -15,6 +15,7 @@ import {
   errorCode,
   errorMessage,
   factKeyId,
+  getStringProp,
   isPlainRecord,
   isRelativeTo,
   parseCommit,
@@ -40,15 +41,7 @@ import {
   pluginId,
 } from "./description.ts";
 import type { Setup } from "./description.ts";
-import {
-  PyObject,
-  decodeJsonBytes,
-  exactPyJsonEqual,
-  isPyObject,
-  parsePyJson,
-  plainOf,
-  pyOf,
-} from "./py-json.ts";
+import { decodeJsonBytes, equalJson, parseJson } from "./json-io.ts";
 import {
   Observer,
   UnreadError,
@@ -134,24 +127,16 @@ export interface NativeMarketplaceInfo {
   readonly pinned: boolean;
 }
 
-function toPyObject(value: PyObject | Record<string, unknown>): PyObject {
-  if (value instanceof PyObject) {
-    return value;
-  }
-  const converted = pyOf(value);
-  return isPyObject(converted) ? converted : new PyObject();
-}
-
-function pyString(object: PyObject, key: string): string | undefined {
-  const value = object.get(key);
-  return typeof value === "string" ? value : undefined;
-}
-
-function withoutRef(source: PyObject): PyObject {
-  const copy = new PyObject();
-  for (const [key, value] of source.entries) {
+function withoutRef(source: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
     if (key !== "ref") {
-      copy.set(key, value);
+      Object.defineProperty(copy, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   return copy;
@@ -161,23 +146,21 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
   function* (
     roots: DeviceRoots,
     name: string,
-    configuredInput: PyObject | Record<string, unknown>,
-    registeredInput: PyObject | Record<string, unknown> | undefined,
+    configured: Record<string, unknown>,
+    registered: Record<string, unknown> | undefined,
   ) {
-    if (registeredInput === undefined) {
+    if (registered === undefined) {
       return null;
     }
-    const configured = toPyObject(configuredInput);
-    const registered = toPyObject(registeredInput);
-    const sourceVal = configured.get("source");
-    const source = isPyObject(sourceVal) ? sourceVal : null;
-    const regSourceVal = registered.get("source");
-    const regSource = isPyObject(regSourceVal) ? regSourceVal : null;
-    const kind = source !== null ? pyString(source, "source") : undefined;
+    const sourceVal = configured["source"];
+    const source = isPlainRecord(sourceVal) ? sourceVal : null;
+    const regSourceVal = registered["source"];
+    const regSource = isPlainRecord(regSourceVal) ? regSourceVal : null;
+    const kind = source !== null ? getStringProp(source, "source") : undefined;
     if (
       source === null ||
       regSource === null ||
-      !exactPyJsonEqual(withoutRef(source), withoutRef(regSource)) ||
+      !equalJson(withoutRef(source), withoutRef(regSource)) ||
       (kind !== "git" && kind !== "github")
     ) {
       return yield* new UnreadError({
@@ -186,10 +169,10 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
     }
     const rawUrl =
       kind === "git"
-        ? (pyString(source, "url") ?? "")
-        : (pyString(source, "repo") ?? "");
+        ? (getStringProp(source, "url") ?? "")
+        : (getStringProp(source, "repo") ?? "");
     const url = cloneUrl(rawUrl);
-    const root = pyString(registered, "installLocation") ?? "";
+    const root = getStringProp(registered, "installLocation") ?? "";
     const expected = path.join(
       roots.claudeHome,
       "plugins",
@@ -206,7 +189,7 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
       });
     }
     const manifestRel =
-      pyString(source, "path") ?? ".claude-plugin/marketplace.json";
+      getStringProp(source, "path") ?? ".claude-plugin/marketplace.json";
     if (
       path.isAbsolute(manifestRel) ||
       manifestRel.split(/[/\\]+/u).includes("..")
@@ -268,10 +251,10 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
     const detached = headText === found.head;
     const pinned =
       detached &&
-      source.get("ref") === found.head &&
-      regSource.get("ref") === found.head &&
-      configured.get("autoUpdate") === false &&
-      registered.get("autoUpdate") === false;
+      source["ref"] === found.head &&
+      regSource["ref"] === found.head &&
+      configured["autoUpdate"] === false &&
+      registered["autoUpdate"] === false;
     return {
       root,
       url: found.url,
@@ -695,30 +678,30 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
 ) {
   const seen = new Observer(HOST, roots);
 
-  const readPyObjectWithUnread = (
+  const readJsonWithUnread = (
     filePath: string,
     surfaces: ReadonlyArray<Surface>,
-  ): PyObject => {
+  ): Record<string, unknown> => {
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-      return new PyObject();
+      return {};
     }
     const rawRes = readFileBytesSafe(filePath);
     if (!rawRes.ok) {
       seen.unread(filePath, rawRes.error, surfaces);
-      return new PyObject();
+      return {};
     }
     if (rawRes.bytes === null) {
-      return new PyObject();
+      return {};
     }
     try {
-      const parsed = parsePyJson(decodeJsonBytes(rawRes.bytes));
-      if (!isPyObject(parsed)) {
+      const parsed = parseJson(decodeJsonBytes(rawRes.bytes));
+      if (!isPlainRecord(parsed)) {
         seen.unread(
           filePath,
           new UnreadError({ message: "JSON root is not an object" }),
           surfaces,
         );
-        return new PyObject();
+        return {};
       }
       return parsed;
     } catch (error) {
@@ -727,16 +710,8 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
         new UnreadError({ message: errorMessage(error) }),
         surfaces,
       );
-      return new PyObject();
+      return {};
     }
-  };
-
-  const readJsonWithUnread = (
-    filePath: string,
-    surfaces: ReadonlyArray<Surface>,
-  ): Record<string, unknown> => {
-    const parsed = plainOf(readPyObjectWithUnread(filePath, surfaces));
-    return isPlainRecord(parsed) ? parsed : {};
   };
 
   const homeEnv: Record<string, string | undefined> = {
@@ -802,20 +777,16 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
   const records = isPlainRecord(recordsObj["plugins"])
     ? recordsObj["plugins"]
     : {};
-  const settingsPy = readPyObjectWithUnread(
+  const settings = readJsonWithUnread(
     path.join(roots.claudeHome, "settings.json"),
     ["marketplace", "skill"],
   );
-  const settingsPlain = plainOf(settingsPy);
-  const settings = isPlainRecord(settingsPlain) ? settingsPlain : {};
   const marketplacesPath = path.join(
     roots.claudeHome,
     "plugins",
     "known_marketplaces.json",
   );
-  const marketplacesPy = readPyObjectWithUnread(marketplacesPath, [
-    "marketplace",
-  ]);
+  const marketplaces = readJsonWithUnread(marketplacesPath, ["marketplace"]);
 
   const bundled = inventory.filter((p) => p.id.endsWith("@builtin"));
   if (bundled.length > 0) {
@@ -874,23 +845,23 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
     string,
     { readonly directory: string; readonly catalog: Record<string, unknown> }
   >();
-  const extraMpsPyVal = settingsPy.get("extraKnownMarketplaces");
-  const extraMpsPy = isPyObject(extraMpsPyVal) ? extraMpsPyVal : new PyObject();
+  const extraMpsVal = settings["extraKnownMarketplaces"];
+  const extraMps = isPlainRecord(extraMpsVal) ? extraMpsVal : {};
 
-  for (const [name, rawEntryPy] of extraMpsPy.entries) {
-    if (!isPyObject(rawEntryPy)) {
+  for (const [name, rawEntry] of Object.entries(extraMps)) {
+    if (!isPlainRecord(rawEntry)) {
       continue;
     }
-    const sourcePyVal = rawEntryPy.get("source");
-    const sourcePy = isPyObject(sourcePyVal) ? sourcePyVal : new PyObject();
-    const kind = pyString(sourcePy, "source") ?? "";
+    const sourceVal = rawEntry["source"];
+    const source = isPlainRecord(sourceVal) ? sourceVal : {};
+    const kind = getStringProp(source, "source") ?? "";
     if (kind === "git" || kind === "github") {
-      const regEntryPy = marketplacesPy.get(name);
+      const regEntry = marketplaces[name];
       const nativeRes = yield* inspectNativeMarketplace(
         roots,
         name,
-        rawEntryPy,
-        isPyObject(regEntryPy) ? regEntryPy : undefined,
+        rawEntry,
+        isPlainRecord(regEntry) ? regEntry : undefined,
       ).pipe(
         Effect.match({
           onSuccess: (info) => ({ ok: true as const, info }),
@@ -903,10 +874,10 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       }
       const rawUrl =
         kind === "git"
-          ? (pyString(sourcePy, "url") ?? "")
-          : (pyString(sourcePy, "repo") ?? "");
+          ? (getStringProp(source, "url") ?? "")
+          : (getStringProp(source, "repo") ?? "");
       const url = cloneUrl(rawUrl);
-      const sparseVal = sourcePy.get("sparsePaths");
+      const sparseVal = source["sparsePaths"];
       const sparse = Array.isArray(sparseVal)
         ? sparseVal.filter((s): s is string => typeof s === "string")
         : [];
@@ -924,7 +895,7 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
         Detail.MarketplaceDetail({ sparse }),
       );
     } else if (kind === "directory") {
-      const directory = pyString(sourcePy, "path") ?? "";
+      const directory = getStringProp(source, "path") ?? "";
       const manifestPath = path.join(
         directory,
         ".claude-plugin",
@@ -1108,7 +1079,9 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       seen.note(
         "unmodeled",
         `skillOverrides.${subject}`,
-        JSON.stringify(value),
+        JSON.stringify(value, (_key, item: unknown) =>
+          typeof item === "bigint" ? JSON.rawJSON(item.toString()) : item,
+        ),
       );
       continue;
     }

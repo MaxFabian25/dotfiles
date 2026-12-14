@@ -5,14 +5,22 @@ import { Effect, Result } from "effect";
 import {
   ChangedDuringWriteError,
   Files,
-  PyObject,
   RehearsalFiles,
   installTools,
 } from "../src/index.ts";
-import { patchFields, readFields } from "../src/configuration.ts";
+import {
+  ConfigurationError,
+  patchFields,
+  readFields,
+} from "../src/configuration.ts";
 import { fieldsImageOf, same } from "../src/installed-image.ts";
-import { PyJsonError } from "../src/py-json.ts";
-import { TomlEditError } from "../src/toml-edit.ts";
+import {
+  JsonParseError,
+  compareCodePoints,
+  decodeJsonBytes,
+  equalJson,
+} from "../src/json-io.ts";
+import { TomlEditError, TomlFloat, editToml } from "../src/toml-edit.ts";
 import {
   everySkillOff,
   setClaudePluginEnabled,
@@ -376,7 +384,9 @@ describe("Files edits", () => {
     const files = new Files(path.join(dir, "backups"));
     expect(
       files.jsonSync(settings, (data) => {
-        data.setdefault("enabledPlugins", new PyObject());
+        if (!Object.hasOwn(data, "enabledPlugins")) {
+          data["enabledPlugins"] = {};
+        }
       }),
     ).toBe(false);
     expect(fs.statSync(settings).mtimeMs).toBe(before);
@@ -393,7 +403,7 @@ describe("Files edits", () => {
     const files = new Files(path.join(dir, "backups"));
     expect(
       files.jsonSync(settings, (data) => {
-        data.set("c", true);
+        data["c"] = true;
       }),
     ).toBe(true);
     expect(fs.readFileSync(settings, "utf8")).toBe(
@@ -418,7 +428,7 @@ describe("Files edits", () => {
     expect(files.jsonSinceSync(catalog, before, () => {})).toBe(false);
     expect(
       files.jsonSinceSync(catalog, before, (data) => {
-        data.set("name", "codex-aligned");
+        data["name"] = "codex-aligned";
       }),
     ).toBe(true);
     expect(JSON.parse(fs.readFileSync(catalog, "utf8"))).toEqual({
@@ -437,16 +447,83 @@ describe("Files edits", () => {
       files.jsonSync(settings, (data) => {
         setClaudePluginEnabled(data, "demo@local", true);
       }),
-    ).toThrow(PyJsonError);
+    ).toThrow(JsonParseError);
     expect(fs.readFileSync(settings, "utf8")).toBe(raw);
     expect(fs.existsSync(path.join(dir, "backups"))).toBe(false);
 
     expect(() =>
       patchFields(bytes(raw), [[["enabled"], true]], "json"),
-    ).toThrow(PyJsonError);
+    ).toThrow(JsonParseError);
+
+    // Unpaired UTF-16 surrogate in an object key is also rejected before writing.
+    const rawKey = '{"\\ud800":"kept"}';
+    expect(() =>
+      patchFields(bytes(rawKey), [[["enabled"], true]], "json"),
+    ).toThrow(JsonParseError);
   });
 
-  test("managed JSON matches Python value equality and preserves lossless large integers across reads and writes", () => {
+  test("strict UTF-8 and UTF-16 decoders reject malformed bytes and support UTF-16BE / BOM-less UTF-16", () => {
+    const dir = root();
+    const invalidUtf8 = new Uint8Array([
+      0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d,
+    ]);
+    expect(() => decodeJsonBytes(invalidUtf8)).toThrow(JsonParseError);
+
+    const invalidTarget = path.join(dir, "bad-utf8.json");
+    fs.writeFileSync(invalidTarget, invalidUtf8);
+    const files = new Files(path.join(dir, "backups-invalid"));
+    expect(() =>
+      files.jsonSync(invalidTarget, (data) => {
+        data["flag"] = true;
+      }),
+    ).toThrow(JsonParseError);
+    expect(() => readFields(invalidUtf8, [["a"]], "json")).toThrow(
+      ConfigurationError,
+    );
+
+    // Malformed UTF-16LE (unpaired lead surrogate 0xD800) fails closed.
+    const badUtf16Le = new Uint8Array([0xff, 0xfe, 0x00, 0xd8]);
+    expect(() => decodeJsonBytes(badUtf16Le)).toThrow(JsonParseError);
+
+    // Valid UTF-16BE with BOM and BOM-less UTF-16LE / UTF-16BE decode cleanly.
+    const sample = '{"ok":1}';
+    const utf16BeBom = new Uint8Array(2 + sample.length * 2);
+    utf16BeBom[0] = 0xfe;
+    utf16BeBom[1] = 0xff;
+    for (let i = 0; i < sample.length; i += 1) {
+      utf16BeBom[2 + i * 2] = 0;
+      utf16BeBom[2 + i * 2 + 1] = sample.charCodeAt(i);
+    }
+    expect(decodeJsonBytes(utf16BeBom)).toBe(sample);
+    expect(decodeJsonBytes(utf16BeBom.subarray(2))).toBe(sample);
+    expect(decodeJsonBytes(Buffer.from(sample, "utf16le"))).toBe(sample);
+  });
+
+  test("compareCodePoints orders BMP private-use before astral code points and editToml formats special floats", () => {
+    // U+E000 (57344) sorts before U+10000 (65536) in Unicode code-point order,
+    // opposite of UTF-16 code-unit order (0xE000 > 0xD800).
+    expect(compareCodePoints("\ue000", "\u{10000}")).toBeLessThan(0);
+    expect(compareCodePoints("\u{10000}", "\ue000")).toBeGreaterThan(0);
+
+    const rendered = editToml("", (doc) => {
+      doc.set(["a_nan"], new TomlFloat(Number.NaN));
+      doc.set(["b_inf"], new TomlFloat(Number.POSITIVE_INFINITY));
+      doc.set(["c_ninf"], new TomlFloat(Number.NEGATIVE_INFINITY));
+      doc.set(["d_nzero"], new TomlFloat(-0));
+      doc.set(["e_zero"], new TomlFloat(0));
+      doc.set(["f_int"], new TomlFloat(1));
+      doc.set(["g_sci"], new TomlFloat(1e21));
+    });
+    expect(rendered).toContain("a_nan = nan");
+    expect(rendered).toContain("b_inf = inf");
+    expect(rendered).toContain("c_ninf = -inf");
+    expect(rendered).toContain("d_nzero = -0.0");
+    expect(rendered).toContain("e_zero = 0.0");
+    expect(rendered).toContain("f_int = 1.0");
+    expect(rendered).toContain("g_sci = 1e+21");
+  });
+
+  test("managed JSON compares values cleanly and preserves lossless large integers across reads and writes", () => {
     const sole = bytes('{"number":1.0, "other" : "kept"}');
     const unchanged = patchFields(sole, [[["number"], 1]], "json");
     expect(Buffer.from(unchanged).equals(Buffer.from(sole))).toBe(true);
@@ -461,21 +538,7 @@ describe("Files edits", () => {
       "json",
     );
     expect(new TextDecoder().decode(patched)).toBe(
-      '{\n  "count": 1.0,\n  "enabled": true\n}\n',
-    );
-
-    // Python value equality: True == 1, False == 0, including inside arrays.
-    const boolVsNum = bytes('{"flag":true,"items":[true,false]}');
-    const boolUnchanged = patchFields(
-      boolVsNum,
-      [
-        [["flag"], 1],
-        [["items"], [1, 0]],
-      ],
-      "json",
-    );
-    expect(Buffer.from(boolUnchanged).equals(Buffer.from(boolVsNum))).toBe(
-      true,
+      '{\n  "count": 1,\n  "enabled": true\n}\n',
     );
 
     // Lossless large integers: 9007199254740992 vs 9007199254740993 do not collide in reads, images, or writes.
@@ -499,6 +562,24 @@ describe("Files edits", () => {
     expect(new TextDecoder().decode(updatedLarge)).toBe(
       '{\n  "id": 9007199254740993\n}\n',
     );
+
+    // Cross-type number/bigint equality keeps patchFields idempotent for exact binary64 integers >= 2^53 and safe bigints.
+    const exactBoundary = bytes('{"limit":9007199254740992, "other" : 1}');
+    expect(
+      Buffer.from(
+        patchFields(exactBoundary, [[["limit"], 9007199254740992]], "json"),
+      ).equals(Buffer.from(exactBoundary)),
+    ).toBe(true);
+    const safeInt = bytes('{"limit":1, "other" : 1}');
+    expect(
+      Buffer.from(patchFields(safeInt, [[["limit"], 1n]], "json")).equals(
+        Buffer.from(safeInt),
+      ),
+    ).toBe(true);
+    expect(equalJson(9007199254740992, 9007199254740992n)).toBe(true);
+    expect(equalJson(9007199254740992, 9007199254740993n)).toBe(false);
+    expect(equalJson(1.5, 1n)).toBe(false);
+    expect(equalJson({ a: 1, b: undefined }, { a: 1 })).toBe(true);
   });
 
   test("JSON settings writes accept UTF-8 BOM and UTF-16LE BOM inputs", () => {
@@ -509,7 +590,7 @@ describe("Files edits", () => {
       const files = new Files(path.join(dir, `backups-${encoding}`));
       expect(
         files.jsonSync(target, (data) => {
-          data.set("flag", true);
+          data["flag"] = true;
         }),
       ).toBe(true);
       expect(JSON.parse(fs.readFileSync(target, "utf8"))).toEqual({
@@ -825,7 +906,7 @@ describe("RehearsalFiles", () => {
     ).toEqual([false, true]);
     expect(
       rehearsal.jsonSync(path.join(dir, "new.json"), (data) => {
-        data.set("on", true);
+        data["on"] = true;
       }),
     ).toBe(true);
     expect(fs.readFileSync(settings, "utf8")).toBe("same\n");

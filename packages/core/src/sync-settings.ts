@@ -4,14 +4,9 @@
 // Each takes the parsed file and changes it in place; Files.toml and Files.json read and write it.
 import { Schema } from "effect";
 import type { FieldEntry } from "./configuration.ts";
+import { isPlainRecord } from "./host-state.ts";
 import type { SkillMode } from "./host-state.ts";
-import {
-  PyObject,
-  compareCodePoints,
-  isPyObject,
-  pyOf,
-  samePyJson,
-} from "./py-json.ts";
+import { compareCodePoints, equalJson } from "./json-io.ts";
 import { TomlEditError, TomlFloat } from "./toml-edit.ts";
 import type { TomlDocument, TomlFields, TomlValue } from "./toml-edit.ts";
 
@@ -202,9 +197,17 @@ export function patchTomlFields(
   }
 }
 
-function objectAt(data: PyObject, key: string): PyObject {
-  const value = data.setdefault(key, new PyObject());
-  if (!isPyObject(value)) {
+function objectAt(
+  data: Record<string, unknown>,
+  key: string,
+): Record<string, unknown> {
+  if (!Object.hasOwn(data, key)) {
+    const created: Record<string, unknown> = {};
+    data[key] = created;
+    return created;
+  }
+  const value = data[key];
+  if (!isPlainRecord(value)) {
     throw new TomlEditError({
       message: `${key} in the settings is not an object`,
     });
@@ -214,68 +217,76 @@ function objectAt(data: PyObject, key: string): PyObject {
 
 // Claude Code's half of _enabled: enabledPlugins[<id>] in settings.json.
 export function setClaudePluginEnabled(
-  data: PyObject,
+  data: Record<string, unknown>,
   identity: string,
   enabled: boolean,
 ): void {
-  objectAt(data, "enabledPlugins").set(identity, enabled);
+  objectAt(data, "enabledPlugins")[identity] = enabled;
 }
 
 // Claude Code's half of _skills: skillOverrides[<plugin>:<skill>], removed for the default.
 export function setClaudeSkillOverride(
-  data: PyObject,
+  data: Record<string, unknown>,
   name: string,
   mode: SkillMode | null,
 ): void {
   const overrides = objectAt(data, "skillOverrides");
   if (mode === null) {
-    overrides.delete(name);
+    delete overrides[name];
   } else {
-    overrides.set(name, mode === "explicit" ? "user-invocable-only" : mode);
+    overrides[name] = mode === "explicit" ? "user-invocable-only" : mode;
   }
 }
 
 // merge_catalog: each entry added or updated, and, with managed, every entry it does not name removed.
 export function mergeCatalog(
-  data: PyObject,
+  data: Record<string, unknown>,
   name: string,
-  entries: ReadonlyArray<PyObject>,
+  entries: ReadonlyArray<Record<string, unknown>>,
   managed?: ReadonlySet<string> | null,
 ): void {
-  const named = data.get("name");
+  const named = data["name"];
   if (named !== undefined && named !== name) {
     throw new CatalogOwnerError({
       message: `Refusing to overwrite a different marketplace with ${name}`,
     });
   }
-  data.setdefault("name", name);
-  if (name === "personal") {
-    data.setdefault("interface", pyOf({ displayName: "Personal" }));
-  } else {
-    data.setdefault("owner", pyOf({ name: "Dotfiles" }));
+  if (!Object.hasOwn(data, "name")) {
+    data["name"] = name;
   }
-  const current = data.setdefault("plugins", []);
-  if (!Array.isArray(current)) {
+  if (name === "personal") {
+    if (!Object.hasOwn(data, "interface")) {
+      data["interface"] = { displayName: "Personal" };
+    }
+  } else if (!Object.hasOwn(data, "owner")) {
+    data["owner"] = { name: "Dotfiles" };
+  }
+  if (!Object.hasOwn(data, "plugins")) {
+    data["plugins"] = [];
+  }
+  const rawCurrent = data["plugins"];
+  if (!Array.isArray(rawCurrent)) {
     throw new TomlEditError({ message: `${name}: its plugins are not a list` });
   }
+  const current: Array<unknown> = rawCurrent;
   if (managed !== undefined && managed !== null) {
     const kept = current.filter((item) => {
-      const itemName = isPyObject(item) ? item.get("name") : undefined;
+      const itemName = isPlainRecord(item) ? item["name"] : undefined;
       return typeof itemName === "string" && managed.has(itemName);
     });
     current.splice(0, current.length, ...kept);
   }
   for (const entry of entries) {
     const previous = current.find(
-      (item): item is PyObject =>
-        isPyObject(item) &&
-        samePyJson(item.get("name") ?? null, entry.get("name") ?? null),
+      (item): item is Record<string, unknown> =>
+        isPlainRecord(item) &&
+        equalJson(item["name"] ?? null, entry["name"] ?? null),
     );
     if (previous === undefined) {
       current.push(entry);
     } else {
-      for (const key of entry.keys()) {
-        previous.set(key, entry.get(key) ?? null);
+      for (const [key, value] of Object.entries(entry)) {
+        previous[key] = value;
       }
     }
   }

@@ -22,7 +22,12 @@ import {
 } from "./description.ts";
 import type { Install as InstallT, Package, Setup } from "./description.ts";
 import type { Difference, EntryRef } from "./drift.ts";
-import { compareCodeUnits, errorMessage, isPlainRecord } from "./host-state.ts";
+import {
+  compareCodeUnits,
+  errorMessage,
+  isPlainRecord,
+  stringifyCanonicalJson,
+} from "./host-state.ts";
 import type { DeviceRoots, Note } from "./host-state.ts";
 import type { UnreadError } from "./host-observation.ts";
 import {
@@ -48,7 +53,6 @@ import {
   whileHeld,
 } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
-import { dumpsPyJson, pyOf } from "./py-json.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
 
 export interface Mirror {
@@ -617,7 +621,7 @@ function saveMirror(roots: DeviceRoots, mirror: Mirror, copied: unknown): void {
   const folder = path.dirname(target);
   fs.mkdirSync(path.dirname(folder), { recursive: true });
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const data = pyOf({
+  const data = stringifyCanonicalJson({
     schema: 1,
     profile: mirror.profile,
     subject: mirror.subject,
@@ -629,7 +633,7 @@ function saveMirror(roots: DeviceRoots, mirror: Mirror, copied: unknown): void {
     `.receipt-${crypto.randomBytes(6).toString("hex")}`,
   );
   try {
-    fs.writeFileSync(temporary, `${dumpsPyJson(data, { sortKeys: true })}\n`, {
+    fs.writeFileSync(temporary, `${data}\n`, {
       mode: 0o600,
       flag: "wx",
     });
@@ -707,7 +711,7 @@ export function applyMirrors(
         );
         fs.writeFileSync(
           path.join(backup, "moved.json"),
-          textModeLines(`${dumpsPyJson(pyOf(names), { indent: 2 })}\n`),
+          textModeLines(`${JSON.stringify(names, null, 2)}\n`),
         );
       };
       try {

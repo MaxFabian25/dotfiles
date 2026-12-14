@@ -22,7 +22,7 @@ import {
 import type { DeviceRoots, Digest, FactKey, Unknown } from "./host-state.ts";
 import { ConcurrentEditError } from "./installed-image.ts";
 import { osErrorText } from "./portable.ts";
-import { compareCodePoints } from "./py-json.ts";
+import { compareCodePoints } from "./json-io.ts";
 import {
   RUNTIME_PIN_FILE,
   RUNTIME_VERSION_PATTERN,

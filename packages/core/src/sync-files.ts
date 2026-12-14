@@ -2,7 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Schema } from "effect";
-import { escapeJsonNonAscii } from "./host-state.ts";
+import { escapeJsonNonAscii, isPlainRecord } from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
 import type { HeldRetries } from "./portable.ts";
 import {
@@ -12,13 +12,12 @@ import {
   utcStamp,
 } from "./portable.ts";
 import {
-  PyObject,
   decodeJsonBytes,
-  dumpsPyJson,
   encodeStrictUtf8,
-  isPyObject,
-  parsePyJson,
-} from "./py-json.ts";
+  equalJson,
+  parseJson,
+  stringifyJson,
+} from "./json-io.ts";
 import { editToml } from "./toml-edit.ts";
 import type { TomlDocument } from "./toml-edit.ts";
 
@@ -277,28 +276,28 @@ export class Files {
     return true;
   }
 
-  /** Files.json: the parsed object changed in place, and written as json.dumps(indent=2, ensure_ascii=False) only when
+  /** Files.json: the parsed object changed in place, and written as indented JSON only when
    * that changes it. Whether it wrote. */
-  jsonSync(target: string, change: (data: PyObject) => void): boolean {
+  jsonSync(
+    target: string,
+    change: (data: Record<string, unknown>) => void,
+  ): boolean {
     const before = readIfFile(target);
-    const data =
-      before === null ? new PyObject() : parsePyJson(decodeJsonBytes(before));
-    if (!isPyObject(data)) {
+    const data = before === null ? {} : parseJson(decodeJsonBytes(before));
+    if (!isPlainRecord(data)) {
       throw new FilesError({
         path: target,
         message: `${target}: the file holds no JSON object`,
       });
     }
-    const original = dumpsPyJson(data, { sortKeys: true });
+    const original = structuredClone(data);
     change(data);
-    if (dumpsPyJson(data, { sortKeys: true }) === original) {
+    if (equalJson(data, original)) {
       return false;
     }
     return this.writeSync(
       target,
-      encodeStrictUtf8(
-        `${dumpsPyJson(data, { indent: 2, ensureAscii: false })}\n`,
-      ),
+      encodeStrictUtf8(`${stringifyJson(data, 2)}\n`),
       before,
     );
   }
@@ -308,24 +307,21 @@ export class Files {
   jsonSinceSync(
     target: string,
     before: Uint8Array | null,
-    change: (data: PyObject) => void,
+    change: (data: Record<string, unknown>) => void,
   ): boolean {
-    const data =
-      before === null ? new PyObject() : parsePyJson(decodeJsonBytes(before));
-    if (!isPyObject(data)) {
+    const data = before === null ? {} : parseJson(decodeJsonBytes(before));
+    if (!isPlainRecord(data)) {
       throw new FilesError({
         path: target,
         message: `${target}: the file holds no JSON object`,
       });
     }
-    const original = dumpsPyJson(data, { sortKeys: true });
+    const original = structuredClone(data);
     change(data);
     const after =
-      before !== null && dumpsPyJson(data, { sortKeys: true }) === original
+      before !== null && equalJson(data, original)
         ? before
-        : encodeStrictUtf8(
-            `${dumpsPyJson(data, { indent: 2, ensureAscii: false })}\n`,
-          );
+        : encodeStrictUtf8(`${stringifyJson(data, 2)}\n`);
     return this.writeSync(target, after, before);
   }
 
@@ -360,7 +356,7 @@ export class RehearsalFiles extends Files {
   }
 }
 
-// bytes.decode('utf-8') for TOML, and json.loads' own detection for JSON, which drops a UTF-8 byte order mark.
+// Strict UTF-8 decoding for managed TOML files, preserving a leading BOM unless dropped.
 function decoded(data: Uint8Array, dropBom: boolean): string {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: !dropBom }).decode(
     data,
