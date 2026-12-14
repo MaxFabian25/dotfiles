@@ -7,11 +7,14 @@ import { Effect, Layer } from "effect";
 import {
   auditFeeds,
   buildFeedPlan,
-  detectFrontmatterChanges,
   extractDiscoveredSkills,
+  hasSkillFrontmatterChanged,
   isExcludedPath,
   markFeedReviewed,
+  matchesExcludePattern,
+  normalizeFeedRelativePath,
   parseFeedToml,
+  parseGitNumstatBinary,
   parseGitRawDiff,
   renderFeedManifest,
   scanFeeds,
@@ -171,36 +174,151 @@ describe("feeds parser, validator, and triage helpers", () => {
     ).toBe(true);
   });
 
-  test("detects frontmatter trigger edits vs body-only Markdown edits", () => {
-    const bodyOnlyDiff = [
-      "diff --git a/skills/demo/SKILL.md b/skills/demo/SKILL.md",
-      "@@ -30,3 +30,4 @@",
-      " # Demo",
-      "+Added a clear example.",
+  test("detects all SKILL.md frontmatter edits (multiline, nested list, other keys, deleted fence, >25 lines) vs body-only edits", () => {
+    const base = [
+      "---",
+      "name: demo",
+      "description: >",
+      "  First line of description",
+      "  second line of description",
+      "allowed-tools:",
+      "  - Read",
+      ...Array.from({ length: 24 }, (_, idx) => `meta_${String(idx)}: ok`),
+      "---",
+      "# Demo",
+      "Body text.",
     ].join("\n");
-    expect(detectFrontmatterChanges(bodyOnlyDiff)).toBe(false);
 
-    const frontmatterDiff = [
-      "diff --git a/skills/demo/SKILL.md b/skills/demo/SKILL.md",
-      "@@ -1,4 +1,4 @@",
-      " ---",
-      " name: demo",
-      "-description: Old trigger",
-      "+description: New trigger",
-      " ---",
-    ].join("\n");
-    expect(detectFrontmatterChanges(frontmatterDiff)).toBe(true);
+    expect(
+      hasSkillFrontmatterChanged(
+        base,
+        base.replace("Body text.", "Updated body text."),
+      ),
+    ).toBe(false);
+    expect(
+      hasSkillFrontmatterChanged(
+        base,
+        base.replace("second line of description", "changed continuation"),
+      ),
+    ).toBe(true);
+    expect(
+      hasSkillFrontmatterChanged(
+        base,
+        base.replace("  - Read", "  - Read\n  - Bash(rm -rf *)"),
+      ),
+    ).toBe(true);
+    expect(
+      hasSkillFrontmatterChanged(
+        base,
+        base.replace("name: demo", "name: demo\nmodel: opus"),
+      ),
+    ).toBe(true);
+    expect(
+      hasSkillFrontmatterChanged(
+        base,
+        base.replace("meta_23: ok", "meta_23: changed"),
+      ),
+    ).toBe(true);
+    expect(
+      hasSkillFrontmatterChanged(base, base.replace("---\n# Demo", "# Demo")),
+    ).toBe(true);
+    expect(hasSkillFrontmatterChanged(null, base)).toBe(true);
   });
 
-  test("parses raw git diff modes, excludes patterns, and discovers untracked SKILL.md files", () => {
-    const rawOut = [
-      ":100644 100755 aaa bbb M\tskills/demo/run.sh",
-      ":100644 100644 ccc ddd M\tskills/demo/SKILL.md",
-    ].join("\n");
-    const files = parseGitRawDiff(rawOut);
+  test("rejects normalized leading-dash, Windows drive paths, control chars, and handles ? and **/.../** excludes safely", () => {
+    expect(normalizeFeedRelativePath("./-evil", true)).toBeNull();
+    expect(normalizeFeedRelativePath("a/../-evil", false)).toBeNull();
+    expect(normalizeFeedRelativePath("C:/Windows/System32", false)).toBeNull();
+    expect(normalizeFeedRelativePath("skills/foo\nbar", false)).toBeNull();
+
+    expect(matchesExcludePattern("foo.md", "?*.md")).toBe(true);
+    expect(matchesExcludePattern("a/internal/x.md", "**/internal/**")).toBe(
+      true,
+    );
+    expect(matchesExcludePattern("internal/x.md", "**/internal/**")).toBe(true);
+    expect(matchesExcludePattern("a/other/x.md", "**/internal/**")).toBe(false);
+  });
+
+  test("parses raw/numstat -z git diffs, rejects symlink/binary .md auto-merge, and scopes discovery excludes", () => {
+    const rawZ =
+      ":100644 100755 aaa bbb M\0skills/demo/run.sh\0:120000 120000 ccc ddd M\0skills/demo/SKILL.md\0";
+    const numstatZ = "1\t0\tskills/demo/run.sh\0-\t-\tskills/demo/bin.md\0";
+    const binaries = parseGitNumstatBinary(numstatZ);
+    expect(binaries.has("skills/demo/bin.md")).toBe(true);
+
+    const files = parseGitRawDiff(rawZ, binaries);
     expect(files).toHaveLength(2);
     expect(files[0]?.modeChanged).toBe(true);
-    expect(files[1]?.modeChanged).toBe(false);
+    expect(files[1]?.oldMode).toBe("120000");
+
+    const plan = buildFeedPlan({
+      retrievedAt: "2026-12-14T00:00:00Z",
+      feedsCount: 1,
+      subscriptions: [
+        {
+          feedId: "f",
+          subscriptionId: "symlink-md",
+          visibility: "public",
+          repository: "https://github.com/example/r.git",
+          branch: "main",
+          path: "skills/demo",
+          targets: ["packages/x"],
+          mode: "distill",
+          reviewedCommit: VALID_SHA_A,
+          headCommit: VALID_SHA_B,
+          status: "behind",
+          error: null,
+          changedFiles: [
+            {
+              status: "M",
+              path: "skills/demo/SKILL.md",
+              oldMode: "120000",
+              newMode: "120000",
+              modeChanged: false,
+              isBinary: false,
+            },
+          ],
+          frontmatterChanged: false,
+          diffFile: null,
+          diffBytes: 10,
+          previous: null,
+          discoveredSkills: [],
+          rejections: [],
+        },
+        {
+          feedId: "f",
+          subscriptionId: "binary-md",
+          visibility: "public",
+          repository: "https://github.com/example/r.git",
+          branch: "main",
+          path: "skills/demo",
+          targets: ["packages/x"],
+          mode: "distill",
+          reviewedCommit: VALID_SHA_A,
+          headCommit: VALID_SHA_B,
+          status: "behind",
+          error: null,
+          changedFiles: [
+            {
+              status: "M",
+              path: "skills/demo/notes.md",
+              oldMode: "100644",
+              newMode: "100644",
+              modeChanged: false,
+              isBinary: true,
+            },
+          ],
+          frontmatterChanged: false,
+          diffFile: null,
+          diffBytes: 10,
+          previous: null,
+          discoveredSkills: [],
+          rejections: [],
+        },
+      ],
+    });
+    expect(plan.items[0]?.action).toBe("decision-required");
+    expect(plan.items[1]?.action).toBe("decision-required");
 
     expect(
       isExcludedPath("skills/demo/internal/notes.md", "skills/demo", [
@@ -212,12 +330,7 @@ describe("feeds parser, validator, and triage helpers", () => {
     ).toBe(false);
 
     const discovered = extractDiscoveredSkills(
-      [
-        "A\tskills/brand-new/SKILL.md",
-        "A\tskills/demo/SKILL.md",
-        "D\tskills/retired/SKILL.md",
-        "A\tskills/ignored/SKILL.md",
-      ].join("\n"),
+      "A\0skills/brand-new/SKILL.md\0A\0skills/demo/SKILL.md\0D\0skills/retired/SKILL.md\0A\0skills/ignored/SKILL.md\0",
       ["skills/demo"],
       ["skills/ignored/**"],
     );
@@ -501,6 +614,143 @@ describe("feeds scan, audit, plan, and mark-reviewed end-to-end", () => {
             // Also verify buildFeedPlan classifies non-zero error items cleanly
             const rebuilt = buildFeedPlan(res.scan);
             expect(rebuilt.counts.error).toBe(1);
+          }),
+        (tmp) =>
+          Effect.sync(() => {
+            fs.rmSync(tmp, { recursive: true, force: true });
+          }),
+      ),
+    ));
+
+  test("isolates broken sibling subscriptions, handles bracket paths, blocks symlink escape, and surfaces local write errors", () =>
+    Effect.runPromise(
+      Effect.acquireUseRelease(
+        Effect.sync(() => makeTempDir("dotfiles-feeds-hardening-")),
+        (tmp) =>
+          Effect.gen(function* () {
+            const { repoDir, firstCommit } = createFixtureRepo(tmp, {
+              "skills/bracket/[id]/README.md": "# Initial\n",
+              "skills/gamma/SKILL.md": "---\nname: gamma\n---\n# Gamma\n",
+              "skills/bin/notes.md": "plain text\n",
+            });
+
+            // Commit 2: update bracket path, write binary NUL bytes into notes.md, and add top-level ignored/new/SKILL.md
+            fs.writeFileSync(
+              path.join(repoDir, "skills/bracket/[id]/README.md"),
+              "# Updated\n",
+              "utf8",
+            );
+            fs.writeFileSync(
+              path.join(repoDir, "skills/bin/notes.md"),
+              Buffer.from([0x00, 0x01, 0x02, 0xff]),
+            );
+            fs.mkdirSync(path.join(repoDir, "ignored/new"), {
+              recursive: true,
+            });
+            fs.writeFileSync(
+              path.join(repoDir, "ignored/new/SKILL.md"),
+              "---\nname: new\n---\n",
+              "utf8",
+            );
+            runGitSync(repoDir, ["add", "-A"]);
+            runGitSync(repoDir, ["commit", "-m", "hardening fixtures"]);
+
+            const outsideDir = path.join(tmp, "private-secret");
+            fs.mkdirSync(outsideDir, { recursive: true });
+            const publicRepo = path.join(tmp, "public-repo");
+            const publicSetup = path.join(publicRepo, "setup");
+            writeFiles(publicRepo, {
+              "packages/bracket/SKILL.md": "# Target\n",
+              "packages/gamma/SKILL.md": "# Target\n",
+              "packages/bin/SKILL.md": "# Target\n",
+              "setup/feeds/mixed.toml": [
+                "public = true",
+                `repository = ${JSON.stringify(repoDir)}`,
+                'branch = "main"',
+                'kind = "target"',
+                "discover_skills = true",
+                "",
+                "[[subscriptions]]",
+                'id = "bracket"',
+                'path = "skills/bracket"',
+                'targets = ["packages/bracket"]',
+                `reviewed_commit = "${firstCommit}"`,
+                'mode = "distill"',
+                "",
+                "[[subscriptions]]",
+                'id = "missing-commit"',
+                'path = "skills/gamma"',
+                'targets = ["packages/gamma"]',
+                'reviewed_commit = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"',
+                'mode = "distill"',
+                'exclude = ["ignored/**"]',
+                "",
+                "[[subscriptions]]",
+                'id = "bin-md"',
+                'path = "skills/bin"',
+                'targets = ["packages/bin"]',
+                `reviewed_commit = "${firstCommit}"`,
+                'mode = "distill"',
+              ].join("\n"),
+            });
+
+            // Symlink containment check in auditFeeds
+            fs.symlinkSync(
+              outsideDir,
+              path.join(publicRepo, "packages/escaped-link"),
+            );
+            writeFiles(publicRepo, {
+              "setup/feeds/escape.toml": [
+                "public = true",
+                `repository = ${JSON.stringify(repoDir)}`,
+                'kind = "target"',
+                "",
+                "[[subscriptions]]",
+                'id = "esc"',
+                'path = "skills/gamma"',
+                'targets = ["packages/escaped-link"]',
+                `reviewed_commit = "${firstCommit}"`,
+                'mode = "distill"',
+              ].join("\n"),
+            });
+            const audited = auditFeeds({ publicSetup });
+            expect(
+              audited.errors.some((e) => e.includes("packages/escaped-link")),
+            ).toBe(true);
+            fs.rmSync(path.join(publicSetup, "feeds", "escape.toml"));
+
+            // Sibling isolation + literal [id] pathspec + binary .md triage + scoped discovery exclude
+            const scanned = yield* scanFeeds({ publicSetup }).pipe(
+              Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer)),
+            );
+            const byId = new Map(
+              scanned.plan.items.map((item) => [item.subscriptionId, item]),
+            );
+            expect(byId.get("bracket")?.action).toBe("decision-required"); // discoveredSkills from ignored/new/SKILL.md!
+            expect(byId.get("bracket")?.changedFiles).toHaveLength(1);
+            expect(byId.get("bracket")?.changedFiles[0]?.path).toBe(
+              "skills/bracket/[id]/README.md",
+            );
+            expect(byId.get("bracket")?.discoveredSkills).toEqual([
+              { change: "added", path: "ignored/new/SKILL.md" },
+            ]);
+            expect(byId.get("missing-commit")?.action).toBe("error");
+            expect(byId.get("bin-md")?.action).toBe("decision-required");
+            expect(byId.get("bin-md")?.changedFiles[0]?.isBinary).toBe(true);
+
+            // Local disk failure (outDir/diffs is a regular file) fails scanFeeds instead of marking subscriptions "error"
+            const badOut = path.join(tmp, "bad-out");
+            fs.mkdirSync(badOut, { recursive: true });
+            fs.writeFileSync(path.join(badOut, "diffs"), "blocking file");
+            const diskFail = yield* scanFeeds({
+              publicSetup,
+              outDir: badOut,
+            }).pipe(
+              Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer)),
+              Effect.flip,
+            );
+            expect(diskFail._tag).toBe("FeedError");
+            expect(diskFail.message).toContain("failed to write diff");
           }),
         (tmp) =>
           Effect.sync(() => {

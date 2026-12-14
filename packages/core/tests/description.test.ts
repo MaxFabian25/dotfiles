@@ -433,6 +433,36 @@ describe("description loader, validator, and renderer", () => {
           expect(aligned?.claude?.replace).toEqual([]);
 
           fs.writeFileSync(
+            path.join(pubSetup, "packages", "mixed-claude-pkg.toml"),
+            [
+              "public = true",
+              "",
+              "[source]",
+              'repo = "demo"',
+              'path = "plugin"',
+              "",
+              "[codex]",
+              'install = [{ via = "personal", enabled = true }]',
+              "",
+              "[claude]",
+              'install = [{ via = "demo", enabled = false }, { via = "codex-aligned", enabled = true }]',
+              "",
+              "[[replace]]",
+              'path = "skills/demo/SKILL.md"',
+              'find = "a"',
+              'replace = "b"',
+            ].join("\n"),
+            "utf8",
+          );
+          const setupMixed = yield* loadSetup({
+            publicRoot: pubSetup,
+            privateRoot: null,
+          });
+          const mixed = setupMixed.packages["mixed-claude-pkg"];
+          expect(mixed?.codex?.replace.map((r) => r.find)).toEqual(["a"]);
+          expect(mixed?.claude?.replace).toEqual([]);
+
+          fs.writeFileSync(
             path.join(pubSetup, "packages", "hostless.toml"),
             [
               "public = true",

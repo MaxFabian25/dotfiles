@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AtomicFs, CommandRunner } from "@dotfiles/platform";
-import { DateTime, Duration, Effect, Schema } from "effect";
+import { DateTime, Duration, Effect, Result, Schema } from "effect";
 import {
   COMMIT_PATTERN,
   GIT_BASE_ARGS,
@@ -77,6 +77,7 @@ export interface FeedChangedFile {
   readonly oldMode: string;
   readonly newMode: string;
   readonly modeChanged: boolean;
+  readonly isBinary: boolean;
 }
 
 export interface DiscoveredSkillChange {
@@ -118,6 +119,7 @@ const FeedChangedFileSchema = Schema.Struct({
   oldMode: Schema.String,
   newMode: Schema.String,
   modeChanged: Schema.Boolean,
+  isBinary: Schema.Boolean,
 });
 
 const DiscoveredSkillChangeSchema = Schema.Struct({
@@ -267,8 +269,9 @@ export function normalizeFeedRelativePath(
   if (
     raw.length === 0 ||
     raw.startsWith("-") ||
-    raw.includes("\0") ||
+    /[\0\r\n]/u.test(raw) ||
     raw.includes("\\") ||
+    /^[A-Za-z]:/u.test(raw) ||
     path.posix.isAbsolute(raw)
   ) {
     return null;
@@ -279,6 +282,8 @@ export function normalizeFeedRelativePath(
   }
   if (
     normalized === "" ||
+    normalized.startsWith("-") ||
+    /^[A-Za-z]:/u.test(normalized) ||
     normalized === ".." ||
     normalized.startsWith("../") ||
     normalized.includes("/../")
@@ -292,13 +297,17 @@ function normalizeExcludePattern(raw: string): string | null {
   if (
     raw.length === 0 ||
     raw.startsWith("-") ||
-    raw.includes("\0") ||
+    /[\0\r\n]/u.test(raw) ||
     raw.includes("\\") ||
+    /^[A-Za-z]:/u.test(raw) ||
     path.posix.isAbsolute(raw)
   ) {
     return null;
   }
   const trimmed = raw.replace(/\/+$/u, "");
+  if (trimmed === "" || trimmed.startsWith("-")) {
+    return null;
+  }
   const parts = trimmed.split("/");
   if (parts.some((p) => p === "..")) {
     return null;
@@ -702,20 +711,48 @@ function readFeedDirectory(
   if (!fs.existsSync(feedsDir)) {
     return { feeds: [], errors: [] };
   }
-  const stat = fs.statSync(feedsDir);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(feedsDir);
+  } catch (error) {
+    return {
+      feeds: [],
+      errors: [
+        `${feedsDir}: cannot stat directory: ${error instanceof Error ? error.message : String(error)}`,
+      ],
+    };
+  }
   if (!stat.isDirectory()) {
     return { feeds: [], errors: [`${feedsDir}: expected a directory`] };
   }
-  const entries = fs
-    .readdirSync(feedsDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".toml"))
-    .sort((a, b) => compareCodeUnits(a.name, b.name));
+  let entries: Array<fs.Dirent>;
+  try {
+    entries = fs
+      .readdirSync(feedsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".toml"))
+      .sort((a, b) => compareCodeUnits(a.name, b.name));
+  } catch (error) {
+    return {
+      feeds: [],
+      errors: [
+        `${feedsDir}: cannot read directory: ${error instanceof Error ? error.message : String(error)}`,
+      ],
+    };
+  }
 
   const feeds: Array<FeedManifest> = [];
   const errors: Array<string> = [];
   for (const entry of entries) {
     const filePath = path.join(feedsDir, entry.name);
-    const text = fs.readFileSync(filePath, "utf8");
+    let text: string;
+    try {
+      text = fs.readFileSync(filePath, "utf8");
+    } catch (error) {
+      errors.push(
+        `${filePath}: cannot read feed manifest: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      continue;
+    }
     const parsed = parseFeedToml(filePath, text, visibility);
     errors.push(...parsed.errors);
     if (parsed.manifest !== null) {
@@ -751,6 +788,23 @@ export function loadFeeds(roots: FeedRoots): {
   return { feeds, errors };
 }
 
+function isContainedRealTarget(rootDir: string, relTarget: string): boolean {
+  try {
+    const realRoot = fs.realpathSync(rootDir);
+    const candidate = path.join(rootDir, relTarget);
+    if (!fs.existsSync(candidate)) {
+      return false;
+    }
+    const realCandidate = fs.realpathSync(candidate);
+    return (
+      realCandidate === realRoot ||
+      realCandidate.startsWith(`${realRoot}${path.sep}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function auditFeeds(roots: FeedRoots): {
   readonly feeds: ReadonlyArray<FeedManifest>;
   readonly errors: ReadonlyArray<string>;
@@ -766,12 +820,10 @@ export function auditFeeds(roots: FeedRoots): {
   for (const feed of loaded.feeds) {
     for (const sub of feed.subscriptions) {
       for (const target of sub.targets) {
-        const publicCandidate = path.join(publicRepoRoot, target);
-        const privateCandidate =
-          privateRepoRoot !== null ? path.join(privateRepoRoot, target) : null;
-        const existsPublic = fs.existsSync(publicCandidate);
+        const existsPublic = isContainedRealTarget(publicRepoRoot, target);
         const existsPrivate =
-          privateCandidate !== null && fs.existsSync(privateCandidate);
+          privateRepoRoot !== null &&
+          isContainedRealTarget(privateRepoRoot, target);
         if (feed.visibility === "public" && !existsPublic) {
           errors.push(
             `${feed.filePath}:${sub.id}: public feed target not found in public checkout: ${target}`,
@@ -792,6 +844,39 @@ export function auditFeeds(roots: FeedRoots): {
   return { feeds: loaded.feeds, errors };
 }
 
+function globToRegex(pattern: string): RegExp {
+  let out = "^";
+  let i = 0;
+  while (i < pattern.length) {
+    if (pattern.startsWith("**/", i)) {
+      out += "(?:.*/)?";
+      i += 3;
+      continue;
+    }
+    if (pattern.slice(i) === "/**") {
+      out += "(?:/.*)?";
+      i += 3;
+      continue;
+    }
+    if (pattern.startsWith("**", i)) {
+      out += ".*";
+      i += 2;
+      continue;
+    }
+    const ch = pattern[i] ?? "";
+    if (ch === "*") {
+      out += "[^/]*";
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else {
+      out += ch.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
+    }
+    i += 1;
+  }
+  out += "$";
+  return new RegExp(out, "u");
+}
+
 export function matchesExcludePattern(
   filePath: string,
   pattern: string,
@@ -800,20 +885,14 @@ export function matchesExcludePattern(
   const normPattern = pattern.replace(/\/+$/u, "");
   if (normPattern.endsWith("/**")) {
     const prefix = normPattern.slice(0, -3);
-    return normFile === prefix || normFile.startsWith(`${prefix}/`);
+    if (!prefix.includes("*") && !prefix.includes("?")) {
+      return normFile === prefix || normFile.startsWith(`${prefix}/`);
+    }
   }
-  if (!normPattern.includes("*")) {
+  if (!normPattern.includes("*") && !normPattern.includes("?")) {
     return normFile === normPattern || normFile.startsWith(`${normPattern}/`);
   }
-  const regexStr =
-    "^" +
-    normPattern
-      .replace(/[.+^${}()|[\]\\]/gu, "\\$&")
-      .replaceAll("**", "__DOUBLE_STAR__")
-      .replaceAll("*", "[^/]*")
-      .replaceAll("__DOUBLE_STAR__", ".*") +
-    "$";
-  return new RegExp(regexStr, "u").test(normFile);
+  return globToRegex(normPattern).test(normFile);
 }
 
 export function isExcludedPath(
@@ -833,10 +912,85 @@ export function isExcludedPath(
   );
 }
 
+export function parseGitNumstatBinary(output: string): ReadonlySet<string> {
+  const binary = new Set<string>();
+  if (output.includes("\0")) {
+    const tokens = output.split("\0");
+    let i = 0;
+    while (i < tokens.length) {
+      const token = tokens[i];
+      if (token === undefined || token === "") {
+        i += 1;
+        continue;
+      }
+      const parts = token.split("\t");
+      const added = parts[0] ?? "";
+      const deleted = parts[1] ?? "";
+      const inlinePath = parts[2] ?? "";
+      if (inlinePath !== "") {
+        if (added === "-" && deleted === "-") {
+          binary.add(inlinePath);
+        }
+        i += 1;
+      } else {
+        // Rename/copy format under -z: "<add>\t<del>\t\0<old>\0<new>\0"
+        const newPath = tokens[i + 2] ?? "";
+        if (added === "-" && deleted === "-" && newPath !== "") {
+          binary.add(newPath);
+        }
+        i += 3;
+      }
+    }
+    return binary;
+  }
+  for (const rawLine of output.split(/\r?\n/u)) {
+    if (rawLine === "") continue;
+    const parts = rawLine.split("\t");
+    const added = parts[0] ?? "";
+    const deleted = parts[1] ?? "";
+    const filePath = parts[2] ?? "";
+    if (added === "-" && deleted === "-" && filePath !== "") {
+      binary.add(filePath);
+    }
+  }
+  return binary;
+}
+
 export function parseGitRawDiff(
   output: string,
+  binaryPaths: ReadonlySet<string> = new Set(),
 ): ReadonlyArray<FeedChangedFile> {
   const results: Array<FeedChangedFile> = [];
+  if (output.includes("\0")) {
+    const tokens = output.split("\0");
+    let i = 0;
+    while (i < tokens.length) {
+      const header = tokens[i];
+      if (header === undefined || !header.startsWith(":")) {
+        i += 1;
+        continue;
+      }
+      const meta = header.slice(1).split(/\s+/u);
+      const oldMode = meta[0] ?? "";
+      const newMode = meta[1] ?? "";
+      const status = meta[4] ?? "";
+      const isPair = status.startsWith("R") || status.startsWith("C");
+      const filePath = isPair ? (tokens[i + 2] ?? "") : (tokens[i + 1] ?? "");
+      i += isPair ? 3 : 2;
+      if (filePath === "") continue;
+      const modeChanged =
+        oldMode !== "000000" && newMode !== "000000" && oldMode !== newMode;
+      results.push({
+        status,
+        path: filePath,
+        oldMode,
+        newMode,
+        modeChanged,
+        isBinary: binaryPaths.has(filePath),
+      });
+    }
+    return results;
+  }
   for (const rawLine of output.split(/\r?\n/u)) {
     const line = rawLine.trim();
     if (!line.startsWith(":")) continue;
@@ -857,49 +1011,43 @@ export function parseGitRawDiff(
       oldMode,
       newMode,
       modeChanged,
+      isBinary: binaryPaths.has(filePath),
     });
   }
   return results;
 }
 
-export function detectFrontmatterChanges(diffText: string): boolean {
-  let currentFile = "";
-  let inFrontmatterRange = false;
-  for (const line of diffText.split(/\r?\n/u)) {
-    if (line.startsWith("diff --git ")) {
-      const match = / b\/(.+)$/u.exec(line);
-      currentFile = match?.[1] ?? "";
-      inFrontmatterRange = false;
-      continue;
-    }
-    if (path.posix.basename(currentFile) !== "SKILL.md") {
-      continue;
-    }
-    if (line.startsWith("@@ ")) {
-      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(line);
-      const oldStart = Number(hunk?.[1] ?? "999");
-      const newStart = Number(hunk?.[2] ?? "999");
-      inFrontmatterRange = oldStart <= 25 || newStart <= 25;
-      continue;
-    }
-    if (
-      inFrontmatterRange &&
-      (line.startsWith("+") || line.startsWith("-")) &&
-      !line.startsWith("+++") &&
-      !line.startsWith("---")
-    ) {
-      const body = line.slice(1).trim();
-      if (
-        body === "---" ||
-        /^(?:name|description|disable-model-invocation|user-invocable|allowed-tools|hooks)\s*:/u.test(
-          body,
-        )
-      ) {
-        return true;
-      }
+export function extractFrontmatterBlock(content: string): {
+  readonly present: boolean;
+  readonly raw: string;
+} {
+  const normalized = content.replace(/^\uFEFF/u, "").replace(/\r\n/gu, "\n");
+  if (!normalized.startsWith("---\n") && normalized !== "---") {
+    return { present: false, raw: "" };
+  }
+  const lines = normalized.split("\n");
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line === "---" || line === "...") {
+      return {
+        present: true,
+        raw: lines.slice(0, i + 1).join("\n"),
+      };
     }
   }
-  return false;
+  return { present: true, raw: normalized };
+}
+
+export function hasSkillFrontmatterChanged(
+  beforeContent: string | null,
+  afterContent: string | null,
+): boolean {
+  if (beforeContent === null || afterContent === null) {
+    return true;
+  }
+  const before = extractFrontmatterBlock(beforeContent);
+  const after = extractFrontmatterBlock(afterContent);
+  return before.present !== after.present || before.raw !== after.raw;
 }
 
 export function extractDiscoveredSkills(
@@ -908,36 +1056,71 @@ export function extractDiscoveredSkills(
   excludes: ReadonlyArray<string>,
 ): ReadonlyArray<DiscoveredSkillChange> {
   const out: Array<DiscoveredSkillChange> = [];
-  for (const line of nameStatusOutput.split(/\r?\n/u)) {
-    if (line.trim() === "") continue;
-    const parts = line.split("\t");
-    const status = parts[0] ?? "";
-    const first = parts[1];
-    const second = parts[parts.length - 1];
-    const candidates: Array<readonly ["added" | "removed", string]> = [];
-    if (status.startsWith("A") && first !== undefined) {
-      candidates.push(["added", first]);
-    } else if (status.startsWith("D") && first !== undefined) {
-      candidates.push(["removed", first]);
-    } else if (
-      status.startsWith("R") &&
-      first !== undefined &&
-      second !== undefined
-    ) {
-      candidates.push(["removed", first], ["added", second]);
-    }
-    for (const [change, candidate] of candidates) {
-      if (path.posix.basename(candidate) !== "SKILL.md") continue;
-      if (excludes.some((pat) => matchesExcludePattern(candidate, pat))) {
+  const candidates: Array<readonly ["added" | "removed", string]> = [];
+
+  if (nameStatusOutput.includes("\0")) {
+    const tokens = nameStatusOutput.split("\0");
+    let i = 0;
+    while (i < tokens.length) {
+      const status = tokens[i];
+      if (status === undefined || status === "") {
+        i += 1;
         continue;
       }
-      const alreadyWatched = watchedPaths.some(
-        (wp) =>
-          wp === "." || candidate === wp || candidate.startsWith(`${wp}/`),
-      );
-      if (!alreadyWatched) {
-        out.push({ change, path: candidate });
+      if (status.startsWith("R") || status.startsWith("C")) {
+        const first = tokens[i + 1];
+        const second = tokens[i + 2];
+        if (
+          status.startsWith("R") &&
+          first !== undefined &&
+          second !== undefined
+        ) {
+          candidates.push(["removed", first], ["added", second]);
+        } else if (status.startsWith("C") && second !== undefined) {
+          candidates.push(["added", second]);
+        }
+        i += 3;
+      } else {
+        const first = tokens[i + 1];
+        if (status.startsWith("A") && first !== undefined) {
+          candidates.push(["added", first]);
+        } else if (status.startsWith("D") && first !== undefined) {
+          candidates.push(["removed", first]);
+        }
+        i += 2;
       }
+    }
+  } else {
+    for (const line of nameStatusOutput.split(/\r?\n/u)) {
+      if (line.trim() === "") continue;
+      const parts = line.split("\t");
+      const status = parts[0] ?? "";
+      const first = parts[1];
+      const second = parts[parts.length - 1];
+      if (status.startsWith("A") && first !== undefined) {
+        candidates.push(["added", first]);
+      } else if (status.startsWith("D") && first !== undefined) {
+        candidates.push(["removed", first]);
+      } else if (
+        status.startsWith("R") &&
+        first !== undefined &&
+        second !== undefined
+      ) {
+        candidates.push(["removed", first], ["added", second]);
+      }
+    }
+  }
+
+  for (const [change, candidate] of candidates) {
+    if (path.posix.basename(candidate) !== "SKILL.md") continue;
+    if (excludes.some((pat) => matchesExcludePattern(candidate, pat))) {
+      continue;
+    }
+    const alreadyWatched = watchedPaths.some(
+      (wp) => wp === "." || candidate === wp || candidate.startsWith(`${wp}/`),
+    );
+    if (!alreadyWatched) {
+      out.push({ change, path: candidate });
     }
   }
   return out;
@@ -1000,17 +1183,25 @@ const resolveRemoteHead = Effect.fn("resolveRemoteHead")(function* (
   return sha;
 });
 
-function comparePreviousDiff(
+const comparePreviousDiff = Effect.fn("comparePreviousDiff")(function* (
   previousDir: string | undefined,
   relDiffName: string,
   diffBytes: Uint8Array,
-): FeedDiffDelta {
+): Effect.fn.Return<FeedDiffDelta, FeedError> {
   if (previousDir === undefined) return null;
   const prevPath = path.join(previousDir, "diffs", relDiffName);
-  if (!fs.existsSync(prevPath)) return "new";
-  const prevBytes = fs.readFileSync(prevPath);
-  return Buffer.from(diffBytes).equals(prevBytes) ? "same" : "changed";
-}
+  return yield* Effect.try({
+    try: (): FeedDiffDelta => {
+      if (!fs.existsSync(prevPath)) return "new";
+      const prevBytes = fs.readFileSync(prevPath);
+      return Buffer.from(diffBytes).equals(prevBytes) ? "same" : "changed";
+    },
+    catch: (error) =>
+      new FeedError({
+        message: `cannot read previous diff ${prevPath}: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+  });
+});
 
 function repoSlug(repository: string): string {
   const cleaned = repository
@@ -1069,10 +1260,18 @@ export function buildFeedPlan(scan: FeedScanReport): FeedPlan {
           `modifies non-Markdown file(s) (${nonMarkdown.map((f) => f.path).join(", ")})`,
         );
       }
-      const modeFlips = sub.changedFiles.filter((f) => f.modeChanged);
-      if (modeFlips.length > 0) {
+      const nonRegularMode = sub.changedFiles.filter(
+        (f) => f.oldMode !== "100644" || f.newMode !== "100644",
+      );
+      if (nonRegularMode.length > 0) {
         reasons.push(
-          `changes file mode on ${modeFlips.map((f) => f.path).join(", ")}`,
+          `uses non-regular file mode on ${nonRegularMode.map((f) => `${f.path} (${f.oldMode}->${f.newMode})`).join(", ")}`,
+        );
+      }
+      const binaryFiles = sub.changedFiles.filter((f) => f.isBinary);
+      if (binaryFiles.length > 0) {
+        reasons.push(
+          `contains binary file change(s) (${binaryFiles.map((f) => f.path).join(", ")})`,
         );
       }
       if (sub.frontmatterChanged) {
@@ -1257,41 +1456,74 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
                 tmpRoot,
                 `${String(index)}-${repoSlug(repository)}.git`,
               );
-              yield* runGitCmd(["init", "--bare", bareDir]);
-              yield* runGitCmd(["remote", "add", "origin", repository], {
-                cwd: bareDir,
+              const makeSubError = (
+                item: BehindWork,
+                message: string,
+              ): FeedSubscriptionScan => ({
+                feedId: item.feed.id,
+                subscriptionId: item.sub.id,
+                visibility: item.feed.visibility,
+                repository: item.feed.repository,
+                branch: item.feed.branch,
+                path: item.sub.path,
+                targets: item.sub.targets,
+                mode: item.sub.mode,
+                reviewedCommit: item.sub.reviewedCommit,
+                headCommit: item.head,
+                status: "error",
+                error: message,
+                changedFiles: [],
+                frontmatterChanged: false,
+                diffFile: null,
+                diffBytes: 0,
+                previous: null,
+                discoveredSkills: [],
+                rejections: item.feed.rejections,
               });
-              const commits = [
-                ...new Set(
-                  workItems.flatMap((w) => [w.sub.reviewedCommit, w.head]),
-                ),
-              ].sort(compareCodeUnits);
-              const refs = [
-                ...new Set(
-                  workItems.map((w) =>
-                    w.feed.branch !== null
-                      ? `refs/heads/${w.feed.branch}`
-                      : "HEAD",
+
+              const fetchResult = yield* Effect.gen(function* () {
+                yield* runGitCmd(["init", "--bare", bareDir]);
+                yield* runGitCmd(["remote", "add", "origin", repository], {
+                  cwd: bareDir,
+                });
+                const commits = [
+                  ...new Set(
+                    workItems.flatMap((w) => [w.sub.reviewedCommit, w.head]),
                   ),
-                ),
-              ].sort(compareCodeUnits);
-              yield* runGitCmd(
-                [
-                  "fetch",
-                  "--quiet",
-                  "--depth=1",
-                  "--filter=blob:none",
-                  "origin",
-                  ...commits,
-                ],
-                { cwd: bareDir },
-              ).pipe(
-                Effect.catch(() =>
-                  runGitCmd(["fetch", "--quiet", "origin", ...refs], {
-                    cwd: bareDir,
-                  }),
-                ),
-              );
+                ].sort(compareCodeUnits);
+                const refs = [
+                  ...new Set(
+                    workItems.map((w) =>
+                      w.feed.branch !== null
+                        ? `refs/heads/${w.feed.branch}`
+                        : "HEAD",
+                    ),
+                  ),
+                ].sort(compareCodeUnits);
+                yield* runGitCmd(
+                  [
+                    "fetch",
+                    "--quiet",
+                    "--depth=1",
+                    "--filter=blob:none",
+                    "origin",
+                    ...commits,
+                  ],
+                  { cwd: bareDir },
+                ).pipe(
+                  Effect.catch(() =>
+                    runGitCmd(["fetch", "--quiet", "origin", ...refs], {
+                      cwd: bareDir,
+                    }),
+                  ),
+                );
+              }).pipe(Effect.result);
+
+              if (Result.isFailure(fetchResult)) {
+                return workItems.map((item) =>
+                  makeSubError(item, fetchResult.failure.message),
+                );
+              }
 
               const repoResults: Array<FeedSubscriptionScan> = [];
               const discoveryCache = new Map<
@@ -1300,90 +1532,175 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
               >();
 
               for (const item of workItems) {
-                const pathArgs =
-                  item.sub.path === "." ? [] : ["--", item.sub.path];
-                const rawOut = yield* runGitCmd(
-                  [
-                    "-c",
-                    "core.quotePath=false",
-                    "diff",
-                    "--raw",
-                    "--no-renames",
-                    item.sub.reviewedCommit,
-                    item.head,
-                    ...pathArgs,
-                  ],
-                  { cwd: bareDir },
-                );
-                const changedFiles = parseGitRawDiff(rawOut).filter(
-                  (f) =>
-                    !isExcludedPath(f.path, item.sub.path, item.sub.exclude),
-                );
-
-                let diffText = "";
-                if (changedFiles.length > 0) {
-                  diffText = yield* runGitCmd(
+                const subOutcome = yield* Effect.gen(function* () {
+                  const pathArgs =
+                    item.sub.path === "." ? [] : ["--", item.sub.path];
+                  const rawOut = yield* runGitCmd(
                     [
+                      "--literal-pathspecs",
                       "-c",
                       "core.quotePath=false",
                       "diff",
-                      "--no-color",
-                      "--no-ext-diff",
-                      "--no-textconv",
+                      "--raw",
+                      "--no-renames",
+                      "-z",
                       item.sub.reviewedCommit,
                       item.head,
-                      "--",
-                      ...changedFiles.map((f) => f.path),
+                      ...pathArgs,
                     ],
                     { cwd: bareDir },
                   );
-                }
+                  const numstatOut = yield* runGitCmd(
+                    [
+                      "--literal-pathspecs",
+                      "-c",
+                      "core.quotePath=false",
+                      "diff",
+                      "--numstat",
+                      "--no-renames",
+                      "-z",
+                      item.sub.reviewedCommit,
+                      item.head,
+                      ...pathArgs,
+                    ],
+                    { cwd: bareDir },
+                  );
+                  const binaryPaths = parseGitNumstatBinary(numstatOut);
+                  const changedFiles = parseGitRawDiff(
+                    rawOut,
+                    binaryPaths,
+                  ).filter(
+                    (f) =>
+                      !isExcludedPath(f.path, item.sub.path, item.sub.exclude),
+                  );
 
-                const diffBytesBuf = new TextEncoder().encode(diffText);
-                const relDiffName = `${item.feed.id}--${item.sub.id}.diff`;
-                let savedDiffPath: string | null = null;
-                if (diffsDir !== null) {
-                  savedDiffPath = path.join(diffsDir, relDiffName);
-                  yield* atomicFs.writeAtomicBytes(savedDiffPath, diffBytesBuf);
-                }
-                const previous = comparePreviousDiff(
-                  options.previousDir,
-                  relDiffName,
-                  diffBytesBuf,
-                );
-                const frontmatterChanged = detectFrontmatterChanges(diffText);
-
-                let discoveredSkills: ReadonlyArray<DiscoveredSkillChange> = [];
-                if (item.feed.discoverSkills) {
-                  const cacheKey = `${item.feed.id}\0${item.sub.reviewedCommit}\0${item.head}`;
-                  const cached = discoveryCache.get(cacheKey);
-                  if (cached !== undefined) {
-                    discoveredSkills = cached;
-                  } else {
-                    const nsOut = yield* runGitCmd(
+                  let diffText = "";
+                  if (changedFiles.length > 0) {
+                    diffText = yield* runGitCmd(
                       [
+                        "--literal-pathspecs",
                         "-c",
                         "core.quotePath=false",
                         "diff",
-                        "--name-status",
+                        "--no-color",
+                        "--no-ext-diff",
+                        "--no-textconv",
                         item.sub.reviewedCommit,
                         item.head,
+                        "--",
+                        ...changedFiles.map((f) => f.path),
                       ],
                       { cwd: bareDir },
                     );
-                    const watchedPaths = item.feed.subscriptions.map(
-                      (s) => s.path,
-                    );
-                    const allExcludes = item.feed.subscriptions.flatMap(
-                      (s) => s.exclude,
-                    );
-                    discoveredSkills = extractDiscoveredSkills(
-                      nsOut,
-                      watchedPaths,
-                      allExcludes,
-                    );
-                    discoveryCache.set(cacheKey, discoveredSkills);
                   }
+
+                  let frontmatterChanged = false;
+                  for (const changed of changedFiles) {
+                    if (path.posix.basename(changed.path) !== "SKILL.md") {
+                      continue;
+                    }
+                    if (
+                      changed.status !== "M" ||
+                      changed.isBinary ||
+                      changed.oldMode !== "100644" ||
+                      changed.newMode !== "100644"
+                    ) {
+                      frontmatterChanged = true;
+                      break;
+                    }
+                    const beforeText = yield* runGitCmd(
+                      ["show", `${item.sub.reviewedCommit}:${changed.path}`],
+                      { cwd: bareDir },
+                    );
+                    const afterText = yield* runGitCmd(
+                      ["show", `${item.head}:${changed.path}`],
+                      { cwd: bareDir },
+                    );
+                    if (hasSkillFrontmatterChanged(beforeText, afterText)) {
+                      frontmatterChanged = true;
+                      break;
+                    }
+                  }
+
+                  let discoveredSkills: ReadonlyArray<DiscoveredSkillChange> =
+                    [];
+                  if (item.feed.discoverSkills) {
+                    const cacheKey = `${item.feed.id}\0${item.sub.reviewedCommit}\0${item.head}`;
+                    const cached = discoveryCache.get(cacheKey);
+                    if (cached !== undefined) {
+                      discoveredSkills = cached;
+                    } else {
+                      const nsOut = yield* runGitCmd(
+                        [
+                          "--literal-pathspecs",
+                          "-c",
+                          "core.quotePath=false",
+                          "diff",
+                          "--name-status",
+                          "--no-renames",
+                          "-z",
+                          item.sub.reviewedCommit,
+                          item.head,
+                        ],
+                        { cwd: bareDir },
+                      );
+                      const watchedPaths = item.feed.subscriptions.map(
+                        (s) => s.path,
+                      );
+                      const scopedExcludes = item.feed.subscriptions.flatMap(
+                        (s) =>
+                          s.exclude.map((pattern) =>
+                            s.path === "." ? pattern : `${s.path}/${pattern}`,
+                          ),
+                      );
+                      discoveredSkills = extractDiscoveredSkills(
+                        nsOut,
+                        watchedPaths,
+                        scopedExcludes,
+                      );
+                      discoveryCache.set(cacheKey, discoveredSkills);
+                    }
+                  }
+
+                  const diffBytesBuf = new TextEncoder().encode(diffText);
+                  const relDiffName = `${item.feed.id}--${item.sub.id}.diff`;
+                  const previous = yield* comparePreviousDiff(
+                    options.previousDir,
+                    relDiffName,
+                    diffBytesBuf,
+                  );
+
+                  return {
+                    diffBytesBuf,
+                    relDiffName,
+                    previous,
+                    changedFiles,
+                    frontmatterChanged,
+                    discoveredSkills,
+                  };
+                }).pipe(Effect.result);
+
+                if (Result.isFailure(subOutcome)) {
+                  repoResults.push(
+                    makeSubError(item, subOutcome.failure.message),
+                  );
+                  continue;
+                }
+
+                const ok = subOutcome.success;
+                let savedDiffPath: string | null = null;
+                if (diffsDir !== null) {
+                  savedDiffPath = path.join(diffsDir, ok.relDiffName);
+                  yield* atomicFs
+                    .writeAtomicBytes(savedDiffPath, ok.diffBytesBuf)
+                    .pipe(
+                      Effect.mapError(
+                        (err) =>
+                          new FeedError({
+                            message: `failed to write diff ${savedDiffPath}: ${err.message}`,
+                          }),
+                      ),
+                    );
                 }
 
                 repoResults.push({
@@ -1399,44 +1716,18 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
                   headCommit: item.head,
                   status: "behind",
                   error: null,
-                  changedFiles,
-                  frontmatterChanged,
+                  changedFiles: ok.changedFiles,
+                  frontmatterChanged: ok.frontmatterChanged,
                   diffFile: savedDiffPath,
-                  diffBytes: diffBytesBuf.byteLength,
-                  previous,
-                  discoveredSkills,
+                  diffBytes: ok.diffBytesBuf.byteLength,
+                  previous: ok.previous,
+                  discoveredSkills: ok.discoveredSkills,
                   rejections: item.feed.rejections,
                 });
               }
 
               return repoResults;
-            }).pipe(
-              Effect.catch((err) =>
-                Effect.succeed(
-                  workItems.map((item): FeedSubscriptionScan => ({
-                    feedId: item.feed.id,
-                    subscriptionId: item.sub.id,
-                    visibility: item.feed.visibility,
-                    repository: item.feed.repository,
-                    branch: item.feed.branch,
-                    path: item.sub.path,
-                    targets: item.sub.targets,
-                    mode: item.sub.mode,
-                    reviewedCommit: item.sub.reviewedCommit,
-                    headCommit: item.head,
-                    status: "error",
-                    error: err.message,
-                    changedFiles: [],
-                    frontmatterChanged: false,
-                    diffFile: null,
-                    diffBytes: 0,
-                    previous: null,
-                    discoveredSkills: [],
-                    rejections: item.feed.rejections,
-                  })),
-                ),
-              ),
-            ),
+            }),
           { concurrency: REPO_FETCH_CONCURRENCY },
         ),
       (tmpRoot) =>

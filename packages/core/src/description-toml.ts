@@ -39,6 +39,7 @@ import {
   entryVisibility,
   installVia,
   isHooks,
+  isInstallManaged,
   isSkillRoot,
   isToolNotes,
 } from "./description.ts";
@@ -680,7 +681,12 @@ function parsePackage(
   if (claudeTable !== undefined) {
     const claudeInstalls = parseInstalls(claudeTable, "claude");
     const applySharedToClaude =
-      codex === null || claudeInstalls.some(Install.$is("MarketplaceInstall"));
+      codex === null ||
+      claudeInstalls.some(
+        (install) =>
+          Install.$is("MarketplaceInstall")(install) &&
+          isInstallManaged(install),
+      );
     claude = {
       installs: claudeInstalls,
       modes: parseClaudeModes(claudeTable.sub("skills")),
