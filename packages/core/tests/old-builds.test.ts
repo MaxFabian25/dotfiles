@@ -217,4 +217,46 @@ describe("old plugin builds", () => {
     expect(started ?? 0).toBeLessThan(Date.now() / 1000);
     expect(started ?? 0).toBeGreaterThan(Date.now() / 1000 - 3 * 365 * 86_400);
   });
+
+  test("macOS and Windows uptime reads compute boot time and fail closed on 0, non-finite, or throw", () => {
+    for (const platform of ["darwin", "win32"] as const) {
+      expect(
+        machineStarted({
+          platform,
+          uptime: () => 3600,
+          nowMs: () => 1_700_000_000_000,
+        }),
+      ).toBe(1_700_000_000 - 3600);
+      expect(
+        machineStarted({
+          platform,
+          uptime: () => 0,
+          nowMs: () => 1_700_000_000_000,
+        }),
+      ).toBeNull();
+      expect(
+        machineStarted({
+          platform,
+          uptime: () => -10,
+          nowMs: () => 1_700_000_000_000,
+        }),
+      ).toBeNull();
+      expect(
+        machineStarted({
+          platform,
+          uptime: () => Number.NaN,
+          nowMs: () => 1_700_000_000_000,
+        }),
+      ).toBeNull();
+      expect(
+        machineStarted({
+          platform,
+          uptime: () => {
+            throw new Error("sysctl kern.boottime failed");
+          },
+          nowMs: () => 1_700_000_000_000,
+        }),
+      ).toBeNull();
+    }
+  });
 });

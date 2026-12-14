@@ -43,11 +43,13 @@ interface NativeLockHandle {
   readonly release: () => void;
 }
 
-let cachedPosixLib: {
+export interface PosixFlockLibrary {
   readonly symbols: {
     readonly flock: (fd: number, operation: number) => number;
   };
-} | null = null;
+}
+
+let cachedPosixLib: PosixFlockLibrary | null = null;
 
 const LINUX_LIBC_CANDIDATES: ReadonlyArray<string> = [
   "libc.so.6",
@@ -56,26 +58,36 @@ const LINUX_LIBC_CANDIDATES: ReadonlyArray<string> = [
   "libc.so",
 ];
 
+export function resolvePosixFlock(
+  platform: NodeJS.Platform,
+  openLib: (libName: string) => PosixFlockLibrary,
+): PosixFlockLibrary {
+  const candidates =
+    platform === "darwin" ? ["libSystem.B.dylib"] : LINUX_LIBC_CANDIDATES;
+  const failures: Array<string> = [];
+  for (const libName of candidates) {
+    try {
+      return openLib(libName);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      failures.push(`${libName}: ${detail}`);
+    }
+  }
+  throw new Error(
+    `Failed to load flock from any libc candidate (${failures.join("; ")})`,
+  );
+}
+
 function getPosixFlock() {
   if (cachedPosixLib !== null) {
     return cachedPosixLib.symbols.flock;
   }
-  const candidates =
-    process.platform === "darwin"
-      ? ["libSystem.B.dylib"]
-      : LINUX_LIBC_CANDIDATES;
-  let lastError: unknown;
-  for (const libName of candidates) {
-    try {
-      cachedPosixLib = dlopen(libName, {
-        flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-      });
-      return cachedPosixLib.symbols.flock;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError;
+  cachedPosixLib = resolvePosixFlock(process.platform, (libName) =>
+    dlopen(libName, {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    }),
+  );
+  return cachedPosixLib.symbols.flock;
 }
 
 let cachedWinLib: {

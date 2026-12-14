@@ -28,6 +28,7 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
         for (const refused of ["nan", "-1", "inf", "Infinity"]) {
           expect(yield* runCli(["pull", "--wait", refused])).toBe(2);
         }
+        expect(yield* runCli(["pull", "--wait=-1"])).toBe(2);
         expect(yield* runCli(["pull", "stray"])).toBe(2);
         expect(yield* runCli(["schedule"])).toBe(2);
         expect(yield* runCli(["schedule", "--private", "/p", "--apply"])).toBe(
@@ -58,6 +59,7 @@ describe("dotfiles pull argument parsing", () => {
       for (const args of [
         ["--wait", ""],
         ["--wait=x"],
+        ["--wait=-1"],
         ["--update=yes"],
         ["--wait"],
         ["--bogus"],
@@ -68,6 +70,9 @@ describe("dotfiles pull argument parsing", () => {
           exitCode: 2,
         });
       }
+      expect(ending(["--wait=-1"], pair.home).stop).toContain(
+        "give a number of seconds, zero or more",
+      );
       for (const args of [["--help"], ["-h"]]) {
         expect(ending(args, pair.home)).toMatchObject({
           status: "help",

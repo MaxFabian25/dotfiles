@@ -9,6 +9,7 @@ import {
   processRunning,
   processStart,
 } from "../src/index.ts";
+import { resolvePosixFlock } from "../src/process-lock.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 
@@ -191,6 +192,28 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
         }
       }).pipe(Effect.provide(ProcessLock.layer)),
     ));
+
+  test("resolvePosixFlock falls back from libc.so.6 to musl candidates and aggregates all failures", () => {
+    const attempted: Array<string> = [];
+    const fakeFlock = () => 0;
+    const resolved = resolvePosixFlock("linux", (libName) => {
+      attempted.push(libName);
+      if (libName === "libc.musl-x86_64.so.1") {
+        return { symbols: { flock: fakeFlock } };
+      }
+      throw new Error(`cannot open ${libName}`);
+    });
+    expect(resolved.symbols.flock).toBe(fakeFlock);
+    expect(attempted).toEqual(["libc.so.6", "libc.musl-x86_64.so.1"]);
+
+    expect(() =>
+      resolvePosixFlock("linux", (libName) => {
+        throw new Error(`missing ${libName}`);
+      }),
+    ).toThrow(
+      /libc\.so\.6: missing libc\.so\.6.*libc\.musl-x86_64\.so\.1: missing libc\.musl-x86_64\.so\.1.*libc\.musl-aarch64\.so\.1: missing libc\.musl-aarch64\.so\.1.*libc\.so: missing libc\.so/u,
+    );
+  });
 
   test("a PID that no process has is not running, and this process is", () => {
     // On Windows the first is the ERROR_INVALID_PARAMETER of OpenProcess, the one failure that means no process.
