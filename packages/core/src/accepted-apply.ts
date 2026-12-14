@@ -67,13 +67,11 @@ import {
 import type { HeldRetries } from "./portable.ts";
 import { materialiseProjection } from "./projection-harness.ts";
 import {
-  PyObject,
   compareCodePoints,
-  dumpsPyJson,
   encodeStrictUtf8,
-  isPyObject,
-  parsePyJson,
-} from "./py-json.ts";
+  parseJson,
+  stringifyJson,
+} from "./json-io.ts";
 import { BuildError } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
 import { ChangedDuringWriteError, FilesError, followed } from "./sync-files.ts";
@@ -260,7 +258,7 @@ function removeTree(target: string): void {
 }
 
 function utf8Json(data: Uint8Array): unknown {
-  return parsePyJson(
+  return parseJson(
     new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(data),
   );
 }
@@ -281,22 +279,20 @@ function versioned(tree: string, version: string): void {
         message: `${manifestPath}: not a JSON manifest: ${failureText(error)}`,
       });
     }
-    if (!(manifest instanceof PyObject)) {
+    if (!isPlainRecord(manifest)) {
       throw new BuildError({ message: `${manifestPath}: not a JSON object` });
     }
-    const schema = manifest.get("$schema");
+    const schema = manifest["$schema"];
     if (
       relative === "plugin.json" &&
       !(typeof schema === "string" && schema.startsWith(AGENT_PLUGIN_SCHEMAS))
     ) {
       continue;
     }
-    manifest.set("version", version);
+    manifest["version"] = version;
     fs.writeFileSync(
       manifestPath,
-      encodeStrictUtf8(
-        `${dumpsPyJson(manifest, { indent: 2, ensureAscii: false })}\n`,
-      ),
+      encodeStrictUtf8(`${stringifyJson(manifest, 2)}\n`),
     );
     written += 1;
   }
@@ -1938,12 +1934,10 @@ export class AcceptedApply {
       ({ folder, source } = this.writeFolder(prepared));
     }
     if (record !== null && !samePath(record.installPath, folder)) {
-      record.entry.set("installPath", folder);
+      record.entry["installPath"] = folder;
       files.writeSync(
         path.join(this.roots.claudeHome, "plugins", "installed_plugins.json"),
-        encodeStrictUtf8(
-          dumpsPyJson(record.data, { indent: 2, ensureAscii: false }),
-        ),
+        encodeStrictUtf8(stringifyJson(record.data, 2)),
         record.before,
       );
     }
@@ -2090,25 +2084,25 @@ export class AcceptedApply {
     loaded: string,
   ): {
     readonly before: Uint8Array | null;
-    readonly data: PyObject;
-    readonly entry: PyObject;
+    readonly data: Record<string, unknown>;
+    readonly entry: Record<string, unknown>;
     readonly installPath: string;
   } {
     const before = contents(
       path.join(this.roots.claudeHome, "plugins", "installed_plugins.json"),
     );
-    const parsed = before === null ? new PyObject() : utf8Json(before);
-    const data = parsed instanceof PyObject ? parsed : new PyObject();
-    const plugins = data.get("plugins");
-    const listed = isPyObject(plugins)
-      ? plugins.get(artifact.key?.subject ?? "")
+    const parsed = before === null ? {} : utf8Json(before);
+    const data = isPlainRecord(parsed) ? parsed : {};
+    const plugins = data["plugins"];
+    const listed = isPlainRecord(plugins)
+      ? plugins[artifact.key?.subject ?? ""]
       : undefined;
     const users = (Array.isArray(listed) ? listed : []).filter(
-      (entry): entry is PyObject =>
-        isPyObject(entry) && entry.get("scope") === "user",
+      (entry): entry is Record<string, unknown> =>
+        isPlainRecord(entry) && entry["scope"] === "user",
     );
     const entry = users[0];
-    const installPath = entry?.get("installPath");
+    const installPath = entry?.["installPath"];
     if (
       users.length !== 1 ||
       entry === undefined ||

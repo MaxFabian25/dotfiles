@@ -5,13 +5,12 @@ import { Effect, Result } from "effect";
 import {
   ChangedDuringWriteError,
   Files,
-  PyObject,
   RehearsalFiles,
   installTools,
 } from "../src/index.ts";
 import { patchFields, readFields } from "../src/configuration.ts";
 import { fieldsImageOf, same } from "../src/installed-image.ts";
-import { PyJsonError } from "../src/py-json.ts";
+import { JsonParseError } from "../src/json-io.ts";
 import { TomlEditError } from "../src/toml-edit.ts";
 import {
   everySkillOff,
@@ -376,7 +375,9 @@ describe("Files edits", () => {
     const files = new Files(path.join(dir, "backups"));
     expect(
       files.jsonSync(settings, (data) => {
-        data.setdefault("enabledPlugins", new PyObject());
+        if (!Object.hasOwn(data, "enabledPlugins")) {
+          data["enabledPlugins"] = {};
+        }
       }),
     ).toBe(false);
     expect(fs.statSync(settings).mtimeMs).toBe(before);
@@ -393,7 +394,7 @@ describe("Files edits", () => {
     const files = new Files(path.join(dir, "backups"));
     expect(
       files.jsonSync(settings, (data) => {
-        data.set("c", true);
+        data["c"] = true;
       }),
     ).toBe(true);
     expect(fs.readFileSync(settings, "utf8")).toBe(
@@ -418,7 +419,7 @@ describe("Files edits", () => {
     expect(files.jsonSinceSync(catalog, before, () => {})).toBe(false);
     expect(
       files.jsonSinceSync(catalog, before, (data) => {
-        data.set("name", "codex-aligned");
+        data["name"] = "codex-aligned";
       }),
     ).toBe(true);
     expect(JSON.parse(fs.readFileSync(catalog, "utf8"))).toEqual({
@@ -437,16 +438,16 @@ describe("Files edits", () => {
       files.jsonSync(settings, (data) => {
         setClaudePluginEnabled(data, "demo@local", true);
       }),
-    ).toThrow(PyJsonError);
+    ).toThrow(JsonParseError);
     expect(fs.readFileSync(settings, "utf8")).toBe(raw);
     expect(fs.existsSync(path.join(dir, "backups"))).toBe(false);
 
     expect(() =>
       patchFields(bytes(raw), [[["enabled"], true]], "json"),
-    ).toThrow(PyJsonError);
+    ).toThrow(JsonParseError);
   });
 
-  test("managed JSON matches Python value equality and preserves lossless large integers across reads and writes", () => {
+  test("managed JSON compares values cleanly and preserves lossless large integers across reads and writes", () => {
     const sole = bytes('{"number":1.0, "other" : "kept"}');
     const unchanged = patchFields(sole, [[["number"], 1]], "json");
     expect(Buffer.from(unchanged).equals(Buffer.from(sole))).toBe(true);
@@ -461,21 +462,7 @@ describe("Files edits", () => {
       "json",
     );
     expect(new TextDecoder().decode(patched)).toBe(
-      '{\n  "count": 1.0,\n  "enabled": true\n}\n',
-    );
-
-    // Python value equality: True == 1, False == 0, including inside arrays.
-    const boolVsNum = bytes('{"flag":true,"items":[true,false]}');
-    const boolUnchanged = patchFields(
-      boolVsNum,
-      [
-        [["flag"], 1],
-        [["items"], [1, 0]],
-      ],
-      "json",
-    );
-    expect(Buffer.from(boolUnchanged).equals(Buffer.from(boolVsNum))).toBe(
-      true,
+      '{\n  "count": 1,\n  "enabled": true\n}\n',
     );
 
     // Lossless large integers: 9007199254740992 vs 9007199254740993 do not collide in reads, images, or writes.
@@ -509,7 +496,7 @@ describe("Files edits", () => {
       const files = new Files(path.join(dir, `backups-${encoding}`));
       expect(
         files.jsonSync(target, (data) => {
-          data.set("flag", true);
+          data["flag"] = true;
         }),
       ).toBe(true);
       expect(JSON.parse(fs.readFileSync(target, "utf8"))).toEqual({
@@ -825,7 +812,7 @@ describe("RehearsalFiles", () => {
     ).toEqual([false, true]);
     expect(
       rehearsal.jsonSync(path.join(dir, "new.json"), (data) => {
-        data.set("on", true);
+        data["on"] = true;
       }),
     ).toBe(true);
     expect(fs.readFileSync(settings, "utf8")).toBe("same\n");

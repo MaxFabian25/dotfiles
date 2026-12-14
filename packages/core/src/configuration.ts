@@ -4,16 +4,11 @@ import { Data, Schema } from "effect";
 import { isPlainRecord } from "./host-state.ts";
 import type { DeviceRoots, Platform } from "./host-state.ts";
 import {
-  PyNumber,
-  PyObject,
-  dumpsPyJson,
   encodeStrictUtf8,
-  equalPyJson,
-  isPyObject,
-  parsePyJson,
-  pyOf,
-} from "./py-json.ts";
-import type { PyJson } from "./py-json.ts";
+  equalJson,
+  parseJson,
+  stringifyJson,
+} from "./json-io.ts";
 import { patchTomlFields } from "./sync-settings.ts";
 import { editToml } from "./toml-edit.ts";
 
@@ -108,36 +103,6 @@ function stripBom(data: Uint8Array): {
   return { text: decoded, hasBom };
 }
 
-const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
-const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
-
-function pyToPlain(value: PyJson): unknown {
-  if (
-    value === null ||
-    typeof value === "boolean" ||
-    typeof value === "string"
-  ) {
-    return value;
-  }
-  if (value instanceof PyNumber) {
-    if (value.isInt) {
-      const big = BigInt(value.lexeme);
-      return big >= MIN_SAFE_BIGINT && big <= MAX_SAFE_BIGINT
-        ? Number(big)
-        : big;
-    }
-    return Number(value.lexeme);
-  }
-  if (Array.isArray(value)) {
-    return value.map(pyToPlain);
-  }
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of value.entries) {
-    out[k] = pyToPlain(v);
-  }
-  return out;
-}
-
 function parseDocument(
   data: Uint8Array | null,
   syntax: "json" | "toml",
@@ -158,26 +123,20 @@ function parseDocument(
   if (text.trim().length === 0) {
     return {};
   }
-  let parsed: PyJson;
+  let parsed: unknown;
   try {
-    parsed = parsePyJson(text);
+    parsed = parseJson(text);
   } catch (error) {
     throw new ConfigurationError({
       message: error instanceof Error ? error.message : String(error),
     });
   }
-  if (!isPyObject(parsed)) {
+  if (!isPlainRecord(parsed)) {
     throw new ConfigurationError({
       message: "A managed JSON file must hold an object",
     });
   }
-  const plain = pyToPlain(parsed);
-  if (!isPlainRecord(plain)) {
-    throw new ConfigurationError({
-      message: "A managed JSON file must hold an object",
-    });
-  }
-  return plain;
+  return parsed;
 }
 
 function npmrcLines(text: string): {
@@ -340,19 +299,21 @@ export function patchFields(
     return prependBomIfNeeded(new TextEncoder().encode(rendered), hasBom);
   }
   // The file is written again only when a managed value changes, keeping every other key and its order.
-  const document =
-    text.trim().length === 0 ? new PyObject() : parsePyJson(text);
-  if (!isPyObject(document)) {
+  const document = text.trim().length === 0 ? {} : parseJson(text);
+  if (!isPlainRecord(document)) {
     throw new ConfigurationError({
       message: "A managed JSON file must hold an object",
     });
   }
   let changed = false;
   for (const [fieldPath, desiredValue] of fields) {
-    let table: PyObject = document;
+    let table: Record<string, unknown> = document;
     for (const key of fieldPath.slice(0, -1)) {
-      const next = table.setdefault(key, new PyObject());
-      if (!isPyObject(next)) {
+      if (!Object.hasOwn(table, key)) {
+        table[key] = {};
+      }
+      const next = table[key];
+      if (!isPlainRecord(next)) {
         throw new ConfigurationError({
           message: `A managed JSON key traverses a non-object: ${fieldPath.join(".")}`,
         });
@@ -360,10 +321,8 @@ export function patchFields(
       table = next;
     }
     const leaf = fieldPath.at(-1) ?? "";
-    const desired = pyOf(desiredValue);
-    const current = table.get(leaf);
-    if (current === undefined || !equalPyJson(current, desired)) {
-      table.set(leaf, desired);
+    if (!Object.hasOwn(table, leaf) || !equalJson(table[leaf], desiredValue)) {
+      table[leaf] = desiredValue;
       changed = true;
     }
   }
@@ -371,9 +330,7 @@ export function patchFields(
     return data;
   }
   return prependBomIfNeeded(
-    encodeStrictUtf8(
-      `${dumpsPyJson(document, { indent: 2, ensureAscii: false })}\n`,
-    ),
+    encodeStrictUtf8(`${stringifyJson(document, 2)}\n`),
     hasBom,
   );
 }

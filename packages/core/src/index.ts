@@ -72,8 +72,6 @@ export {
   changedPackages,
 } from "./sync-hosts.ts";
 export type { HostPlan, RuntimeInstaller } from "./sync-hosts.ts";
-export { PyNumber, PyObject, dumpsPyJson, parsePyJson } from "./py-json.ts";
-export type { PyJson } from "./py-json.ts";
 export { TomlDocument, editToml } from "./toml-edit.ts";
 export { which } from "./which.ts";
 export {

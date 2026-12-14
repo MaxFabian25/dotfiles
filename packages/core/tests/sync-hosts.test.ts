@@ -15,7 +15,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
 import { inspectNativeMarketplace } from "../src/claude-host.ts";
-import { GIT_BASE_ARGS } from "../src/host-state.ts";
+import { GIT_BASE_ARGS, isPlainRecord } from "../src/host-state.ts";
+import { parseJson } from "../src/json-io.ts";
 import {
   ApplyError,
   FactValue,
@@ -24,10 +25,8 @@ import {
   Install,
   PackageBuilder,
   Pin,
-  PyObject,
   changedPackages,
   factKeyId,
-  parsePyJson,
   planExitCode,
 } from "../src/index.ts";
 import type {
@@ -919,9 +918,9 @@ describe("marketplaces", () => {
     );
 
     // Lossless typed comparison: boolean vs numeric metadata and large-integer metadata never collide.
-    const pyObj = (text: string): PyObject => {
-      const parsed = parsePyJson(text);
-      if (!(parsed instanceof PyObject)) {
+    const jsonObj = (text: string): Record<string, unknown> => {
+      const parsed = parseJson(text);
+      if (!isPlainRecord(parsed)) {
         throw new Error("expected JSON object");
       }
       return parsed;
@@ -930,7 +929,7 @@ describe("marketplaces", () => {
       inspectNativeMarketplace(
         f.roots,
         "skills",
-        pyObj(
+        jsonObj(
           JSON.stringify({
             source: {
               source: "git",
@@ -941,7 +940,7 @@ describe("marketplaces", () => {
             autoUpdate: false,
           }),
         ),
-        pyObj(
+        jsonObj(
           JSON.stringify({
             source: { source: "git", url: upstream, ref: newCommit, flag: 1 },
             installLocation: cache,
@@ -962,10 +961,10 @@ describe("marketplaces", () => {
       inspectNativeMarketplace(
         f.roots,
         "skills",
-        pyObj(
+        jsonObj(
           `{"source":{"source":"git","url":${JSON.stringify(upstream)},"ref":${JSON.stringify(newCommit)},"id":9007199254740992},"autoUpdate":false}`,
         ),
-        pyObj(
+        jsonObj(
           `{"source":{"source":"git","url":${JSON.stringify(upstream)},"ref":${JSON.stringify(newCommit)},"id":9007199254740993},"installLocation":${JSON.stringify(cache)},"autoUpdate":false}`,
         ),
       ).pipe(Effect.provide(HOST_LAYERS)),

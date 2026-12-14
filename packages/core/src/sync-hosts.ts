@@ -61,15 +61,11 @@ import {
 } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import {
-  PyObject,
   compareCodePoints,
   decodeJsonBytes,
-  exactPyJsonEqual,
-  isPyObject,
-  parsePyJson,
-  pyOf,
-} from "./py-json.ts";
-import type { PyJson } from "./py-json.ts";
+  equalJson,
+  parseJson,
+} from "./json-io.ts";
 import { resolveChildPath } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
 import { Files, RehearsalFiles, backupDirectory } from "./sync-files.ts";
@@ -963,19 +959,17 @@ export class HostApply extends HostSteps {
         settings: readJsonOr(settingsPath),
         registry: readJsonOr(registryPath),
       }));
-      const known = isPyObject(settings)
-        ? settings.get("extraKnownMarketplaces")
+      const known = isPlainRecord(settings)
+        ? settings["extraKnownMarketplaces"]
         : undefined;
-      const configuredValue = isPyObject(known)
-        ? known.get(spec.name)
+      const configuredValue = isPlainRecord(known)
+        ? known[spec.name]
         : undefined;
-      const configured = isPyObject(configuredValue)
-        ? configuredValue
-        : new PyObject();
-      const registeredValue = isPyObject(registry)
-        ? registry.get(spec.name)
+      const configured = isPlainRecord(configuredValue) ? configuredValue : {};
+      const registeredValue = isPlainRecord(registry)
+        ? registry[spec.name]
         : undefined;
-      const registered = isPyObject(registeredValue)
+      const registered = isPlainRecord(registeredValue)
         ? registeredValue
         : undefined;
       const native: NativeMarketplaceInfo | null =
@@ -1016,7 +1010,7 @@ export class HostApply extends HostSteps {
           spec.name,
         );
         if (
-          found.configured.entries.size > 0 ||
+          Object.keys(found.configured).length > 0 ||
           exists(destination) ||
           isLinked(destination)
         ) {
@@ -1047,12 +1041,12 @@ export class HostApply extends HostSteps {
         }
       }
       const { configured, registered } = found;
-      const pinSource = (data: PyObject, settings: boolean) => {
-        const holder = settings ? data.get("extraKnownMarketplaces") : data;
-        const entries = isPyObject(holder) ? holder : new PyObject();
-        const entry = entries.get(spec.name);
+      const pinSource = (data: Record<string, unknown>, settings: boolean) => {
+        const holder = settings ? data["extraKnownMarketplaces"] : data;
+        const entries = isPlainRecord(holder) ? holder : {};
+        const entry = entries[spec.name];
         if (
-          !exactPyJsonEqual(
+          !equalJson(
             entry ?? null,
             settings ? configured : (registered ?? null),
           )
@@ -1061,12 +1055,12 @@ export class HostApply extends HostSteps {
             message: `Native marketplace registration changed: ${spec.name}`,
           });
         }
-        const source = isPyObject(entry) ? entry.get("source") : undefined;
-        if (!isPyObject(entry) || !isPyObject(source)) {
+        const source = isPlainRecord(entry) ? entry["source"] : undefined;
+        if (!isPlainRecord(entry) || !isPlainRecord(source)) {
           throw new HostStepError({ message: "'source'" });
         }
-        source.set("ref", repo.commit);
-        entry.set("autoUpdate", false);
+        source["ref"] = repo.commit;
+        entry["autoUpdate"] = false;
       };
       yield* step(() => {
         this.files.jsonSync(
@@ -1108,7 +1102,7 @@ export class HostApply extends HostSteps {
   // Each engine catalog gets the entries of the packages built in this run. One that differs from what
   // the description wants is rewritten to list exactly its managed plugins.
   private catalogSteps(prepared: Prepared): void {
-    const entries: Array<PyObject> = [];
+    const entries: Array<Record<string, unknown>> = [];
     for (const name of Object.keys(prepared.built)) {
       const pkg = this.setup.packages[name];
       const install = pkg?.codex?.installs.find(
@@ -1150,7 +1144,7 @@ export class HostApply extends HostSteps {
       ],
       ["personal-collections", path.join(this.roots.engine, "claude")],
     ];
-    const listed = new Map<string, Array<PyObject>>(
+    const listed = new Map<string, Array<Record<string, unknown>>>(
       directories.map(([name]) => [name, []]),
     );
     for (const [identity, built] of Object.entries(prepared.claude)) {
@@ -1165,13 +1159,11 @@ export class HostApply extends HostSteps {
       if (!samePath(destination, built.root)) {
         stageSource(built.root, destination);
       }
-      listed.get(marketplace)?.push(
-        pyObject({
-          name,
-          source: `./${relativePosix(catalog, destination)}`,
-          version: built.version,
-        }),
-      );
+      listed.get(marketplace)?.push({
+        name,
+        source: `./${relativePosix(catalog, destination)}`,
+        version: built.version,
+      });
     }
     for (const [name, directory] of directories) {
       const catalogEntries = listed.get(name) ?? [];
@@ -1210,7 +1202,7 @@ export class HostApply extends HostSteps {
   }
 
   // A personal catalog entry that names source, or, when null, the release built in this run.
-  private entry(name: string, given: string | null): PyObject {
+  private entry(name: string, given: string | null): Record<string, unknown> {
     let source = given;
     if (source === null) {
       const built = this.built[name];
@@ -1229,7 +1221,7 @@ export class HostApply extends HostSteps {
         stageSource(built.root, source);
       }
     }
-    return pyObject({
+    return {
       name,
       source: {
         source: "local",
@@ -1237,7 +1229,7 @@ export class HostApply extends HostSteps {
       },
       policy: { installation: "AVAILABLE", authentication: "ON_USE" },
       category: "Developer Tools",
-    });
+    };
   }
 
   // Name source, or the release when null, as the plugin's source in the personal catalog, once the
@@ -1262,8 +1254,8 @@ export class HostApply extends HostSteps {
         "--json",
       );
     }
-    const location = entry.get("source");
-    const relative = isPyObject(location) ? location.get("path") : undefined;
+    const location = entry["source"];
+    const relative = isPlainRecord(location) ? location["path"] : undefined;
     const named = path.join(
       path.dirname(this.roots.agentsHome),
       typeof relative === "string" ? relative : "",
@@ -1297,15 +1289,10 @@ export class HostApply extends HostSteps {
   }
 }
 
-function pyObject(value: Readonly<Record<string, unknown>>): PyObject {
-  const converted = pyOf(value);
-  return converted instanceof PyObject ? converted : new PyObject();
-}
-
-function readJsonOr(file: string): PyJson {
+function readJsonOr(file: string): unknown {
   return fs.existsSync(file)
-    ? parsePyJson(decodeJsonBytes(fs.readFileSync(file)))
-    : new PyObject();
+    ? parseJson(decodeJsonBytes(fs.readFileSync(file)))
+    : {};
 }
 
 function stageSource(source: string, destination: string): void {
