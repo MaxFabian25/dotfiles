@@ -1,0 +1,13 @@
+public = true
+repository = "https://github.com/nateherkai/scroll-craft.git"
+kind = "target"
+discover_skills = true
+note = "Tracks anti-template visual craft, uniqueness fingerprints, and contact-sheet verification."
+
+[[subscriptions]]
+id = "scroll-craft"
+path = "plugins/nateherk-design/skills/scroll-craft"
+targets = ["setup/packages/impeccable.toml"]
+reviewed_commit = "75d81f74e83692add18cd7a8a8e078b8a887a579"
+mode = "distill"
+notes = "Tracks uniqueness gates, multi-plane hero depth, and multi-position Playwright visual checks."

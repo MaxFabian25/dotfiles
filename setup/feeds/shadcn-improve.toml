@@ -1,0 +1,13 @@
+public = true
+repository = "https://github.com/shadcn/improve.git"
+kind = "target"
+discover_skills = true
+note = "Tracks read-only codebase audit and commit-stamped planning patterns."
+
+[[subscriptions]]
+id = "improve"
+path = "skills/improve"
+targets = ["setup/packages/pstack.toml", "setup/packages/mattpocock-skills.toml"]
+reviewed_commit = "cac56e1ebd3c279aa9153616cfeac7b174ab90f9"
+mode = "distill"
+notes = "Tracks ADR/CONTEXT ingestion, verified-citation rules, and cold-context plan reviews."

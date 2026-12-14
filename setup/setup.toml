@@ -13,8 +13,6 @@ public_repositories = [
   "https://github.com/openai/codex-plugin-cc.git",
   "https://github.com/pbakaus/impeccable.git",
   "https://github.com/shadcn/improve.git",
-  "https://github.com/vercel/next.js.git",
-  "https://github.com/warpdotdev/claude-code-warp.git",
 ]
 
 [[tool_note]]

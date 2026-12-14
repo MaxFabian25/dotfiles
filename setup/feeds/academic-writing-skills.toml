@@ -1,0 +1,21 @@
+public = true
+repository = "https://github.com/bahayonghang/academic-writing-skills.git"
+kind = "target"
+discover_skills = true
+note = "Tracks academic paper audit and English LaTeX rewrite-contract mechanics for owned Prose."
+
+[[subscriptions]]
+id = "paper-audit"
+path = "academic-writing-skills/paper-audit"
+targets = ["packages/prose/plugin/skills/prose"]
+reviewed_commit = "08a7b34a3575cbd7de9cfd442e01e38dfd9719d6"
+mode = "distill"
+notes = "Tracks script-vs-LLM provenance separation, claim-evidence contracts, and quote verification."
+
+[[subscriptions]]
+id = "latex-paper-en"
+path = "academic-writing-skills/latex-paper-en"
+targets = ["packages/prose/plugin/skills/prose"]
+reviewed_commit = "1689d447ac4fb6fc3fa2a7d05fb666df7e7d4070"
+mode = "distill"
+notes = "Tracks claim-forward framing and 4-field Rewrite Contract checks."
