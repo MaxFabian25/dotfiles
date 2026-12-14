@@ -10,7 +10,7 @@ import {
   errorCode,
   isPlainRecord,
 } from "./host-state.ts";
-import { comparisonKey } from "./python-canonical.ts";
+import { comparisonKey } from "./canonical-intent.ts";
 
 // What a sync refuses to touch because someone else may have written it. Its message is the plan's
 // local-edit detail.

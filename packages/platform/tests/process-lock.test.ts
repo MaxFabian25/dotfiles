@@ -3,7 +3,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
-import { ProcessLock, processRunning, processStart } from "../src/index.ts";
+import {
+  lockFree,
+  ProcessLock,
+  processRunning,
+  processStart,
+} from "../src/index.ts";
+import { resolvePosixFlock } from "../src/process-lock.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 
@@ -94,6 +100,9 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
       const whileHeld = await Effect.runPromise(
         Effect.gen(function* () {
           const lock = yield* ProcessLock;
+          const freeViaService = yield* lock.lockFree(lockPath);
+          expect(freeViaService).toBe(false);
+          expect(lockFree(lockPath)).toBe(false);
           return yield* Effect.result(
             lock.withLock(lockPath, Effect.succeed("should-not-acquire")),
           );
@@ -107,9 +116,11 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
       child.kill("SIGKILL");
       await child.exited;
 
+      expect(lockFree(lockPath)).toBe(true);
       const afterKill = await Effect.runPromise(
         Effect.gen(function* () {
           const lock = yield* ProcessLock;
+          expect(yield* lock.lockFree(lockPath)).toBe(true);
           return yield* lock.withLock(lockPath, Effect.succeed("recovered"));
         }).pipe(Effect.provide(ProcessLock.layer)),
       );
@@ -157,6 +168,52 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
         }
       }).pipe(Effect.provide(ProcessLock.layer)),
     ));
+
+  test("lockFree returns true for absent or unlocked files without creating a stray file", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = makeTempDir("dotfiles-lock-free-");
+        const absentPath = path.join(dir, "absent.lock");
+        const lock = yield* ProcessLock;
+        try {
+          expect(lockFree(absentPath)).toBe(true);
+          expect(yield* lock.lockFree(absentPath)).toBe(true);
+          expect(fs.existsSync(absentPath)).toBe(false);
+
+          const heldProbe = yield* lock.withLock(
+            absentPath,
+            lock.lockFree(absentPath),
+          );
+          expect(heldProbe).toBe(false);
+          expect(lockFree(absentPath)).toBe(true);
+          expect(yield* lock.lockFree(absentPath)).toBe(true);
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      }).pipe(Effect.provide(ProcessLock.layer)),
+    ));
+
+  test("resolvePosixFlock falls back from libc.so.6 to musl candidates and aggregates all failures", () => {
+    const attempted: Array<string> = [];
+    const fakeFlock = () => 0;
+    const resolved = resolvePosixFlock("linux", (libName) => {
+      attempted.push(libName);
+      if (libName === "libc.musl-x86_64.so.1") {
+        return { symbols: { flock: fakeFlock } };
+      }
+      throw new Error(`cannot open ${libName}`);
+    });
+    expect(resolved.symbols.flock).toBe(fakeFlock);
+    expect(attempted).toEqual(["libc.so.6", "libc.musl-x86_64.so.1"]);
+
+    expect(() =>
+      resolvePosixFlock("linux", (libName) => {
+        throw new Error(`missing ${libName}`);
+      }),
+    ).toThrow(
+      /libc\.so\.6: missing libc\.so\.6.*libc\.musl-x86_64\.so\.1: missing libc\.musl-x86_64\.so\.1.*libc\.musl-aarch64\.so\.1: missing libc\.musl-aarch64\.so\.1.*libc\.so: missing libc\.so/u,
+    );
+  });
 
   test("a PID that no process has is not running, and this process is", () => {
     // On Windows the first is the ERROR_INVALID_PARAMETER of OpenProcess, the one failure that means no process.

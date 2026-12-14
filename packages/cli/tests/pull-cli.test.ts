@@ -28,6 +28,7 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
         for (const refused of ["nan", "-1", "inf", "Infinity"]) {
           expect(yield* runCli(["pull", "--wait", refused])).toBe(2);
         }
+        expect(yield* runCli(["pull", "--wait=-1"])).toBe(2);
         expect(yield* runCli(["pull", "stray"])).toBe(2);
         expect(yield* runCli(["schedule"])).toBe(2);
         expect(yield* runCli(["schedule", "--private", "/p", "--apply"])).toBe(
@@ -37,7 +38,7 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
     ));
 });
 
-describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => {
+describe("dotfiles pull argument parsing", () => {
   const ending = (args: ReadonlyArray<string>, home: string) => {
     const child = Bun.spawnSync(
       [process.execPath, CLI, "pull", "--json", ...args],
@@ -58,6 +59,7 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
       for (const args of [
         ["--wait", ""],
         ["--wait=x"],
+        ["--wait=-1"],
         ["--update=yes"],
         ["--wait"],
         ["--bogus"],
@@ -68,7 +70,10 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
           exitCode: 2,
         });
       }
-      for (const args of [["--help"], ["-h"], ["--he"], ["--bogus", "-h"]]) {
+      expect(ending(["--wait=-1"], pair.home).stop).toContain(
+        "give a number of seconds, zero or more",
+      );
+      for (const args of [["--help"], ["-h"]]) {
         expect(ending(args, pair.home)).toMatchObject({
           status: "help",
           exitCode: 0,
@@ -113,20 +118,20 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
     }
   });
 
-  test("a negative number is a flag's value, and --wait reads digits with underscores, as argparse and float() do", () => {
+  test("--flag=value accepts a leading-hyphen value and --wait reads numeric seconds", () => {
     const pair = new Pair();
     try {
       commit(pair.public, SYNC_ENTRY, recordingBunSync(0));
       // A root named -1 is no checkout, so that pull stops at its clean check, after the parse took the value.
-      const negative = ending(["--root", "-1", "--wait", "0"], pair.home);
+      const negative = ending(["--root=-1", "--wait", "0"], pair.home);
       expect(negative.status).toBe("stopped");
       expect(negative.steps.map((step) => step.step)).toEqual(["lock"]);
-      const underscored = ending(
-        ["--root", pair.public, "--private", pair.private, "--wait", "1_000"],
+      const numeric = ending(
+        ["--root", pair.public, "--private", pair.private, "--wait", "1000"],
         pair.home,
       );
-      expect(underscored.status).not.toBe("usage-error");
-      expect(underscored.steps.map((step) => step.step).slice(0, 2)).toEqual([
+      expect(numeric.status).not.toBe("usage-error");
+      expect(numeric.steps.map((step) => step.step).slice(0, 2)).toEqual([
         "lock",
         "clean",
       ]);
@@ -135,12 +140,12 @@ describe("dotfiles pull reads its arguments as argparse reads pull.py's", () => 
     }
   });
 
-  test("--flag=value and a unique prefix of a flag are the flag", () => {
+  test("--flag=value syntax is accepted for pull options", () => {
     const pair = new Pair();
     try {
       commit(pair.public, SYNC_ENTRY, recordingBunSync(0));
       const read = ending(
-        [`--r=${pair.public}`, `--priv=${pair.private}`, "--wait=0"],
+        [`--root=${pair.public}`, `--private=${pair.private}`, "--wait=0"],
         pair.home,
       );
       expect(read.status).not.toBe("usage-error");

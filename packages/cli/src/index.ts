@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { parseArgs as parseNodeArgs } from "node:util";
 import {
   AcceptedApply,
   AcceptedInstallations,
@@ -972,11 +973,10 @@ const finish = Effect.fn("finish")(function* (ending: Ending, json: boolean) {
 
 interface ScriptFlags {
   readonly values: ReadonlyArray<string>;
-  readonly exactValues?: ReadonlyArray<string>;
   readonly booleans: ReadonlyArray<string>;
   readonly required: ReadonlyArray<string>;
   readonly help: string;
-  /** The usage error a flag's value gives, as its argparse type= raises it while the parse reads that value. */
+  /** Optional per-value validation error message returned while reading flag values. */
   readonly check?: (flag: string, value: string) => string | null;
 }
 
@@ -989,100 +989,70 @@ type ScriptArgs =
   | { readonly kind: "help" }
   | { readonly kind: "usage"; readonly message: string };
 
-/** The long flag that text names, exactly or as a unique prefix, as argparse's allow_abbrev reads it. */
-function flagNamed(
-  text: string,
-  flags: ScriptFlags,
-): { readonly flag: string } | { readonly message: string } | null {
-  const all = [...flags.values, ...flags.booleans, "--help"];
-  if (all.includes(text) || flags.exactValues?.includes(text) === true) {
-    return { flag: text };
-  }
-  const matches = text.startsWith("--")
-    ? all.filter((flag) => flag.startsWith(text))
-    : [];
-  if (matches.length > 1) {
-    return {
-      message: `ambiguous option: ${text} could match ${matches.join(", ")}`,
-    };
-  }
-  return matches[0] === undefined ? null : { flag: matches[0] };
-}
-
-/** An argument argparse takes as a flag's value rather than as another flag: one that does not start with -, and -,
- * a negative number or text with a space, which do. */
-function valueLike(text: string, flags: ScriptFlags): boolean {
-  if (!text.startsWith("-") || text === "-") {
-    return true;
-  }
-  if (flagNamed(text.split("=")[0] ?? "", flags) !== null) {
-    return false;
-  }
-  return /^-\d+$|^-\d*\.\d+$/u.test(text) || text.includes(" ");
-}
-
-/** The arguments as Python's argparse reads them for pull.py and schedule.py: --flag value and --flag=value, a unique
- * prefix of a flag, -h or --help, which ends the parse where it stands, and unknown arguments named together at the
- * end. */
 function parseScriptArgs(
   args: ReadonlyArray<string>,
   flags: ScriptFlags,
 ): ScriptArgs {
+  const options: Record<
+    string,
+    {
+      readonly type: "string" | "boolean";
+      readonly short?: string;
+      readonly multiple?: boolean;
+    }
+  > = {
+    help: { type: "boolean", short: "h" },
+  };
+  for (const flag of flags.values) {
+    options[flag.slice(2)] = { type: "string", multiple: true };
+  }
+  for (const flag of flags.booleans) {
+    options[flag.slice(2)] = { type: "boolean" };
+  }
+
+  let parsed: ReturnType<typeof parseNodeArgs>;
+  try {
+    parsed = parseNodeArgs({
+      args: [...args],
+      options,
+      strict: true,
+      allowPositionals: false,
+      tokens: true,
+    });
+  } catch (error) {
+    return {
+      kind: "usage",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
   const values = new Map<string, string>();
   const booleans = new Set<string>();
-  const unknown: Array<string> = [];
-  for (let at = 0; at < args.length; at += 1) {
-    const arg = args[at] ?? "";
-    if (arg === "--") {
-      // Neither script takes a positional argument, so -- and all after it are unrecognized.
-      unknown.push(...args.slice(at));
-      break;
+  for (const token of parsed.tokens ?? []) {
+    if (token.kind === "option-terminator") {
+      return {
+        kind: "usage",
+        message: `unrecognized arguments: ${args.slice(token.index).join(" ")}`,
+      };
     }
-    if (arg === "-h") {
-      return { kind: "help" };
-    }
-    const equals = arg.startsWith("--") ? arg.indexOf("=") : -1;
-    const name = equals === -1 ? arg : arg.slice(0, equals);
-    const named = arg.startsWith("--") ? flagNamed(name, flags) : null;
-    if (named === null) {
-      unknown.push(arg);
+    if (token.kind !== "option") {
       continue;
     }
-    if ("message" in named) {
-      return { kind: "usage", message: named.message };
-    }
-    const { flag } = named;
-    if (flag === "--help") {
+    if (token.name === "help") {
       return { kind: "help" };
     }
-    if (flags.booleans.includes(flag)) {
-      if (equals !== -1) {
-        return {
-          kind: "usage",
-          message: `argument ${flag}: ignored explicit argument '${arg.slice(equals + 1)}'`,
-        };
-      }
+    const flag = `--${token.name}`;
+    if (token.value === undefined) {
       booleans.add(flag);
       continue;
     }
-    let value = equals === -1 ? undefined : arg.slice(equals + 1);
-    if (value === undefined) {
-      const next = args[at + 1];
-      if (next === undefined || !valueLike(next, flags)) {
-        return {
-          kind: "usage",
-          message: `argument ${flag}: expected one argument`,
-        };
-      }
-      value = next;
-      at += 1;
-    }
-    const refused = flags.check?.(flag, value) ?? null;
+    const refused = flags.check?.(flag, token.value) ?? null;
     if (refused !== null) {
       return { kind: "usage", message: refused };
     }
-    values.set(flag, value);
+    values.set(flag, token.value);
   }
+
   const missing = flags.required.filter((flag) => !values.has(flag));
   if (missing.length > 0) {
     return {
@@ -1090,46 +1060,30 @@ function parseScriptArgs(
       message: `the following arguments are required: ${missing.join(", ")}`,
     };
   }
-  if (unknown.length > 0) {
-    return {
-      kind: "usage",
-      message: `unrecognized arguments: ${unknown.join(" ")}`,
-    };
-  }
   return { kind: "run", values, booleans };
 }
 
-/** Python's float() of the text, or null where it raises ValueError. */
-function pythonFloat(text: string): number | null {
+function parseWaitSeconds(text: string): number | null {
   const trimmed = text.trim();
-  if (/^[+-]?(?:inf(?:inity)?|nan)$/iu.test(trimmed)) {
-    return Number(trimmed.replace(/inf(?:inity)?/iu, "Infinity"));
+  if (trimmed === "") {
+    return null;
   }
-  const digits = String.raw`\d(?:_?\d)*`;
-  const decimal = new RegExp(
-    `^[+-]?(?:${digits}(?:\\.(?:${digits})?)?|\\.${digits})(?:[eE][+-]?${digits})?$`,
-    "u",
-  );
-  return decimal.test(trimmed) ? Number(trimmed.replaceAll("_", "")) : null;
+  const value = Number(trimmed);
+  return Number.isNaN(value) ? null : value;
 }
 
-/** --wait as pull.py's seconds() reads it, or the usage error argparse gives. */
 function waitSeconds(text: string): number | string {
-  const value = pythonFloat(text);
+  const value = parseWaitSeconds(text);
   if (value === null) {
     return `argument --wait: invalid seconds value: '${text}'`;
   }
-  return value >= 0 && value < Number.POSITIVE_INFINITY
+  return value >= 0 && Number.isFinite(value)
     ? value
     : "argument --wait: give a number of seconds, zero or more";
 }
 
-/** Whether the arguments ask for --json, in any spelling argparse takes. */
 function wantsJson(args: ReadonlyArray<string>, flags: ScriptFlags): boolean {
-  return args.some((arg) => {
-    const named = flagNamed(arg, flags);
-    return named !== null && "flag" in named && named.flag === "--json";
-  });
+  return flags.booleans.includes("--json") && args.includes("--json");
 }
 
 const scriptArgs = Effect.fn("scriptArgs")(function* (
@@ -1154,8 +1108,7 @@ const scriptArgs = Effect.fn("scriptArgs")(function* (
 });
 
 const PULL_FLAGS: ScriptFlags = {
-  values: ["--root", "--private", "--wait"],
-  exactValues: ["--run-id"],
+  values: ["--root", "--private", "--wait", "--run-id"],
   booleans: ["--update", "--apply", "--notes", "--json"],
   required: [],
   check: (flag, value) => {
@@ -1198,7 +1151,7 @@ const runPull = Effect.fn("runPull")(function* (
   const { values, booleans } = read.parsed;
   const text = values.get("--wait");
   const wait =
-    text === undefined ? LOCK_WAIT_SECONDS : (pythonFloat(text) ?? 0);
+    text === undefined ? LOCK_WAIT_SECONDS : (parseWaitSeconds(text) ?? 0);
   const privateArg = values.get("--private");
   const runId = values.get("--run-id");
   const ending = yield* pull({

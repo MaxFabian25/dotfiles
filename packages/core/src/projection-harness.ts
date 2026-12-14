@@ -41,12 +41,7 @@ import {
   resolveModelTarget,
 } from "./pstack-runtime.ts";
 import type { EffortLevel } from "./pstack-runtime.ts";
-import {
-  canonicalLock,
-  canonicalPackage,
-  pythonEquals,
-  pythonJsonDumps,
-} from "./python-canonical.ts";
+import { canonicalLock, canonicalPackage } from "./canonical-intent.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
 import type { PackageBuilder } from "./recipe-builder.ts";
 import { which } from "./which.ts";
@@ -345,7 +340,9 @@ function readHiddenMcpTools(
     hidden[match[1]] = existing;
   }
   const out: Record<string, Array<string>> = {};
-  for (const [server, tools] of Object.entries(hidden)) {
+  for (const [server, tools] of Object.entries(hidden).sort(([a], [b]) =>
+    compareCodeUnits(a, b),
+  )) {
     out[server] = [...tools].sort();
   }
   return out;
@@ -673,14 +670,14 @@ const OPENCODE_MODEL_RE =
   /^anthropic-api\/claude-opus-[a-z0-9.-]+(?:#(?:low|medium|high|xhigh|max))?$/u;
 
 // A current array blocks adoption unless it is absent, empty, the managed value or the reviewed
-// retain entries, compared with Python's ==.
+// retain entries.
 function isUnreviewedArray(
   current: unknown,
   desired: unknown,
   retained: unknown,
 ): boolean {
   return ![null, [], desired, retained ?? []].some((allowed) =>
-    pythonEquals(current ?? null, allowed ?? null),
+    Bun.deepEquals(current ?? null, allowed ?? null),
   );
 }
 
@@ -779,10 +776,10 @@ function buildOpencodeGuards(
     replaceLiteral(
       pluginTemplate,
       "__DOTFILES_HOOK_ADAPTER__",
-      pythonJsonDumps(opencodeLauncherCommand(launcher.destination, platform)),
+      JSON.stringify(opencodeLauncherCommand(launcher.destination, platform)),
     ),
     "__DOTFILES_PRE_TOOL_HOOKS__",
-    pythonJsonDumps(preTool),
+    JSON.stringify(preTool),
   );
   return [
     launcher,
@@ -813,7 +810,7 @@ function buildOpencodeToolFilter(
   const rendered = replaceLiteral(
     pluginTemplate,
     "__DOTFILES_HIDDEN_TOOLS__",
-    pythonJsonDumps(hidden, { sortKeys: true }),
+    JSON.stringify(hidden),
   );
   return ConfigurationItem.FileConfiguration({
     name: "opencode-tool-filter-plugin",
@@ -1105,7 +1102,7 @@ export function planProjection(options: {
         configurations.push(launcher);
         credentialLauncher = launcher.destination;
       }
-      const helper = pythonJsonDumps([
+      const helper = JSON.stringify([
         ...opencodeLauncherCommand(credentialLauncher, platform),
         "credential",
       ]);
@@ -1130,7 +1127,7 @@ export function planProjection(options: {
           helper,
         ),
         "__DOTFILES_MODEL_ID__",
-        pythonJsonDumps(slug),
+        JSON.stringify(slug),
       );
       configurations.push(
         ConfigurationItem.FileConfiguration({

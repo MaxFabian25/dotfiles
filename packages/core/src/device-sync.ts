@@ -31,7 +31,7 @@ import type { FactSet, Host, Observation, Surface } from "./host-state.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
 import { lockHeldText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
-import { comparisonKey } from "./python-canonical.ts";
+import { comparisonKey } from "./canonical-intent.ts";
 import { inspectProfilePlugins } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
