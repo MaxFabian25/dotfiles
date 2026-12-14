@@ -9,6 +9,7 @@ import {
   fetchOrigin,
   git,
   MiseInstallError,
+  PullError,
   PullRunId,
   SyncStep,
   update,
@@ -1836,5 +1837,139 @@ describe("the Bun sync step", () => {
     expect(args[0]).toBe("sync");
     expect(args).toContain("--apply");
     expect(fs.existsSync(p.receipt)).toBe(true);
+  });
+
+  test("pull --apply syncs Bun dependencies when bun.lock is new or changed, skips when unchanged, and runs before deliver-agent", async () => {
+    const p = pair();
+    const orderFile = path.join(p.root, "order.log");
+    commit(p.public, ".gitignore", "node_modules/\n");
+    commit(p.private, ".gitignore", "node_modules/\n");
+    commit(p.public, "bun.lock", '{"lockfileVersion":1,"v":1}\n');
+    commit(p.private, "bun.lock", '{"lockfileVersion":1,"priv":1}\n');
+    commit(
+      p.private,
+      "scripts/deliver-agent.ts",
+      [
+        'import * as fs from "node:fs";',
+        `fs.appendFileSync(${JSON.stringify(orderFile)}, "deliver-agent\\n", "utf8");`,
+        'console.log(JSON.stringify({ digest: "abcdef0123456789" }));',
+        "",
+      ].join("\n"),
+    );
+
+    const installs: Array<{ readonly root: string; readonly label: string }> =
+      [];
+    const fakeInstallDeps = (repoRoot: string, label: "public" | "private") =>
+      Effect.sync(() => {
+        installs.push({ root: repoRoot, label });
+        fs.appendFileSync(orderFile, `bun-deps-${label}\n`, "utf8");
+        fs.mkdirSync(path.join(repoRoot, "node_modules"), { recursive: true });
+      });
+
+    // (c) Skips on --check
+    const checkEnding = await runPull(p, {
+      apply: false,
+      installDeps: fakeInstallDeps,
+    });
+    expect(checkEnding.exitCode).toBe(0);
+    expect(installs).toEqual([]);
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "bun-deps-public",
+    );
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "bun-deps-private",
+    );
+
+    // (a) + (b) First --apply installs both public and private BEFORE deliver-agent
+    const heardFirst = listener();
+    const firstEnding = await runPull(p, {
+      apply: true,
+      installDeps: fakeInstallDeps,
+      heard: heardFirst,
+    });
+    expect(firstEnding.exitCode).toBe(0);
+    expect(installs).toEqual([
+      { root: p.public, label: "public" },
+      { root: p.private, label: "private" },
+    ]);
+    expect(fs.readFileSync(orderFile, "utf8").trim().split("\n")).toEqual([
+      "bun-deps-public",
+      "bun-deps-private",
+      "deliver-agent",
+    ]);
+    expect(fs.existsSync(path.join(p.state, "bun-lock-public.sha256"))).toBe(
+      true,
+    );
+    expect(fs.existsSync(path.join(p.state, "bun-lock-private.sha256"))).toBe(
+      true,
+    );
+    expect(fs.existsSync(p.receipt)).toBe(true);
+
+    // Repeat --apply skips when bun.lock digest and node_modules both match
+    installs.length = 0;
+    const secondEnding = await runPull(p, {
+      apply: true,
+      installDeps: fakeInstallDeps,
+    });
+    expect(secondEnding.exitCode).toBe(0);
+    expect(installs).toEqual([]);
+    expect(secondEnding.steps.map(({ step }) => step)).not.toContain(
+      "bun-deps-public",
+    );
+    expect(secondEnding.steps.map(({ step }) => step)).not.toContain(
+      "bun-deps-private",
+    );
+
+    // Changing private bun.lock triggers only private install
+    commit(p.private, "bun.lock", '{"lockfileVersion":1,"priv":2}\n');
+    const thirdEnding = await runPull(p, {
+      apply: true,
+      installDeps: fakeInstallDeps,
+    });
+    expect(thirdEnding.exitCode).toBe(0);
+    expect(installs).toEqual([{ root: p.private, label: "private" }]);
+
+    // Removing node_modules re-triggers install even when bun.lock is unchanged
+    installs.length = 0;
+    fs.rmSync(path.join(p.public, "node_modules"), {
+      recursive: true,
+      force: true,
+    });
+    const fourthEnding = await runPull(p, {
+      apply: true,
+      installDeps: fakeInstallDeps,
+    });
+    expect(fourthEnding.exitCode).toBe(0);
+    expect(installs).toEqual([{ root: p.public, label: "public" }]);
+  });
+
+  test("a failing Bun dependency sync records failed and withholds last-applied.json", async () => {
+    const p = pair();
+    commit(p.private, "bun.lock", '{"lockfileVersion":1,"priv":1}\n');
+    const heard = listener();
+    const ending = await runPull(p, {
+      apply: true,
+      heard,
+      installDeps: (_repoRoot, label) =>
+        Effect.fail(
+          new PullError({ message: `frozen lockfile mismatch in ${label}` }),
+        ),
+    });
+    expect(ending.exitCode).toBe(1);
+    expect(ending.steps).toContainEqual({
+      step: "bun-deps-private",
+      outcome: "failed",
+      detail: "frozen lockfile mismatch in private",
+    });
+    expect(heard.err).toContain(
+      "Bun dependencies not synced (private): frozen lockfile mismatch in private",
+    );
+    expect(heard.err.join("\n")).toContain(
+      "Bun dependency sync failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(p.receipt)).toBe(false);
+    expect(fs.existsSync(path.join(p.state, "bun-lock-private.sha256"))).toBe(
+      false,
+    );
   });
 });

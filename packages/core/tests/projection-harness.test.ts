@@ -23,6 +23,7 @@ import {
   planProjection,
   portableProjectionId,
   readFields,
+  toPosixPath,
 } from "../src/index.ts";
 import type { LooseSkill, Package, Setup } from "../src/index.ts";
 
@@ -1607,6 +1608,197 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       } else {
         process.env["PATH"] = savedPath;
       }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("Antigravity and OpenCode project hooks directly from config/agent-env/hooks-table.json without config/antigravity/hooks.json", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-hook-table-"));
+    try {
+      const configRoot = path.join(tmp, "priv", "config");
+      const agentEnvDir = path.join(configRoot, "agent-env");
+      const agyDir = path.join(configRoot, "antigravity");
+      const ocDir = path.join(configRoot, "opencode");
+      fs.mkdirSync(agentEnvDir, { recursive: true });
+      fs.mkdirSync(agyDir, { recursive: true });
+      fs.mkdirSync(ocDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "pub", "setup"), { recursive: true });
+
+      const settings = 'enabled = true\nbaseline = "codex"\nhooks = true\n';
+      fs.writeFileSync(path.join(agyDir, "setup.toml"), settings, "utf8");
+      fs.writeFileSync(path.join(ocDir, "setup.toml"), settings, "utf8");
+      fs.writeFileSync(
+        path.join(agyDir, "hook-adapter.sh"),
+        "#!/bin/sh\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(agyDir, "hook-adapter.cmd"),
+        "@echo off\r\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(ocDir, "guards.js.in"),
+        "const adapter = __DOTFILES_HOOK_ADAPTER__; const hooks = __DOTFILES_PRE_TOOL_HOOKS__;\n",
+        "utf8",
+      );
+      // Intentionally NO config/antigravity/hooks.json; only config/agent-env/hooks-table.json
+      fs.writeFileSync(
+        path.join(agentEnvDir, "hooks-table.json"),
+        JSON.stringify({
+          schema: 1,
+          hooks: [
+            {
+              id: "pre-tool-batch",
+              event: "PreToolUse",
+              group: "security",
+              antigravityGroup: "shared-guards",
+              matchers: { antigravity: "*" },
+              command: "{launcher} pre-tool-use",
+              timeoutSeconds: 10,
+              harnesses: ["antigravity"],
+            },
+            {
+              id: "session-init",
+              event: "SessionStart",
+              group: "advisory",
+              antigravityGroup: "shared-guards",
+              command: "{launcher} session-start",
+              timeoutSeconds: 5,
+              harnesses: ["antigravity"],
+            },
+            {
+              id: "claude-only-hook",
+              event: "PreToolUse",
+              group: "advisory",
+              matcher: "Bash",
+              command: "echo ignored",
+              harnesses: ["claude"],
+            },
+          ],
+          retiredAntigravityGroups: ["retired-group"],
+        }),
+        "utf8",
+      );
+
+      const home = path.join(tmp, "home");
+      fs.mkdirSync(home, { recursive: true });
+      const setup: Setup = {
+        roots: {
+          publicRoot: path.join(tmp, "pub", "setup"),
+          privateRoot: path.join(tmp, "priv", "setup"),
+        },
+        packages: {},
+        repos: {},
+        loose: {},
+        hostSkills: { codex: {}, claude: {} },
+        rules: null,
+        runtime: null,
+        noteRules: [],
+        publicRepositories: new Set(),
+        expectedUnmanaged: {},
+        accountHomes: {},
+        lock: {},
+      };
+      const roots = DeviceRoots.current({
+        home,
+        engine: path.join(tmp, "engine"),
+      });
+
+      const agyPlan = planProjection({
+        kind: "antigravity",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      const agyHooksCfg = agyPlan?.configurations.find(
+        (c) => c.name === "antigravity-hooks",
+      );
+      expect(
+        agyHooksCfg && ConfigurationItem.$is("JsonConfiguration")(agyHooksCfg),
+      ).toBe(true);
+      if (
+        agyHooksCfg &&
+        ConfigurationItem.$is("JsonConfiguration")(agyHooksCfg)
+      ) {
+        const expectedLauncher = `sh "${toPosixPath(path.join(home, ".gemini", "config", "hook-adapter.sh"))}"`;
+        // Sorted by group key: retired-group before shared-guards
+        expect(agyHooksCfg.fields).toEqual([
+          [["retired-group"], {}],
+          [
+            ["shared-guards"],
+            {
+              PreToolUse: [
+                {
+                  matcher: "*",
+                  hooks: [
+                    {
+                      type: "command",
+                      command: `${expectedLauncher} pre-tool-use`,
+                      timeout: 10,
+                    },
+                  ],
+                },
+              ],
+              SessionStart: [
+                {
+                  type: "command",
+                  command: `${expectedLauncher} session-start`,
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
+        ]);
+      }
+
+      const ocPlan = planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: "linux",
+        adopted: true,
+      });
+      const guardsCfg = ocPlan?.configurations.find(
+        (c) => c.name === "opencode-guards-plugin",
+      );
+      expect(
+        guardsCfg && ConfigurationItem.$is("FileConfiguration")(guardsCfg),
+      ).toBe(true);
+      if (guardsCfg && ConfigurationItem.$is("FileConfiguration")(guardsCfg)) {
+        const body = new TextDecoder("utf-8").decode(guardsCfg.data);
+        expect(body).toContain(
+          `const hooks = ${JSON.stringify([{ mode: "pre-tool-use", matcher: "*" }])};`,
+        );
+      }
+
+      // Invalid hooks-table.json fails closed with ProjectionError
+      fs.writeFileSync(
+        path.join(agentEnvDir, "hooks-table.json"),
+        JSON.stringify({ schema: 99, hooks: [] }),
+        "utf8",
+      );
+      expect(() =>
+        planProjection({
+          kind: "antigravity",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        }),
+      ).toThrow(ProjectionError);
+      expect(() =>
+        planProjection({
+          kind: "opencode",
+          setup,
+          roots,
+          platform: "linux",
+          adopted: true,
+        }),
+      ).toThrow(ProjectionError);
+    } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

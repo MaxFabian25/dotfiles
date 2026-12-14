@@ -28,13 +28,20 @@ import {
 import { installTools } from "./mise-tools.ts";
 import type { MiseInstallError } from "./mise-tools.ts";
 import { machineStarted, sweepOldBuilds } from "./old-builds.ts";
-import { osErrorText, stateFolder, utf8, wallClockNanos } from "./portable.ts";
+import {
+  osErrorText,
+  stateFolder,
+  utf8,
+  wallClockNanos,
+  whileHeld,
+} from "./portable.ts";
 import { PullAttention, RunCount, writePullRun } from "./pull-runs.ts";
 import type { FinishedPull, PullRunId, RunningPull } from "./pull-runs.ts";
 import { Files, contents, isFile } from "./sync-files.ts";
 import { deliverWindowsHooks } from "./windows-hooks.ts";
 
 const GIT_TIMEOUT_SECONDS = 180;
+const BUN_DEPS_TIMEOUT_SECONDS = 180;
 const ANCESTRY_TIMEOUT_SECONDS = 30;
 const AGENT_DELIVERY_SCRIPT = path.join("scripts", "deliver-agent.ts");
 const AGENT_DELIVERY_TIMEOUT_SECONDS = 120;
@@ -706,6 +713,12 @@ export interface PullOptions {
   readonly installTools?:
     | ((home: string, state: string) => Effect.Effect<void, MiseInstallError>)
     | undefined;
+  readonly installDeps?:
+    | ((
+        repoRoot: string,
+        label: "public" | "private",
+      ) => Effect.Effect<void, Error>)
+    | undefined;
   readonly machineStarted?: (() => number | null) | undefined;
   readonly lockPollMs?: number | undefined;
   readonly mcpLockPauseMs?: number | undefined;
@@ -730,6 +743,149 @@ const decodeAgentDeliveryOutput = Schema.decodeUnknownResult(
   Schema.fromJsonString(AgentDeliveryOutput),
   { onExcessProperty: "ignore" },
 );
+
+const defaultInstallDeps = (
+  repoRoot: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Effect.Effect<void, PullError> =>
+  runTree({
+    cmd: [process.execPath, "install", "--frozen-lockfile"],
+    cwd: repoRoot,
+    env,
+    timeoutSeconds: BUN_DEPS_TIMEOUT_SECONDS,
+    stdout: "pipe",
+    stderr: "pipe",
+    stopWithCaller: true,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        Effect.fail(
+          new PullError({
+            message: `timed out after ${String(BUN_DEPS_TIMEOUT_SECONDS)} seconds`,
+          }),
+        ),
+      TreeSpawnError: (error) =>
+        Effect.fail(
+          new PullError({ message: `did not start: ${error.message}` }),
+        ),
+    }),
+    Effect.flatMap((result) => {
+      if (result.exitCode !== 0) {
+        const detail =
+          text(result.stderr) ||
+          text(result.stdout) ||
+          `exited ${String(result.exitCode)}`;
+        return Effect.fail(new PullError({ message: detail }));
+      }
+      return Effect.void;
+    }),
+  );
+
+const syncBunDeps = Effect.fn("syncBunDeps")(function* (
+  repoRoot: string,
+  state: string,
+  label: "public" | "private",
+  options: PullOptions,
+) {
+  if (!options.apply) {
+    return null;
+  }
+  const lockPath = path.join(repoRoot, "bun.lock");
+  if (!isFile(lockPath)) {
+    return null;
+  }
+  const digestResult = yield* Effect.try({
+    try: () => {
+      const hasher = new Bun.CryptoHasher("sha256");
+      hasher.update(fs.readFileSync(lockPath));
+      return hasher.digest("hex");
+    },
+    catch: (error) => osErrorText(error),
+  }).pipe(Effect.result);
+  if (Result.isFailure(digestResult)) {
+    const detail = digestResult.failure;
+    yield* options.say.err(`Bun dependencies not synced (${label}): ${detail}`);
+    return {
+      outcome: "failed",
+      detail,
+      left: true,
+      attention: [detail],
+    } as const;
+  }
+  const digest = digestResult.success;
+  const stampPath = path.join(state, `bun-lock-${label}.sha256`);
+  const nodeModulesPath = path.join(repoRoot, "node_modules");
+  const recorded = yield* contents(stampPath).pipe(
+    Effect.map((bytes) => (bytes === null ? null : utf8(bytes).trim())),
+    Effect.orElseSucceed(() => null),
+  );
+  if (recorded === digest && fs.existsSync(nodeModulesPath)) {
+    return null;
+  }
+  const installer =
+    options.installDeps ??
+    ((root: string, _label: "public" | "private") =>
+      defaultInstallDeps(root, options.env));
+  const installError = yield* installer(repoRoot, label).pipe(
+    Effect.as(null),
+    Effect.catch((error) => Effect.succeed(error.message || String(error))),
+  );
+  if (installError !== null) {
+    yield* options.say.err(
+      `Bun dependencies not synced (${label}): ${installError}`,
+    );
+    return {
+      outcome: "failed",
+      detail: installError,
+      left: true,
+      attention: [installError],
+    } as const;
+  }
+  const now = yield* Clock.currentTimeMillis;
+  const writeError = yield* Effect.try({
+    try: () => {
+      fs.mkdirSync(state, { recursive: true });
+      const tmp = path.join(
+        state,
+        `bun-lock-${label}.sha256.tmp-${String(process.pid)}-${String(now)}`,
+      );
+      try {
+        fs.writeFileSync(tmp, `${digest}\n`, "utf8");
+        whileHeld(() => fs.renameSync(tmp, stampPath));
+      } catch (err) {
+        try {
+          fs.rmSync(tmp, { force: true });
+        } catch {
+          // Best-effort cleanup of temp file.
+        }
+        throw err;
+      }
+    },
+    catch: (error) => osErrorText(error),
+  }).pipe(
+    Effect.as(null),
+    Effect.catch((msg) => Effect.succeed(msg)),
+  );
+  if (writeError !== null) {
+    yield* options.say.err(
+      `Bun dependencies not synced (${label}): ${writeError}`,
+    );
+    return {
+      outcome: "failed",
+      detail: writeError,
+      left: true,
+      attention: [writeError],
+    } as const;
+  }
+  const detail = `bun.lock ${digest.slice(0, 12)}`;
+  yield* options.say.out(`Bun dependencies synced (${label}): ${detail}`);
+  return {
+    outcome: "done",
+    detail,
+    left: false,
+    attention: [],
+  } as const;
+});
 
 const deliverAgent = Effect.fn("deliverAgent")(function* (
   options: PullOptions,
@@ -1130,11 +1286,33 @@ export const pull = (options: PullOptions) =>
           const { status } = syncEnding;
           record("sync", SYNC_OUTCOMES[status], STATUS_NAMES[status]);
           let left = false;
+          let depsFailed = false;
           let agentFailed = false;
           let homeFailed = false;
           let hooksFailed = false;
           let mcpFailed = false;
           if (status === 0 || status === 1) {
+            for (const [label, repoRoot] of [
+              ["public", options.root] as const,
+              ...(options.privateRoot !== null
+                ? [["private", options.privateRoot] as const]
+                : []),
+            ]) {
+              const deps = yield* syncBunDeps(repoRoot, state, label, options);
+              if (deps !== null) {
+                const stepName = `bun-deps-${label}`;
+                record(stepName, deps.outcome, deps.detail);
+                for (const detail of deps.attention) {
+                  attention.push({
+                    step: stepName,
+                    kind: deps.outcome,
+                    detail,
+                  });
+                }
+                depsFailed = depsFailed || deps.outcome === "failed";
+                left = deps.left || left;
+              }
+            }
             // Before home files so Windows hook registration sees the delivered agent bundle.
             const agent = yield* deliverAgent(options);
             if (agent !== null) {
@@ -1147,7 +1325,7 @@ export const pull = (options: PullOptions) =>
                 });
               }
               agentFailed = agent.outcome === "failed";
-              left = agent.left;
+              left = agent.left || left;
             }
             // Before the tools, so that a failed install holds back no home file.
             const home = yield* deliverHome(options, state);
@@ -1194,6 +1372,7 @@ export const pull = (options: PullOptions) =>
             }
           }
           const postSyncFailures = [
+            ...(depsFailed ? ["Bun dependency sync"] : []),
             ...(agentFailed ? ["agent bundle delivery"] : []),
             ...(homeFailed ? ["home file delivery"] : []),
             ...(hooksFailed ? ["hook reconciliation"] : []),
@@ -1220,6 +1399,7 @@ export const pull = (options: PullOptions) =>
           }
           if (
             status === 0 &&
+            !depsFailed &&
             !agentFailed &&
             !hooksFailed &&
             !homeFailed &&

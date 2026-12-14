@@ -2,7 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import {
   ConfigurationItem,
   cuaDefaults,
@@ -18,6 +18,15 @@ import {
   staleEntries,
 } from "./description.ts";
 import type { LooseSkill, Package, Setup, SkillRoot } from "./description.ts";
+import {
+  decodeHookTable,
+  renderAntigravityHooksDocument,
+  validateHookTable,
+} from "./hook-reconciler.ts";
+import type {
+  HookTable,
+  RenderedAntigravityHooksDocument,
+} from "./hook-reconciler.ts";
 import {
   bytesDigest,
   canonicalJsonDigest,
@@ -370,7 +379,37 @@ function validateLauncherPath(pathText: string, platform: Platform): string {
 
 // Older templates include the Python prefix. Both forms name the same adapter mode.
 const HOOK_ADAPTER_CMD_RE = /^(?:\{python\} -I )?"\{adapter\}" ([a-z-]+)$/u;
+const HOOK_TABLE_LAUNCHER_CMD_RE = /^\{launcher\} ([a-z-]+)$/u;
 const HOOK_TEMPLATE_TOKEN_RE = /\{(?:adapter|python)\}/u;
+
+function loadHookTableFromPrivateRepo(
+  privateRepoRoot: string,
+): HookTable | null {
+  const tablePath = path.join(
+    privateRepoRoot,
+    "config",
+    "agent-env",
+    "hooks-table.json",
+  );
+  if (statKind(tablePath) !== "file") {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(tablePath, "utf8"));
+  } catch (error) {
+    throw new ProjectionError({
+      message: `Cannot parse ${tablePath}: ${errorMessage(error)}`,
+    });
+  }
+  try {
+    return Effect.runSync(decodeHookTable(parsed));
+  } catch (error) {
+    throw new ProjectionError({
+      message: `Invalid hook table ${tablePath}: ${errorMessage(error)}`,
+    });
+  }
+}
 
 function renderAntigravityHooks(value: unknown, launcher: string): unknown {
   if (typeof value === "string" && HOOK_TEMPLATE_TOKEN_RE.test(value)) {
@@ -698,60 +737,99 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
 function buildOpencodeGuards(
+  privateRepoRoot: string,
   sourceDir: string,
   configDir: string,
   platform: Platform,
 ): ReadonlyArray<ConfigurationItem> {
   const antigravitySource = path.join(path.dirname(sourceDir), "antigravity");
-  const hooksPath = path.join(antigravitySource, "hooks.json");
-  const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
-  if (!isPlainRecord(rawHooks)) {
-    throw new ProjectionError({
-      message:
-        "OpenCode hooks need PreToolUse hooks in config/antigravity/hooks.json",
-    });
-  }
+  const hookTable = loadHookTableFromPrivateRepo(privateRepoRoot);
   const preTool: Array<{ readonly mode: string; readonly matcher: string }> =
     [];
-  for (const spec of Object.values(rawHooks)) {
-    if (!isPlainRecord(spec)) {
-      continue;
+  if (hookTable !== null) {
+    try {
+      validateHookTable(hookTable);
+    } catch (error) {
+      throw new ProjectionError({
+        message: `Invalid hook table config/agent-env/hooks-table.json: ${errorMessage(error)}`,
+      });
     }
-    const entries = spec["PreToolUse"];
-    if (!Array.isArray(entries)) {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!isPlainRecord(entry) || !Array.isArray(entry["hooks"])) {
+    for (const hook of hookTable.hooks) {
+      if (
+        !hook.harnesses.includes("antigravity") ||
+        (hook.platforms !== undefined && !hook.platforms.includes(platform)) ||
+        hook.event !== "PreToolUse"
+      ) {
+        continue;
+      }
+      const rawCommand = hook.commands?.antigravity ?? hook.command;
+      const modeMatch = HOOK_TABLE_LAUNCHER_CMD_RE.exec(rawCommand);
+      if (modeMatch === null || modeMatch[1] === undefined) {
+        continue;
+      }
+      const matcher = hook.matchers?.antigravity ?? hook.matcher;
+      if (typeof matcher !== "string") {
         throw new ProjectionError({
-          message: "OpenCode Antigravity PreToolUse entry has invalid shape",
+          message: `OpenCode cannot run this Antigravity PreToolUse hook: ${JSON.stringify(rawCommand)}`,
         });
       }
-      const matcher = entry["matcher"];
-      for (const hook of entry["hooks"]) {
-        const command =
-          isPlainRecord(hook) && typeof hook["command"] === "string"
-            ? hook["command"]
-            : "";
-        const modeMatch = HOOK_ADAPTER_CMD_RE.exec(command);
-        if (
-          modeMatch === null ||
-          modeMatch[1] === undefined ||
-          typeof matcher !== "string"
-        ) {
+      preTool.push({ mode: modeMatch[1], matcher });
+    }
+    if (preTool.length === 0) {
+      throw new ProjectionError({
+        message:
+          "OpenCode hooks need PreToolUse hooks in config/agent-env/hooks-table.json",
+      });
+    }
+  } else {
+    const hooksPath = path.join(antigravitySource, "hooks.json");
+    const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+    if (!isPlainRecord(rawHooks)) {
+      throw new ProjectionError({
+        message:
+          "OpenCode hooks need PreToolUse hooks in config/antigravity/hooks.json",
+      });
+    }
+    for (const spec of Object.values(rawHooks)) {
+      if (!isPlainRecord(spec)) {
+        continue;
+      }
+      const entries = spec["PreToolUse"];
+      if (!Array.isArray(entries)) {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!isPlainRecord(entry) || !Array.isArray(entry["hooks"])) {
           throw new ProjectionError({
-            message: `OpenCode cannot run this Antigravity PreToolUse hook: ${JSON.stringify(command)}`,
+            message: "OpenCode Antigravity PreToolUse entry has invalid shape",
           });
         }
-        preTool.push({ mode: modeMatch[1], matcher });
+        const matcher = entry["matcher"];
+        for (const hook of entry["hooks"]) {
+          const command =
+            isPlainRecord(hook) && typeof hook["command"] === "string"
+              ? hook["command"]
+              : "";
+          const modeMatch = HOOK_ADAPTER_CMD_RE.exec(command);
+          if (
+            modeMatch === null ||
+            modeMatch[1] === undefined ||
+            typeof matcher !== "string"
+          ) {
+            throw new ProjectionError({
+              message: `OpenCode cannot run this Antigravity PreToolUse hook: ${JSON.stringify(command)}`,
+            });
+          }
+          preTool.push({ mode: modeMatch[1], matcher });
+        }
       }
     }
-  }
-  if (preTool.length === 0) {
-    throw new ProjectionError({
-      message:
-        "OpenCode hooks need PreToolUse hooks in config/antigravity/hooks.json",
-    });
+    if (preTool.length === 0) {
+      throw new ProjectionError({
+        message:
+          "OpenCode hooks need PreToolUse hooks in config/antigravity/hooks.json",
+      });
+    }
   }
   const launcher = projectHookLauncher(
     "opencode",
@@ -1149,7 +1227,12 @@ export function planProjection(options: {
 
     if (rawSettings["hooks"] === true) {
       configurations.push(
-        ...buildOpencodeGuards(configRoot, opencodeConfigDir, platform),
+        ...buildOpencodeGuards(
+          privateRepoRoot,
+          configRoot,
+          opencodeConfigDir,
+          platform,
+        ),
       );
     }
 
@@ -1515,24 +1598,29 @@ export function planProjection(options: {
   }
 
   if (rawSettings["hooks"] === true) {
-    const hooksPath = path.join(configRoot, "hooks.json");
-    if (statKind(hooksPath) !== "file") {
-      throw new ProjectionError({
-        message: "Antigravity hooks require config/antigravity/hooks.json",
-      });
-    }
-    const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
-    if (
-      !isPlainRecord(rawHooks) ||
-      Object.keys(rawHooks).length === 0 ||
-      Object.entries(rawHooks).some(
-        ([name, spec]) => name.length === 0 || !isPlainRecord(spec),
-      )
-    ) {
-      throw new ProjectionError({
-        message:
-          "Antigravity hooks.json must be a non-empty object mapping hook names to objects",
-      });
+    const hookTable = loadHookTableFromPrivateRepo(privateRepoRoot);
+    let rawLegacyHooks: Record<string, unknown> | null = null;
+    if (hookTable === null) {
+      const hooksPath = path.join(configRoot, "hooks.json");
+      if (statKind(hooksPath) !== "file") {
+        throw new ProjectionError({
+          message: "Antigravity hooks require config/antigravity/hooks.json",
+        });
+      }
+      const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+      if (
+        !isPlainRecord(rawHooks) ||
+        Object.keys(rawHooks).length === 0 ||
+        Object.entries(rawHooks).some(
+          ([name, spec]) => name.length === 0 || !isPlainRecord(spec),
+        )
+      ) {
+        throw new ProjectionError({
+          message:
+            "Antigravity hooks.json must be a non-empty object mapping hook names to objects",
+        });
+      }
+      rawLegacyHooks = rawHooks;
     }
     const launcher = projectHookLauncher(
       "antigravity",
@@ -1544,12 +1632,37 @@ export function planProjection(options: {
       platform === "windows"
         ? `cmd /d /c call "${validateLauncherPath(launcher.destination, platform)}"`
         : `sh "${validateLauncherPath(posixPathForHost(launcher.destination), platform)}"`;
-    const renderedFields: Array<FieldEntry> = Object.keys(rawHooks)
-      .sort()
-      .map((name) => [
-        [name],
-        renderAntigravityHooks(rawHooks[name], launcherCmd),
-      ]);
+    let renderedFields: Array<FieldEntry>;
+    if (hookTable !== null) {
+      let doc: RenderedAntigravityHooksDocument;
+      try {
+        doc = renderAntigravityHooksDocument(hookTable, {
+          home: roots.home,
+          platform,
+          launcherCmd,
+        });
+      } catch (error) {
+        throw new ProjectionError({
+          message: `Cannot render Antigravity hooks from config/agent-env/hooks-table.json: ${errorMessage(error)}`,
+        });
+      }
+      const keys = Object.keys(doc).sort();
+      if (keys.length === 0) {
+        throw new ProjectionError({
+          message:
+            "Antigravity hooks from config/agent-env/hooks-table.json produced no hook groups",
+        });
+      }
+      renderedFields = keys.map((name) => [[name], doc[name]]);
+    } else {
+      const legacy = rawLegacyHooks ?? {};
+      renderedFields = Object.keys(legacy)
+        .sort()
+        .map((name) => [
+          [name],
+          renderAntigravityHooks(legacy[name], launcherCmd),
+        ]);
+    }
     configurations.push(
       launcher,
       ConfigurationItem.JsonConfiguration({

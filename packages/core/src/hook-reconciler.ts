@@ -51,6 +51,7 @@ export const HookSpecSchema = Schema.Struct({
   id: Schema.NonEmptyString,
   event: HookEventSchema,
   group: HookGroupKindSchema,
+  antigravityGroup: Schema.optional(Schema.NonEmptyString),
   matcher: Schema.optional(Schema.String),
   matchers: Schema.optional(HarnessStringMapSchema),
   command: Schema.NonEmptyString,
@@ -69,6 +70,9 @@ export const HookTableSchema = Schema.Struct({
   schema: Schema.Literal(1),
   hooks: Schema.Array(HookSpecSchema),
   retiredTokens: Schema.optional(Schema.Array(Schema.NonEmptyString)),
+  retiredAntigravityGroups: Schema.optional(
+    Schema.Array(Schema.NonEmptyString),
+  ),
 });
 export type HookTable = typeof HookTableSchema.Type;
 
@@ -103,6 +107,18 @@ export type RenderedHooksDocument = {
 
 export type RenderedAntigravityHooks = Readonly<
   Record<string, Readonly<Record<string, ReadonlyArray<RenderedHookGroup>>>>
+>;
+
+export type RenderedAntigravityHooksDocument = Readonly<
+  Record<
+    string,
+    Readonly<
+      Record<
+        string,
+        ReadonlyArray<RenderedHookGroup> | ReadonlyArray<RenderedCommandHook>
+      >
+    >
+  >
 >;
 
 export interface RenderedOpencodeHookEntry {
@@ -266,6 +282,94 @@ export function renderAntigravityHooks(
     list.push(group);
     byEvent[hook.event] = list;
     out[hook.id] = byEvent;
+  }
+  return out;
+}
+
+const ANTIGRAVITY_FLAT_EVENTS = new Set<HookEvent>([
+  "SessionStart",
+  "Stop",
+  "PreInvocation",
+]);
+
+export function renderAntigravityHooksDocument(
+  table: HookTable,
+  ctx: HookRenderContext & { readonly launcherCmd: string },
+): RenderedAntigravityHooksDocument {
+  const flatEvents = new Map<string, Map<string, Array<RenderedCommandHook>>>();
+  const groupedEvents = new Map<
+    string,
+    Map<string, Array<RenderedHookGroup>>
+  >();
+  const groupOrder: Array<string> = [];
+  const seenGroups = new Set<string>();
+  const recordGroup = (name: string) => {
+    if (!seenGroups.has(name)) {
+      seenGroups.add(name);
+      groupOrder.push(name);
+    }
+  };
+  for (const hook of selectHooksFor(table, "antigravity", ctx.platform)) {
+    const command = resolveHookCommand(hook, "antigravity", ctx).replaceAll(
+      "{launcher}",
+      ctx.launcherCmd,
+    );
+    const entry: RenderedCommandHook = {
+      type: "command",
+      command,
+      timeout: hook.timeoutSeconds ?? 10,
+    };
+    const groupName = hook.antigravityGroup ?? hook.id;
+    recordGroup(groupName);
+    if (ANTIGRAVITY_FLAT_EVENTS.has(hook.event)) {
+      let byEvent = flatEvents.get(groupName);
+      if (byEvent === undefined) {
+        byEvent = new Map();
+        flatEvents.set(groupName, byEvent);
+      }
+      const list = byEvent.get(hook.event) ?? [];
+      list.push(entry);
+      byEvent.set(hook.event, list);
+    } else {
+      const matcher = resolveHookMatcher(hook, "antigravity");
+      const group: RenderedHookGroup =
+        matcher !== undefined
+          ? { matcher, hooks: [entry] }
+          : { hooks: [entry] };
+      let byEvent = groupedEvents.get(groupName);
+      if (byEvent === undefined) {
+        byEvent = new Map();
+        groupedEvents.set(groupName, byEvent);
+      }
+      const list = byEvent.get(hook.event) ?? [];
+      list.push(group);
+      byEvent.set(hook.event, list);
+    }
+  }
+  const out: Record<
+    string,
+    Record<
+      string,
+      ReadonlyArray<RenderedHookGroup> | ReadonlyArray<RenderedCommandHook>
+    >
+  > = {};
+  for (const groupName of groupOrder) {
+    const byEvent: Record<
+      string,
+      ReadonlyArray<RenderedHookGroup> | ReadonlyArray<RenderedCommandHook>
+    > = {};
+    for (const [event, list] of groupedEvents.get(groupName) ?? []) {
+      byEvent[event] = list;
+    }
+    for (const [event, list] of flatEvents.get(groupName) ?? []) {
+      byEvent[event] = list;
+    }
+    out[groupName] = byEvent;
+  }
+  for (const retired of table.retiredAntigravityGroups ?? []) {
+    if (!(retired in out)) {
+      out[retired] = {};
+    }
   }
   return out;
 }

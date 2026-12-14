@@ -11,6 +11,7 @@ import {
   mergeHookSettings,
   reconcileCodexHookTrust,
   renderAntigravityHooks,
+  renderAntigravityHooksDocument,
   renderClaudeHooks,
   renderCodexHooks,
   renderOpencodeHookManifest,
@@ -398,4 +399,143 @@ rl.on("line", (line) => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("renderAntigravityHooksDocument groups by antigravityGroup, flattens lifecycle events, expands {launcher}, and emits retired groups", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const table = yield* decodeHookTable({
+          schema: 1,
+          hooks: [
+            {
+              id: "pre-tool-batch",
+              event: "PreToolUse",
+              group: "security",
+              antigravityGroup: "primary-guards",
+              matchers: { antigravity: "*" },
+              command: "{launcher} pre-tool-use",
+              timeoutSeconds: 15,
+              harnesses: ["antigravity"],
+            },
+            {
+              id: "post-tool-audit",
+              event: "PostToolUse",
+              group: "advisory",
+              antigravityGroup: "primary-guards",
+              matcher: "Bash",
+              command: "{launcher} post-tool-use",
+              timeoutSeconds: 10,
+              harnesses: ["antigravity"],
+            },
+            {
+              id: "session-boot",
+              event: "SessionStart",
+              group: "advisory",
+              antigravityGroup: "primary-guards",
+              command: "{launcher} session-start",
+              timeoutSeconds: 8,
+              harnesses: ["antigravity"],
+            },
+            {
+              id: "turn-stop",
+              event: "Stop",
+              group: "advisory",
+              command: "{launcher} stop",
+              harnesses: ["antigravity"],
+              platforms: ["linux", "macos"],
+            },
+            {
+              id: "pre-invoke-check",
+              event: "PreInvocation",
+              group: "advisory",
+              antigravityGroup: "primary-guards",
+              command: "{launcher} pre-invocation",
+              harnesses: ["antigravity"],
+            },
+          ],
+          retiredAntigravityGroups: ["retired-legacy-group", "primary-guards"],
+        });
+
+        const doc = renderAntigravityHooksDocument(table, {
+          home: "/home/tester",
+          platform: "linux",
+          launcherCmd: 'sh "/home/tester/.gemini/config/hook-adapter.sh"',
+        });
+
+        expect(doc).toEqual({
+          "primary-guards": {
+            PreToolUse: [
+              {
+                matcher: "*",
+                hooks: [
+                  {
+                    type: "command",
+                    command:
+                      'sh "/home/tester/.gemini/config/hook-adapter.sh" pre-tool-use',
+                    timeout: 15,
+                  },
+                ],
+              },
+            ],
+            PostToolUse: [
+              {
+                matcher: "Bash",
+                hooks: [
+                  {
+                    type: "command",
+                    command:
+                      'sh "/home/tester/.gemini/config/hook-adapter.sh" post-tool-use',
+                    timeout: 10,
+                  },
+                ],
+              },
+            ],
+            SessionStart: [
+              {
+                type: "command",
+                command:
+                  'sh "/home/tester/.gemini/config/hook-adapter.sh" session-start',
+                timeout: 8,
+              },
+            ],
+            PreInvocation: [
+              {
+                type: "command",
+                command:
+                  'sh "/home/tester/.gemini/config/hook-adapter.sh" pre-invocation',
+                timeout: 10,
+              },
+            ],
+          },
+          "turn-stop": {
+            Stop: [
+              {
+                type: "command",
+                command:
+                  'sh "/home/tester/.gemini/config/hook-adapter.sh" stop',
+                timeout: 10,
+              },
+            ],
+          },
+          "retired-legacy-group": {},
+        });
+
+        // Windows platform omits linux/macos-only Stop hook while keeping retired groups
+        const winDoc = renderAntigravityHooksDocument(table, {
+          home: "C:/Users/tester",
+          platform: "windows",
+          launcherCmd:
+            'cmd /d /c call "C:\\Users\\tester\\.gemini\\config\\hook-adapter.cmd"',
+        });
+        expect(winDoc["turn-stop"]).toBeUndefined();
+        expect(winDoc["retired-legacy-group"]).toEqual({});
+        expect(winDoc["primary-guards"]?.["SessionStart"]).toEqual([
+          {
+            type: "command",
+            command:
+              'cmd /d /c call "C:\\Users\\tester\\.gemini\\config\\hook-adapter.cmd" session-start',
+            timeout: 8,
+          },
+        ]);
+      }),
+    ));
 });
