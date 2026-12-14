@@ -15,6 +15,7 @@ import {
   withPullLock,
 } from "../src/index.ts";
 import type { SyncRequest } from "../src/index.ts";
+import { quoteCommandArg } from "../src/pull.ts";
 import {
   commit,
   dig,
@@ -1501,6 +1502,13 @@ describe("the Bun sync step", () => {
     expect(stop).toStartWith(`Command '[${head}, `);
     expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test("quoteCommandArg escapes Windows backslashes and embedded single quotes on every OS", () => {
+    expect(quoteCommandArg("C:\\Users\\runner\\bun.exe")).toBe(
+      "'C:\\\\Users\\\\runner\\\\bun.exe'",
+    );
+    expect(quoteCommandArg("it's")).toBe("'it\\'s'");
   });
 
   test("the record's folder goes whether the Bun sync ended well or not, and so does one left over a day ago", async () => {

@@ -215,6 +215,10 @@ function removeLeftovers(records: string, now: number): void {
   }
 }
 
+export function quoteCommandArg(arg: string): string {
+  return `'${arg.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+}
+
 const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
   request: SyncRequest,
   label: string,
@@ -260,7 +264,7 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
         // str(subprocess.TimeoutExpired), with the command pull.py runs: the release's executable, not uv's prefix.
         TreeTimeoutError: () =>
           new SyncStepError({
-            message: `Command '[${[displayExecutable, ...command.slice(prefix.length)].map((arg) => `'${arg}'`).join(", ")}]' timed out after ${String(request.timeoutSeconds)} seconds`,
+            message: `Command '[${[displayExecutable, ...command.slice(prefix.length)].map(quoteCommandArg).join(", ")}]' timed out after ${String(request.timeoutSeconds)} seconds`,
           }),
         TreeSpawnError: (error) =>
           new SyncStepError({
@@ -459,7 +463,7 @@ export const update = Effect.fn("update")(function* (
       Effect.catchTags({
         TreeTimeoutError: () =>
           new PullError({
-            message: `Command '[${command.map((arg) => `'${arg}'`).join(", ")}]' timed out after ${String(limit)} seconds`,
+            message: `Command '[${command.map(quoteCommandArg).join(", ")}]' timed out after ${String(limit)} seconds`,
           }),
         TreeSpawnError: (error) =>
           new PullError({
