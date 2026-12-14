@@ -1,29 +1,29 @@
-# Claude Code CLI Patterns
+# Agent CLI Patterns
 
-Use this reference when designing the command surface for a new CLI Claude Code should run.
+Use this reference when designing the command surface, multiple command families, or structured output for a reusable CLI. Apply the patterns that serve the requested jobs; the examples are options, not a required command inventory.
 
 ## Mental model
 
-The CLI is Claude Code's command layer. It should turn a service, app, API, log source, or database into shell commands Claude Code can run repeatedly from any repo.
+The CLI is the agent's command layer. Turn a service, app, API, log source, or database into composable shell commands that future sessions can run repeatedly from any working directory.
 
-Good CLIs for Claude Code expose composable primitives. Avoid a single command that tries to "do the whole investigation" when smaller discover, read, resolve, download, inspect, draft, and upload commands would compose better.
+Separate operations into discover, resolve, read, download, inspect, draft, and upload commands when their results are useful inputs to other jobs. Keep a single operation intact when extra phases would only complicate a smaller local tool.
 
 ## Help is interface
 
-Write `--help` for a future Claude Code session that only has the binary and a vague task. Each command should have a short description and flags with literal names from the product or API.
+Write `--help` for a future session that has only the binary and a goal. Give each command a short description and flags with literal names from the product or API.
 
-Good top-level help should answer:
+Good top-level help answers:
 
 - What containers can I discover?
 - What exact objects can I read?
 - What stable IDs can I resolve?
 - What files can I download or upload?
 - Which write actions exist?
-- What is the raw escape hatch?
+- What is the raw escape hatch (if implemented)?
 
 ## Prefer this command shape
 
-Use product nouns, then verbs:
+Use consistent product nouns, then verbs where the tool has resource families:
 
 ```bash
 tool-name --json doctor
@@ -37,9 +37,10 @@ tool-name --json media upload --file ./image.png
 tool-name --json drafts create --body-file draft.json
 ```
 
-For APIs whose native noun is already strong, direct verbs can be fine:
+For APIs whose native noun is already strong or for smaller single-purpose tools, direct verbs fit cleanly:
 
 ```bash
+tool-name transform input.csv --out output.json
 tool-name --json social-sets
 tool-name --json drafts list --social-set <id>
 tool-name --json request get /v2/me
@@ -66,44 +67,44 @@ tool-name webhooks listen --forward-to localhost:4242/webhooks
 tool-name webhooks trigger checkout.completed
 ```
 
-Only implement filtering or templating if the user will actually need it. Stable JSON plus narrow read commands are the baseline.
+Only implement filtering or templating when the user actually needs it. Stable JSON that pipes into tools such as `jq`, plus narrow read commands, are the baseline.
 
 ## Discovery, resolve, read, context
 
-Design first-pass commands in this order:
+When the source uses resource IDs, design first-pass commands in this order:
 
 1. **Discover** broad containers: workspaces, accounts, social sets, repos, projects, channels, queues.
 2. **Resolve** human input into IDs: user names, channel names, permalinks, PR URLs, build URLs, customer slugs.
 3. **Read** an exact object: issue, event, thread, draft, customer, job, run, media item.
 4. **Context** around an anchor when useful: nearby messages, parent thread, surrounding logs, audit history.
 
-Do not force Claude Code to repeatedly search when it already has a stable ID.
+Accept existing stable IDs directly so sessions do not repeatedly search when they already have an ID.
 
-## Text, JSON, files, exit codes
+## Text, JSON, files, and exit codes
 
-Support human text by default if it helps. Support `--json` everywhere Claude Code will parse or pipe results.
+Support human text when helpful and structured `--json` output everywhere agents will parse or pipe results. A local transformer can emit its native output format directly.
 
 For `--json`:
 
-- Emit JSON to stdout only.
-- Send progress and diagnostics to stderr.
-- Keep success and error shapes documented.
+- Emit JSON to stdout only, and send progress and diagnostics to stderr.
+- Document API pass-through or envelope, success and error shapes, and examples for the implemented command families.
+- Make errors under `--json` machine-readable too.
 - Redact tokens, cookies, customer secrets, private headers, and unrelated payloads.
 
 For downloads and exports:
 
 - Write files under a user-provided `--out` path when possible.
-- In JSON output, return the file path, byte count if cheap, source URL or ID, and follow-up command.
+- In JSON output, return the resulting file path, byte count when cheap, source URL or ID, and follow-up command when helpful.
 
 For exit codes:
 
-- Exit zero when the command succeeded, including an empty result.
-- Exit nonzero for auth failure, invalid input, network failure, parse failure, API error, or incomplete upload/download.
-- Make `doctor --json` usable even when auth is missing. It should report missing auth rather than crashing.
+- Exit zero for success, including an empty result.
+- Exit nonzero for auth failure, invalid input, network failure, parse failure, API error, or incomplete upload/download, with a useful error in the documented format.
+- Make `doctor --json` (or equivalent diagnostics) usable even when auth or configuration is missing; report what is missing rather than crashing.
 
 ## Pagination and breadth
 
-Start shallow by default. Add explicit knobs for breadth:
+Start shallow by default and document the default limit. Add the provider's actual cursor, offset, or page controls as explicit, bounded knobs:
 
 ```bash
 tool-name --json messages search "topic" --limit 10
@@ -111,15 +112,13 @@ tool-name --json messages search "topic" --limit 50 --all-pages --max-pages 3
 tool-name --json drafts list --limit 20 --offset 40
 ```
 
-Return `next_cursor`, `next_url`, `offset`, `page_count`, or whatever is real for the provider.
+Return continuation metadata (`next_cursor`, `next_url`, `offset`, `page_count`, or whatever is real for the provider).
 
 ## Raw escape hatch
 
-The raw command is a repair hatch, not the main interface.
+The raw command is a repair hatch, not the main interface; keep named commands for repeated jobs.
 
-Good raw commands still use configured auth, base URL, JSON parsing, redaction, status/error handling, and `--json`.
-
-Make reads easy:
+Good raw commands reuse configured auth, base URL, JSON parsing, redaction, status/error handling, and `--json`:
 
 ```bash
 tool-name --json request get /v2/me
@@ -129,17 +128,17 @@ Treat raw writes as live writes. Do not hide POST/PUT/PATCH/DELETE behind a "deb
 
 ## Companion skill pattern
 
-The companion skill should be smaller than the CLI README. It should teach the path through the tool:
+The companion skill should stay smaller than the CLI README and teach the path through implemented commands for common jobs:
 
 ```md
-Start with:
+Start with (only when setup or discovery is needed):
 
 tool-name --json doctor
 tool-name --json accounts list
 
 For [common job]:
 
-tool-name --json ... 
+tool-name --json ...
 tool-name --json ...
 
 Rules:
@@ -151,4 +150,4 @@ Rules:
 - Use `request get ...` only when high-level commands are missing.
 ```
 
-Include JSON shape notes only when Claude Code needs them to choose the next command.
+Include write or raw-request examples only when those commands exist, state the authorization needed for their actual effects, and include JSON shape notes only when the agent needs them to choose the next command.
