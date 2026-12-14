@@ -52,9 +52,9 @@ const decodeNotes = Schema.decodeUnknownOption(NotesSchema, {
 });
 
 /** When this machine started, in seconds since the epoch, or null where that cannot be read, which removes nothing:
- * btime in /proc/stat on Linux, the uptime on Windows. */
+ * btime in /proc/stat on Linux, system uptime on macOS and Windows. */
 export function machineStarted(): number | null {
-  if (process.platform === "win32") {
+  if (process.platform === "win32" || process.platform === "darwin") {
     return Date.now() / 1000 - os.uptime();
   }
   try {

@@ -472,7 +472,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       const rendered = (plan: typeof linuxPlan, name: string) =>
         new TextDecoder().decode(file(plan, name)?.data);
       expect(rendered(linuxPlan, "opencode-tool-filter-plugin")).toBe(
-        'const hidden = {"cua-driver": ["kill_app"]};\n',
+        'const hidden = {"cua-driver":["kill_app"]};\n',
       );
 
       const winPlan = planProjection({ ...linuxOptions, platform: "windows" });
@@ -518,10 +518,10 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         ],
       ] as const) {
         expect(rendered(plan, "opencode-credentials-plugin")).toBe(
-          `const cmd = [${credential.map((arg) => JSON.stringify(arg)).join(", ")}]; const m = "claude-opus-5-5";\n`,
+          `const cmd = ${JSON.stringify(credential)}; const m = "claude-opus-5-5";\n`,
         );
         expect(rendered(plan, "opencode-guards-plugin")).toBe(
-          `const a = [${adapter.map((arg) => JSON.stringify(arg)).join(", ")}]; const h = [{"mode": "pre-tool-use", "matcher": "*"}, {"mode": "credential-guard", "matcher": "*"}];\n`,
+          `const a = ${JSON.stringify(adapter)}; const h = [{"mode":"pre-tool-use","matcher":"*"},{"mode":"credential-guard","matcher":"*"}];\n`,
         );
       }
 

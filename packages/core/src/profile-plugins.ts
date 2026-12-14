@@ -49,7 +49,6 @@ import {
 } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
 import { dumpsPyJson, pyOf } from "./py-json.ts";
-import { pythonEquals } from "./python-canonical.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
 
 export interface Mirror {
@@ -391,7 +390,7 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
               return;
             }
             if (
-              !pythonEquals(
+              !Bun.deepEquals(
                 table(settings, "marketplaces")[plugin.marketplace],
                 markets[plugin.marketplace],
               )

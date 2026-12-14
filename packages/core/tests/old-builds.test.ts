@@ -211,15 +211,10 @@ describe("old plugin builds", () => {
     expect([fs.existsSync(work), fs.existsSync(other)]).toEqual([true, true]);
   });
 
-  test.skipIf(process.platform === "darwin")(
-    "the machine started before now and within the last three years",
-    () => {
-      const started = machineStarted();
-      expect(started).not.toBeNull();
-      expect(started ?? 0).toBeLessThan(Date.now() / 1000);
-      expect(started ?? 0).toBeGreaterThan(
-        Date.now() / 1000 - 3 * 365 * 86_400,
-      );
-    },
-  );
+  test("the machine started before now and within the last three years", () => {
+    const started = machineStarted();
+    expect(started).not.toBeNull();
+    expect(started ?? 0).toBeLessThan(Date.now() / 1000);
+    expect(started ?? 0).toBeGreaterThan(Date.now() / 1000 - 3 * 365 * 86_400);
+  });
 });

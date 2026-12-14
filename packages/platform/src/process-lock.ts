@@ -21,6 +21,7 @@ export class LockIoError extends Schema.TaggedError<
 
 export type ProcessLockError = LockHeldError | LockIoError;
 
+const LOCK_SH = 1;
 const LOCK_EX = 2;
 const LOCK_NB = 4;
 const LOCK_UN = 8;
@@ -29,11 +30,14 @@ const GENERIC_READ = 0x80000000;
 const GENERIC_WRITE = 0x40000000;
 const FILE_SHARE_READ = 0x00000001;
 const FILE_SHARE_WRITE = 0x00000002;
+const OPEN_EXISTING = 3;
 const OPEN_ALWAYS = 4;
 const FILE_ATTRIBUTE_NORMAL = 0x80;
 const LOCKFILE_FAIL_IMMEDIATELY = 0x00000001;
 const LOCKFILE_EXCLUSIVE_LOCK = 0x00000002;
 const INVALID_HANDLE_VALUE = -1n;
+const ERROR_FILE_NOT_FOUND = 2;
+const ERROR_PATH_NOT_FOUND = 3;
 
 interface NativeLockHandle {
   readonly release: () => void;
@@ -45,16 +49,33 @@ let cachedPosixLib: {
   };
 } | null = null;
 
+const LINUX_LIBC_CANDIDATES: ReadonlyArray<string> = [
+  "libc.so.6",
+  "libc.musl-x86_64.so.1",
+  "libc.musl-aarch64.so.1",
+  "libc.so",
+];
+
 function getPosixFlock() {
   if (cachedPosixLib !== null) {
     return cachedPosixLib.symbols.flock;
   }
-  const libName =
-    process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6";
-  cachedPosixLib = dlopen(libName, {
-    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-  });
-  return cachedPosixLib.symbols.flock;
+  const candidates =
+    process.platform === "darwin"
+      ? ["libSystem.B.dylib"]
+      : LINUX_LIBC_CANDIDATES;
+  let lastError: unknown;
+  for (const libName of candidates) {
+    try {
+      cachedPosixLib = dlopen(libName, {
+        flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      });
+      return cachedPosixLib.symbols.flock;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
 }
 
 let cachedWinLib: {
@@ -383,6 +404,70 @@ export interface LockRecord {
   readonly command: string;
 }
 
+/** Non-blocking probe: true if lockPath does not exist or is unlocked, false if held by another process.
+ * Never creates a lock file when absent. */
+export function lockFree(rawLockPath: string): boolean {
+  const lockPath = path.resolve(rawLockPath);
+  if (process.platform === "win32") {
+    const k32 = getWinKernel32();
+    const wideName = Buffer.from(`${lockPath}\0`, "utf16le");
+    const handle = k32.CreateFileW(
+      ptr(wideName),
+      GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      0,
+      OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL,
+      0,
+    );
+    if (handle === INVALID_HANDLE_VALUE || handle === 0n) {
+      const err = k32.GetLastError();
+      return err === ERROR_FILE_NOT_FOUND || err === ERROR_PATH_NOT_FOUND;
+    }
+    try {
+      const overlapped = new Uint8Array(32);
+      const locked = k32.LockFileEx(
+        handle,
+        LOCKFILE_FAIL_IMMEDIATELY,
+        0,
+        1,
+        0,
+        ptr(overlapped),
+      );
+      if (!locked) {
+        return false;
+      }
+      k32.UnlockFileEx(handle, 0, 1, 0, ptr(overlapped));
+      return true;
+    } finally {
+      k32.CloseHandle(handle);
+    }
+  }
+
+  let fd: number;
+  try {
+    fd = fs.openSync(lockPath, "r");
+  } catch (error) {
+    return (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    );
+  }
+  try {
+    const flock = getPosixFlock();
+    const rc = flock(fd, LOCK_SH | LOCK_NB);
+    if (rc !== 0) {
+      return false;
+    }
+    flock(fd, LOCK_UN);
+    return true;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function lockHolder(lockPath: string): LockHolder | null {
   let raw: unknown;
   try {
@@ -406,6 +491,8 @@ export class ProcessLock extends Context.Service<
     ) => Effect.Effect<A, E | ProcessLockError, R>;
     /** The live run a recording lock names for lockPath, or null. */
     readonly holder: (lockPath: string) => Effect.Effect<LockHolder | null>;
+    /** Non-blocking probe: true when lockPath is absent or unlocked, false when held. */
+    readonly lockFree: (lockPath: string) => Effect.Effect<boolean>;
   }
 >()("@dotfiles/platform/process-lock/ProcessLock") {
   static readonly layer = Layer.succeed(
@@ -470,6 +557,7 @@ export class ProcessLock extends Context.Service<
             }),
         ),
       holder: (lockPath) => Effect.sync(() => lockHolder(lockPath)),
+      lockFree: (lockPath) => Effect.sync(() => lockFree(lockPath)),
     }),
   );
 }

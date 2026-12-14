@@ -3,7 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
-import { ProcessLock, processRunning, processStart } from "../src/index.ts";
+import {
+  lockFree,
+  ProcessLock,
+  processRunning,
+  processStart,
+} from "../src/index.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 
@@ -94,6 +99,9 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
       const whileHeld = await Effect.runPromise(
         Effect.gen(function* () {
           const lock = yield* ProcessLock;
+          const freeViaService = yield* lock.lockFree(lockPath);
+          expect(freeViaService).toBe(false);
+          expect(lockFree(lockPath)).toBe(false);
           return yield* Effect.result(
             lock.withLock(lockPath, Effect.succeed("should-not-acquire")),
           );
@@ -107,9 +115,11 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
       child.kill("SIGKILL");
       await child.exited;
 
+      expect(lockFree(lockPath)).toBe(true);
       const afterKill = await Effect.runPromise(
         Effect.gen(function* () {
           const lock = yield* ProcessLock;
+          expect(yield* lock.lockFree(lockPath)).toBe(true);
           return yield* lock.withLock(lockPath, Effect.succeed("recovered"));
         }).pipe(Effect.provide(ProcessLock.layer)),
       );
@@ -152,6 +162,30 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
           expect(reused === null).toBe(
             process.platform === "linux" || process.platform === "win32",
           );
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      }).pipe(Effect.provide(ProcessLock.layer)),
+    ));
+
+  test("lockFree returns true for absent or unlocked files without creating a stray file", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = makeTempDir("dotfiles-lock-free-");
+        const absentPath = path.join(dir, "absent.lock");
+        const lock = yield* ProcessLock;
+        try {
+          expect(lockFree(absentPath)).toBe(true);
+          expect(yield* lock.lockFree(absentPath)).toBe(true);
+          expect(fs.existsSync(absentPath)).toBe(false);
+
+          const heldProbe = yield* lock.withLock(
+            absentPath,
+            lock.lockFree(absentPath),
+          );
+          expect(heldProbe).toBe(false);
+          expect(lockFree(absentPath)).toBe(true);
+          expect(yield* lock.lockFree(absentPath)).toBe(true);
         } finally {
           fs.rmSync(dir, { recursive: true, force: true });
         }

@@ -13,6 +13,7 @@ import {
   wallClockNanos,
 } from "./portable.ts";
 import { Files, contents, isFile } from "./sync-files.ts";
+import { TomlEditError, editToml } from "./toml-edit.ts";
 import { sameJsonValue } from "./windows-hooks.ts";
 
 export const CUA_SWITCH = "config/cua-driver/mcp.toml";
@@ -139,189 +140,6 @@ const OTHER_SHAPE =
 const MORE_THAN_OURS =
   "rewriting it would change more than its command and CUA_DRIVER_BIN, so it stays as it is";
 
-function tomlString(value: string): string {
-  // oxlint-disable-next-line eslint/no-control-regex -- TOML basic strings must escape control characters
-  const escaped = value.replace(/["\\\u0000-\u001f\u007f]/gu, (char) =>
-    char === '"' || char === "\\"
-      ? `\\${char}`
-      : `\\u${(char.codePointAt(0) ?? 0).toString(16).padStart(4, "0").toUpperCase()}`,
-  );
-  return `"${escaped}"`;
-}
-
-/** A [table] or [[array]] header line: its bracketed text as written, and its dotted key, or null for any other line. */
-function headerOf(
-  line: string,
-): { readonly inner: string; readonly path: ReadonlyArray<string> } | null {
-  const match =
-    /^\s*\[(?!\[)([^\]]*)\]\s*(?:#.*)?\s*$|^\s*\[\[([^\]]*)\]\]\s*(?:#.*)?\s*$/u.exec(
-      line,
-    );
-  if (match === null) {
-    return null;
-  }
-  const inner = match[1] ?? match[2] ?? "";
-  const segments: Array<string> = [];
-  for (const raw of inner.split(".")) {
-    const segment = raw.trim();
-    const quoted = /^"([^"\\]*)"$|^'([^']*)'$/u.exec(segment);
-    if (quoted !== null) {
-      segments.push(quoted[1] ?? quoted[2] ?? "");
-    } else if (/^[A-Za-z0-9_-]+$/u.test(segment)) {
-      segments.push(segment);
-    } else {
-      return null;
-    }
-  }
-  return { inner, path: segments };
-}
-
-function isHeaderLine(line: string): boolean {
-  return /^\s*\[/u.test(line);
-}
-
-function keyOf(line: string): string | null {
-  return /^\s*([A-Za-z0-9_-]+)\s*=/u.exec(line)?.[1] ?? null;
-}
-
-/** The lines of the table whose header names exactly this path: [start, end) after the header, or null. */
-function tableSpan(
-  lines: ReadonlyArray<string>,
-  wantedPath: ReadonlyArray<string>,
-): readonly [number, number] | null {
-  const starts = lines.flatMap((line, at) => {
-    const found = headerOf(line)?.path ?? null;
-    return found !== null && sameJsonValue(found, wantedPath) ? [at] : [];
-  });
-  const start = starts[0];
-  if (start === undefined || starts.length > 1) {
-    return null;
-  }
-  let end = start + 1;
-  while (end < lines.length && !isHeaderLine(lines[end] ?? "")) {
-    end += 1;
-  }
-  return [start + 1, end];
-}
-
-function isBlank(line: string | undefined): boolean {
-  return line !== undefined && /^\s*$/u.test(line);
-}
-
-/** The value as tomlkit writes a new string into a key that held a string of this kind: a literal string stays one
- * where the value can be one. */
-function sameKindOfString(original: string, value: string): string {
-  // oxlint-disable-next-line eslint/no-control-regex -- a TOML literal string holds no ' and no control character but tab
-  const literal = !/['\u0000-\u0008\u000a-\u001f\u007f]/u.test(value);
-  return original.startsWith("'") && literal ? `'${value}'` : tomlString(value);
-}
-
-/** config.toml with the server's command line and its CUA_DRIVER_BIN line changed and every other line as it was, or
- * null where the layout is not the plain one, such as dotted keys or an inline env table. The bytes are tomlkit's,
- * which Python's cua_mcp writes: a new line ends in \n, a new key takes the spaces that indent its table's header, a
- * new env table follows the server's last sub-table, after a blank line unless one is there, with none after it, and
- * takes the spaces that indent the server's header. */
-function editCodexToml(
-  text: string,
-  server: Server,
-  wrapper: string,
-  toWrapper: boolean,
-): string | null {
-  const lines = text.split(/(?<=\n)/u);
-  const own = tableSpan(lines, ["mcp_servers", SERVER]);
-  if (own === null) {
-    return null;
-  }
-  const [ownStart, ownEnd] = own;
-  const commandLines = lines
-    .slice(ownStart, ownEnd)
-    .flatMap((line, at) => (keyOf(line) === "command" ? [ownStart + at] : []));
-  const commandAt = commandLines[0];
-  if (
-    commandAt === undefined ||
-    commandLines.length > 1 ||
-    lines.slice(ownStart, ownEnd).some((line) => keyOf(line) === "env")
-  ) {
-    return null;
-  }
-  const commandLine =
-    /^(\s*command\s*=\s*)("(?:[^"\\]|\\.)*"|'[^']*')(\s*(?:#.*)?)(\r?\n)?$/u.exec(
-      lines[commandAt] ?? "",
-    );
-  if (commandLine === null) {
-    return null;
-  }
-  const command = toWrapper ? wrapper : String(server.env[DRIVER_BIN]);
-  const edited = [...lines];
-  edited[commandAt] =
-    `${commandLine[1] ?? ""}${sameKindOfString(commandLine[2] ?? "", command)}${commandLine[3] ?? ""}${commandLine[4] ?? ""}`;
-  const envTable = tableSpan(lines, ["mcp_servers", SERVER, "env"]);
-  if (!toWrapper) {
-    if (envTable === null) {
-      return null;
-    }
-    const binLines = lines
-      .slice(envTable[0], envTable[1])
-      .flatMap((line, at) =>
-        keyOf(line) === DRIVER_BIN ? [envTable[0] + at] : [],
-      );
-    const binAt = binLines[0];
-    if (binAt === undefined || binLines.length > 1) {
-      return null;
-    }
-    edited.splice(binAt, 1);
-    return edited.join("");
-  }
-  const binLine = `${DRIVER_BIN} = ${tomlString(server.command)}\n`;
-  if (envTable !== null) {
-    // After the table's last line that is not blank, a comment included.
-    let at = envTable[1];
-    while (at > envTable[0] && isBlank(lines[at - 1])) {
-      at -= 1;
-    }
-    const before = edited[at - 1];
-    if (before !== undefined && !before.endsWith("\n")) {
-      edited[at - 1] = `${before}\n`;
-    }
-    edited.splice(at, 0, `${headerIndent(lines[envTable[0] - 1])}${binLine}`);
-    return edited.join("");
-  }
-  // The server's sub-tables, such as [mcp_servers.cua-driver.tools.click], that follow it; tomlkit adds the env table
-  // after the last of them, and does not keep the layout where one stands apart from the server.
-  const within = (at: number) => {
-    const found = headerOf(lines[at] ?? "")?.path ?? [];
-    return (
-      found.length > 2 && found[0] === "mcp_servers" && found[1] === SERVER
-    );
-  };
-  let end = ownEnd;
-  while (end < lines.length && within(end)) {
-    end += 1;
-    while (end < lines.length && !isHeaderLine(lines[end] ?? "")) {
-      end += 1;
-    }
-  }
-  if (lines.some((_, at) => (at < ownStart || at >= end) && within(at))) {
-    return null;
-  }
-  const inner = headerOf(lines[ownStart - 1] ?? "")?.inner ?? "";
-  const indent = headerIndent(lines[ownStart - 1]);
-  edited.splice(
-    end,
-    0,
-    `${isBlank(lines[end - 1]) ? "" : "\n"}${indent}[${inner}.env]\n`,
-    `${indent}${binLine}`,
-  );
-  return edited.join("");
-}
-
-/** The spaces tomlkit indents a table's new header and keys with: the run of spaces in the indent of the header they
- * belong under, where a tab alone gives none. */
-function headerIndent(header: string | undefined): string {
-  const lead = /^\s*/u.exec(header ?? "")?.[0] ?? "";
-  return /^[^ ]*( +)/u.exec(lead)?.[1] ?? "";
-}
-
 /** The file with its server pointed as wanted, or null when it needs no change. Fails with ServerLeft for a server
  * in a shape this does not move. */
 function rewritten(
@@ -368,7 +186,30 @@ function rewritten(
       `${JSON.stringify(document, null, 2)}${text.endsWith("\n") ? "\n" : ""}`,
     );
   }
-  const after = editCodexToml(text, server, wrapper, toWrapper);
+  let after: string | null = null;
+  try {
+    after = editToml(text, (doc) => {
+      doc.set(["mcp_servers", SERVER, "command"], command);
+      if (toWrapper) {
+        doc.set(["mcp_servers", SERVER, "env", DRIVER_BIN], server.command);
+      } else {
+        doc.delete(["mcp_servers", SERVER, "env", DRIVER_BIN]);
+      }
+    });
+    if (toWrapper) {
+      // Ensure the rewritten layout can be reversed cleanly when switching back to the driver
+      // (refuses dotted keys and inline env tables whose CUA_DRIVER_BIN delete cannot reverse).
+      editToml(after, (doc) => {
+        doc.delete(["mcp_servers", SERVER, "env", DRIVER_BIN]);
+      });
+    }
+  } catch (error) {
+    if (error instanceof TomlEditError) {
+      after = null;
+    } else {
+      throw error;
+    }
+  }
   const expected =
     isPlainRecord(document) && isPlainRecord(servers) && isPlainRecord(raw)
       ? {

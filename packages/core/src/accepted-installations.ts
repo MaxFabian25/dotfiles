@@ -71,7 +71,7 @@ import {
   canonicalLock,
   canonicalNoteRules,
   canonicalPackage,
-} from "./python-canonical.ts";
+} from "./canonical-intent.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
 import type { RuntimeValidationError } from "./runtime-validation.ts";
 

@@ -15,7 +15,6 @@ Linux, including WSL. Source review happens centrally. Each device reconciles a 
 | `config/npm/npmrc.toml` | Reviewed top-level keys for each device's `~/.npmrc`. Other lines, such as registry credentials, stay local |
 | `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name because bun 1.4.5 matches no scope pattern. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
 | `config/agent-browser/chrome.toml` | Google Chrome's install paths for each platform. Each device sets only `executablePath` in `~/.agent-browser/config.json` to an installed one, never Chrome for Testing, and a device without Google Chrome blocks its pull |
-| `config/apt/packages.txt` | Ubuntu packages for Linux and WSL, installed by hand |
 | `packages/cli/` | The Bun command-line tools for building, inspecting, reconciling, and delivering releases |
 | `packages/devtools/` | Standalone tools for checking installed skills and testing skill drafts |
 | `packages/*/tests/` | Tests alongside the packages they cover |
@@ -103,7 +102,7 @@ Superseded builds under `~/.claude/marketplaces/codex-aligned/plugins` go once n
 An applied pull that ended well notes each folder that neither the catalog nor any
 entry of the install record names, in `~/.local/state/dotfiles/builds-out-of-use.json`, and a later pull removes
 the ones noted before the machine last started, since every running session started after that. The start is read
-from `/proc/stat` on Linux and from the tick count on Windows. On macOS nothing is removed. Historical folders
+from `/proc/stat` on Linux and from system uptime on macOS and Windows. Historical folders
 under `~/.claude/plugins/cache/codex-aligned` remain tracked in those notes, but sync does not delete them or their
 scoped native records.
 
@@ -268,18 +267,6 @@ schedule or authorise publishing private content.
 weekly. Version-update PRs wait until a release is one day old. Dependabot
 security updates use a separate repository setting and bypass that wait and the weekly schedule.
 The normal PR checks and merge controls apply. Dependabot does not update setup source pins or mise tool pins.
-
-## Install Linux packages
-
-Pulls do not install system packages, because that needs `sudo`. On a new Linux or WSL installation,
-install the reviewed list from this checkout:
-
-```sh
-sudo apt-get update
-sed 's/#.*//' config/apt/packages.txt | xargs sudo apt-get install -y
-```
-
-Running it again is safe. apt skips packages that are already installed.
 
 ## Pin Codex's workspace runtime on Linux
 

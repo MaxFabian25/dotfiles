@@ -16,6 +16,7 @@ export type { HostEnvironment } from "./host-info.ts";
 export {
   LockHeldError,
   LockIoError,
+  lockFree,
   ProcessLock,
   processRunning,
   processStart,

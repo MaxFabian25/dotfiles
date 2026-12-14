@@ -215,37 +215,6 @@ function removeLeftovers(records: string, now: number): void {
   }
 }
 
-/** The characters str.isprintable counts as not printable, which repr escapes: the Other and Separator categories,
- * the ASCII space aside. */
-const UNPRINTABLE = /^[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]$/u;
-
-/** A string as Python's repr writes it, for the paths and flags of a command. */
-function pythonRepr(value: string): string {
-  const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
-  const named: Readonly<Record<string, string>> = {
-    "\\": "\\\\",
-    "\n": "\\n",
-    "\r": "\\r",
-    "\t": "\\t",
-    [quote]: `\\${quote}`,
-  };
-  let out = "";
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    const hex = code.toString(16);
-    out +=
-      named[char] ??
-      (char === " " || !UNPRINTABLE.test(char)
-        ? char
-        : code <= 0xff
-          ? `\\x${hex.padStart(2, "0")}`
-          : code <= 0xffff
-            ? `\\u${hex.padStart(4, "0")}`
-            : `\\U${hex.padStart(8, "0")}`);
-  }
-  return `${quote}${out}${quote}`;
-}
-
 const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
   request: SyncRequest,
   label: string,
@@ -291,7 +260,7 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
         // str(subprocess.TimeoutExpired), with the command pull.py runs: the release's executable, not uv's prefix.
         TreeTimeoutError: () =>
           new SyncStepError({
-            message: `Command '[${[displayExecutable, ...command.slice(prefix.length)].map(pythonRepr).join(", ")}]' timed out after ${String(request.timeoutSeconds)} seconds`,
+            message: `Command '[${[displayExecutable, ...command.slice(prefix.length)].map((arg) => `'${arg}'`).join(", ")}]' timed out after ${String(request.timeoutSeconds)} seconds`,
           }),
         TreeSpawnError: (error) =>
           new SyncStepError({
@@ -490,7 +459,7 @@ export const update = Effect.fn("update")(function* (
       Effect.catchTags({
         TreeTimeoutError: () =>
           new PullError({
-            message: `Command '[${command.map(pythonRepr).join(", ")}]' timed out after ${String(limit)} seconds`,
+            message: `Command '[${command.map((arg) => `'${arg}'`).join(", ")}]' timed out after ${String(limit)} seconds`,
           }),
         TreeSpawnError: (error) =>
           new PullError({
