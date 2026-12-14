@@ -141,3 +141,9 @@ effect-visual check --browser /abs/path/visual.html
 - **`Compare`**: `{ "_tag": "Compare", "title": "...", "beforeLabel": "Before", "afterLabel": "After", "rows": [{ "label": "P95", "before": 320, "after": 165, "unit": "ms", "higherIsBetter": false }] }`
 - **`Stepper`**: `{ "_tag": "Stepper", "title": "...", "steps": [{ "id": "s1", "label": "1. Parse", "summary": "...", "code": "...", "lang": "ts" }] }`
 - **`Panel`**: `{ "_tag": "Panel", "title": "...", "paragraphs": ["..."], "code": "...", "lang": "ts", "callout": { "tone": "warn", "text": "..." }, "checklist": ["..."] }`
+
+## Visual restraint and prompt handback
+
+- Keep colours bound to theme tokens (never hardcode light or dark palette literals). Use a single series colour for one measure and distinct series colours only for persistent identity; avoid decorative borders or strokes on filled quantitative marks.
+- Restrict weights to `400` and `500`, apply `tabular-nums` to changing numbers, and size SVGs to their container without shrinking a fixed `viewBox` below 11–12 px visible text.
+- When a `Playground` lets the user tune parameters to feed back into a design or code decision, include a concise natural-language summary covering only non-default choices and pairing qualitative phrasing with exact values.

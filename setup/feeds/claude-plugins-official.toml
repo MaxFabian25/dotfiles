@@ -1,0 +1,37 @@
+public = true
+repository = "https://github.com/anthropics/claude-plugins-official.git"
+kind = "target"
+discover_skills = false
+note = "Tracks the 4 Markdown-verified official Anthropic plugins without enabling the blocked vendor marketplace."
+
+[[subscriptions]]
+id = "pr-review-toolkit"
+path = "plugins/pr-review-toolkit"
+targets = ["setup/packages/pstack.toml"]
+reviewed_commit = "c976f697a0dd0ea98e9836908c6954f490674239"
+mode = "distill"
+notes = "Tracks silent-failure hunting, 4-axis type-design rubric, behavioral test coverage ratings, and comment-rot auditing."
+
+[[subscriptions]]
+id = "code-review"
+path = "plugins/code-review"
+targets = ["setup/packages/pstack.toml"]
+reviewed_commit = "c976f697a0dd0ea98e9836908c6954f490674239"
+mode = "distill"
+notes = "Tracks two-stage parallel find and independent per-finding validation plus false-positive exclusions."
+
+[[subscriptions]]
+id = "skill-creator"
+path = "plugins/skill-creator"
+targets = ["setup/packages/mattpocock-skills.toml"]
+reviewed_commit = "c976f697a0dd0ea98e9836908c6954f490674239"
+mode = "distill"
+notes = "Tracks eval-critiquing grader, blind A/B comparator, and held-out trigger-description optimization."
+
+[[subscriptions]]
+id = "playground"
+path = "plugins/playground"
+targets = ["packages/visual/plugin/skills/show-me"]
+reviewed_commit = "c976f697a0dd0ea98e9836908c6954f490674239"
+mode = "distill"
+notes = "Tracks interactive control-to-prompt HTML explorers and template patterns."

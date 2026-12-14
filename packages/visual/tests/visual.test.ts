@@ -25,7 +25,7 @@ describe("VisualKitTests", () => {
     expect(manifest["name"]).toBe("visual");
     expect(
       typeof manifest["version"] === "string" &&
-        manifest["version"].startsWith("0.3.0+dotfiles."),
+        /^\d+\.\d+\.\d+\+dotfiles\.\d{8}$/u.test(manifest["version"]),
     ).toBe(true);
     expect(manifest["description"]).toContain("effect-visual");
     expect(asRecord(manifest["interface"])["websiteURL"]).toBe(

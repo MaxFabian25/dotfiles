@@ -1,0 +1,21 @@
+public = true
+repository = "https://github.com/jxnl/dots.git"
+kind = "target"
+discover_skills = false
+note = "Tracks AI-generated code and writing audit heuristics."
+
+[[subscriptions]]
+id = "audit-ai-code"
+path = "agents/skills/audit-ai-code"
+targets = ["setup/packages/pstack.toml"]
+reviewed_commit = "34d197b7e2ede7c57d11b601250b42b8a2ae303a"
+mode = "distill"
+notes = "Tracks local-idiom-first review, shadow-API/boolean-mode-soup smells, and non-AI explanation framing."
+
+[[subscriptions]]
+id = "audit-ai-writing"
+path = "agents/skills/audit-ai-writing"
+targets = ["packages/prose/plugin/skills/prose"]
+reviewed_commit = "34d197b7e2ede7c57d11b601250b42b8a2ae303a"
+mode = "distill"
+notes = "Tracks audience-model diagnosis, leaked chatbot-token detection, and anti-detector-theater rules."

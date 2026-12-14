@@ -22,3 +22,7 @@
 ## Downloads
 
 - Download by clicking: pass `--download-path <scratch-directory>` on `open`, click the link, and wait for the file to appear there. In 0.39.1 the `download` command cancels every download on Windows ([vercel-labs/agent-browser#1659](https://github.com/vercel-labs/agent-browser/issues/1659)) and sends later clicks to its own directory. For several files from one signed-in site, fetch each inside the page and return it as base64 through `eval --stdin`, because Chrome blocks a site's second and later automatic downloads; stop a download loop after its first miss.
+
+## Web QA check report
+
+- When verifying an interactive web flow end to end, state a one-sentence target flow (`entry -> action -> expected result`), verify six checks (page identity, non-blank DOM, no framework error overlay, console health, screenshot evidence, and interaction proof), and report pass/fail per check alongside the captured screenshots.

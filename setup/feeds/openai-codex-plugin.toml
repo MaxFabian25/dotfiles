@@ -1,0 +1,21 @@
+public = true
+repository = "https://github.com/openai/codex-plugin-cc.git"
+kind = "target"
+discover_skills = true
+note = "Tracks official OpenAI GPT-5.4/Codex prompt contracts and result-handling discipline."
+
+[[subscriptions]]
+id = "gpt-5-4-prompting"
+path = "plugins/codex/skills/gpt-5-4-prompting"
+targets = ["setup/packages/pstack.toml"]
+reviewed_commit = "db52e28f4d9ded852ab3942cea316258ae4ef346"
+mode = "distill"
+notes = "Tracks XML prompt contracts and tightening contracts before escalating reasoning effort."
+
+[[subscriptions]]
+id = "codex-result-handling"
+path = "plugins/codex/skills/codex-result-handling"
+targets = ["setup/packages/pstack.toml"]
+reviewed_commit = "db52e28f4d9ded852ab3942cea316258ae4ef346"
+mode = "distill"
+notes = "Tracks evidence-boundary preservation and stop-after-review discipline."
