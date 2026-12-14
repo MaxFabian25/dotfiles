@@ -356,7 +356,7 @@ export class RehearsalFiles extends Files {
   }
 }
 
-// bytes.decode('utf-8') for TOML, and json.loads' own detection for JSON, which drops a UTF-8 byte order mark.
+// Strict UTF-8 decoding for managed TOML files, preserving a leading BOM unless dropped.
 function decoded(data: Uint8Array, dropBom: boolean): string {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: !dropBom }).decode(
     data,

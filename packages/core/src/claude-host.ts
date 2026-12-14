@@ -131,7 +131,12 @@ function withoutRef(source: Record<string, unknown>): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(source)) {
     if (key !== "ref") {
-      copy[key] = value;
+      Object.defineProperty(copy, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   return copy;
@@ -1074,7 +1079,9 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       seen.note(
         "unmodeled",
         `skillOverrides.${subject}`,
-        JSON.stringify(value),
+        JSON.stringify(value, (_key, item: unknown) =>
+          typeof item === "bigint" ? JSON.rawJSON(item.toString()) : item,
+        ),
       );
       continue;
     }

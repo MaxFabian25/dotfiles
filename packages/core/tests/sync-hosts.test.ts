@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
-import { inspectNativeMarketplace } from "../src/claude-host.ts";
+import { inspectNativeMarketplace, observeClaude } from "../src/claude-host.ts";
 import { GIT_BASE_ARGS, isPlainRecord } from "../src/host-state.ts";
 import { parseJson } from "../src/json-io.ts";
 import {
@@ -976,6 +976,66 @@ describe("marketplaces", () => {
     expect(bigIntDiff).toContain(
       "Native marketplace source disagrees with settings: skills",
     );
+
+    // Own "__proto__" keys on marketplace sources are preserved through withoutRef rather than mutating prototype.
+    const protoDiff = await Effect.runPromise(
+      inspectNativeMarketplace(
+        f.roots,
+        "skills",
+        jsonObj(
+          `{"source":{"source":"git","url":${JSON.stringify(upstream)},"ref":${JSON.stringify(newCommit)},"__proto__":{"a":1}},"autoUpdate":false}`,
+        ),
+        jsonObj(
+          `{"source":{"source":"git","url":${JSON.stringify(upstream)},"ref":${JSON.stringify(newCommit)},"__proto__":{"a":2}},"installLocation":${JSON.stringify(cache)},"autoUpdate":false}`,
+        ),
+      ).pipe(Effect.provide(HOST_LAYERS)),
+    ).then(
+      () => "ok",
+      (error: unknown) =>
+        String(error instanceof Error ? error.message : error),
+    );
+    expect(protoDiff).toContain(
+      "Native marketplace source disagrees with settings: skills",
+    );
+
+    // observeClaude serializes bigint values inside unmodeled skillOverrides without crashing
+    // and marks invalid UTF-8 settings.json as unread instead of substituting U+FFFD.
+    const claudeCli =
+      f.device.hosts.find((h) => h.host === "claude")?.cli ?? [];
+    const emptyRequest = {
+      trees: new Set<string>(),
+      skills: new Set<string>(),
+      everything: false,
+      disables: new Set<string>(),
+    };
+    fs.writeFileSync(
+      settingsPath,
+      '{"skillOverrides":{"demo":{"since":9007199254740993}}}\n',
+      "utf8",
+    );
+    const bigIntObs = await Effect.runPromise(
+      observeClaude(f.roots, claudeCli, emptyRequest).pipe(
+        Effect.provide(HOST_LAYERS),
+      ),
+    );
+    expect(bigIntObs.notes).toContainEqual({
+      host: "claude",
+      kind: "unmodeled",
+      subject: "skillOverrides.demo",
+      detail: '{"since":9007199254740993}',
+    });
+    fs.writeFileSync(
+      settingsPath,
+      new Uint8Array([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]),
+    );
+    const badUtf8Obs = await Effect.runPromise(
+      observeClaude(f.roots, claudeCli, emptyRequest).pipe(
+        Effect.provide(HOST_LAYERS),
+      ),
+    );
+    expect(
+      badUtf8Obs.unknown.some((u) => u.source === f.roots.tokens(settingsPath)),
+    ).toBe(true);
 
     // Registration files encoded with UTF-8 BOM or UTF-16LE BOM are read consistently.
     for (const encoding of ["utf8", "utf16le"] as const) {

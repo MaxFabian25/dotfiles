@@ -97,9 +97,16 @@ function stripBom(data: Uint8Array): {
     data[0] === 0xef &&
     data[1] === 0xbb &&
     data[2] === 0xbf;
-  const decoded = new TextDecoder("utf-8").decode(
-    hasBom ? data.subarray(3) : data,
-  );
+  let decoded: string;
+  try {
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(
+      hasBom ? data.subarray(3) : data,
+    );
+  } catch (error) {
+    throw new ConfigurationError({
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
   return { text: decoded, hasBom };
 }
 

@@ -130,6 +130,12 @@ export function equalJson(a: unknown, b: unknown): boolean {
   if (a === b || (Number.isNaN(a) && Number.isNaN(b))) {
     return true;
   }
+  if (typeof a === "number" && typeof b === "bigint") {
+    return Number.isInteger(a) && BigInt(a) === b;
+  }
+  if (typeof a === "bigint" && typeof b === "number") {
+    return Number.isInteger(b) && a === BigInt(b);
+  }
   if (Array.isArray(a) || Array.isArray(b)) {
     return (
       Array.isArray(a) &&
@@ -139,10 +145,16 @@ export function equalJson(a: unknown, b: unknown): boolean {
     );
   }
   if (isPlainRecord(a) && isPlainRecord(b)) {
-    const keys = Object.keys(a);
+    const keysA = Object.keys(a).filter((key) => a[key] !== undefined);
+    const keysB = Object.keys(b).filter((key) => b[key] !== undefined);
     return (
-      keys.length === Object.keys(b).length &&
-      keys.every((key) => Object.hasOwn(b, key) && equalJson(a[key], b[key]))
+      keysA.length === keysB.length &&
+      keysA.every(
+        (key) =>
+          Object.hasOwn(b, key) &&
+          b[key] !== undefined &&
+          equalJson(a[key], b[key]),
+      )
     );
   }
   return false;
