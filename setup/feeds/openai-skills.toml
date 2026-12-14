@@ -1,0 +1,21 @@
+public = true
+repository = "https://github.com/openai/skills.git"
+kind = "target"
+discover_skills = false
+note = "Tracks curated PR-authoring and review-comment skills from openai/skills."
+
+[[subscriptions]]
+id = "yeet"
+path = "skills/.curated/yeet"
+targets = ["packages/visual/plugin/skills/visual-pr"]
+reviewed_commit = "49f948faa9258a0c61caceaf225e179651397431"
+mode = "distill"
+notes = "Tracks PR template discovery, net-diff PR prose discipline, and draft-state preservation."
+
+[[subscriptions]]
+id = "gh-address-comments"
+path = "skills/.curated/gh-address-comments"
+targets = ["setup/packages/pstack.toml"]
+reviewed_commit = "49f948faa9258a0c61caceaf225e179651397431"
+mode = "distill"
+notes = "Tracks GitHub PR review-comment fetching and resolution workflows."

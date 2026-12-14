@@ -1,0 +1,13 @@
+public = true
+repository = "https://github.com/vercel-labs/before-and-after.git"
+kind = "target"
+discover_skills = true
+note = "Tracks PR before/after screenshot alignment and video comparison mechanics."
+
+[[subscriptions]]
+id = "before-and-after"
+path = "skill"
+targets = ["packages/visual/plugin/skills/visual-pr", "skills/browser-and-computer-use"]
+reviewed_commit = "8306d34f459b6704e08e6adb5829fcddb0dc3557"
+mode = "distill"
+notes = "Tracks DOM-only bottom padding, GitHub PR video attachment workflow, and idempotent comparison blocks."

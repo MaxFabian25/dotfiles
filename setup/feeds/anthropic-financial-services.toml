@@ -1,0 +1,37 @@
+public = true
+repository = "https://github.com/anthropics/financial-services.git"
+kind = "target"
+discover_skills = false
+note = "Tracks vendor-agnostic financial modeling QC and watches institutional finance playbooks (excludes vendor-locked LSEG and S&P Global plugins)."
+
+[[subscriptions]]
+id = "financial-analysis"
+path = "plugins/vertical-plugins/financial-analysis"
+targets = ["packages/prose/plugin/skills/decks", "packages/prose/plugin/skills/charts"]
+reviewed_commit = "574ed3624aebd0418c7e96cd101262f30210ab26"
+mode = "distill"
+notes = "Tracks workbook model-integrity checks and slide number-normalization playbooks."
+
+[[subscriptions]]
+id = "equity-research"
+path = "plugins/vertical-plugins/equity-research"
+targets = []
+reviewed_commit = "574ed3624aebd0418c7e96cd101262f30210ab26"
+mode = "discovery"
+notes = "Discovery watch for institutional equity valuation and earnings workflows."
+
+[[subscriptions]]
+id = "investment-banking"
+path = "plugins/vertical-plugins/investment-banking"
+targets = []
+reviewed_commit = "574ed3624aebd0418c7e96cd101262f30210ab26"
+mode = "discovery"
+notes = "Discovery watch for M&A modeling and pitch-book layout workflows."
+
+[[subscriptions]]
+id = "private-equity"
+path = "plugins/vertical-plugins/private-equity"
+targets = []
+reviewed_commit = "574ed3624aebd0418c7e96cd101262f30210ab26"
+mode = "discovery"
+notes = "Discovery watch for PE unit-economics and IC-memo playbooks."

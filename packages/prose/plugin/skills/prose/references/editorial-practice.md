@@ -45,6 +45,20 @@ passage out unless the user restores it.
 Fix a reviewer's finding in the passage that carries it. Add a caveat only when no existing passage
 can carry the limit, and check first that the piece does not already state it.
 
+## Bounded substantive edits
+
+Before a substantive chapter or section rewrite (more than a typo or single-sentence fix), agree a
+brief edit contract in conversation covering the section's role in the argument, its core claim
+(which must not broaden), the sources in scope, forbidden claims or scope leaks, and explicit
+*may change* versus *must not change* boundaries (never altering quoted spans).
+
+After the edit, check and report what changed, whether the core claim broadened (quoting before and
+after if it did), and whether anything forbidden entered the text. After three failed revision
+attempts on the same contract, stop patching: diagnose whether the failure stems from an
+underspecified request, wrong scope requiring structural reorganisation, an evidence gap, or a
+drifted spine, and offer to rewrite the contract, widen scope deliberately, or drop the change
+rather than writing a fourth patch under the old contract.
+
 ## Voice samples
 
 Use a sample supplied for voice matching to guide vocabulary, rhythm, punctuation, and formality

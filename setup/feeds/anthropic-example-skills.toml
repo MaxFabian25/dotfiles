@@ -1,0 +1,13 @@
+public = true
+repository = "https://github.com/anthropics/skills.git"
+kind = "discovery"
+discover_skills = true
+note = "Discovery watch for official Anthropic skill-authoring and incubation patterns."
+
+[[subscriptions]]
+id = "example-skills"
+path = "skills"
+targets = []
+reviewed_commit = "dbd4588f9e1033efb41dad4bef2f7947c8993d44"
+mode = "discovery"
+notes = "Watches doc-coauthoring, skill-creator, mcp-builder, and newly added incubation skills."

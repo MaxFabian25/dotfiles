@@ -2,7 +2,7 @@ public = true
 repository = "https://github.com/humanlayer/skills.git"
 kind = "target"
 discover_skills = true
-note = "Upstream provenance feed for owned packages/visual (show-me and visual-pr)."
+note = "Upstream provenance feed for owned packages/visual (show-me, visual-pr), agent-instructions authoring (improve-claude-md), and recurring CI control loops (design-control-loop)."
 
 [[subscriptions]]
 id = "show-me"
@@ -18,4 +18,20 @@ path = "plugins/visual-pr/skills/visual-pr"
 targets = ["packages/visual/plugin/skills/visual-pr"]
 reviewed_commit = "653b6411c1f70c275a18e37673b042ff99f67ceb"
 mode = "distill"
-notes = "Tracks upstream PR-description template refinements for owned visual-visual-pr."
+notes = "Tracks upstream PR-description template refinements for owned visual-pr."
+
+[[subscriptions]]
+id = "improve-claude-md"
+path = "plugins/improve-claude-md/skills/improve-claude-md"
+targets = ["setup/packages/mattpocock-skills.toml"]
+reviewed_commit = "653b6411c1f70c275a18e37673b042ff99f67ceb"
+mode = "distill"
+notes = "Tracks conditional-attention XML blocks and instruction-pruning discipline for agent-facing docs."
+
+[[subscriptions]]
+id = "design-control-loop"
+path = "plugins/design-control-loop/skills/design-control-loop"
+targets = []
+reviewed_commit = "653b6411c1f70c275a18e37673b042ff99f67ceb"
+mode = "discovery"
+notes = "Discovery watch for recurring CI agentic control loops (subsumes retired build-iterated-agentic-loop)."
