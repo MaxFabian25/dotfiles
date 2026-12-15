@@ -337,7 +337,8 @@ export const cloneSnapshot = (
     fs.rmSync(to, { recursive: true, force: true });
     cowState.supported = false;
   }
-  copyTree(snapshot, to, new Set(), snapshot);
+  const realSnapshot = fs.realpathSync(snapshot);
+  copyTree(realSnapshot, to, new Set(), realSnapshot);
   return "copy";
 };
 
