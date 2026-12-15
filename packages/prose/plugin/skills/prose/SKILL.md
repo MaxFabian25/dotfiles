@@ -13,7 +13,9 @@ description: Draft, edit, or review English or Danish prose, such as reports, ac
 2. **Apply governing rules.** Follow [Authority and preservation](#authority-and-preservation),
    [House choices](#house-choices), and the rules in every opened reference.
 3. **Scan prose.** Before handing over English or Danish prose longer than a few paragraphs, run
-   `node scripts/scan_prose.mjs FILE` on the HTML, Markdown, or text file (add `--lang da` for Danish)
+   `bun --no-env-file --config=/dev/null scripts/scan_prose.mjs FILE` (use `--config=NUL` on
+   Windows, or `node scripts/scan_prose.mjs FILE` on Node 22+ where Bun is not installed) on the
+   HTML, Markdown, or text file (add `--lang da` for Danish)
    and settle each finding in context. It flags serial-comma gaps, British-spelling, date, clock,
    unit-spacing, and house-style slips, and filler, cliché, and conversational leftovers. Add
    `--no-serial-comma` when a style omits the serial comma, or `--us-english` when supplied or

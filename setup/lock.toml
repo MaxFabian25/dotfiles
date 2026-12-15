@@ -5,8 +5,8 @@ intent = "sha256:a1977d1be585976998961efcffe9d2085c032fd5ce132f001c82305da6e9db2
 placements = { agents = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d", claude = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d" }
 
 [browser-and-computer-use]
-intent = "sha256:76ca393e36020246fb7bacd8721d0ef778ce546042b5395a31a5e379aec29013"
-placements = { agents = "sha256:4f3404ddd3489d7db4d3a7a75186683f6b347461d66dc369c30cb50be1b6e1ee", claude = "sha256:4f3404ddd3489d7db4d3a7a75186683f6b347461d66dc369c30cb50be1b6e1ee" }
+intent = "sha256:d257413b379a14da38dfc38868fa1624bd3e5476093300d8ed280bd75a4af065"
+placements = { agents = "sha256:cd7aa2e99d7a6677d1df1cd0c8cb4d394ba5c40406df72d6659ce35fef5f2dc3", claude = "sha256:cd7aa2e99d7a6677d1df1cd0c8cb4d394ba5c40406df72d6659ce35fef5f2dc3" }
 
 [cli-creator]
 intent = "sha256:8ef4f4dea04b0a2ecd893c00c8b50ea9d257ad44f2fa1fb73324b8142825a302"
@@ -45,9 +45,9 @@ intent = "sha256:32f1e6cc3600002f134f86a84f8357bb3580a18cf77fbb11862de995be2924f
 placements = { agents = "sha256:eb1d21d5ed18854a173937f1cf7eff8b216f09f335adee51c4e75cf082598aab", claude = "sha256:eb1d21d5ed18854a173937f1cf7eff8b216f09f335adee51c4e75cf082598aab" }
 
 [prose]
-intent = "sha256:ab88151f082c1e09a0dbb1f6b2f178695e16415a1755bf721b73a09edde7d2e8"
-codex = { version = "0.4.8+dotfiles.20261215.explicit.1c7759351648b324", tree = "sha256:634f159524e0eb5d429ebeac05dc1cc10415d633ee6e530377928bb1b38d7844" }
-claude = { version = "0.4.8+codex-aligned.6c2cc7455ab8", tree = "sha256:15e92d778b79b5d1d6dcc633a8434e156470a1a685c6f535ff236214141962a2" }
+intent = "sha256:afc70fb7e84a5beca3536cbba50de0fe4bd7bb55f70a5c391dcea1434d9959d6"
+codex = { version = "0.4.8+dotfiles.20261215.explicit.cff11d1c23c2d7e3", tree = "sha256:2639ef0b095ede4af91c1d6ee8cca074134fd8cda7e403eca18a1da88cc8a900" }
+claude = { version = "0.4.8+codex-aligned.d07b222970b5", tree = "sha256:58b6747b116ec1ba0029be687482681af9eb840a085ef6712c5581ae3f7f408f" }
 
 [pstack]
 intent = "sha256:553f08b0f97458a61462506cd851c4d2929be1f354cfe9a4856a94e545af8140"

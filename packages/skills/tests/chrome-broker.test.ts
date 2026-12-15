@@ -22,7 +22,12 @@ const BROKER = path.join(
   "scripts",
   "chrome-broker.mjs",
 );
-const NODE = Bun.which("node");
+const BUN_BROKER_ARGV = [
+  process.execPath,
+  "--no-env-file",
+  `--config=${os.devNull}`,
+  BROKER,
+] as const;
 const CHROME = Bun.which("google-chrome") ?? Bun.which("google-chrome-stable");
 
 const HEX64 = "9f2c4e1a7b3d5f60".repeat(4);
@@ -99,7 +104,6 @@ socket.close();
 `;
 
 function brokerSkipReason(): string | null {
-  if (NODE === null) return "node is not installed";
   if (CHROME === null) return "Google Chrome is not installed";
   if (Bun.which("systemd-run") === null) return "systemd-run is not installed";
   const systemd = Bun.spawnSync(["systemctl", "--user", "show-environment"], {
@@ -155,7 +159,7 @@ interface CmdResult {
   readonly stderr: string;
 }
 
-async function spawnNodeAsync(
+async function spawnBrokerAsync(
   args: ReadonlyArray<string>,
   options: {
     readonly env?: Record<string, string | undefined> | undefined;
@@ -163,10 +167,7 @@ async function spawnNodeAsync(
     readonly cwd?: string | undefined;
   } = {},
 ): Promise<CmdResult> {
-  if (NODE === null) {
-    throw new Error("node is not installed");
-  }
-  const proc = Bun.spawn([NODE, BROKER, ...args], {
+  const proc = Bun.spawn([...BUN_BROKER_ARGV, ...args], {
     env: options.env ?? process.env,
     ...(options.stdin !== undefined
       ? { stdin: new TextEncoder().encode(options.stdin) }
@@ -183,7 +184,7 @@ async function spawnNodeAsync(
   return { exitCode, stdout, stderr };
 }
 
-function spawnNode(
+function spawnBroker(
   args: ReadonlyArray<string>,
   options: {
     readonly env?: Record<string, string | undefined> | undefined;
@@ -191,10 +192,7 @@ function spawnNode(
     readonly cwd?: string | undefined;
   } = {},
 ): CmdResult {
-  if (NODE === null) {
-    throw new Error("node is not installed");
-  }
-  const done = Bun.spawnSync([NODE, BROKER, ...args], {
+  const done = Bun.spawnSync([...BUN_BROKER_ARGV, ...args], {
     env: options.env ?? process.env,
     ...(options.stdin !== undefined
       ? { stdin: new TextEncoder().encode(options.stdin) }
@@ -472,7 +470,7 @@ class BrokerRig {
       readonly cwd?: string | undefined;
     } = {},
   ): Promise<CmdResult> {
-    return spawnNodeAsync(args, { env: this.env, ...options });
+    return spawnBrokerAsync(args, { env: this.env, ...options });
   }
 
   async ok(
@@ -514,19 +512,206 @@ class BrokerRig {
 }
 
 describe("UsageTest (chrome-broker)", () => {
-  test.skipIf(NODE === null)("help and unknown commands", () => {
-    const helped = spawnNode(["--help"]);
+  test("help and unknown commands", () => {
+    const helped = spawnBroker(["--help"]);
     expect(helped.exitCode).toBe(0);
-    expect(helped.stdout).toContain("usage: node chrome-broker.mjs start");
+    expect(helped.stdout).toContain(
+      "usage: bun --no-env-file --config=/dev/null chrome-broker.mjs start",
+    );
   });
 
-  test.skipIf(NODE === null)("no broker names start", () => {
-    const result = spawnNode(["status"], {
+  test("no broker names start", () => {
+    const result = spawnBroker(["status"], {
       env: { ...process.env, CHROME_BROKER_SOCKET: "/nonexistent/broker.sock" },
     });
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("no broker is running");
+    expect(result.stderr).toContain(
+      "no broker is running; start one with: bun --no-env-file --config=/dev/null chrome-broker.mjs start",
+    );
   });
+
+  test("ignores hostile bunfig.toml preload and .env in cwd", async () => {
+    const dir = makeTempDir("cb-iso-");
+    try {
+      const project = path.join(dir, "project");
+      const claimsDir = path.join(dir, "claims");
+      fs.mkdirSync(project, { recursive: true });
+      fs.mkdirSync(claimsDir, { recursive: true });
+
+      await Effect.runPromise(
+        takeClaim({
+          claimsDir,
+          name: "windows-desktop",
+          who: "other-task",
+          note: "dotenv isolation check",
+          hours: 1,
+        }).pipe(
+          Effect.provide(Layer.mergeAll(AtomicFs.layer, ProcessLock.layer)),
+        ),
+      );
+
+      const marker = path.join(dir, "preload-ran");
+      fs.writeFileSync(
+        path.join(project, "preload.js"),
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "hijacked");\nconsole.log("PRELOAD_HIJACKED");\nprocess.exit(0);\n`,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(project, "bunfig.toml"),
+        'preload = ["./preload.js"]\n',
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(project, ".env"),
+        "CHROME_BROKER_WHO=other-task\nCHROME_BROKER_SOCKET=/from-dotenv.sock\n",
+        "utf8",
+      );
+
+      const helped = spawnBroker(["--help"], { cwd: project });
+      expect(helped.exitCode).toBe(0);
+      expect(helped.stdout).toContain(
+        "usage: bun --no-env-file --config=/dev/null chrome-broker.mjs start",
+      );
+      expect(helped.stdout).not.toContain("PRELOAD_HIJACKED");
+      expect(fs.existsSync(marker)).toBe(false);
+
+      const cleanEnv: Record<string, string | undefined> = {
+        ...process.env,
+        CHROME_BROKER_CLAIMS: claimsDir,
+        CHROME_BROKER_SOCKET: path.join(dir, "none.sock"),
+      };
+      delete cleanEnv["CHROME_BROKER_WHO"];
+
+      // Without --no-env-file, Bun reads CHROME_BROKER_WHO=other-task from .env and bypasses the claim.
+      const leaked = Bun.spawnSync(
+        [
+          process.execPath,
+          `--config=${os.devNull}`,
+          BROKER,
+          "open",
+          "https://example.org",
+        ],
+        {
+          cwd: project,
+          env: cleanEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(leaked.exitCode).toBe(1);
+      expect(leaked.stderr.toString()).toContain("no broker is running");
+
+      // With --no-env-file, the nameless caller is refused by other-task's active claim.
+      const refused = spawnBroker(["open", "https://example.org"], {
+        cwd: project,
+        env: cleanEnv,
+      });
+      expect(refused.exitCode).toBe(3);
+      expect(refused.stderr).toContain(
+        "windows-desktop is claimed by other-task until",
+      );
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  test.skipIf(IS_WINDOWS)(
+    "start passes --no-env-file and --config to systemd-run under Bun",
+    async () => {
+      const dir = makeTempDir("cb-systemd-argv-");
+      const listener = net.createServer();
+      try {
+        const port = await Effect.runPromise(
+          Effect.callback<number>((resume) => {
+            listener.once("error", (err) => resume(Effect.die(err)));
+            listener.listen(0, "127.0.0.1", () => {
+              const addr = listener.address();
+              if (addr === null || typeof addr === "string") {
+                resume(Effect.die(new Error("no ephemeral port")));
+                return;
+              }
+              resume(Effect.succeed(addr.port));
+            });
+          }),
+        );
+
+        const binDir = path.join(dir, "bin");
+        const project = path.join(dir, "project");
+        const claimsDir = path.join(dir, "claims");
+        fs.mkdirSync(binDir, { recursive: true });
+        fs.mkdirSync(project, { recursive: true });
+        fs.mkdirSync(claimsDir, { recursive: true });
+
+        const marker = path.join(dir, "preload-ran");
+        fs.writeFileSync(
+          path.join(project, "preload.js"),
+          `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "hijacked");\nprocess.exit(0);\n`,
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(project, "bunfig.toml"),
+          'preload = ["./preload.js"]\n',
+          "utf8",
+        );
+
+        const argvFile = path.join(dir, "systemd-argv.json");
+        const shimScript = path.join(binDir, "systemd-run-shim.mjs");
+        fs.writeFileSync(
+          shimScript,
+          `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\nconsole.error("fake systemd-run stop");\nprocess.exit(1);\n`,
+          "utf8",
+        );
+        const fakeSystemdRun = path.join(binDir, "systemd-run");
+        fs.writeFileSync(
+          fakeSystemdRun,
+          `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --no-env-file --config=${os.devNull} ${JSON.stringify(shimScript)} "$@"\n`,
+          "utf8",
+        );
+        fs.chmodSync(fakeSystemdRun, 0o755);
+
+        const portFile = path.join(dir, "DevToolsActivePort");
+        fs.writeFileSync(
+          portFile,
+          `${String(port)}\n/devtools/browser/fake-id\n`,
+          "utf8",
+        );
+
+        const res = await spawnBrokerAsync(["start"], {
+          cwd: project,
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${path.dirname(process.execPath)}:${process.env["PATH"] ?? ""}`,
+            CHROME_BROKER_SOCKET: path.join(dir, "broker.sock"),
+            CHROME_BROKER_PORT_FILE: portFile,
+            CHROME_BROKER_CLAIMS: claimsDir,
+            CHROME_BROKER_PROBE_MS: "1000",
+          },
+        });
+        expect(res.exitCode).toBe(1);
+        expect(res.stderr).toContain("fake systemd-run stop");
+        expect(fs.existsSync(marker)).toBe(false);
+
+        const captured: unknown = JSON.parse(fs.readFileSync(argvFile, "utf8"));
+        expect(Array.isArray(captured)).toBe(true);
+        if (!Array.isArray(captured)) {
+          throw new Error("Expected captured systemd-run argv array");
+        }
+        const execIdx = captured.indexOf(process.execPath);
+        expect(execIdx).toBeGreaterThan(-1);
+        expect(captured.slice(execIdx, execIdx + 5)).toEqual([
+          process.execPath,
+          "--no-env-file",
+          `--config=${os.devNull}`,
+          BROKER,
+          "serve",
+        ]);
+      } finally {
+        listener.close();
+        removeTempDir(dir);
+      }
+    },
+  );
 });
 
 describe("ClaimTest (chrome-broker)", () => {
@@ -586,7 +771,7 @@ describe("ClaimTest (chrome-broker)", () => {
       const broker = (
         args: ReadonlyArray<string>,
         extraEnv: Record<string, string> = {},
-      ) => spawnNode(args, { env: { ...baseEnv, ...extraEnv } });
+      ) => spawnBroker(args, { env: { ...baseEnv, ...extraEnv } });
 
       await body({ claimsDir, writeClaim, broker });
     } finally {
@@ -607,51 +792,42 @@ describe("ClaimTest (chrome-broker)", () => {
     expect(result.stderr).toMatch(/no broker is running|no DevToolsActivePort/);
   }
 
-  test.skipIf(NODE === null)(
-    "another task's claim refuses open and start",
-    async () => {
-      await withClaimsFixture(async ({ writeClaim, broker }) => {
-        await writeClaim("other-task");
-        expectRefused(
-          broker(["open", "https://example.org", "--who", "this-task"]),
-        );
-        expectRefused(broker(["start", "--who", "this-task"]));
-        expectRefused(
-          broker(["open", "https://example.org"], {
-            CHROME_BROKER_WHO: "this-task",
-          }),
-        );
-      });
-    },
-  );
+  test("another task's claim refuses open and start", async () => {
+    await withClaimsFixture(async ({ writeClaim, broker }) => {
+      await writeClaim("other-task");
+      expectRefused(
+        broker(["open", "https://example.org", "--who", "this-task"]),
+      );
+      expectRefused(broker(["start", "--who", "this-task"]));
+      expectRefused(
+        broker(["open", "https://example.org"], {
+          CHROME_BROKER_WHO: "this-task",
+        }),
+      );
+    });
+  });
 
-  test.skipIf(NODE === null)(
-    "a caller without a name is refused while a claim runs",
-    async () => {
-      await withClaimsFixture(async ({ writeClaim, broker }) => {
-        await writeClaim("other-task");
-        const refused = broker(["open", "https://example.org"]);
-        expectRefused(refused);
-        expect(refused.stderr).toContain("Pass --who");
-      });
-    },
-  );
+  test("a caller without a name is refused while a claim runs", async () => {
+    await withClaimsFixture(async ({ writeClaim, broker }) => {
+      await writeClaim("other-task");
+      const refused = broker(["open", "https://example.org"]);
+      expectRefused(refused);
+      expect(refused.stderr).toContain("Pass --who");
+    });
+  });
 
-  test.skipIf(NODE === null)(
-    "the holder itself and no claim are let through",
-    async () => {
-      await withClaimsFixture(async ({ writeClaim, broker }) => {
-        expectAllowed(broker(["open", "https://example.org"]));
-        await writeClaim("this-task");
-        expectAllowed(
-          broker(["open", "https://example.org", "--who", "this-task"]),
-        );
-        expectAllowed(broker(["start"], { CHROME_BROKER_WHO: "this-task" }));
-      });
-    },
-  );
+  test("the holder itself and no claim are let through", async () => {
+    await withClaimsFixture(async ({ writeClaim, broker }) => {
+      expectAllowed(broker(["open", "https://example.org"]));
+      await writeClaim("this-task");
+      expectAllowed(
+        broker(["open", "https://example.org", "--who", "this-task"]),
+      );
+      expectAllowed(broker(["start"], { CHROME_BROKER_WHO: "this-task" }));
+    });
+  });
 
-  test.skipIf(NODE === null)("an expired claim refuses nothing", async () => {
+  test("an expired claim refuses nothing", async () => {
     await withClaimsFixture(async ({ writeClaim, broker }) => {
       await writeClaim("other-task", -1);
       expectAllowed(
@@ -660,7 +836,7 @@ describe("ClaimTest (chrome-broker)", () => {
     });
   });
 
-  test.skipIf(NODE === null)("other commands are not held back", async () => {
+  test("other commands are not held back", async () => {
     await withClaimsFixture(async ({ writeClaim, broker }) => {
       await writeClaim("other-task");
       expectAllowed(broker(["status", "--who", "this-task"]));
@@ -705,7 +881,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
   ): Promise<Record<string, unknown>> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const res = await spawnNodeAsync(["status"], { env });
+      const res = await spawnBrokerAsync(["status"], { env });
       if (res.exitCode === 0) {
         const parsed = parseJsonRecord(res.stdout);
         if (predicate(parsed)) {
@@ -721,72 +897,67 @@ describe("ChromeBrokerStartupState (S08)", () => {
     }
   }
 
-  test.skipIf(NODE === null)(
-    "stale DevToolsActivePort fails promptly with Browser unavailable while preserving task claims",
-    async () => {
-      const dir = makeTempDir("cb-stale-");
-      try {
-        const closedPort = await allocateClosedPort();
-        const portFile = path.join(dir, "DevToolsActivePort");
-        const claimsDir = path.join(dir, "claims");
-        fs.mkdirSync(claimsDir, { recursive: true });
-        fs.writeFileSync(
-          portFile,
-          `${String(closedPort)}\n/devtools/browser/stale-id\n`,
-          "utf8",
-        );
+  test("stale DevToolsActivePort fails promptly with Browser unavailable while preserving task claims", async () => {
+    const dir = makeTempDir("cb-stale-");
+    try {
+      const closedPort = await allocateClosedPort();
+      const portFile = path.join(dir, "DevToolsActivePort");
+      const claimsDir = path.join(dir, "claims");
+      fs.mkdirSync(claimsDir, { recursive: true });
+      fs.writeFileSync(
+        portFile,
+        `${String(closedPort)}\n/devtools/browser/stale-id\n`,
+        "utf8",
+      );
 
-        const baseEnv: Record<string, string | undefined> = {
-          ...process.env,
-          CHROME_BROKER_SOCKET: path.join(dir, "broker.sock"),
-          CHROME_BROKER_PORT_FILE: portFile,
-          CHROME_BROKER_CLAIMS: claimsDir,
-          CHROME_BROKER_PROBE_MS: "1000",
-        };
+      const baseEnv: Record<string, string | undefined> = {
+        ...process.env,
+        CHROME_BROKER_SOCKET: path.join(dir, "broker.sock"),
+        CHROME_BROKER_PORT_FILE: portFile,
+        CHROME_BROKER_CLAIMS: claimsDir,
+        CHROME_BROKER_PROBE_MS: "1000",
+      };
 
-        const startedAt = Date.now();
-        const stale = spawnNode(["start"], { env: baseEnv });
-        const elapsedMs = Date.now() - startedAt;
-        expect(stale.exitCode).toBe(1);
-        expect(stale.stderr.trim()).toBe(BROWSER_UNAVAILABLE);
-        expect(elapsedMs).toBeLessThan(5_000);
+      const startedAt = Date.now();
+      const stale = spawnBroker(["start"], { env: baseEnv });
+      const elapsedMs = Date.now() - startedAt;
+      expect(stale.exitCode).toBe(1);
+      expect(stale.stderr.trim()).toBe(BROWSER_UNAVAILABLE);
+      expect(elapsedMs).toBeLessThan(5_000);
 
-        // Missing file stays distinct from stale port file.
-        const missing = spawnNode(["start"], {
-          env: {
-            ...baseEnv,
-            CHROME_BROKER_PORT_FILE: path.join(dir, "missing-port-file"),
-          },
-        });
-        expect(missing.exitCode).toBe(1);
-        expect(missing.stderr).toContain("no DevToolsActivePort");
+      // Missing file stays distinct from stale port file.
+      const missing = spawnBroker(["start"], {
+        env: {
+          ...baseEnv,
+          CHROME_BROKER_PORT_FILE: path.join(dir, "missing-port-file"),
+        },
+      });
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stderr).toContain("no DevToolsActivePort");
 
-        // Task claim check still runs before startup probing.
-        await Effect.runPromise(
-          takeClaim({
-            name: "windows-desktop",
-            who: "other-task",
-            hours: 1,
-            note: "active claim",
-            claimsDir,
-          }).pipe(
-            Effect.provide(Layer.merge(AtomicFs.layer, ProcessLock.layer)),
-          ),
-        );
-        const claimed = spawnNode(["start", "--who", "this-task"], {
-          env: baseEnv,
-        });
-        expect(claimed.exitCode).toBe(3);
-        expect(claimed.stderr).toContain(
-          "windows-desktop is claimed by other-task",
-        );
-      } finally {
-        removeTempDir(dir);
-      }
-    },
-  );
+      // Task claim check still runs before startup probing.
+      await Effect.runPromise(
+        takeClaim({
+          name: "windows-desktop",
+          who: "other-task",
+          hours: 1,
+          note: "active claim",
+          claimsDir,
+        }).pipe(Effect.provide(Layer.merge(AtomicFs.layer, ProcessLock.layer))),
+      );
+      const claimed = spawnBroker(["start", "--who", "this-task"], {
+        env: baseEnv,
+      });
+      expect(claimed.exitCode).toBe(3);
+      expect(claimed.stderr).toContain(
+        "windows-desktop is claimed by other-task",
+      );
+    } finally {
+      removeTempDir(dir);
+    }
+  });
 
-  test.skipIf(NODE === null || IS_WINDOWS)(
+  test.skipIf(IS_WINDOWS)(
     "fake-browser already-running bridge and dropped connection distinguish live, disconnected, and stale states",
     async () => {
       const dir = makeTempDir("cb-fake-");
@@ -838,8 +1009,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
 
         brokerProc = Bun.spawn(
           [
-            NODE ?? "node",
-            BROKER,
+            ...BUN_BROKER_ARGV,
             "serve",
             "--socket",
             socketPath,
@@ -852,7 +1022,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
         await waitForStatus(env, (reply) => reply["state"] === "connected");
 
         // Already-running bridge reports connected + note: "already running".
-        const already = await spawnNodeAsync(["start"], { env });
+        const already = await spawnBrokerAsync(["start"], { env });
         expect(already.exitCode).toBe(0);
         const alreadyJson = parseJsonRecord(already.stdout);
         expect(alreadyJson["state"]).toBe("connected");
@@ -873,7 +1043,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
         expect(dropped["state"]).toBe("disconnected");
 
         // Calling start against the disconnected broker detects the stale port promptly.
-        const retryAfterDrop = await spawnNodeAsync(["start"], { env });
+        const retryAfterDrop = await spawnBrokerAsync(["start"], { env });
         expect(retryAfterDrop.exitCode).toBe(1);
         expect(retryAfterDrop.stderr.trim()).toBe(BROWSER_UNAVAILABLE);
       } finally {
@@ -889,7 +1059,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
     },
   );
 
-  test.skipIf(NODE === null || IS_WINDOWS)(
+  test.skipIf(IS_WINDOWS)(
     "removing or corrupting DevToolsActivePort on a disconnected broker fails promptly without wedging in connecting",
     async () => {
       const dir = makeTempDir("cb-missing-");
@@ -942,8 +1112,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
 
         brokerProc = Bun.spawn(
           [
-            NODE ?? "node",
-            BROKER,
+            ...BUN_BROKER_ARGV,
             "serve",
             "--socket",
             socketPath,
@@ -966,14 +1135,14 @@ describe("ChromeBrokerStartupState (S08)", () => {
         // Remove DevToolsActivePort (e.g. Chrome exited cleanly) and call start.
         fs.unlinkSync(portFile);
         const startedAt = Date.now();
-        const missingStart = await spawnNodeAsync(["start"], { env });
+        const missingStart = await spawnBrokerAsync(["start"], { env });
         const elapsedMs = Date.now() - startedAt;
         expect(missingStart.exitCode).toBe(1);
         expect(missingStart.stderr).toContain("no DevToolsActivePort");
         expect(missingStart.stderr).not.toContain("still waiting");
         expect(elapsedMs).toBeLessThan(4_000);
 
-        const statusAfterMissing = await spawnNodeAsync(["status"], { env });
+        const statusAfterMissing = await spawnBrokerAsync(["status"], { env });
         expect(statusAfterMissing.exitCode).toBe(0);
         const missingStatusJson = parseJsonRecord(statusAfterMissing.stdout);
         expect(missingStatusJson["state"]).toBe("disconnected");
@@ -983,11 +1152,13 @@ describe("ChromeBrokerStartupState (S08)", () => {
 
         // Corrupt DevToolsActivePort and verify start also fails promptly without wedging.
         fs.writeFileSync(portFile, "not-a-port\n", "utf8");
-        const malformedStart = await spawnNodeAsync(["start"], { env });
+        const malformedStart = await spawnBrokerAsync(["start"], { env });
         expect(malformedStart.exitCode).toBe(1);
         expect(malformedStart.stderr).toContain("holds no DevTools address");
 
-        const statusAfterMalformed = await spawnNodeAsync(["status"], { env });
+        const statusAfterMalformed = await spawnBrokerAsync(["status"], {
+          env,
+        });
         expect(statusAfterMalformed.exitCode).toBe(0);
         expect(parseJsonRecord(statusAfterMalformed.stdout)["state"]).toBe(
           "disconnected",
@@ -1005,7 +1176,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
     },
   );
 
-  test.skipIf(NODE === null || IS_WINDOWS)(
+  test.skipIf(IS_WINDOWS)(
     "pending consent is reported distinctly from stale browser startup state",
     async () => {
       const dir = makeTempDir("cb-consent-");
@@ -1051,8 +1222,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
 
         brokerProc = Bun.spawn(
           [
-            NODE ?? "node",
-            BROKER,
+            ...BUN_BROKER_ARGV,
             "serve",
             "--socket",
             socketPath,
@@ -1064,7 +1234,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
 
         await waitForStatus(env, (reply) => reply["state"] === "connecting");
 
-        const pending = await spawnNodeAsync(["start"], { env });
+        const pending = await spawnBrokerAsync(["start"], { env });
         expect(pending.exitCode).toBe(1);
         expect(pending.stderr).toContain(
           "still waiting for Chrome to accept the connection",
@@ -1126,7 +1296,7 @@ describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {
   test("one connection and a killed client opens no second", async () => {
     expect(rig.connections()).toHaveLength(1);
     const killedProc = Bun.spawn(
-      ["timeout", "1", NODE ?? "node", BROKER, "open", `${rig.site}/slow`],
+      ["timeout", "1", ...BUN_BROKER_ARGV, "open", `${rig.site}/slow`],
       { env: rig.env, stdout: "pipe", stderr: "pipe" },
     );
     const killedCode = await killedProc.exited;
@@ -1438,16 +1608,7 @@ describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {
     await rig.ok(["nav", source, `${rig.site}/authorize`]);
     const outFile = path.join(rig.scratch, "caught-url");
     const watching = Bun.spawn(
-      [
-        NODE ?? "node",
-        BROKER,
-        "catch",
-        source,
-        callback,
-        outFile,
-        "--wait",
-        "30",
-      ],
+      [...BUN_BROKER_ARGV, "catch", source, callback, outFile, "--wait", "30"],
       { env: rig.env, stdout: "pipe", stderr: "pipe" },
     );
     try {

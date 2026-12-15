@@ -1,6 +1,7 @@
+#!/usr/bin/env bun
 // Runs a cua-driver script from a file or stdin and prints only its console output and return value.
 // `cua-driver call run_script` needs the script wrapped in JSON and answers with a per-call log as well.
-// Usage: node cua-js.mjs [--session NAME] [--timeout-ms N] [--max-calls N] [--calls] [FILE]
+// Usage: bun --no-env-file --config=/dev/null cua-js.mjs [--session NAME] [--timeout-ms N] [--max-calls N] [--calls] [FILE] (use --config=NUL on native Windows)
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
@@ -15,7 +16,8 @@ for (let i = 0; i < args.length; i++) {
   else if (flag === "--timeout-ms") request.timeout_ms = Number(args[++i]);
   else if (flag === "--max-calls") request.max_calls = Number(args[++i]);
   else if (flag.startsWith("--") || file !== null) {
-    console.error("Usage: node cua-js.mjs [--session NAME] [--timeout-ms N] [--max-calls N] [--calls] [FILE]");
+    const nullConfig = process.platform === "win32" ? "NUL" : "/dev/null";
+    console.error(`Usage: bun --no-env-file --config=${nullConfig} cua-js.mjs [--session NAME] [--timeout-ms N] [--max-calls N] [--calls] [FILE]`);
     process.exit(2);
   } else file = flag;
 }

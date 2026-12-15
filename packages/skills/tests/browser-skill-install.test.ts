@@ -21,6 +21,8 @@ describe("BrowserSkillInstall", () => {
     const cases: ReadonlyArray<readonly [string, string]> = [
       ["read-page.md", "scripts/read_page.mjs URL..."],
       ["page-checks.md", "scripts/page_check.mjs <file-or-url>"],
+      ["page-checks.md", "scripts/cdp.mjs"],
+      ["cua-driver-hosts.md", "scripts/cua-js.mjs <file>"],
     ];
     for (const [document, command] of cases) {
       const text = fs.readFileSync(
@@ -33,17 +35,19 @@ describe("BrowserSkillInstall", () => {
 
   test("cross-platform examples explain the native windows null device", () => {
     const relatives = [
-      "browser-and-computer-use/references/maintenance.md",
-      "imagegen/SKILL.md",
-      "imagegen/references/cli.md",
-      "imagegen/references/image-api.md",
-      "imagegen/references/prompting.md",
-      "imagegen/references/sample-prompts.md",
-      "planted-error-checks/references/test-suites.md",
+      "skills/browser-and-computer-use/references/maintenance.md",
+      "skills/imagegen/SKILL.md",
+      "skills/imagegen/references/cli.md",
+      "skills/imagegen/references/image-api.md",
+      "skills/imagegen/references/prompting.md",
+      "skills/imagegen/references/sample-prompts.md",
+      "skills/planted-error-checks/references/test-suites.md",
+      "packages/prose/plugin/skills/prose/SKILL.md",
+      "packages/prose/plugin/skills/charts/SKILL.md",
     ];
     for (const relative of relatives) {
       const text = fs.readFileSync(
-        path.join(SKILLS, ...relative.split("/")),
+        path.join(REPO_ROOT, ...relative.split("/")),
         "utf8",
       );
       if (text.includes("--config=/dev/null")) {
