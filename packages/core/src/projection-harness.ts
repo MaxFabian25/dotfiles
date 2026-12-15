@@ -1126,7 +1126,10 @@ export function planProjection(options: {
 
     const permissions: Array<unknown> = [...retainedPerms];
     const mcpList = Array.isArray(rawSettings["mcp"]) ? rawSettings["mcp"] : [];
-    if (mcpList.includes("cua-driver")) {
+    if (
+      mcpList.includes("cua-driver") &&
+      profileHasCapability(profile, "cua", true)
+    ) {
       const cua = resolveCuaExecutable(roots, platform, kind, profile);
       fields.push([
         ["mcp", "cua-driver"],
@@ -1558,7 +1561,10 @@ export function planProjection(options: {
 
   const profileItems: Array<ConfigurationItem> = [];
   const mcpList = Array.isArray(rawSettings["mcp"]) ? rawSettings["mcp"] : [];
-  if (mcpList.includes("cua-driver")) {
+  if (
+    mcpList.includes("cua-driver") &&
+    profileHasCapability(profile, "cua", true)
+  ) {
     const cua = resolveCuaExecutable(roots, platform, kind, profile);
     const filtersPath = path.join(
       privateRepoRoot,

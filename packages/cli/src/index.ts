@@ -22,6 +22,8 @@ import {
   stateFolder,
   validateRuntime,
   verifyCodexRuntime,
+  DescriptionError,
+  HostProfileError,
   Install,
   LeakScanError,
   PackageBuilder,
@@ -194,7 +196,8 @@ const runDrift = Effect.fn("runDrift")(function* (
   const publicArg = parsedRes.parsed.values.get("--public");
   const privateArg = parsedRes.parsed.values.get("--private");
   const profileArg = parsedRes.parsed.values.get("--profile");
-  const publicOnly = parsedRes.parsed.booleans.has("--public-only");
+  const publicOnly =
+    parsedRes.parsed.booleans.has("--public-only") || isPublicOnlyEnv(env);
   if (publicOnly && privateArg !== undefined) {
     yield* Console.error(
       "Drift stopped: --public-only cannot be combined with --private",
@@ -210,25 +213,39 @@ const runDrift = Effect.fn("runDrift")(function* (
 
   const runEffect = Effect.gen(function* () {
     yield* refuseLinkedAgentHomes(env);
-    const roots = resolveRoots({
-      publicRoot: publicArg,
-      privateRoot: privateArg,
-      publicOnly: publicOnly ? true : undefined,
-      env,
+    const roots = yield* Effect.try({
+      try: () =>
+        resolveRoots({
+          publicRoot: publicArg,
+          privateRoot: privateArg,
+          publicOnly: publicOnly ? true : undefined,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof DescriptionError
+          ? error
+          : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const setup = yield* loadSetup(roots);
     const engineDir = path.dirname(path.resolve(roots.publicRoot));
     const deviceRoots = DeviceRoots.current({ engine: engineDir, env });
     const device = detectCurrentDevice({ roots: deviceRoots, env });
-    const profile = resolveHostProfile({
-      profiles: setup.profiles,
-      expectedUnmanaged: setup.expectedUnmanaged[device.deviceList],
-      accountHomes: setup.accountHomes[device.deviceList],
-      platform: device.platform,
-      wsl: device.wsl,
-      home: deviceRoots.home,
-      cliProfile: profileArg,
-      env,
+    const profile = yield* Effect.try({
+      try: () =>
+        resolveHostProfile({
+          profiles: setup.profiles,
+          expectedUnmanaged: setup.expectedUnmanaged[device.deviceList],
+          accountHomes: setup.accountHomes[device.deviceList],
+          platform: device.platform,
+          wsl: device.wsl,
+          home: deviceRoots.home,
+          cliProfile: profileArg,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof HostProfileError
+          ? error
+          : new HostProfileError({ message: errorMessage(error) }),
     });
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
@@ -299,7 +316,7 @@ const runSync = Effect.fn("runSync")(function* (
     );
     return 2;
   }
-  const publicOnly = booleans.has("--public-only");
+  const publicOnly = booleans.has("--public-only") || isPublicOnlyEnv(env);
   if (publicOnly && values.get("--private") !== undefined) {
     yield* Console.error(
       "Sync stopped: --public-only cannot be combined with --private",
@@ -326,11 +343,18 @@ const runSync = Effect.fn("runSync")(function* (
   const backups: Array<string> = [];
   const runEffect = Effect.gen(function* () {
     yield* refuseLinkedAgentHomes(env);
-    const roots = resolveRoots({
-      publicRoot: values.get("--public"),
-      privateRoot: values.get("--private"),
-      publicOnly: publicOnly ? true : undefined,
-      env,
+    const roots = yield* Effect.try({
+      try: () =>
+        resolveRoots({
+          publicRoot: values.get("--public"),
+          privateRoot: values.get("--private"),
+          publicOnly: publicOnly ? true : undefined,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof DescriptionError
+          ? error
+          : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const setup = yield* loadSetup(roots);
     // The engine is the checkout whose setup this sync reads, as for drift.
@@ -349,15 +373,22 @@ const runSync = Effect.fn("runSync")(function* (
       });
     }
     const device = detectCurrentDevice({ roots: deviceRoots, env });
-    const profile = resolveHostProfile({
-      profiles: setup.profiles,
-      expectedUnmanaged: setup.expectedUnmanaged[device.deviceList],
-      accountHomes: setup.accountHomes[device.deviceList],
-      platform: device.platform,
-      wsl: device.wsl,
-      home: deviceRoots.home,
-      cliProfile: profileArg,
-      env,
+    const profile = yield* Effect.try({
+      try: () =>
+        resolveHostProfile({
+          profiles: setup.profiles,
+          expectedUnmanaged: setup.expectedUnmanaged[device.deviceList],
+          accountHomes: setup.accountHomes[device.deviceList],
+          platform: device.platform,
+          wsl: device.wsl,
+          home: deviceRoots.home,
+          cliProfile: profileArg,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof HostProfileError
+          ? error
+          : new HostProfileError({ message: errorMessage(error) }),
     });
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
@@ -740,7 +771,8 @@ const runBuild = Effect.fn("runBuild")(function* (
   }
   const publicArg = parsedRes.parsed.values.get("--public");
   const privateArg = parsedRes.parsed.values.get("--private");
-  const publicOnly = parsedRes.parsed.booleans.has("--public-only");
+  const publicOnly =
+    parsedRes.parsed.booleans.has("--public-only") || isPublicOnlyEnv(env);
   if (publicOnly && privateArg !== undefined) {
     yield* Console.error(
       "Build stopped: --public-only cannot be combined with --private",
@@ -767,11 +799,18 @@ const runBuild = Effect.fn("runBuild")(function* (
 
   const runEffect = Effect.gen(function* () {
     const output = path.resolve(outputArg);
-    const roots = resolveRoots({
-      publicRoot: publicArg,
-      privateRoot: privateArg,
-      publicOnly: publicOnly ? true : undefined,
-      env,
+    const roots = yield* Effect.try({
+      try: () =>
+        resolveRoots({
+          publicRoot: publicArg,
+          privateRoot: privateArg,
+          publicOnly: publicOnly ? true : undefined,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof DescriptionError
+          ? error
+          : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const loaded = yield* loadSetup(roots);
     const stale = staleEntries(loaded);
@@ -913,7 +952,8 @@ const runLock = Effect.fn("runLock")(function* (
   }
   const publicArg = parsedRes.parsed.values.get("--public");
   const privateArg = parsedRes.parsed.values.get("--private");
-  const publicOnly = parsedRes.parsed.booleans.has("--public-only");
+  const publicOnly =
+    parsedRes.parsed.booleans.has("--public-only") || isPublicOnlyEnv(env);
   if (publicOnly && privateArg !== undefined) {
     yield* Console.error(
       "Lock stopped: --public-only cannot be combined with --private",
@@ -940,11 +980,18 @@ const runLock = Effect.fn("runLock")(function* (
 
   const runEffect = Effect.gen(function* () {
     const output = path.resolve(outputArg);
-    const roots = resolveRoots({
-      publicRoot: publicArg,
-      privateRoot: privateArg,
-      publicOnly: publicOnly ? true : undefined,
-      env,
+    const roots = yield* Effect.try({
+      try: () =>
+        resolveRoots({
+          publicRoot: publicArg,
+          privateRoot: privateArg,
+          publicOnly: publicOnly ? true : undefined,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof DescriptionError
+          ? error
+          : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const setup = yield* loadSetup(roots);
     const unknown = entries.filter(
@@ -1559,6 +1606,11 @@ function resolveFeedSetupDirs(
       ? path.resolve(publicFlag)
       : path.join(ENGINE_ROOT, "setup");
   if (publicOnly || isPublicOnlyEnv(env)) {
+    if (privateFlag !== undefined) {
+      throw new DescriptionError({
+        problems: ["--public-only cannot be combined with --private"],
+      });
+    }
     return { publicSetup };
   }
   if (privateFlag !== undefined) {
@@ -1624,7 +1676,7 @@ const runFeeds = Effect.fn("runFeeds")(function* (
       return 2;
     }
     if (
-      parsed.booleans.has("--public-only") &&
+      (parsed.booleans.has("--public-only") || isPublicOnlyEnv(env)) &&
       parsed.values.get("--private") !== undefined
     ) {
       yield* Console.error(
@@ -1681,7 +1733,7 @@ const runFeeds = Effect.fn("runFeeds")(function* (
       return 2;
     }
     if (
-      parsed.booleans.has("--public-only") &&
+      (parsed.booleans.has("--public-only") || isPublicOnlyEnv(env)) &&
       parsed.values.get("--private") !== undefined
     ) {
       yield* Console.error(
@@ -1729,7 +1781,7 @@ const runFeeds = Effect.fn("runFeeds")(function* (
       return 2;
     }
     if (
-      parsed.booleans.has("--public-only") &&
+      (parsed.booleans.has("--public-only") || isPublicOnlyEnv(env)) &&
       parsed.values.get("--private") !== undefined
     ) {
       yield* Console.error(
@@ -1822,7 +1874,7 @@ const runFeeds = Effect.fn("runFeeds")(function* (
       return 2;
     }
     if (
-      parsed.booleans.has("--public-only") &&
+      (parsed.booleans.has("--public-only") || isPublicOnlyEnv(env)) &&
       parsed.values.get("--private") !== undefined
     ) {
       yield* Console.error(

@@ -17,11 +17,13 @@ import {
   isPlainRecord,
   loadHostProfileForRoots,
   loadSetup,
+  parseProfileToml,
   planProjection,
   profileHasCapability,
   profileIncludesHarness,
   pull,
   resolveHostProfile,
+  resolveProfileDefinitions,
   resolveRoots,
   schedule,
   scheduledCommand,
@@ -365,6 +367,7 @@ describe("resolveHostProfile precedence and fail-closed errors", () => {
     expect(defaultHostProfile("windows", false).capabilities).toEqual([
       "desktop",
       "browser",
+      "cua",
     ]);
     expect(profileHasCapability(undefined, "browser")).toBe(true);
     expect(profileIncludesHarness(undefined, "claude")).toBe(true);
@@ -552,7 +555,7 @@ describe("HostProfile gating across blockers", () => {
     ).toEqual(pin);
   });
 
-  test("planProjection omits CUA_DRIVER_RS_ENABLE_WAYLAND when profile lacks wayland capability", () => {
+  test("planProjection omits mcp.cua-driver without requiring cua-driver when profile lacks cua, and omits Wayland env when profile has cua but lacks wayland", () => {
     const base = makeTempDir("dotfiles-wayland-gate-");
     const home = path.join(base, "home");
     const privRepo = path.join(base, "priv");
@@ -568,6 +571,57 @@ describe("HostProfile gating across blockers", () => {
       path.join(privRepo, "config", "mcp-tool-filters", "filters.json"),
       JSON.stringify({ claude_deny_rules: [] }),
     );
+    const setup: Setup = {
+      roots: {
+        publicRoot: path.join(pubRepo, "setup"),
+        privateRoot: path.join(privRepo, "setup"),
+      },
+      packages: {},
+      repos: {},
+      loose: {},
+      hostSkills: {},
+      rules: null,
+      noteRules: [],
+      publicRepositories: new Set(),
+      lock: {},
+      expectedUnmanaged: {},
+      runtime: null,
+      accountHomes: {},
+    };
+    const roots = DeviceRoots.current({ home, engine: pubRepo });
+    const prevPath = process.env["PATH"];
+
+    // 1. Without cua capability (headlessLinux), planProjection must succeed even with no cua-driver on PATH and omit mcp.cua-driver.
+    process.env["PATH"] = path.join(base, "empty-bin");
+    try {
+      const headlessPlan = planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: "linux",
+        profile: headlessLinux,
+      });
+      expect(headlessPlan).not.toBeNull();
+      const opencodeConfig = headlessPlan?.configurations.find(
+        (c) =>
+          ConfigurationItem.$is("JsonConfiguration")(c) &&
+          c.name === "opencode",
+      );
+      expect(opencodeConfig).toBeDefined();
+      if (
+        opencodeConfig !== undefined &&
+        ConfigurationItem.$is("JsonConfiguration")(opencodeConfig)
+      ) {
+        const mcpField = opencodeConfig.fields.find(
+          ([fp]) => fp.join(".") === "mcp.cua-driver",
+        );
+        expect(mcpField).toBeUndefined();
+      }
+    } finally {
+      process.env["PATH"] = prevPath;
+    }
+
+    // 2. With cua capability but without wayland capability, mcp.cua-driver is projected without CUA_DRIVER_RS_ENABLE_WAYLAND.
     const binDir = path.join(base, "bin");
     const cuaBin = path.join(
       binDir,
@@ -577,33 +631,19 @@ describe("HostProfile gating across blockers", () => {
     if (process.platform !== "win32") {
       fs.chmodSync(cuaBin, 0o755);
     }
-    const prevPath = process.env["PATH"];
     process.env["PATH"] = `${binDir}${path.delimiter}${prevPath ?? ""}`;
     try {
-      const setup: Setup = {
-        roots: {
-          publicRoot: path.join(pubRepo, "setup"),
-          privateRoot: path.join(privRepo, "setup"),
-        },
-        packages: {},
-        repos: {},
-        loose: {},
-        hostSkills: {},
-        rules: null,
-        noteRules: [],
-        publicRepositories: new Set(),
-        lock: {},
-        expectedUnmanaged: {},
-        runtime: null,
-        accountHomes: {},
+      const cuaOnlyProfile: HostProfile = {
+        ...headlessLinux,
+        id: "cua-no-wayland",
+        capabilities: ["cua"],
       };
-      const roots = DeviceRoots.current({ home, engine: pubRepo });
       const plan = planProjection({
         kind: "opencode",
         setup,
         roots,
         platform: "linux",
-        profile: headlessLinux,
+        profile: cuaOnlyProfile,
       });
       expect(plan).not.toBeNull();
       const opencodeConfig = plan?.configurations.find(
@@ -630,6 +670,71 @@ describe("HostProfile gating across blockers", () => {
     } finally {
       process.env["PATH"] = prevPath;
     }
+  });
+
+  test("Object.prototype names are rejected as parent and profile ids, and omitted capabilities re-infer for target platform/WSL", () => {
+    const errors: Array<string> = [];
+    const badChild = parseProfileToml(
+      "child",
+      "child.toml",
+      { extends: "constructor" },
+      errors,
+    );
+    expect(badChild).toBeDefined();
+    resolveProfileDefinitions(
+      badChild !== undefined ? { child: badChild } : {},
+      errors,
+    );
+    expect(
+      errors.some((e) => e.includes('unknown parent profile "constructor"')),
+    ).toBe(true);
+
+    const baseMac = parseProfileToml(
+      "base-mac",
+      "base-mac.toml",
+      { platform: "macos" },
+      [],
+    );
+    const childLinux = parseProfileToml(
+      "child-linux",
+      "child-linux.toml",
+      { extends: "base-mac", platform: "linux" },
+      [],
+    );
+    const defErrors: Array<string> = [];
+    const profiles = resolveProfileDefinitions(
+      {
+        ...(baseMac !== undefined ? { "base-mac": baseMac } : {}),
+        ...(childLinux !== undefined ? { "child-linux": childLinux } : {}),
+      },
+      defErrors,
+    );
+    expect(defErrors).toEqual([]);
+
+    const home = makeTempDir("dotfiles-proto-check-");
+    for (const badId of ["constructor", "toString", "__proto__"]) {
+      expect(() =>
+        resolveHostProfile({
+          profiles,
+          platform: "linux",
+          wsl: false,
+          home,
+          cliProfile: badId,
+        }),
+      ).toThrow(HostProfileError);
+    }
+
+    // child-linux omits capabilities and overrides platform = "linux": on WSL it must infer WSL capabilities (no wayland, no macOS launchd).
+    const resolvedWsl = resolveHostProfile({
+      profiles,
+      platform: "linux",
+      wsl: true,
+      home,
+      cliProfile: "child-linux",
+    });
+    expect(resolvedWsl.capabilities).not.toContain("wayland");
+    expect(resolvedWsl.capabilities).not.toContain("launchd");
+    expect(resolvedWsl.capabilities).toContain("systemd");
   });
 
   test("pull skips cua-driver MCP server pointing when profile lacks cua capability", async () => {

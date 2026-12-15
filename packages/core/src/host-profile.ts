@@ -225,7 +225,7 @@ export function defaultCapabilitiesFor(
   if (platform === "macos") {
     return ["desktop", "browser", "cua", "launchd"];
   }
-  return ["desktop", "browser"];
+  return ["desktop", "browser", "cua"];
 }
 
 const INFERRED_CAPABILITY_PROFILES = new WeakSet<HostProfile>();
@@ -242,11 +242,11 @@ export function resolveProfileDefinitions(
     id: string,
     chain: ReadonlyArray<string>,
   ): HostProfile | undefined => {
-    const existing = resolved[id];
+    const existing = Object.hasOwn(resolved, id) ? resolved[id] : undefined;
     if (existing !== undefined) {
       return existing;
     }
-    const entry = entries[id];
+    const entry = Object.hasOwn(entries, id) ? entries[id] : undefined;
     if (entry === undefined) {
       return undefined;
     }
@@ -262,7 +262,7 @@ export function resolveProfileDefinitions(
     let parent: HostProfile | undefined;
     const parentId = entry.raw.extends;
     if (parentId !== undefined) {
-      if (!(parentId in entries)) {
+      if (!Object.hasOwn(entries, parentId)) {
         errors.push(
           `${entry.filePath}:extends: unknown parent profile ${JSON.stringify(parentId)}`,
         );
@@ -283,8 +283,7 @@ export function resolveProfileDefinitions(
       (parent !== undefined && !INFERRED_CAPABILITY_PROFILES.has(parent)
         ? parent.capabilities
         : undefined);
-    const inferredCapabilities =
-      explicitCapabilities === undefined && platform === undefined;
+    const inferredCapabilities = explicitCapabilities === undefined;
     const capabilities =
       explicitCapabilities ??
       defaultCapabilitiesFor(
@@ -522,7 +521,9 @@ export function resolveHostProfile(
   }
 
   const profiles = options.profiles ?? {};
-  const found = profiles[requestedId];
+  const found = Object.hasOwn(profiles, requestedId)
+    ? profiles[requestedId]
+    : undefined;
   if (found === undefined) {
     const available = Object.keys(profiles).sort(compareCodeUnits);
     const list = available.length > 0 ? available.join(", ") : "(none)";
