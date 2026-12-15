@@ -1,6 +1,6 @@
 ---
 name: planted-error-checks
-description: Planted-error and mutation testing for checks and test suites. Use before quoting an "N of N caught" score, deciding what counts as caught, injecting faults to verify tests, or calling a guard, hook, monitor, lint, checker, scorer, acceptance gate, or report, deck, or site check complete; also when checks pass yet errors escape, or to prune weak tests.
+description: Planted-error and mutation testing for checks and test suites. Use when writing or changing a check, even a one-off acceptance script, before quoting an "N of N caught" score, deciding what counts as caught, injecting faults to verify tests, or calling a guard, hook, monitor, lint, checker, scorer, acceptance gate, or report, deck, or site check complete; also when checks pass yet errors escape, or to prune weak tests.
 ---
 
 # Planted-error checks
@@ -29,9 +29,9 @@ blind to it.
    - the generator code, such as a wrong colour, a moved shape, or a broken link;
    - the finished file, typed over the way someone editing it in its app would.
 
-   Add every error a reviewer or the user has found. Plant each one where it really arises, because
-   an error planted in generated output is often caught by a different check than the one meant to
-   catch it.
+   Add every error a reviewer or the user has found. Check the claimed instance, engine and
+   viewport. Plant each fault where it arises, because an error planted in generated output is often
+   caught by a different check than the one meant to catch it.
 2. Make each plant one small change that names what it changes and the check it is aimed at, such
    as in its label for `plant.mjs`. Have it fail when its target is missing, such as a string replace
    that raises when the old text is absent, and report that plant as NOT APPLIED.

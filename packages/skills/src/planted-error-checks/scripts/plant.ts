@@ -18,9 +18,11 @@ Usage: bun --no-env-file --config=/dev/null plant.mjs [--keep-git] [--lint-contr
 
 On native Windows, use --config=NUL.
 
-PLANTS_JSON holds a list of [label, old, new]: each plant replaces the one place where \`old\` occurs in SOURCE
-with \`new\`. ROOT is the folder copied for each run, which must hold SOURCE, TEST and every file TEST reads; it
-defaults to SOURCE's folder. Each copy leaves out every \`__pycache__\`, \`.venv\` and \`.git\` in ROOT, so a TEST that
+PLANTS_JSON holds a list of [label, old, new] or [label, old, new, file]: each plant replaces the one place where \`old\`
+occurs in SOURCE (or in \`file\`, a path relative to ROOT) with \`new\`. ROOT is snapshotted once and cloned into an
+isolated copy for each run (using copy-on-write where supported, falling back to a full copy); it must hold SOURCE,
+TEST, every planted \`file\` and every file TEST reads, and defaults to SOURCE's folder. Symlinks that escape ROOT or
+the copy are rejected. Each copy leaves out every \`__pycache__\`, \`.venv\` and \`.git\` in ROOT, so a TEST that
 runs git in its copy fails there. With --keep-git the copies keep \`.git\`; a ROOT whose \`.git\` is a file, as in a
 linked worktree, then stops the run, because its copies would share the original's index and branches.
 TEST runs from its own folder in the copy: a \`.py\` file as \`python3 -I -B TEST\` (\`python\` on Windows), a
@@ -195,6 +197,18 @@ export const outcome = (label: string, output: string) => {
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+export interface PlantEntry {
+  readonly label: string;
+  readonly old: string;
+  readonly replacement: string;
+  readonly file: Option.Option<string>;
+}
+
+const PlantTuple = Schema.Union([
+  Schema.Tuple([Schema.String, Schema.String, Schema.String]),
+  Schema.Tuple([Schema.String, Schema.String, Schema.String, Schema.String]),
+]);
+
 // The plants in a JSON file, or the reason it holds none.
 export const load = (file: string) =>
   Effect.gen(function* () {
@@ -208,23 +222,70 @@ export const load = (file: string) =>
       catch: (error) =>
         new PlantError({ message: `${file}: ${message(error)}` }),
     });
-    return yield* Schema.decodeUnknownEffect(
-      Schema.NonEmptyArray(
-        Schema.Tuple([Schema.String, Schema.String, Schema.String]),
-      ),
+    const decoded = yield* Schema.decodeUnknownEffect(
+      Schema.NonEmptyArray(PlantTuple),
     )(parsed, { onExcessProperty: "error" }).pipe(
       Effect.mapError(
         () =>
           new PlantError({
-            message: `${file} must hold a list of at least one [label, old, new], each of three strings`,
+            message: `${file} must hold a list of at least one [label, old, new] or [label, old, new, file], each of strings`,
           }),
       ),
     );
+    return decoded.map((tuple): PlantEntry =>
+      tuple.length === 4
+        ? {
+            label: tuple[0],
+            old: tuple[1],
+            replacement: tuple[2],
+            file: Option.some(tuple[3]),
+          }
+        : {
+            label: tuple[0],
+            old: tuple[1],
+            replacement: tuple[2],
+            file: Option.none(),
+          },
+    );
   });
 
-// Copies a folder as shutil.copytree(symlinks=True) did, leaving out every entry with a name in leftOut, and
-// refusing a named pipe or device instead of reading it forever.
-const copyTree = (from: string, to: string, leftOut: ReadonlySet<string>) => {
+const isAbsoluteAny = (file: string) =>
+  file.length === 0 || path.isAbsolute(file) || path.win32.isAbsolute(file);
+
+const validateLink = (linkPath: string, realRoot: string) => {
+  const linkTarget = fs.readlinkSync(linkPath);
+  if (isAbsoluteAny(linkTarget)) {
+    throw new Error(`escaping symlink ${linkPath} -> ${linkTarget}`);
+  }
+  const logicalTarget = path.resolve(path.dirname(linkPath), linkTarget);
+  if (!isUnder(logicalTarget, realRoot)) {
+    throw new Error(`escaping symlink ${linkPath} -> ${linkTarget}`);
+  }
+  if (fs.existsSync(linkPath)) {
+    const realTarget = fs.realpathSync(linkPath);
+    if (!isUnder(realTarget, realRoot)) {
+      throw new Error(`escaping symlink ${linkPath} -> ${linkTarget}`);
+    }
+  }
+  return linkTarget;
+};
+
+const copyFileCow = (from: string, to: string) => {
+  try {
+    fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
+  } catch {
+    fs.copyFileSync(from, to);
+  }
+};
+
+// Copies a folder as shutil.copytree(symlinks=True) did, leaving out every entry with a name in leftOut,
+// rejecting symlinks that escape realRoot, and refusing a named pipe or device instead of reading it forever.
+const copyTree = (
+  from: string,
+  to: string,
+  leftOut: ReadonlySet<string>,
+  realRoot: string,
+) => {
   fs.mkdirSync(to, { recursive: true });
   for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
     if (leftOut.has(entry.name)) {
@@ -233,17 +294,68 @@ const copyTree = (from: string, to: string, leftOut: ReadonlySet<string>) => {
     const source = path.join(from, entry.name);
     const target = path.join(to, entry.name);
     if (entry.isSymbolicLink()) {
-      fs.symlinkSync(fs.readlinkSync(source), target);
+      const linkTarget = validateLink(source, realRoot);
+      fs.symlinkSync(linkTarget, target);
     } else if (entry.isDirectory()) {
-      copyTree(source, target, leftOut);
+      copyTree(source, target, leftOut, realRoot);
     } else if (entry.isFile()) {
-      fs.copyFileSync(source, target);
+      copyFileCow(source, target);
     } else {
       throw new Error(
         `\`${source}\` is a ${entry.isFIFO() ? "named pipe" : "special file"}`,
       );
     }
   }
+};
+
+export interface CowState {
+  supported: boolean;
+}
+
+// Clones an already-validated snapshot into an independent copy, using copy-on-write where supported and
+// falling back to a full copy when the filesystem or platform does not support reflinks.
+export const cloneSnapshot = (
+  snapshot: string,
+  to: string,
+  cowState: CowState,
+): "cow" | "copy" => {
+  if (
+    cowState.supported &&
+    (process.platform === "darwin" || process.platform === "linux")
+  ) {
+    const args =
+      process.platform === "darwin"
+        ? ["cp", "-cR", snapshot, to]
+        : ["cp", "-a", "--reflink=always", snapshot, to];
+    const cloned = Bun.spawnSync(args, {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    if (cloned.exitCode === 0) {
+      return "cow";
+    }
+    fs.rmSync(to, { recursive: true, force: true });
+    cowState.supported = false;
+  }
+  copyTree(snapshot, to, new Set(), snapshot);
+  return "copy";
+};
+
+const writePlantedFile = (copy: string, relPath: string, text: string) => {
+  const copyReal = fs.realpathSync(copy);
+  const target = path.resolve(copyReal, relPath);
+  if (!isUnder(target, copyReal) || target === copyReal) {
+    throw new Error(`planted file escapes copy: ${relPath}`);
+  }
+  const stat = fs.lstatSync(target);
+  if (stat.isSymbolicLink()) {
+    validateLink(target, copyReal);
+  }
+  const targetReal = fs.realpathSync(target);
+  if (!isUnder(targetReal, copyReal) || targetReal === copyReal) {
+    throw new Error(`planted file resolves outside copy: ${relPath}`);
+  }
+  fs.writeFileSync(targetReal, text);
 };
 
 const isTestRunnerFile = (name: string) => /\.(?:test|spec)\.[^.]+$/.test(name);
@@ -273,15 +385,20 @@ interface RunResult {
   readonly cpuSeconds: Option.Option<number>;
 }
 
-// The exit status and output of TEST in a fresh copy of ROOT whose SOURCE holds text. TEST gets the arguments,
-// with FRESH as a path beside the copy that holds nothing yet.
+interface Mutation {
+  readonly relPath: string;
+  readonly text: string;
+}
+
+// The exit status and output of TEST in a fresh copy cloned from snapshot, optionally mutating one file inside the
+// copy. TEST gets the arguments, with FRESH as a path beside the copy that holds nothing yet.
 const run = (
+  snapshot: string,
+  cowState: CowState,
   root: string,
-  source: string,
   test: string,
-  text: string,
+  mutation: Option.Option<Mutation>,
   testArguments: ReadonlyArray<string>,
-  leftOut: ReadonlySet<string>,
   copyName: string,
 ) =>
   Effect.gen(function* () {
@@ -307,8 +424,10 @@ const run = (
     delete environment["PYTHON_COLORS"];
     const started = yield* Effect.try({
       try: () => {
-        copyTree(root, copy, leftOut);
-        fs.writeFileSync(path.join(copy, path.relative(root, source)), text);
+        cloneSnapshot(snapshot, copy, cowState);
+        if (Option.isSome(mutation)) {
+          writePlantedFile(copy, mutation.value.relPath, mutation.value.text);
+        }
         const passed = testArguments.map((argument) =>
           argument.replaceAll(FRESH, fresh),
         );
@@ -451,21 +570,65 @@ export const main = (argv: ReadonlyArray<string>) =>
       return 2;
     }
     const copyName = rule === undefined ? path.basename(root) : "project";
-    const runCopy = (text: string) =>
-      run(root, source, test, text, testArguments, leftOut, copyName);
+    const resolvedPlants: Array<PlantEntry & { readonly targetFile: string }> =
+      [];
+    for (const plant of plants.success) {
+      if (Option.isNone(plant.file)) {
+        resolvedPlants.push({ ...plant, targetFile: source });
+        continue;
+      }
+      const rel = plant.file.value;
+      if (isAbsoluteAny(rel)) {
+        yield* stdio.err(`${rel} must be a root-relative path under ${root}\n`);
+        return 2;
+      }
+      const candidate = path.resolve(root, rel);
+      if (!isUnder(candidate, root) || candidate === root) {
+        yield* stdio.err(`${rel} escapes ${root}\n`);
+        return 2;
+      }
+      if (!isFile(candidate)) {
+        yield* stdio.err(`${candidate} is no file under ${root}\n`);
+        return 2;
+      }
+      const real = resolved(candidate);
+      if (!isUnder(real, root) || real === root) {
+        yield* stdio.err(`${rel} resolves outside ${root}\n`);
+        return 2;
+      }
+      resolvedPlants.push({ ...plant, targetFile: real });
+    }
     lowerPriority();
     const warning = overload(machine.loadAverage(), machine.cpuCount());
     if (Option.isSome(warning)) {
       yield* stdio.err(`${warning.value}\n`);
     }
-    const began = performance.now();
-    const unchanged = yield* Effect.result(
-      Effect.gen(function* () {
+    const cowState: CowState = { supported: true };
+    return yield* Effect.gen(function* () {
+      const snapshotFolder = yield* Effect.acquireRelease(
+        Effect.try({
+          try: () => fs.mkdtempSync(path.join(os.tmpdir(), "plant-snapshot-")),
+          catch: (error) => new PlantError({ message: message(error) }),
+        }),
+        (made) =>
+          Effect.sync(() => {
+            fs.rmSync(made, { recursive: true, force: true });
+          }),
+      );
+      const snapshot = path.join(snapshotFolder, "root");
+      const runCopy = (mutation: Option.Option<Mutation>) =>
+        run(snapshot, cowState, root, test, mutation, testArguments, copyName);
+      const originals = new Map<string, string>();
+      const targetFiles = unique([
+        source,
+        ...resolvedPlants.map((plant) => plant.targetFile),
+      ]);
+      for (const targetFile of targetFiles) {
         const bytes = yield* Effect.try({
-          try: () => fs.readFileSync(source),
+          try: () => fs.readFileSync(targetFile),
           catch: (error) => new PlantError({ message: message(error) }),
         });
-        const original = yield* Effect.try({
+        const decoded = yield* Effect.try({
           try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
           catch: () =>
             new PlantError({
@@ -473,129 +636,167 @@ export const main = (argv: ReadonlyArray<string>) =>
                 "'utf-8' codec can't decode the file, which is not UTF-8",
             }),
         });
-        const result = yield* runCopy(original);
-        return { original, result };
-      }),
-    );
-    const wall = (performance.now() - began) / 1000;
-    if (Result.isFailure(unchanged)) {
-      yield* stdio.err(
-        `no copy of ${root} could run with ${source}: ${unchanged.failure.message}\n`,
-      );
-      return 2;
-    }
-    const { original, result } = unchanged.success;
-    const baseline = baselineOutcome(result);
-    if (baseline === "empty") {
-      yield* stdio.err("No tests ran: check the filter and ignored paths.\n");
-      return 2;
-    }
-    if (baseline === "failed") {
-      const detail = Option.match(result.status, {
-        onNone: () => result.output,
-        onSome: (status) =>
-          `exited ${String(status)} and ended with:\n${splitLines(result.output).slice(-TAIL).join("\n")}`,
+        originals.set(targetFile, decoded);
+      }
+      yield* Effect.try({
+        try: () => copyTree(root, snapshot, leftOut, root),
+        catch: (error) => new PlantError({ message: message(error) }),
       });
-      yield* stdio.err(
-        `the unchanged copy fails, so a failing plant would prove nothing. Its run ${detail}\n`,
-      );
-      return 2;
-    }
-    const scored = plants.success.filter(([name]) => name !== rule);
-    const target = path
-      .relative(path.dirname(test), source)
-      .split(path.sep)
-      .join("/");
-    if (rule !== undefined) {
-      const control = plants.success.find(([name]) => name === rule);
-      if (
-        !control ||
-        scored.length === 0 ||
-        scored.length + 1 !== plants.success.length ||
-        !applies(original, control[1], control[2])
-      ) {
+      const began = performance.now();
+      const unchanged = yield* Effect.result(runCopy(Option.none()));
+      const wall = (performance.now() - began) / 1000;
+      if (Result.isFailure(unchanged)) {
         yield* stdio.err(
-          `Provide one applicable lint control labelled ${rule} and at least one other plant.\n`,
+          `no copy of ${root} could run with ${source}: ${unchanged.failure.message}\n`,
         );
         return 2;
       }
-      const diagnostic = `FAIL  ${rule}  ${target}`;
-      const probe = yield* Effect.result(
-        runCopy(original.replace(control[1], () => control[2])),
-      );
-      if (
-        Result.isFailure(probe) ||
-        !Option.contains(probe.success.status, 1) ||
-        !splitLines(probe.success.output).includes(diagnostic) ||
-        splitLines(result.output).includes(diagnostic)
-      ) {
-        const detail = Result.isFailure(probe)
-          ? probe.failure.message
-          : splitLines(probe.success.output).slice(-TAIL).join("\n");
+      const result = unchanged.success;
+      const baseline = baselineOutcome(result);
+      if (baseline === "empty") {
+        yield* stdio.err("No tests ran: check the filter and ignored paths.\n");
+        return 2;
+      }
+      if (baseline === "failed") {
+        const detail = Option.match(result.status, {
+          onNone: () => result.output,
+          onSome: (status) =>
+            `exited ${String(status)} and ended with:\n${splitLines(result.output).slice(-TAIL).join("\n")}`,
+        });
         yield* stdio.err(
-          `Lint control failed: expected exit 1 and a new "${diagnostic}". Check ignored paths and the checker.\n${detail}\n`,
+          `the unchanged copy fails, so a failing plant would prove nothing. Its run ${detail}\n`,
         );
         return 2;
       }
-      yield* stdio.err(`Verified lint control: ${rule} on ${target}.\n`);
-    }
-    const applying = scored.filter(([, old, replacement]) =>
-      applies(original, old, replacement),
-    ).length;
-    yield* stdio.err(
-      `${estimate(wall, result.cpuSeconds, applying, scored.length)}\n`,
-    );
-    let caught = 0;
-    for (const [label, old, replacement] of scored) {
-      if (!applies(original, old, replacement)) {
-        yield* stdio.out(
-          `NOT APPLIED ${label}: the text to replace occurs ${String(count(original, old))} times` +
-            (old === replacement ? " and the plant changes nothing" : "") +
-            "\n",
-        );
-        continue;
-      }
-      const planted = yield* Effect.result(
-        runCopy(original.replace(old, () => replacement)),
-      );
-      if (Result.isFailure(planted)) {
-        yield* stdio.out(
-          `CRASHED ${label}: no test failed, the run ended with: ${planted.failure.message}\n`,
-        );
-        continue;
-      }
-      const { status, output } = planted.success;
-      if (Option.isNone(status)) {
-        yield* stdio.out(
-          `TIMED OUT ${label}: the test ${output}, which shows no test of it\n`,
-        );
-      } else if (status.value === 0) {
-        yield* stdio.out(`MISSED ${label}\n`);
-      } else {
-        let evidence = output;
-        if (rule !== undefined) {
-          const diagnostics = splitLines(output).filter((line) => {
-            const match = /^FAIL  (\S+)  (.+)$/.exec(line);
-            return match?.[2] === target;
-          });
-          if (status.value !== 1 || !diagnostics.length) {
-            const last = splitLines(output.trim()).at(-1) || "no output";
-            yield* stdio.out(
-              `CRASHED ${label}: expected exit 1 and a diagnostic on ${target}, got exit ${String(status.value)}: ${last}\n`,
-            );
-            continue;
-          }
-          evidence = diagnostics.join("\n");
+      const scored = resolvedPlants.filter((plant) => plant.label !== rule);
+      const relativeTarget = (file: string) =>
+        path.relative(path.dirname(test), file).split(path.sep).join("/");
+      if (rule !== undefined) {
+        const control = resolvedPlants.find((plant) => plant.label === rule);
+        const controlOriginal =
+          control !== undefined ? originals.get(control.targetFile) : undefined;
+        if (
+          !control ||
+          controlOriginal === undefined ||
+          scored.length === 0 ||
+          scored.length + 1 !== resolvedPlants.length ||
+          !applies(controlOriginal, control.old, control.replacement)
+        ) {
+          yield* stdio.err(
+            `Provide one applicable lint control labelled ${rule} and at least one other plant.\n`,
+          );
+          return 2;
         }
-        const line = outcome(label, evidence);
-        caught += line.startsWith("CAUGHT ") ? 1 : 0;
-        yield* stdio.out(`${line}\n`);
+        const controlTarget = relativeTarget(control.targetFile);
+        const diagnostic = `FAIL  ${rule}  ${controlTarget}`;
+        const probe = yield* Effect.result(
+          runCopy(
+            Option.some({
+              relPath: path.relative(root, control.targetFile),
+              text: controlOriginal.replace(
+                control.old,
+                () => control.replacement,
+              ),
+            }),
+          ),
+        );
+        if (
+          Result.isFailure(probe) ||
+          !Option.contains(probe.success.status, 1) ||
+          !splitLines(probe.success.output).includes(diagnostic) ||
+          splitLines(result.output).includes(diagnostic)
+        ) {
+          const detail = Result.isFailure(probe)
+            ? probe.failure.message
+            : splitLines(probe.success.output).slice(-TAIL).join("\n");
+          yield* stdio.err(
+            `Lint control failed: expected exit 1 and a new "${diagnostic}". Check ignored paths and the checker.\n${detail}\n`,
+          );
+          return 2;
+        }
+        yield* stdio.err(
+          `Verified lint control: ${rule} on ${controlTarget}.\n`,
+        );
       }
-    }
-    yield* stdio.out(
-      `${String(caught)} of ${String(scored.length)} plants caught\n`,
+      const applying = scored.filter((plant) =>
+        applies(
+          originals.get(plant.targetFile) ?? "",
+          plant.old,
+          plant.replacement,
+        ),
+      ).length;
+      yield* stdio.err(
+        `${estimate(wall, result.cpuSeconds, applying, scored.length)}\n`,
+      );
+      let caught = 0;
+      for (const plant of scored) {
+        const { label, old, replacement, targetFile } = plant;
+        const original = originals.get(targetFile) ?? "";
+        if (!applies(original, old, replacement)) {
+          yield* stdio.out(
+            `NOT APPLIED ${label}: the text to replace occurs ${String(count(original, old))} times` +
+              (old === replacement ? " and the plant changes nothing" : "") +
+              "\n",
+          );
+          continue;
+        }
+        const planted = yield* Effect.result(
+          runCopy(
+            Option.some({
+              relPath: path.relative(root, targetFile),
+              text: original.replace(old, () => replacement),
+            }),
+          ),
+        );
+        if (Result.isFailure(planted)) {
+          yield* stdio.out(
+            `CRASHED ${label}: no test failed, the run ended with: ${planted.failure.message}\n`,
+          );
+          continue;
+        }
+        const { status, output } = planted.success;
+        if (Option.isNone(status)) {
+          yield* stdio.out(
+            `TIMED OUT ${label}: the test ${output}, which shows no test of it\n`,
+          );
+        } else if (status.value === 0) {
+          yield* stdio.out(`MISSED ${label}\n`);
+        } else {
+          let evidence = output;
+          if (rule !== undefined) {
+            const target = relativeTarget(targetFile);
+            const diagnostics = splitLines(output).filter((line) => {
+              const match = /^FAIL  (\S+)  (.+)$/.exec(line);
+              return match?.[2] === target;
+            });
+            if (status.value !== 1 || !diagnostics.length) {
+              const last = splitLines(output.trim()).at(-1) || "no output";
+              yield* stdio.out(
+                `CRASHED ${label}: expected exit 1 and a diagnostic on ${target}, got exit ${String(status.value)}: ${last}\n`,
+              );
+              continue;
+            }
+            evidence = diagnostics.join("\n");
+          }
+          const line = outcome(label, evidence);
+          caught += line.startsWith("CAUGHT ") ? 1 : 0;
+          yield* stdio.out(`${line}\n`);
+        }
+      }
+      yield* stdio.out(
+        `${String(caught)} of ${String(scored.length)} plants caught\n`,
+      );
+      return caught === scored.length ? 0 : 1;
+    }).pipe(
+      Effect.scoped,
+      Effect.catchTag("PlantError", (error) =>
+        stdio
+          .err(
+            `no copy of ${root} could run with ${source}: ${error.message}\n`,
+          )
+          .pipe(Effect.as(2)),
+      ),
     );
-    return caught === scored.length ? 0 : 1;
   });
 
 if (import.meta.main) {

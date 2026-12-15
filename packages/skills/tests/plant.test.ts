@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { Effect, Layer, Option } from "effect";
 import { recordingStdio, splitLines } from "../src/lib/cli.ts";
 import {
+  cloneSnapshot,
   estimate,
   fixed1,
   Machine,
@@ -780,5 +781,237 @@ describe("plant with Bun tests", () => {
     expect(cpu).toBeLessThan(wall ?? 0);
     expect(Math.abs((allWall ?? 0) - 2 * (wall ?? 0))).toBeLessThan(0.05);
     expect(Math.abs((allCpu ?? 0) - 2 * (cpu ?? 0))).toBeLessThan(0.05);
+  });
+});
+
+describe("multi-file isolation and copy-on-write snapshots (S06)", () => {
+  const ts = { source: "value.ts", test: "value.test.ts" };
+
+  test("plants across two files in isolated copies without modifying either source", () => {
+    const extraSource = "export const triple = (n: number) => n * 3;\n";
+    const multiTest =
+      'import { expect, test } from "bun:test";\n' +
+      'import { double } from "./value.ts";\n' +
+      'import { triple } from "./extra.ts";\n' +
+      'test("doubles", () => { expect(double(3)).toBe(6); });\n' +
+      'test("triples", () => { expect(triple(3)).toBe(9); });\n';
+    fs.writeFileSync(path.join(root, "code/extra.ts"), extraSource);
+    fs.writeFileSync(path.join(root, "code/value.test.ts"), multiTest);
+
+    const run = plant(
+      [TS_TRIPLED, ["quadruples", "n * 3", "n * 4", "code/extra.ts"]],
+      [root],
+      ts,
+    );
+    expect([run.status, run.lines], run.error).toEqual([
+      0,
+      [
+        "CAUGHT triples: doubles failed",
+        "CAUGHT quadruples: triples failed",
+        "2 of 2 plants caught",
+      ],
+    ]);
+    expect(fs.readFileSync(path.join(root, "code/value.ts"), "utf8")).toBe(
+      TS_SOURCE,
+    );
+    expect(fs.readFileSync(path.join(root, "code/extra.ts"), "utf8")).toBe(
+      extraSource,
+    );
+  });
+
+  test("rejects root-escaping, absolute, empty, and missing per-fault file paths", () => {
+    const outside = path.join(base, "outside.ts");
+    fs.writeFileSync(outside, "export const x = 1;\n");
+    for (const badPath of [
+      "../outside.ts",
+      outside,
+      "",
+      "code/does-not-exist.ts",
+    ]) {
+      const run = plant([["bad", "1", "2", badPath]], [root], ts);
+      expect([run.status, run.lines]).toEqual([2, []]);
+      expect(fs.readFileSync(outside, "utf8")).toBe("export const x = 1;\n");
+    }
+  });
+
+  unix(
+    "rejects escaping symlinks (relative and absolute) while allowing internal symlinks",
+    () => {
+      const outside = path.join(base, "secret.ts");
+      fs.writeFileSync(outside, "export const secret = 1;\n");
+
+      const relEscape = path.join(root, "code/rel-escape.ts");
+      fs.symlinkSync("../../secret.ts", relEscape);
+      const relRun = plant([TS_TRIPLED], [root], ts);
+      expect([relRun.status, relRun.lines]).toEqual([2, []]);
+      expect(relRun.error).toContain("escaping symlink");
+      expect(fs.readFileSync(outside, "utf8")).toBe(
+        "export const secret = 1;\n",
+      );
+      fs.rmSync(relEscape);
+
+      const absEscape = path.join(root, "code/abs-escape.ts");
+      fs.symlinkSync(path.join(root, "code/value.ts"), absEscape);
+      const absRun = plant([TS_TRIPLED], [root], ts);
+      expect([absRun.status, absRun.lines]).toEqual([2, []]);
+      expect(absRun.error).toContain("escaping symlink");
+      fs.rmSync(absEscape);
+
+      const internalLink = path.join(root, "code/alias.ts");
+      fs.symlinkSync("./value.ts", internalLink);
+      const okRun = plant(
+        [["via-link", "n * 2", "n * 3", "code/alias.ts"]],
+        [root],
+        ts,
+      );
+      expect([okRun.status, okRun.lines], okRun.error).toEqual([
+        0,
+        ["CAUGHT via-link: doubles failed", "1 of 1 plants caught"],
+      ]);
+      expect(fs.readFileSync(path.join(root, "code/value.ts"), "utf8")).toBe(
+        TS_SOURCE,
+      );
+    },
+  );
+
+  test("dependency write in one run neither changes source nor leaks into the next copy", () => {
+    const depDir = path.join(root, "node_modules/dep");
+    fs.mkdirSync(depDir, { recursive: true });
+    const depFile = path.join(depDir, "state.txt");
+    fs.writeFileSync(depFile, "clean\n");
+    const extraSource = "export const triple = (n: number) => n * 3;\n";
+    fs.writeFileSync(path.join(root, "code/extra.ts"), extraSource);
+
+    const depMutatingTest =
+      'import { expect, test } from "bun:test";\n' +
+      'import * as fs from "node:fs";\n' +
+      'import * as path from "node:path";\n' +
+      'import { double } from "./value.ts";\n' +
+      'import { triple } from "./extra.ts";\n' +
+      'const statePath = path.join(import.meta.dir, "../node_modules/dep/state.txt");\n' +
+      'test("dep starts clean and write is isolated", () => {\n' +
+      '  expect(fs.readFileSync(statePath, "utf8")).toBe("clean\\n");\n' +
+      '  fs.writeFileSync(statePath, "mutated\\n");\n' +
+      "  expect(double(3)).toBe(6);\n" +
+      "  expect(triple(3)).toBe(9);\n" +
+      "});\n";
+    fs.writeFileSync(path.join(root, "code/value.test.ts"), depMutatingTest);
+
+    const run = plant(
+      [TS_TRIPLED, ["quadruples", "n * 3", "n * 4", "code/extra.ts"]],
+      [root],
+      ts,
+    );
+    expect([run.status, run.lines], run.error).toEqual([
+      0,
+      [
+        "CAUGHT triples: dep starts clean and write is isolated failed",
+        "CAUGHT quadruples: dep starts clean and write is isolated failed",
+        "2 of 2 plants caught",
+      ],
+    ]);
+    expect(fs.readFileSync(depFile, "utf8")).toBe("clean\n");
+    expect(fs.readFileSync(path.join(root, "code/value.ts"), "utf8")).toBe(
+      TS_SOURCE,
+    );
+    expect(fs.readFileSync(path.join(root, "code/extra.ts"), "utf8")).toBe(
+      extraSource,
+    );
+  });
+
+  test("failed runs leave no scratch folders behind and keep sources intact", () => {
+    const isolatedTmp = path.join(base, "isolated-tmp");
+    fs.mkdirSync(isolatedTmp, { recursive: true });
+    const tmpEnv = {
+      TMPDIR: isolatedTmp,
+      TEMP: isolatedTmp,
+      TMP: isolatedTmp,
+    };
+
+    const missedRun = plant([["relabels", "n=${n}", "N=${n}"]], [root], {
+      ...ts,
+      env: tmpEnv,
+    });
+    expect(missedRun.status).toBe(1);
+    expect(fs.readdirSync(isolatedTmp)).toEqual([]);
+
+    fs.writeFileSync(
+      path.join(root, "code/value.ts"),
+      TS_SOURCE.replace("n * 2", "n * 5"),
+    );
+    const failedBaseline = plant([TS_TRIPLED], [root], { ...ts, env: tmpEnv });
+    expect(failedBaseline.status).toBe(2);
+    expect(fs.readdirSync(isolatedTmp)).toEqual([]);
+    expect(fs.readFileSync(path.join(root, "code/value.ts"), "utf8")).toBe(
+      TS_SOURCE.replace("n * 2", "n * 5"),
+    );
+  });
+
+  test("cloneSnapshot produces independent copies for both CoW and full-copy fallback", () => {
+    const snap = path.join(base, "snap");
+    fs.mkdirSync(path.join(snap, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(snap, "sub/dep.txt"), "original\n");
+
+    for (const initialSupported of [true, false]) {
+      const cowState = { supported: initialSupported };
+      const dest = path.join(base, `clone-${String(initialSupported)}`);
+      const mode = cloneSnapshot(snap, dest, cowState);
+      expect(["cow", "copy"]).toContain(mode);
+      if (!initialSupported) {
+        expect(mode).toBe("copy");
+      }
+      fs.writeFileSync(path.join(dest, "sub/dep.txt"), "changed\n");
+      expect(fs.readFileSync(path.join(snap, "sub/dep.txt"), "utf8")).toBe(
+        "original\n",
+      );
+    }
+  });
+});
+
+describe("skill prose contracts (S19, S20, S22, S23, S24, S26)", () => {
+  const readRepoFile = (rel: string) =>
+    fs.readFileSync(path.join(REPO, rel), "utf8");
+
+  test("S19 & S20: planted-error-checks triggers when writing checks and maps claimed behaviors to faults", () => {
+    const skill = readRepoFile("skills/planted-error-checks/SKILL.md");
+    const testSuites = readRepoFile(
+      "skills/planted-error-checks/references/test-suites.md",
+    );
+    expect(skill).toContain(
+      "Use when writing or changing a check, even a one-off acceptance script, before quoting",
+    );
+    expect(skill).toContain(
+      "Check the claimed instance, engine and\n   viewport. Plant each fault where it arises",
+    );
+    expect(testSuites).toContain(
+      "changed constants just\n  either side of each boundary",
+    );
+    expect(testSuites).toContain(
+      "Map claimed behaviors to faults. Vary spelling and normalization, break set construction, test\n  both directions separately, and remove cleanup. Name claims left untested.",
+    );
+  });
+
+  test("S22: prose decks skill description includes live or recorded demos", () => {
+    const decks = readRepoFile("packages/prose/plugin/skills/decks/SKILL.md");
+    expect(decks).toContain(
+      "House rules for presentations, live or recorded demos, and slide decks",
+    );
+  });
+
+  test("S23, S24, S26: browser-and-computer-use verifies controls/sign-in, WSL display, and human check results", () => {
+    const skill = readRepoFile("skills/browser-and-computer-use/SKILL.md");
+    const pageChecks = readRepoFile(
+      "skills/browser-and-computer-use/references/page-checks.md",
+    );
+    expect(skill).toContain(
+      "Within approved access, verify disabled or locked controls and visible sign-in state before recommending a route.",
+    );
+    expect(skill).toContain("Leave vendor approvals to the user.");
+    expect(skill).toContain(
+      "Pause for human checks; leave pending verification to the user and report the block. Read results before closing. Past 1h, set `--idle-timeout <time>` on `open`.",
+    );
+    expect(pageChecks).toContain(
+      "for screenshot checks and temporary browser stand-ins that do not test graphics. Before a headed stand-in, verify the display works. For an unavailable display, follow the approved hidden-display guidance in SKILL.md. Stop on repeated resource failures.",
+    );
   });
 });
