@@ -8,14 +8,13 @@ note = "Tracks vendor-agnostic financial modeling QC and watches institutional f
 id = "financial-analysis"
 path = "plugins/vertical-plugins/financial-analysis"
 targets = ["packages/prose/plugin/skills/decks", "packages/prose/plugin/skills/charts"]
-reviewed_commit = "574ed3624aebd0418c7e96cd101262f30210ab26"
+reviewed_commit = "18162e3e891fc005e5e44523e392e73a1a202da8"
 mode = "distill"
 notes = "Tracks workbook model-integrity checks and slide number-normalization playbooks."
 
 [[subscriptions]]
 id = "equity-research"
 path = "plugins/vertical-plugins/equity-research"
-targets = []
 reviewed_commit = "574ed3624aebd0418c7e96cd101262f30210ab26"
 mode = "discovery"
 notes = "Discovery watch for institutional equity valuation and earnings workflows."
@@ -23,7 +22,6 @@ notes = "Discovery watch for institutional equity valuation and earnings workflo
 [[subscriptions]]
 id = "investment-banking"
 path = "plugins/vertical-plugins/investment-banking"
-targets = []
 reviewed_commit = "574ed3624aebd0418c7e96cd101262f30210ab26"
 mode = "discovery"
 notes = "Discovery watch for M&A modeling and pitch-book layout workflows."
@@ -31,7 +29,12 @@ notes = "Discovery watch for M&A modeling and pitch-book layout workflows."
 [[subscriptions]]
 id = "private-equity"
 path = "plugins/vertical-plugins/private-equity"
-targets = []
 reviewed_commit = "574ed3624aebd0418c7e96cd101262f30210ab26"
 mode = "discovery"
 notes = "Discovery watch for PE unit-economics and IC-memo playbooks."
+
+[[rejections]]
+id = "financial-analysis-2026-12-15-disabled"
+commit = "18162e3e891fc005e5e44523e392e73a1a202da8"
+reason = "Only plugin.json version bump and .mcp.json syntax fix; no deck/chart skill text changed and Financial Analysis remains disabled."
+recorded_at = "2026-12-15"

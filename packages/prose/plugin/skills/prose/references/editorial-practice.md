@@ -52,12 +52,19 @@ brief edit contract in conversation covering the section's role in the argument,
 (which must not broaden), the sources in scope, forbidden claims or scope leaks, and explicit
 *may change* versus *must not change* boundaries (never altering quoted spans).
 
-After the edit, check and report what changed, whether the core claim broadened (quoting before and
-after if it did), and whether anything forbidden entered the text. After three failed revision
-attempts on the same contract, stop patching: diagnose whether the failure stems from an
-underspecified request, wrong scope requiring structural reorganisation, an evidence gap, or a
-drifted spine, and offer to rewrite the contract, widen scope deliberately, or drop the change
-rather than writing a fourth patch under the old contract.
+After the edit, check and report what changed, whether the core claim broadened or weakened
+(quoting before and after if it did), and whether anything forbidden entered the text. A rewrite
+must neither raise nor silently weaken claim strength. When a draft makes a claim stronger than
+its evidence, report an over-claim finding instead of softening it silently. When revising a
+paragraph that pairs an over-strong claim with a vague concession, put the supporting evidence
+first, calibrate the claim to what that evidence supports, and replace the vague concession with
+one concrete boundary stating its reason. Keep limitations that define the level of evidence or
+method validity, and never recast an unverified weakness as a deliberate design trade-off unless
+the source already establishes it as one. After three failed revision attempts on the same
+contract, stop patching: diagnose whether the failure stems from an underspecified request, wrong
+scope requiring structural reorganisation, an evidence gap, or a drifted spine, and offer to
+rewrite the contract, widen scope deliberately, or drop the change rather than writing a fourth
+patch under the old contract.
 
 ## Voice samples
 

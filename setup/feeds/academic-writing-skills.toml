@@ -16,6 +16,13 @@ notes = "Tracks script-vs-LLM provenance separation, claim-evidence contracts, a
 id = "latex-paper-en"
 path = "academic-writing-skills/latex-paper-en"
 targets = ["packages/prose/plugin/skills/prose"]
-reviewed_commit = "1689d447ac4fb6fc3fa2a7d05fb666df7e7d4070"
+reviewed_commit = "3f908f9866b9d086909494c3acdb46fd61a66054"
 mode = "distill"
 notes = "Tracks claim-forward framing and 4-field Rewrite Contract checks."
+
+[[rejections]]
+id = "academic-defense-beamer-retired"
+commit = "3f908f9866b9d086909494c3acdb46fd61a66054"
+path = "academic-writing-skills/academic-defense-beamer/SKILL.md"
+reason = "Academic LaTeX workflows remain retired; leave academic-defense-beamer uninstalled."
+recorded_at = "2026-12-15"
