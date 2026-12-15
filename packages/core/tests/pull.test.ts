@@ -1544,6 +1544,205 @@ describe("pull", () => {
     expect(fs.existsSync(p.receipt)).toBe(false);
   });
 
+  test("pull --apply runs scripts/refresh-client-record.ts on POSIX before sync and after tools-after-sync, and skips on --check or win32", async () => {
+    const p = pair();
+    const orderFile = path.join(p.root, "client-record-order.log");
+    commit(
+      p.private,
+      "scripts/refresh-client-record.ts",
+      [
+        'import * as fs from "node:fs";',
+        'import * as os from "node:os";',
+        'import * as path from "node:path";',
+        `fs.appendFileSync(${JSON.stringify(orderFile)}, "refresh\\n", "utf8");`,
+        'const marker = path.join(os.homedir(), ".local", "share", "cliproxyapi", "client-install-record.json");',
+        "fs.mkdirSync(path.dirname(marker), { recursive: true });",
+        "const existed = fs.existsSync(marker);",
+        'fs.writeFileSync(marker, JSON.stringify({ version: 1, clients: {} }) + "\\n", "utf8");',
+        "if (!existed) console.log(JSON.stringify({ changed: true }));",
+        "",
+      ].join("\n"),
+    );
+    const marker = path.join(
+      p.home,
+      ".local",
+      "share",
+      "cliproxyapi",
+      "client-install-record.json",
+    );
+
+    const checkEnding = await runPull(p, { apply: false, platform: "linux" });
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-before-sync",
+    );
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-after-tools",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const winEnding = await runPull(p, { apply: true, platform: "win32" });
+    expect(winEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-before-sync",
+    );
+    expect(winEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-after-tools",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const blockedEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      sync: fakeSync(2).layer,
+    });
+    expect(blockedEnding.exitCode).toBe(2);
+    expect(blockedEnding.steps.map(({ step }) => step)).toContain(
+      "client-record-before-sync",
+    );
+    expect(blockedEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-after-tools",
+    );
+
+    fs.rmSync(orderFile, { force: true });
+    fs.rmSync(marker, { force: true });
+    const heard = listener();
+    const syncLayer = Layer.succeed(
+      SyncStep,
+      SyncStep.of({
+        run: () =>
+          Effect.sync(() => {
+            fs.appendFileSync(orderFile, "sync\n", "utf8");
+            return { status: 0 as const };
+          }),
+      }),
+    );
+    const applyEnding = await runPull(p, {
+      apply: true,
+      platform: "darwin",
+      heard,
+      sync: syncLayer,
+      installTools: () =>
+        Effect.sync(() => {
+          fs.appendFileSync(orderFile, "tools\n", "utf8");
+        }),
+    });
+    expect(applyEnding.exitCode).toBe(0);
+    expect(applyEnding.status).toBe("in-step");
+    expect(fs.readFileSync(orderFile, "utf8").trim().split("\n")).toEqual([
+      "tools",
+      "refresh",
+      "sync",
+      "tools",
+      "refresh",
+    ]);
+    expect(heard.out).toContain(
+      'Client install record refreshed: {"changed":true}',
+    );
+    expect(
+      heard.out.filter((line) =>
+        line.startsWith("Client install record refreshed:"),
+      ).length,
+    ).toBe(1);
+    const beforeIdx = applyEnding.steps.findIndex(
+      ({ step }) => step === "client-record-before-sync",
+    );
+    const syncIdx = applyEnding.steps.findIndex(({ step }) => step === "sync");
+    const toolsAfterIdx = applyEnding.steps.findIndex(
+      ({ step }) => step === "tools-after-sync",
+    );
+    const afterIdx = applyEnding.steps.findIndex(
+      ({ step }) => step === "client-record-after-tools",
+    );
+    expect(beforeIdx).toBeGreaterThan(-1);
+    expect(beforeIdx).toBeLessThan(syncIdx);
+    expect(afterIdx).toBeGreaterThan(toolsAfterIdx);
+    expect(fs.existsSync(p.receipt)).toBe(true);
+  });
+
+  test("client-record-before-sync failure still lets tools-after-sync recover, while client-record-after-tools failure or timeout withholds last-applied.json", async () => {
+    const p = pair();
+    const readyFile = path.join(p.root, "tool-ready");
+    commit(
+      p.private,
+      "scripts/refresh-client-record.ts",
+      [
+        'import * as fs from "node:fs";',
+        `if (!fs.existsSync(${JSON.stringify(readyFile)})) { console.error("not installed yet"); process.exit(1); }`,
+        'console.log("recovered");',
+        "",
+      ].join("\n"),
+    );
+    let installs = 0;
+    const recovered = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      installTools: () =>
+        Effect.sync(() => {
+          installs += 1;
+          if (installs === 2) {
+            fs.writeFileSync(readyFile, "ok\n", "utf8");
+          }
+        }),
+    });
+    expect(recovered.exitCode).toBe(0);
+    expect(recovered.steps).toContainEqual({
+      step: "client-record-before-sync",
+      outcome: "failed",
+      detail: "not installed yet",
+    });
+    expect(recovered.steps).toContainEqual({
+      step: "client-record-after-tools",
+      outcome: "done",
+      detail: "recovered",
+    });
+    expect(fs.existsSync(p.receipt)).toBe(true);
+
+    const pFail = pair();
+    commit(
+      pFail.private,
+      "scripts/refresh-client-record.ts",
+      ['console.error("missing codex");', "process.exit(1);", ""].join("\n"),
+    );
+    const heardFail = listener();
+    const failEnding = await runPull(pFail, {
+      apply: true,
+      platform: "linux",
+      heard: heardFail,
+    });
+    expect(failEnding.exitCode).toBe(1);
+    expect(failEnding.steps).toContainEqual({
+      step: "client-record-after-tools",
+      outcome: "failed",
+      detail: "missing codex",
+    });
+    expect(heardFail.err).toContain(
+      "Client install record not refreshed: missing codex",
+    );
+    expect(heardFail.err.join("\n")).toContain(
+      "client install record refresh failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(pFail.receipt)).toBe(false);
+
+    commit(
+      pFail.private,
+      "scripts/refresh-client-record.ts",
+      ["await Bun.sleep(30_000);", ""].join("\n"),
+    );
+    const heardTimeout = listener();
+    const timeoutEnding = await runPull(pFail, {
+      apply: true,
+      platform: "linux",
+      clientRecordRefreshTimeoutSeconds: 1,
+      heard: heardTimeout,
+    });
+    expect(timeoutEnding.exitCode).toBe(1);
+    expect(timeoutEnding.steps).toContainEqual({
+      step: "client-record-after-tools",
+      outcome: "failed",
+      detail: "timed out after 1 seconds",
+    });
+    expect(fs.existsSync(pFail.receipt)).toBe(false);
+  });
+
   test("failed home-files or mcp-servers withholds last-applied.json", async () => {
     const pHome = pair();
     fs.mkdirSync(pHome.state, { recursive: true });
