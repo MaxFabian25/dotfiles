@@ -1028,7 +1028,7 @@ async function start() {
 				'--port-file',
 				portFile,
 			],
-			{ encoding: 'utf8' },
+			{ encoding: 'utf8', timeout: START_MS },
 		);
 		if (launched.status !== 0) throw new Failure(`systemd-run could not start the broker: ${(launched.stderr || launched.error?.message || '').trim()}`);
 		reply = await waitWhileConnecting(socket);

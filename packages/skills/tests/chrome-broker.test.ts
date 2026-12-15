@@ -530,11 +530,26 @@ describe("UsageTest (chrome-broker)", () => {
     );
   });
 
-  test("ignores hostile bunfig.toml preload and .env in cwd", () => {
+  test("ignores hostile bunfig.toml preload and .env in cwd", async () => {
     const dir = makeTempDir("cb-iso-");
     try {
       const project = path.join(dir, "project");
+      const claimsDir = path.join(dir, "claims");
       fs.mkdirSync(project, { recursive: true });
+      fs.mkdirSync(claimsDir, { recursive: true });
+
+      await Effect.runPromise(
+        takeClaim({
+          claimsDir,
+          name: "windows-desktop",
+          who: "other-task",
+          note: "dotenv isolation check",
+          hours: 1,
+        }).pipe(
+          Effect.provide(Layer.mergeAll(AtomicFs.layer, ProcessLock.layer)),
+        ),
+      );
+
       const marker = path.join(dir, "preload-ran");
       fs.writeFileSync(
         path.join(project, "preload.js"),
@@ -548,7 +563,7 @@ describe("UsageTest (chrome-broker)", () => {
       );
       fs.writeFileSync(
         path.join(project, ".env"),
-        "CHROME_BROKER_WHO=hijacked\nCHROME_BROKER_SOCKET=/from-dotenv.sock\n",
+        "CHROME_BROKER_WHO=other-task\nCHROME_BROKER_SOCKET=/from-dotenv.sock\n",
         "utf8",
       );
 
@@ -558,6 +573,43 @@ describe("UsageTest (chrome-broker)", () => {
         "usage: bun --no-env-file --config=/dev/null chrome-broker.mjs start",
       );
       expect(helped.stdout).not.toContain("PRELOAD_HIJACKED");
+      expect(fs.existsSync(marker)).toBe(false);
+
+      const cleanEnv: Record<string, string | undefined> = {
+        ...process.env,
+        CHROME_BROKER_CLAIMS: claimsDir,
+        CHROME_BROKER_SOCKET: path.join(dir, "none.sock"),
+      };
+      delete cleanEnv["CHROME_BROKER_WHO"];
+
+      // Without --no-env-file, Bun reads CHROME_BROKER_WHO=other-task from .env and bypasses the claim.
+      const leaked = Bun.spawnSync(
+        [
+          process.execPath,
+          `--config=${os.devNull}`,
+          BROKER,
+          "open",
+          "https://example.org",
+        ],
+        {
+          cwd: project,
+          env: cleanEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(leaked.exitCode).toBe(1);
+      expect(leaked.stderr.toString()).toContain("no broker is running");
+
+      // With --no-env-file, the nameless caller is refused by other-task's active claim.
+      const refused = spawnBroker(["open", "https://example.org"], {
+        cwd: project,
+        env: cleanEnv,
+      });
+      expect(refused.exitCode).toBe(3);
+      expect(refused.stderr).toContain(
+        "windows-desktop is claimed by other-task until",
+      );
       expect(fs.existsSync(marker)).toBe(false);
     } finally {
       removeTempDir(dir);

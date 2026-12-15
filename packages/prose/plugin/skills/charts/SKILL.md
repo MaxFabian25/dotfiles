@@ -24,8 +24,9 @@ charts](references/ibcs-charts.md) before drawing.
   the colour as drawn after any opacity. Greyed context series, range bands, and reference, event,
   and leader lines all count, and a light band can meet the ratio with an edge line. Separate
   adjacent fills with a gap in the background colour. Set all chart text, tick labels and notes
-  included, at 4.5:1 or more. Measure each pair with `bun --no-env-file --config=/dev/null scripts/contrast.mjs FG BG`
-  (or `node scripts/contrast.mjs FG BG` where Bun is not installed), which composites
+  included, at 4.5:1 or more. Measure each pair with
+  `bun --no-env-file --config=/dev/null scripts/contrast.mjs FG BG` (use `--config=NUL` on Windows,
+  or `node scripts/contrast.mjs FG BG` on Node 22+ where Bun is not installed), which composites
   any opacity the way a browser draws it.
 - **Shaded maps.** Shade regions by a rate, such as cases per 100,000 people, so a region's area
   doesn't stand in for its size. Run the classes from a lowest class at 1.5:1 or less against the
@@ -61,11 +62,15 @@ charts](references/ibcs-charts.md) before drawing.
 - **Destination size.** Build each figure at its final size, such as 16 cm wide for an A4 report
   column, with every text element at 8 pt or more at that size, 12 px or more as rendered on a web
   page at both test widths below, or 12 pt on a slide. Check a web page's text with
-  `bun --no-env-file --config=/dev/null scripts/page_width.mjs PAGE`, which measures SVG text at its computed font size times the scale
-  from `getScreenCTM()` and exits 1 when any text is under 12 px at either width. Check text drawn
-  on a canvas, which the script does not measure, by hand. Save raster images at 300 dpi.
-- **Page width.** Check each web chart, table, and dashboard with `bun --no-env-file --config=/dev/null scripts/page_width.mjs PAGE`,
-  which loads the page at 390 px and 1366 px wide and exits 1 when its
+  `bun --no-env-file --config=/dev/null scripts/page_width.mjs PAGE` (use `--config=NUL` on Windows,
+  or `node scripts/page_width.mjs PAGE` on Node 22+ where Bun is not installed), which measures SVG
+  text at its computed font size times the scale from `getScreenCTM()` and exits 1 when any text is
+  under 12 px at either width. Check text drawn on a canvas, which the script does not measure, by
+  hand. Save raster images at 300 dpi.
+- **Page width.** Check each web chart, table, and dashboard with
+  `bun --no-env-file --config=/dev/null scripts/page_width.mjs PAGE` (use `--config=NUL` on Windows,
+  or `node scripts/page_width.mjs PAGE` on Node 22+ where Bun is not installed), which loads the
+  page at 390 px and 1366 px wide and exits 1 when its
   `document.documentElement.scrollWidth` exceeds the viewport width at either. Make the scroll
   width equal the viewport width, with a wide table scrolling inside its own container. Put what
   needs attention first at every width, and keep tick labels horizontal by showing fewer of them.

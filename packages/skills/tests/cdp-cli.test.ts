@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
+import {
+  IS_WINDOWS,
+  makeTempDir,
+  removeTempDir,
+} from "@dotfiles/platform/testing";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const CDP = path.join(
@@ -12,8 +16,8 @@ const CDP = path.join(
   "scripts",
   "cdp.mjs",
 );
-const USAGE =
-  "usage: bun --no-env-file --config=/dev/null cdp.mjs [--url WS] NAME < steps.json";
+const NULL_CONFIG = IS_WINDOWS ? "NUL" : "/dev/null";
+const USAGE = `usage: bun --no-env-file --config=${NULL_CONFIG} cdp.mjs [--url WS] NAME < steps.json`;
 
 function runCdp(
   args: ReadonlyArray<string>,
@@ -65,6 +69,7 @@ describe("CdpCliTest", () => {
     try {
       const project = path.join(dir, "project");
       const fakeHome = path.join(dir, "home");
+      const dotenvHome = path.join(dir, "dotenv-home");
       const sessionsDir = path.join(
         fakeHome,
         ".local",
@@ -73,6 +78,7 @@ describe("CdpCliTest", () => {
       );
       fs.mkdirSync(project, { recursive: true });
       fs.mkdirSync(sessionsDir, { recursive: true });
+      fs.mkdirSync(dotenvHome, { recursive: true });
 
       const marker = path.join(dir, "preload-ran");
       fs.writeFileSync(
@@ -87,7 +93,7 @@ describe("CdpCliTest", () => {
       );
       fs.writeFileSync(
         path.join(project, ".env"),
-        "CDP_DOTENV_LEAK=yes\n",
+        `CDP_DOTENV_LEAK=yes\nHOME=${dotenvHome}\n`,
         "utf8",
       );
 
@@ -96,21 +102,101 @@ describe("CdpCliTest", () => {
       expect(helped.stdout.toString().trim()).toBe(USAGE);
       expect(fs.existsSync(marker)).toBe(false);
 
+      const cleanEnv: Record<string, string | undefined> = { ...process.env };
+      delete cleanEnv["CDP_DOTENV_LEAK"];
+
+      if (IS_WINDOWS) {
+        fs.writeFileSync(
+          path.join(sessionsDir, "saved-sess.json"),
+          "{}\n",
+          "utf8",
+        );
+        const winEnv: Record<string, string | undefined> = {
+          ...cleanEnv,
+          USERPROFILE: fakeHome,
+          PATH: "",
+        };
+        delete winEnv["HOME"];
+        const child = runCdp(["saved-sess"], "[]", {
+          cwd: project,
+          env: winEnv,
+        });
+        expect(child.exitCode).not.toBe(0);
+        expect(child.stderr.toString()).toContain("holds no list of flags");
+        expect(child.stderr.toString()).not.toContain("no saved flags");
+        expect(child.stdout.toString()).not.toContain("PRELOAD_HIJACKED");
+        expect(child.stderr.toString()).not.toContain("PRELOAD_HIJACKED");
+        expect(fs.existsSync(marker)).toBe(false);
+        return;
+      }
+
+      const binDir = path.join(dir, "bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      const probeOut = path.join(dir, "probe.json");
+      const probeScript = path.join(binDir, "agent-browser-probe.mjs");
+      fs.writeFileSync(
+        probeScript,
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(probeOut)}, JSON.stringify({ argv: process.argv.slice(2), leak: process.env.CDP_DOTENV_LEAK ?? null }));\nprocess.exit(1);\n`,
+        "utf8",
+      );
+      const fakeAgentBrowser = path.join(binDir, "agent-browser");
+      fs.writeFileSync(
+        fakeAgentBrowser,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --no-env-file --config=${os.devNull} ${JSON.stringify(probeScript)} "$@"\n`,
+        "utf8",
+      );
+      fs.chmodSync(fakeAgentBrowser, 0o755);
+
+      const posixEnv: Record<string, string | undefined> = {
+        ...cleanEnv,
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        PATH: `${binDir}:${process.env["PATH"] ?? ""}`,
+      };
+
+      // Negative control: without --no-env-file, project/.env leaks into the child.
+      const leaked = Bun.spawnSync(
+        [process.execPath, `--config=${os.devNull}`, CDP, "direct-sess"],
+        {
+          cwd: project,
+          stdin: new TextEncoder().encode("[]"),
+          env: posixEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(leaked.exitCode).not.toBe(0);
+      expect(JSON.parse(fs.readFileSync(probeOut, "utf8"))).toMatchObject({
+        leak: "yes",
+      });
+
+      // Direct cdp.mjs -> agent-browser path keeps .env and bunfig.toml out.
+      fs.rmSync(probeOut);
+      const direct = runCdp(["direct-sess"], "[]", {
+        cwd: project,
+        env: posixEnv,
+      });
+      expect(direct.exitCode).not.toBe(0);
+      expect(JSON.parse(fs.readFileSync(probeOut, "utf8"))).toMatchObject({
+        leak: null,
+      });
+      expect(fs.existsSync(marker)).toBe(false);
+
+      // Saved session cdp.mjs -> ab_session.mjs -> agent-browser path keeps .env and bunfig.toml out.
+      fs.rmSync(probeOut);
       fs.writeFileSync(
         path.join(sessionsDir, "saved-sess.json"),
-        "{}\n",
+        '{"flags":[]}\n',
         "utf8",
       );
       const child = runCdp(["saved-sess"], "[]", {
         cwd: project,
-        env: {
-          ...process.env,
-          HOME: fakeHome,
-          USERPROFILE: fakeHome,
-          PATH: "",
-        },
+        env: posixEnv,
       });
       expect(child.exitCode).not.toBe(0);
+      expect(JSON.parse(fs.readFileSync(probeOut, "utf8"))).toMatchObject({
+        leak: null,
+      });
       expect(child.stdout.toString()).not.toContain("PRELOAD_HIJACKED");
       expect(child.stderr.toString()).not.toContain("PRELOAD_HIJACKED");
       expect(fs.existsSync(marker)).toBe(false);

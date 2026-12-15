@@ -17,7 +17,7 @@
 
 ## Probes that wait on the page's timers
 
-- A probe that waits on the page's own timers or `requestAnimationFrame` stalls or reports false misses in a headless tab on a busy machine, because Chrome throttles them. Wait from the driver side, turn on focus emulation, and split a long run, such as by width, so each part ends well inside the shell tool's time limit. For real pointer presses, forced states such as `:hover`, `Emulation.*` settings and awaited evaluations, drive the session's DevTools socket with `bun --no-env-file --config=/dev/null scripts/cdp.mjs`, which attaches to the session's page and turns on focus emulation, rather than writing a driver of your own.
+- A probe that waits on the page's own timers or `requestAnimationFrame` stalls or reports false misses in a headless tab on a busy machine, because Chrome throttles them. Wait from the driver side, turn on focus emulation, and split a long run, such as by width, so each part ends well inside the shell tool's time limit. For real pointer presses, forced states such as `:hover`, `Emulation.*` settings and awaited evaluations, drive the session's DevTools socket with `bun --no-env-file --config=/dev/null scripts/cdp.mjs` (or `bun --no-env-file --config=NUL scripts/cdp.mjs` on native Windows), which attaches to the session's page and turns on focus emulation, rather than writing a driver of your own.
 
 ## Downloads
 

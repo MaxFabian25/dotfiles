@@ -2,7 +2,7 @@
 // Drive one agent-browser session's page over the Chrome DevTools Protocol, for what agent-browser's own
 // commands cannot do: real pointer presses, forced :hover states, Emulation.* settings, awaited evaluations.
 //
-//   bun --no-env-file --config=/dev/null cdp.mjs NAME < steps.json        run each [method, params] step on NAME's current page
+//   bun --no-env-file --config=/dev/null cdp.mjs NAME < steps.json        run each [method, params] step on NAME's current page (use --config=NUL on native Windows)
 //   bun --no-env-file --config=/dev/null cdp.mjs --url WS NAME < steps.json
 //
 // A step is ["Domain.method", {params}] or ["sleep", ms]. Each result prints as one JSON line, and the first
@@ -25,7 +25,7 @@ function agentBrowser(name, args) {
 		? [process.versions.bun ? process.execPath : 'bun',
 			['--no-env-file', `--config=${devNull}`, join(dirname(fileURLToPath(import.meta.url)), 'ab_session.mjs'), 'run', name, ...args]]
 		: ['agent-browser', ['--session', name, ...args]];
-	return execFileSync(file, argv, { encoding: 'utf8' }).trim();
+	return execFileSync(file, argv, { encoding: 'utf8', timeout: 30_000 }).trim();
 }
 
 export async function connect(name, { url } = {}) {
@@ -75,7 +75,8 @@ if (import.meta.main) {
 	const urlAt = args.indexOf('--url');
 	const url = urlAt === -1 ? undefined : args.splice(urlAt, 2)[1];
 	const [name] = args;
-	const usage = 'usage: bun --no-env-file --config=/dev/null cdp.mjs [--url WS] NAME < steps.json';
+	const nullConfig = process.platform === 'win32' ? 'NUL' : '/dev/null';
+	const usage = `usage: bun --no-env-file --config=${nullConfig} cdp.mjs [--url WS] NAME < steps.json`;
 	if (name === '--help' || name === '-h') {
 		console.log(usage);
 		process.exit(0);
