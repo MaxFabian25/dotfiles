@@ -296,7 +296,7 @@ List every unstructured agent-facing file in scope (`AGENTS.md`, `CLAUDE.md`, `.
 
 Apply **principle-encode-lessons-in-structure**, **planted-error-checks**, and **writing-for-agents** before pruning Tier 3 prose.
 
-1. Delete Tier 0 prose only after a planted fault fails the existing check.
+1. Delete Tier 0 prose only after a planted fault fails the existing check. Split mixed instructions first. After each cut, follow every affected route. Identify where its exceptions and recovery steps survive. Check the meaning against the source and restore a short pointer if needed.
 2. Convert Tier 1 and Tier 2 claims into boundary types, CI fitness functions (whose error messages name the replacement), or pure policy-as-code modules decoupled from per-harness hook wrappers.
 3. Verify every new check or hook before deleting its prose:
    - Seed one direct mutant and one bypass mutant and record both kill outcomes.

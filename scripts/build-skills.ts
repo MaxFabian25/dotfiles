@@ -23,6 +23,7 @@ export const SKILLS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "scripts/cdp_insert_text.ts",
     "scripts/chrome_keyring.ts",
     "scripts/page_check.ts",
+    "scripts/pw_server.ts",
     "scripts/read_page.ts",
     "scripts/win_paste.ts",
   ],
