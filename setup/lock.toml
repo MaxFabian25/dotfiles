@@ -36,11 +36,6 @@ intent = "sha256:ba8fd83bd579dba632a9a45d220e662ab8f08f3dce2efb2edb6f3a8bc7a705a
 codex = { version = "1.3.2+upstream.665a2d04a818.codex7.explicit.914c73c713a68d22", tree = "sha256:b1de892232630f08bcd428ced9e6d7665020996b12f3ebc9a2832c35780abf17" }
 claude = { version = "1.3.2+codex-aligned.fbb52f62f01d", tree = "sha256:5cc8ebdf46d23268c521fda1d377c09e4779ae4b3a9976d27d7a5f9a9866f37f" }
 
-[narrow-react-prop-types]
-intent = "sha256:59afaf2d57c4825fe8401817d2835a7d18b3960951646a87a6d7f94cecb01b93"
-codex = { version = "1.0.0+explicit.da565e0a24bf84d3", tree = "sha256:a30f0ecc10276aa9152ef07be677e08b555160c9846c1997a5b27d12dad65055" }
-claude = { version = "1.0.0+explicit.da565e0a24bf84d3", tree = "sha256:a30f0ecc10276aa9152ef07be677e08b555160c9846c1997a5b27d12dad65055" }
-
 [planted-error-checks]
 intent = "sha256:5fe9b3178a254ebad71079bcc841c76399f4226d99f324cf387f208248fbaf44"
 placements = { agents = "sha256:fe80d11b94e1024532c54dee5469617b464a801080f4687889c7b8cf59d77134", claude = "sha256:fe80d11b94e1024532c54dee5469617b464a801080f4687889c7b8cf59d77134" }
