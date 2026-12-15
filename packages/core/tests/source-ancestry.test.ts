@@ -1,8 +1,12 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  isolatedGitEnv,
+  makeTempDir,
+  removeTempDir,
+} from "@dotfiles/platform/testing";
 import {
   BuildError,
   DeviceRoots,
@@ -14,15 +18,6 @@ import type { BuiltTree, Package, Setup } from "../src/index.ts";
 
 // Each case builds git fixtures, which take 3-5 s on a Windows runner.
 setDefaultTimeout(30_000);
-
-function isolatedGitEnv(): Record<string, string | undefined> {
-  return {
-    ...process.env,
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
-    GIT_TERMINAL_PROMPT: "0",
-  };
-}
 
 function git(cwd: string, ...args: ReadonlyArray<string>): string {
   const result = Bun.spawnSync(["git", "-C", cwd, ...args], {
@@ -67,9 +62,7 @@ interface Fixture {
 }
 
 function withFixture(body: (f: Fixture) => void): void {
-  const root = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-ancestry-")),
-  );
+  const root = makeTempDir("dotfiles-ancestry-");
   try {
     const upstream = path.join(root, "upstream");
     fs.mkdirSync(upstream, { recursive: true });
@@ -199,7 +192,7 @@ function withFixture(body: (f: Fixture) => void): void {
 
     body(fixture);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    removeTempDir(root);
   }
 }
 

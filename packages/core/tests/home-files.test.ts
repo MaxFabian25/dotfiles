@@ -8,6 +8,7 @@ import {
 } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Result } from "effect";
 import {
   deliverHomeFiles,
@@ -38,33 +39,9 @@ const X_OK_WITHOUT_BIT = WINDOWS;
 const roots: Array<string> = [];
 afterEach(() => {
   for (const root of roots.splice(0)) {
-    for (const folder of walkFolders(root)) {
-      fs.chmodSync(folder, 0o755);
-    }
-    // Windows may briefly hold a handle on the temp bun.exe copy after child exit.
-    fs.rmSync(root, {
-      recursive: true,
-      force: true,
-      maxRetries: 10,
-      retryDelay: 50,
-    });
+    removeTempDir(root);
   }
 });
-
-function walkFolders(root: string): Array<string> {
-  const found = [root];
-  try {
-    fs.chmodSync(root, 0o755);
-    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        found.push(...walkFolders(path.join(root, entry.name)));
-      }
-    }
-  } catch {
-    // A folder that cannot be opened is reset by the chmod above on the next walk.
-  }
-  return found;
-}
 
 /** Make a folder refuse new files. chmod cannot on Windows, so there everyone is denied adding a file to it. */
 function refuseNewFiles(folder: string): void {

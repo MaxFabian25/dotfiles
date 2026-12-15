@@ -6,8 +6,15 @@ export {
   listActiveClaims,
   releaseClaim,
   takeClaim,
+  waitClaim,
 } from "./claims.ts";
-export type { ClaimError, ClaimRecord, TakeClaimInput } from "./claims.ts";
+export type {
+  ClaimError,
+  ClaimRecord,
+  TakeClaimInput,
+  WaitClaimInput,
+  WaitClaimResult,
+} from "./claims.ts";
 export { AcceptedInstallations } from "./accepted-installations.ts";
 export type {
   AcceptedInstallationsOptions,
@@ -74,6 +81,17 @@ export {
 export type { HostPlan, RuntimeInstaller } from "./sync-hosts.ts";
 export { TomlDocument, editToml } from "./toml-edit.ts";
 export { which } from "./which.ts";
+export {
+  REPLACEMENT_EXCEPTION_MESSAGE,
+  checkReplacementExceptions,
+  collectReplacementIdentities,
+  loadOverlayExceptions,
+  replacementIdentityKey,
+} from "./description-checks.ts";
+export type {
+  OverlayException,
+  ReplacementIdentity,
+} from "./description-checks.ts";
 export {
   ABSENT,
   ConcurrentEditError,
@@ -195,6 +213,7 @@ export {
   diffToJsonObject,
   driftDifferences,
   editedOwned,
+  findStaleOrEditedEntries,
   expectedUnmanaged,
   renderDiff,
   verdictOf,
@@ -454,6 +473,7 @@ export type {
   ToolNoteRule,
 } from "./overlay-engine.ts";
 export {
+  HOOK_PROJECTION_KINDS,
   ProjectionError,
   materialiseProjection,
   planProjection,

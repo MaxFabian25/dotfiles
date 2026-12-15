@@ -65,7 +65,8 @@ export class ProjectionError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-export type ProjectionKind = "opencode" | "antigravity";
+export const HOOK_PROJECTION_KINDS = ["antigravity", "opencode"] as const;
+export type ProjectionKind = (typeof HOOK_PROJECTION_KINDS)[number];
 
 export interface ProjectedSkillExport {
   readonly packageName: string;

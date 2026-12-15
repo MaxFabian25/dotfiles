@@ -5,6 +5,7 @@ import type { TreeOutput } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { bytesDigest } from "./host-state.ts";
 import { osErrorText } from "./portable.ts";
+import { which } from "./which.ts";
 
 export class MiseInstallError extends Schema.TaggedError<
   MiseInstallError,
@@ -59,13 +60,13 @@ export const installTools = Effect.fn("installTools")(function* (
   if (installed === digest) {
     return;
   }
-  const found = Bun.which("mise");
   const mise =
-    options?.mise === undefined
-      ? found === null
-        ? null
-        : [found]
-      : options.mise;
+    options?.mise !== undefined
+      ? options.mise
+      : (() => {
+          const found = which("mise", { includeCurrentDirectory: false });
+          return found === null ? null : [found];
+        })();
   if (mise === null) {
     return yield* new MiseInstallError({
       message: `${config} pins tools, but mise is not on PATH to install them`,

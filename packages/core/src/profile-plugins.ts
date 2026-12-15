@@ -7,9 +7,9 @@
 // home already has installed with the accepted ~/.codex copy. It installs nothing new, enables nothing
 // and approves no hook. This module is the plan's side: which mirrors a sync would make, and what blocks
 // them.
-import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect } from "effect";
 import { copyTree, failureText } from "./accepted-apply.ts";
 import type { AcceptedRecord } from "./accepted-installations.ts";
@@ -628,22 +628,10 @@ function saveMirror(roots: DeviceRoots, mirror: Mirror, copied: unknown): void {
     path: mirror.target,
     image: copied,
   });
-  const temporary = path.join(
-    folder,
-    `.receipt-${crypto.randomBytes(6).toString("hex")}`,
-  );
-  try {
-    fs.writeFileSync(temporary, `${data}\n`, {
-      mode: 0o600,
-      flag: "wx",
-    });
-    fs.chmodSync(temporary, 0o600);
-    whileHeld(() => {
-      fs.renameSync(temporary, target);
-    });
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
+  writeAtomicFileSync(target, `${data}\n`, {
+    mode: 0o600,
+    runRename: (publish) => whileHeld(publish),
+  });
 }
 
 export interface MirrorWriter {

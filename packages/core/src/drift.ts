@@ -555,6 +555,45 @@ export function expectedUnmanaged(
   return { known: knownSet, notes };
 }
 
+export interface StaleLockFinding {
+  readonly name: string;
+  readonly stale: boolean;
+  readonly editedPath: string | undefined;
+  readonly reason: string;
+  readonly refreshCommand: string;
+}
+
+/** Find every entry whose lock digest is stale or whose owned source tree changed after its pin. */
+export const findStaleOrEditedEntries = Effect.fn("findStaleOrEditedEntries")(
+  function* (setup: Setup, roots: DeviceRoots, treeOptions?: TreeHashOptions) {
+    const stale = staleEntries(setup);
+    const edited = yield* editedOwned(setup, roots, treeOptions);
+    const names = [...new Set([...stale, ...edited.keys()])].sort(
+      compareCodeUnits,
+    );
+    const out: Array<StaleLockFinding> = [];
+    for (const name of names) {
+      const isStale = stale.has(name);
+      const editedPath = edited.get(name);
+      let reason = isStale
+        ? "its lock is missing or no longer matches the entry"
+        : `${editedPath ?? ""} changed after its tree was pinned`;
+      if (isStale && editedPath !== undefined) {
+        reason += `, and ${editedPath} differs from the tree its entry pins`;
+      }
+      const refreshCommand = `bun packages/cli/src/index.ts lock --entry ${name}${editedPath !== undefined ? " --refresh-owned" : ""} --write`;
+      out.push({
+        name,
+        stale: isStale,
+        editedPath,
+        reason,
+        refreshCommand,
+      });
+    }
+    return out;
+  },
+);
+
 export const diffSetup = Effect.fn("diffSetup")(function* (
   setup: Setup,
   device: DeviceInfo,
@@ -567,7 +606,6 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
     readonly machine?: string | undefined;
   },
 ) {
-  const stale = staleEntries(setup);
   const projected = setupForPlatform(setup, device.platform, {
     profile: options?.profile,
     machine: options?.machine,
@@ -575,29 +613,25 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
   const differences: Array<Difference> = [];
   const notes: Array<Note> = [];
 
-  const edited = yield* editedOwned(setup, device.roots, options?.treeOptions);
-  const staleAndEdited = [...new Set([...stale, ...edited.keys()])].sort(
-    compareCodeUnits,
+  const lockFindings = yield* findStaleOrEditedEntries(
+    setup,
+    device.roots,
+    options?.treeOptions,
   );
-  for (const name of staleAndEdited) {
-    const isStale = stale.has(name);
-    const editedPath = edited.get(name);
-    let reason = isStale
-      ? "its lock is missing or no longer matches the entry"
-      : `${editedPath ?? ""} changed after its tree was pinned`;
-    if (isStale && editedPath !== undefined) {
-      reason += `, and ${editedPath} differs from the tree its entry pins`;
-    }
-    const cmd = `bun packages/cli/src/index.ts lock --entry ${name}${editedPath !== undefined ? " --refresh-owned" : ""} --write`;
+  const stale = new Set(lockFindings.filter((f) => f.stale).map((f) => f.name));
+  for (const finding of lockFindings) {
     differences.push({
       kind: "stale-lock",
       key: null,
       expected: null,
       observed: null,
-      entry: { name, visibility: entryVisibility(setup, name) },
+      entry: {
+        name: finding.name,
+        visibility: entryVisibility(setup, finding.name),
+      },
       follows: null,
       host: null,
-      detail: `${reason}; run ${cmd}`,
+      detail: `${finding.reason}; run ${finding.refreshCommand}`,
       cause: null,
     });
   }

@@ -30,6 +30,8 @@
 !/skills/**
 !/packages/
 !/packages/**
+!/tests/
+!/tests/overlay-exceptions.json
 .env
 .env.*
 .venv/

@@ -1,3 +1,4 @@
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { CommandRunner } from "@dotfiles/platform";
@@ -7,6 +8,30 @@ const DENYLIST_REL = path.join("config", "privacy", "public-denylist.txt");
 const DENYLIST_COMMENT = /(?:^|\s)#/u;
 const OBJECT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const ALL_ZERO_OID = /^0+$/u;
+const MIN_DISPLAY_NAME_LENGTH = 6;
+const COMMON_DISPLAY_NAMES = new Set([
+  "common",
+  "config",
+  "custom",
+  "default",
+  "desktop",
+  "dotfiles",
+  "general",
+  "internal",
+  "laptop",
+  "local",
+  "personal",
+  "plugins",
+  "private",
+  "public",
+  "scripts",
+  "setup",
+  "shared",
+  "skills",
+  "system",
+  "tools",
+  "workstation",
+]);
 
 export class LeakScanError extends Schema.TaggedError<
   LeakScanError,
@@ -25,6 +50,106 @@ export interface LeakScanOptions {
   readonly privateRoot: string;
   readonly messageFile?: string | undefined;
   readonly pushed?: PushUpdates | undefined;
+  /** When false, scans only the hand-maintained denylist (used for side-by-side baseline comparison tests). Defaults to true. */
+  readonly includePrivateDisplayNames?: boolean | undefined;
+}
+
+function collectTomlFiles(dir: string, out: Array<string>): void {
+  let entries: ReadonlyArray<fsSync.Dirent>;
+  try {
+    entries = fsSync.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectTomlFiles(full, out);
+    } else if (entry.isFile() && entry.name.endsWith(".toml")) {
+      out.push(full);
+    }
+  }
+}
+
+function extractDisplayNames(value: unknown, out: Set<string>): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      extractDisplayNames(item, out);
+    }
+    return;
+  }
+  if (typeof value !== "object" || value === null) {
+    return;
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === "display_name" && typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (trimmed.length > 0) {
+        out.add(trimmed);
+      }
+    } else {
+      extractDisplayNames(entry, out);
+    }
+  }
+}
+
+function readSetupDisplayNames(root: string): Set<string> {
+  const setupDir = path.join(root, "setup");
+  const files: Array<string> = [];
+  collectTomlFiles(setupDir, files);
+  const names = new Set<string>();
+  for (const file of files) {
+    try {
+      const parsed: unknown = Bun.TOML.parse(fsSync.readFileSync(file, "utf8"));
+      extractDisplayNames(parsed, names);
+    } catch {
+      // Ignore non-TOML or unreadable scratch files; denylist scanning still runs.
+    }
+  }
+  return names;
+}
+
+function isDistinctiveDisplayName(name: string): boolean {
+  if (name.length < MIN_DISPLAY_NAME_LENGTH) {
+    return false;
+  }
+  const lowered = name.toLowerCase();
+  if (COMMON_DISPLAY_NAMES.has(lowered)) {
+    return false;
+  }
+  // Multi-word names, hyphen/underscore/digit identifiers, camel/PascalCase, or long single tokens are distinctive.
+  return (
+    /\s/u.test(name) ||
+    /[-_./\d]/u.test(name) ||
+    /[a-z][A-Z]/u.test(name) ||
+    name.length >= 10
+  );
+}
+
+/** Compute literal, distinctive display names present only in the private setup (in memory, never persisted). */
+export function computePrivateDisplayNames(
+  publicRoot: string,
+  privateRoot: string,
+): ReadonlyArray<string> {
+  const publicLower = new Set(
+    [...readSetupDisplayNames(publicRoot)].map((name) => name.toLowerCase()),
+  );
+  const privateNames = readSetupDisplayNames(privateRoot);
+  const out: Array<string> = [];
+  const seen = new Set<string>();
+  for (const name of privateNames) {
+    const lowered = name.toLowerCase();
+    if (
+      publicLower.has(lowered) ||
+      seen.has(lowered) ||
+      !isDistinctiveDisplayName(name)
+    ) {
+      continue;
+    }
+    seen.add(lowered);
+    out.push(name);
+  }
+  return out.sort();
 }
 
 const loadDenylistPatterns = Effect.fn("loadDenylistPatterns")(function* (
@@ -180,7 +305,20 @@ export const scanLeaks = Effect.fn("scanLeaks")(function* (
     const empty: ReadonlyArray<string> = [];
     return empty;
   }
-  const patterns = yield* loadDenylistPatterns(options.privateRoot);
+  const denylistPatterns = yield* loadDenylistPatterns(options.privateRoot);
+  const privateDisplayNames =
+    options.includePrivateDisplayNames === false
+      ? []
+      : computePrivateDisplayNames(options.publicRoot, options.privateRoot);
+  const seenLower = new Set<string>();
+  const patterns: Array<string> = [];
+  for (const pattern of [...denylistPatterns, ...privateDisplayNames]) {
+    const lowered = pattern.toLowerCase();
+    if (!seenLower.has(lowered)) {
+      seenLower.add(lowered);
+      patterns.push(pattern);
+    }
+  }
   const loweredPatterns = patterns.map((p) => p.toLowerCase());
   const patternArgs = patterns.flatMap((pattern) => ["-e", pattern]);
   const hits: Array<string> = [];

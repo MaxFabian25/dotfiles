@@ -17,3 +17,18 @@ test("each committed skill bundle matches a fresh build of packages/skills/src",
   expect(done.stderr.toString()).toBe("");
   expect(done.exitCode).toBe(0);
 }, 120_000);
+
+test("refresh --check verifies both skill bundles and owned locks without writing", () => {
+  const done = Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-env-file",
+      path.join(REPO, "scripts/refresh.ts"),
+      "--check",
+      "--public-only",
+    ],
+    { cwd: REPO, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(done.stderr.toString()).toBe("");
+  expect(done.exitCode).toBe(0);
+}, 120_000);

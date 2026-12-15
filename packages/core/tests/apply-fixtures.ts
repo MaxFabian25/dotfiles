@@ -3,9 +3,9 @@
 // a stand-in for the codex CLI that installs from the personal catalog as Codex does, and an observer
 // that reads the device's disk as tests/test_accepted_installations.py's DiskHost does.
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { CommandRunner, ProcessLock } from "@dotfiles/platform";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Layer } from "effect";
 import {
   AcceptedApply,
@@ -45,7 +45,7 @@ const made: Array<string> = [];
 /** Remove every fixture folder made since the last call; for afterEach. */
 export function cleanUp(): void {
   for (const dir of made.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTempDir(dir);
   }
 }
 
@@ -71,7 +71,7 @@ export function deniedText(...paths: ReadonlyArray<string>): string {
 }
 
 export function tempDir(prefix: string): string {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = makeTempDir(prefix);
   made.push(dir);
   return dir;
 }

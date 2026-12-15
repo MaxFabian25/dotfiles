@@ -1,7 +1,8 @@
 import * as crypto from "node:crypto";
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Context, Effect, Layer, Schedule, Schema } from "effect";
+import { Context, Duration, Effect, Layer, Schedule, Schema } from "effect";
 
 export class AtomicFsError extends Schema.TaggedError<
   AtomicFsError,
@@ -20,6 +21,44 @@ export class ConcurrentEditError extends Schema.TaggedError<
   expectedSha256: Schema.NullOr(Schema.String),
   actualSha256: Schema.NullOr(Schema.String),
 }) {}
+
+export interface WriteAtomicOptions {
+  /** POSIX file mode applied at exclusive creation and enforced before publication. */
+  readonly mode?: number | undefined;
+  /** Optional POSIX mode applied when creating the parent directory. */
+  readonly dirMode?: number | undefined;
+  /** Guard invoked immediately before each replacement attempt; throwing aborts publication and cleans up the staged file. */
+  readonly beforeRename?:
+    ((stagedPath: string) => void | Promise<void>) | undefined;
+  /** Optional replacement hook (for testing transient contention or failure). */
+  readonly rename?:
+    ((from: string, to: string) => void | Promise<void>) | undefined;
+  /** Optional prefix for the temporary file name beside the target. */
+  readonly tempPrefix?: string | undefined;
+  /** Retry delay in milliseconds for transient EACCES/EPERM/EBUSY rename contention (defaults to 100). */
+  readonly retryDelayMs?: number | undefined;
+  /** Maximum rename retries on transient contention (defaults to 10). */
+  readonly maxRetries?: number | undefined;
+}
+
+export interface WriteAtomicSyncOptions {
+  /** POSIX file mode applied at exclusive creation and enforced before publication. */
+  readonly mode?: number | undefined;
+  /** Optional POSIX mode applied when creating the parent directory. */
+  readonly dirMode?: number | undefined;
+  /** Guard invoked immediately before each replacement attempt; throwing aborts publication and cleans up the staged file. */
+  readonly beforeRename?: ((stagedPath: string) => void) | undefined;
+  /** Optional wrapper around the replacement call (e.g. a caller's own retry loop). */
+  readonly runRename?: ((publish: () => void) => void) | undefined;
+  /** Optional replacement hook (for testing transient contention or failure). */
+  readonly rename?: ((from: string, to: string) => void) | undefined;
+  /** Optional prefix for the temporary file name beside the target. */
+  readonly tempPrefix?: string | undefined;
+  /** Retry delay in milliseconds for transient EACCES/EPERM/EBUSY rename contention (defaults to 100). */
+  readonly retryDelayMs?: number | undefined;
+  /** Maximum rename retries on transient contention (defaults to 10). */
+  readonly maxRetries?: number | undefined;
+}
 
 function sha256Bytes(bytes: Uint8Array): string {
   const hasher = new Bun.CryptoHasher("sha256");
@@ -45,19 +84,90 @@ function isRetryableRename(error: unknown): boolean {
   );
 }
 
-const RENAME_RETRY = Schedule.spaced("100 millis");
+/** Stage data exclusively beside filePath with its final mode, run any ownership guard, and atomically rename into place. */
+export function writeAtomicFileSync(
+  filePath: string,
+  data: Uint8Array | string,
+  options?: WriteAtomicSyncOptions,
+): void {
+  const dir = path.dirname(filePath);
+  const tmpName =
+    options?.tempPrefix !== undefined
+      ? `${options.tempPrefix}${crypto.randomBytes(6).toString("hex")}`
+      : `.${path.basename(filePath)}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  const tmpPath = path.join(dir, tmpName);
+  fsSync.mkdirSync(
+    dir,
+    options?.dirMode === undefined
+      ? { recursive: true }
+      : { recursive: true, mode: options.dirMode },
+  );
+  const renameFn =
+    options?.rename ?? ((from, to) => fsSync.renameSync(from, to));
+  const publish = (): void => {
+    options?.beforeRename?.(tmpPath);
+    renameFn(tmpPath, filePath);
+  };
+  try {
+    fsSync.writeFileSync(tmpPath, data, {
+      flag: "wx",
+      ...(options?.mode === undefined ? {} : { mode: options.mode }),
+    });
+    if (options?.mode !== undefined && process.platform !== "win32") {
+      fsSync.chmodSync(tmpPath, options.mode);
+    }
+    if (options?.runRename !== undefined) {
+      options.runRename(publish);
+    } else {
+      const maxRetries = options?.maxRetries ?? 10;
+      const retryDelayMs = options?.retryDelayMs ?? 100;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          publish();
+          break;
+        } catch (error) {
+          if (!isRetryableRename(error) || attempt >= maxRetries) {
+            throw error;
+          }
+          Bun.sleepSync(retryDelayMs);
+        }
+      }
+    }
+  } finally {
+    try {
+      fsSync.rmSync(tmpPath, { force: true });
+    } catch {
+      // Do not mask an earlier write, guard, or rename error during cleanup.
+    }
+  }
+}
 
 const writeTempAndRename = Effect.fn("writeTempAndRename")(function* (
   filePath: string,
   bytes: Uint8Array,
+  options?: WriteAtomicOptions,
 ) {
   const dir = path.dirname(filePath);
-  const tmpName = `.${path.basename(filePath)}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  const tmpName =
+    options?.tempPrefix !== undefined
+      ? `${options.tempPrefix}${crypto.randomBytes(6).toString("hex")}`
+      : `.${path.basename(filePath)}.${crypto.randomBytes(6).toString("hex")}.tmp`;
   const tmpPath = path.join(dir, tmpName);
+  const retrySchedule = Schedule.spaced(
+    Duration.millis(options?.retryDelayMs ?? 100),
+  );
+  const maxRetries = options?.maxRetries ?? 10;
+  const renameFn = options?.rename ?? ((from, to) => fs.rename(from, to));
 
   yield* Effect.tryPromise({
     // oxlint-disable-next-line anti-slop/require-try-promise-abort-signal -- fs.mkdir has no AbortSignal parameter
-    try: () => fs.mkdir(dir, { recursive: true }),
+    try: () =>
+      fs.mkdir(
+        dir,
+        options?.dirMode === undefined
+          ? { recursive: true }
+          : { recursive: true, mode: options.dirMode },
+      ),
     catch: (error) =>
       new AtomicFsError({
         filePath: dir,
@@ -69,7 +179,14 @@ const writeTempAndRename = Effect.fn("writeTempAndRename")(function* (
     Effect.tryPromise({
       try: async (signal) => {
         try {
-          await fs.writeFile(tmpPath, bytes, { signal });
+          await fs.writeFile(tmpPath, bytes, {
+            signal,
+            flag: "wx",
+            ...(options?.mode === undefined ? {} : { mode: options.mode }),
+          });
+          if (options?.mode !== undefined && process.platform !== "win32") {
+            await fs.chmod(tmpPath, options.mode);
+          }
           return tmpPath;
         } catch (error) {
           await fs.rm(tmpPath, { force: true }).catch(() => undefined);
@@ -85,7 +202,12 @@ const writeTempAndRename = Effect.fn("writeTempAndRename")(function* (
     (stagedPath) =>
       Effect.tryPromise({
         // oxlint-disable-next-line anti-slop/require-try-promise-abort-signal -- fs.rename has no AbortSignal parameter
-        try: () => fs.rename(stagedPath, filePath),
+        try: async () => {
+          if (options?.beforeRename !== undefined) {
+            await options.beforeRename(stagedPath);
+          }
+          await renameFn(stagedPath, filePath);
+        },
         catch: (error) =>
           new AtomicFsError({
             filePath,
@@ -94,8 +216,8 @@ const writeTempAndRename = Effect.fn("writeTempAndRename")(function* (
           }),
       }).pipe(
         Effect.retry({
-          schedule: RENAME_RETRY,
-          times: 10,
+          schedule: retrySchedule,
+          times: maxRetries,
           while: (error) => error.retryable === true,
         }),
       ),
@@ -117,16 +239,19 @@ export class AtomicFs extends Context.Service<
     readonly writeAtomicBytes: (
       filePath: string,
       bytes: Uint8Array,
+      options?: WriteAtomicOptions,
     ) => Effect.Effect<string, AtomicFsError>;
     readonly writeAtomicText: (
       filePath: string,
       text: string,
+      options?: WriteAtomicOptions,
     ) => Effect.Effect<string, AtomicFsError>;
     readonly writeIfUnchanged: (
       filePath: string,
       bytes: Uint8Array,
       expectedSha256: string | null,
       backupDir?: string,
+      options?: WriteAtomicOptions,
     ) => Effect.Effect<string, AtomicFsError | ConcurrentEditError>;
   }
 >()("@dotfiles/platform/atomic-fs/AtomicFs") {
@@ -157,17 +282,19 @@ export class AtomicFs extends Context.Service<
             }),
         }),
 
-      writeAtomicBytes: (filePath, bytes) =>
-        writeTempAndRename(filePath, bytes).pipe(Effect.as(sha256Bytes(bytes))),
+      writeAtomicBytes: (filePath, bytes, options) =>
+        writeTempAndRename(filePath, bytes, options).pipe(
+          Effect.as(sha256Bytes(bytes)),
+        ),
 
-      writeAtomicText: (filePath, text) => {
+      writeAtomicText: (filePath, text, options) => {
         const bytes = new TextEncoder().encode(text);
-        return writeTempAndRename(filePath, bytes).pipe(
+        return writeTempAndRename(filePath, bytes, options).pipe(
           Effect.as(sha256Bytes(bytes)),
         );
       },
 
-      writeIfUnchanged: (filePath, bytes, expectedSha256, backupDir) =>
+      writeIfUnchanged: (filePath, bytes, expectedSha256, backupDir, options) =>
         Effect.gen(function* () {
           const current = yield* Effect.tryPromise({
             try: async (signal) => {
@@ -204,9 +331,9 @@ export class AtomicFs extends Context.Service<
               backupDir,
               `${path.basename(filePath)}.${actualSha256 ?? "absent"}.bak`,
             );
-            yield* writeTempAndRename(backupPath, current);
+            yield* writeTempAndRename(backupPath, current, options);
           }
-          yield* writeTempAndRename(filePath, bytes);
+          yield* writeTempAndRename(filePath, bytes, options);
           return sha256Bytes(bytes);
         }),
     }),

@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
 import { compareCodeUnits, escapeJsonNonAscii } from "./host-state.ts";
 import {
@@ -154,22 +155,11 @@ function sortedKeys(value: Known): Known {
 }
 
 function writeRecord(record: string, known: Known): void {
-  fs.mkdirSync(path.dirname(record), { recursive: true });
-  const temporary = path.join(
-    path.dirname(record),
-    `.home-files-${crypto.randomBytes(6).toString("hex")}`,
+  writeAtomicFileSync(
+    record,
+    `${escapeJsonNonAscii(JSON.stringify({ files: sortedKeys(known) }, null, 2))}\n`,
+    { mode: 0o600, tempPrefix: ".home-files-" },
   );
-  try {
-    // Python's NamedTemporaryFile makes the record readable by its owner only.
-    fs.writeFileSync(
-      temporary,
-      `${escapeJsonNonAscii(JSON.stringify({ files: sortedKeys(known) }, null, 2))}\n`,
-      { mode: 0o600 },
-    );
-    fs.renameSync(temporary, record);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
 }
 
 function executable(file: string): boolean {

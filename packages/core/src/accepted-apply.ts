@@ -6,6 +6,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeAtomicFileSync } from "@dotfiles/platform";
 import { Schema } from "effect";
 import {
   digestOf,
@@ -1213,32 +1214,18 @@ export class AcceptedApply {
     fs.mkdirSync(path.dirname(directory), { recursive: true });
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const target = this.owner.receiptPath(artifact.identity);
-    const temporary = path.join(
-      directory,
-      `.receipt-${crypto.randomBytes(6).toString("hex")}`,
-    );
-    try {
-      fs.writeFileSync(temporary, stringifyCanonicalJson(value), {
-        mode: 0o600,
-        flag: "wx",
-      });
-      fs.chmodSync(temporary, 0o600);
-      whileHeld(
-        () => {
-          const move = this.moved.get(artifact.identity);
-          if (move && !this.ownsReceipt(move)) {
-            throw new ConcurrentEditError({
-              message: `Receipt changed after backup: ${artifact.identity}`,
-            });
-          }
-          fs.renameSync(temporary, target);
-        },
-        undefined,
-        this.held,
-      );
-    } finally {
-      fs.rmSync(temporary, { force: true });
-    }
+    writeAtomicFileSync(target, stringifyCanonicalJson(value), {
+      mode: 0o600,
+      beforeRename: () => {
+        const move = this.moved.get(artifact.identity);
+        if (move && !this.ownsReceipt(move)) {
+          throw new ConcurrentEditError({
+            message: `Receipt changed after backup: ${artifact.identity}`,
+          });
+        }
+      },
+      runRename: (publish) => whileHeld(publish, undefined, this.held),
+    });
   }
 
   apply(

@@ -1,5 +1,7 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Result, Schema } from "effect";
 import {
   ALL_HOSTS,
   ANTHROPIC_SKILLS,
@@ -29,6 +31,7 @@ import type {
   Roots,
   Setup,
   SkillRoot,
+  TextReplace,
   Visibility,
 } from "./description.ts";
 
@@ -733,4 +736,121 @@ export function checkInvariants(setup: Setup, errors: Array<string>): void {
       `${name}:: a package and a loose skill share the name, and the lock keys both by name`,
     );
   }
+}
+
+export interface ReplacementIdentity {
+  readonly key: string;
+  readonly packageName: string;
+  readonly host: Host;
+  readonly kind: "replace" | "windows_replace";
+  readonly path: string;
+  readonly find: string;
+  readonly replace: string;
+}
+
+export interface OverlayException {
+  readonly reason: string;
+}
+
+const OverlayExceptionsFileSchema = Schema.Struct({
+  schema: Schema.Literal(1),
+  exceptions: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      reason: Schema.String,
+    }),
+  ),
+});
+
+const decodeOverlayExceptionsFile = Schema.decodeUnknownResult(
+  OverlayExceptionsFileSchema,
+  { onExcessProperty: "error" },
+);
+
+export const REPLACEMENT_EXCEPTION_MESSAGE =
+  "Prefer an additive note or a maintained upstream change.";
+
+/** Stable key identifying a text replacement by package, host, kind, file path, and exact find/replace pair. */
+export function replacementIdentityKey(
+  packageName: string,
+  host: Host,
+  item: TextReplace,
+): string {
+  const kind = item.windowsOnly ? "windows_replace" : "replace";
+  const digest = crypto
+    .createHash("sha256")
+    .update(JSON.stringify([item.find, item.replace]))
+    .digest("hex")
+    .slice(0, 16);
+  return `${packageName}:${host}:${kind}:${item.path}#${digest}`;
+}
+
+/** Collect every configured text replacement (including Windows-only replacements) keyed by identity. */
+export function collectReplacementIdentities(
+  setup: Setup,
+): ReadonlyMap<string, ReplacementIdentity> {
+  const out = new Map<string, ReplacementIdentity>();
+  for (const name of Object.keys(setup.packages).sort(compareCodeUnits)) {
+    const pkg = setup.packages[name];
+    if (pkg === undefined) {
+      continue;
+    }
+    for (const host of ALL_HOSTS) {
+      const placement = packagePlacement(pkg, host);
+      if (placement === null) {
+        continue;
+      }
+      for (const item of [...placement.replace, ...placement.windowsReplace]) {
+        const kind = item.windowsOnly ? "windows_replace" : "replace";
+        const key = replacementIdentityKey(pkg.name, host, item);
+        out.set(key, {
+          key,
+          packageName: pkg.name,
+          host,
+          kind,
+          path: item.path,
+          find: item.find,
+          replace: item.replace,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Load reviewed text-replacement exceptions from tests/overlay-exceptions.json. */
+export function loadOverlayExceptions(
+  filePath: string,
+): Readonly<Record<string, OverlayException>> {
+  const raw: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const decoded = decodeOverlayExceptionsFile(raw);
+  if (Result.isFailure(decoded)) {
+    throw new Error(
+      `${filePath}: invalid overlay exceptions file (${String(decoded.failure)})`,
+    );
+  }
+  return decoded.success.exceptions;
+}
+
+/** Compare current replacements against base; every added or changed replacement requires a reviewed reason. */
+export function checkReplacementExceptions(
+  current: Setup,
+  base: Setup,
+  exceptions: Readonly<Record<string, OverlayException>>,
+): ReadonlyArray<string> {
+  const baseIds = collectReplacementIdentities(base);
+  const currentIds = collectReplacementIdentities(current);
+  const errors: Array<string> = [];
+  for (const [key, id] of currentIds) {
+    if (baseIds.has(key)) {
+      continue;
+    }
+    const entry = exceptions[key];
+    if (entry === undefined || entry.reason.trim().length === 0) {
+      errors.push(
+        `${id.packageName} (${id.host}.${id.kind} ${id.path}, key ${key}): ${REPLACEMENT_EXCEPTION_MESSAGE}`,
+      );
+    }
+  }
+  return errors.sort(compareCodeUnits);
 }

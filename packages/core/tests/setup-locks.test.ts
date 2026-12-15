@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
 import * as path from "node:path";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { stringifyCanonicalJson } from "../src/host-state.ts";
 import { Effect } from "effect";
 import {
@@ -119,4 +121,155 @@ describe("PublicSetupLocks", () => {
         expect([...edited.keys()].sort()).toEqual([]);
       }),
     ));
+
+  test("lock --check and refresh --check catch stale owned locks without writing and refresh is idempotent", () => {
+    const cli = path.join(REPO_ROOT, "packages", "cli", "src", "index.ts");
+    const refreshScript = path.join(REPO_ROOT, "scripts", "refresh.ts");
+
+    const cleanCheck = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-env-file",
+        cli,
+        "lock",
+        "--public",
+        PUBLIC_SETUP,
+        "--public-only",
+        "--check",
+      ],
+      { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(cleanCheck.stderr.toString()).toBe("");
+    expect(cleanCheck.exitCode).toBe(0);
+
+    const tmp = makeTempDir("dotfiles-refresh-test-");
+    try {
+      const pubRepo = path.join(tmp, "repo");
+      const pubSetup = path.join(pubRepo, "setup");
+      fs.mkdirSync(path.join(pubSetup, "skills"), { recursive: true });
+      fs.mkdirSync(path.join(pubSetup, "packages"), { recursive: true });
+      fs.mkdirSync(path.join(pubSetup, "repos"), { recursive: true });
+      fs.mkdirSync(path.join(pubRepo, "skills", "demo-skill"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(pubSetup, "setup.toml"),
+        "schema = 1\npublic = true\npublic_repositories = []\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(pubRepo, "skills", "demo-skill", "SKILL.md"),
+        "---\nname: demo-skill\ndescription: demo\n---\nBody v1.\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(pubSetup, "skills", "demo-skill.toml"),
+        [
+          "public = true",
+          'note = "demo"',
+          "",
+          "[source]",
+          'local = "skills/demo-skill"',
+          'tree = "sha256:0000000000000000000000000000000000000000000000000000000000000000"',
+          "",
+          "[place]",
+          "agents = true",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      fs.writeFileSync(path.join(pubSetup, "lock.toml"), "", "utf8");
+
+      const beforeEntry = fs.readFileSync(
+        path.join(pubSetup, "skills", "demo-skill.toml"),
+        "utf8",
+      );
+      const staleCheck = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          refreshScript,
+          "--check",
+          "--public",
+          pubRepo,
+          "--public-only",
+        ],
+        { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(staleCheck.exitCode, staleCheck.stderr.toString()).toBe(1);
+      expect(staleCheck.stderr.toString()).toContain("demo-skill");
+      expect(staleCheck.stderr.toString()).toContain("bun run refresh");
+      // --check must not modify files.
+      expect(
+        fs.readFileSync(
+          path.join(pubSetup, "skills", "demo-skill.toml"),
+          "utf8",
+        ),
+      ).toBe(beforeEntry);
+
+      // First refresh updates the stale entry and lock.toml.
+      const firstRefresh = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          refreshScript,
+          "--public",
+          pubRepo,
+          "--public-only",
+        ],
+        { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(firstRefresh.exitCode, firstRefresh.stderr.toString()).toBe(0);
+      const afterEntry = fs.readFileSync(
+        path.join(pubSetup, "skills", "demo-skill.toml"),
+        "utf8",
+      );
+      const afterLock = fs.readFileSync(
+        path.join(pubSetup, "lock.toml"),
+        "utf8",
+      );
+      expect(afterEntry).not.toBe(beforeEntry);
+      expect(afterLock).toContain("demo-skill");
+
+      // Second refresh changes nothing and --check passes.
+      const secondRefresh = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          refreshScript,
+          "--public",
+          pubRepo,
+          "--public-only",
+        ],
+        { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(secondRefresh.exitCode, secondRefresh.stderr.toString()).toBe(0);
+      expect(
+        fs.readFileSync(
+          path.join(pubSetup, "skills", "demo-skill.toml"),
+          "utf8",
+        ),
+      ).toBe(afterEntry);
+      expect(fs.readFileSync(path.join(pubSetup, "lock.toml"), "utf8")).toBe(
+        afterLock,
+      );
+
+      const postCheck = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          refreshScript,
+          "--check",
+          "--public",
+          pubRepo,
+          "--public-only",
+        ],
+        { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(postCheck.stderr.toString()).toBe("");
+      expect(postCheck.exitCode).toBe(0);
+    } finally {
+      removeTempDir(tmp);
+    }
+  }, 60_000);
 });

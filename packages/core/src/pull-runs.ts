@@ -1,7 +1,11 @@
-import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { LockHeldError, ProcessLock, processRunning } from "@dotfiles/platform";
+import {
+  LockHeldError,
+  ProcessLock,
+  processRunning,
+  writeAtomicFileSync,
+} from "@dotfiles/platform";
 import { Effect, Option, Schedule, Schema } from "effect";
 import { osErrorText, whileHeld } from "./portable.ts";
 
@@ -136,10 +140,6 @@ export const writePullRun = Effect.fnUntraced(function* (
   const lock = yield* ProcessLock;
   const directory = path.join(state, "pull-runs");
   const target = path.join(directory, `${receipt.runId}.json`);
-  const temporary = path.join(
-    directory,
-    `.${receipt.runId}-${crypto.randomBytes(6).toString("hex")}.tmp`,
-  );
   // This lock reserves IDs and keeps pruning and staging independent of the longer machine pull lock.
   yield* lock
     .withLock(
@@ -155,23 +155,10 @@ export const writePullRun = Effect.fnUntraced(function* (
             }
             pruneBeforeStarting(directory);
           }
-          try {
-            fs.writeFileSync(
-              temporary,
-              `${JSON.stringify(receipt, null, 2)}\n`,
-              {
-                flag: "wx",
-                mode: 0o600,
-              },
-            );
-            whileHeld(() => fs.renameSync(temporary, target));
-          } finally {
-            try {
-              fs.rmSync(temporary, { force: true });
-            } catch {
-              // Do not mask an earlier write or rename error if cleanup is transiently held.
-            }
-          }
+          writeAtomicFileSync(target, `${JSON.stringify(receipt, null, 2)}\n`, {
+            mode: 0o600,
+            runRename: (publish) => whileHeld(publish),
+          });
         },
         catch: (error) =>
           new PullRunReceiptError({
