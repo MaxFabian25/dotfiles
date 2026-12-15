@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const MISE = Bun.which("mise");
@@ -79,7 +79,7 @@ describe("MiseEnvironmentTests", () => {
         throw new Error("config/mise/config.toml must contain an [env] table");
       }
 
-      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-mise-"));
+      const folder = makeTempDir("dotfiles-mise-");
       try {
         // mise compares MISE_CEILING_PATHS with its resolved working folder, so behind a link it reads past the
         // ceiling into the real home's config.
@@ -149,7 +149,120 @@ describe("MiseEnvironmentTests", () => {
           .filter((entry) => entry.length > 0 && !inherited.has(entry));
         expect(added.filter((entry) => fs.existsSync(entry))).toEqual([]);
       } finally {
-        fs.rmSync(folder, { recursive: true, force: true });
+        removeTempDir(folder);
+      }
+    },
+    120_000,
+  );
+
+  test.skipIf(MISE === null)(
+    "sets BASH_ENV to config_root/.config/agent-env/bash-env when unset and preserves preset BASH_ENV",
+    () => {
+      if (MISE === null) {
+        return;
+      }
+      const parsed = Bun.TOML.parse(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "config", "mise", "config.toml"),
+          "utf8",
+        ),
+      );
+      expect(isPlainRecord(parsed)).toBe(true);
+      if (!isPlainRecord(parsed) || !isPlainRecord(parsed["env"])) {
+        throw new Error("config/mise/config.toml must contain an [env] table");
+      }
+
+      const folder = makeTempDir("dotfiles-mise-");
+      try {
+        const home = fs.realpathSync(folder);
+        const configDir = path.join(home, ".config", "mise");
+        fs.mkdirSync(configDir, { recursive: true });
+
+        const lines: Array<string> = [];
+        renderTomlSections(
+          [],
+          {
+            tools: { "npm:npm": "0.0.0" },
+            env: parsed["env"],
+          },
+          lines,
+        );
+        fs.writeFileSync(
+          path.join(configDir, "config.toml"),
+          `${lines.join("\n")}\n`,
+          "utf8",
+        );
+
+        const baseEnv: Record<string, string> = {};
+        for (const [key, value] of Object.entries(process.env)) {
+          if (
+            !key.startsWith("MISE_") &&
+            key.toUpperCase() !== "BASH_ENV" &&
+            value !== undefined
+          ) {
+            baseEnv[key] = value;
+          }
+        }
+        Object.assign(baseEnv, {
+          HOME: home,
+          USERPROFILE: home,
+          MISE_CONFIG_DIR: configDir,
+          MISE_CEILING_PATHS: home,
+          MISE_OFFLINE: "1",
+          MISE_GLOBAL_CONFIG_ROOT: home,
+          MISE_DATA_DIR: path.join(home, "data"),
+          MISE_STATE_DIR: path.join(home, "state"),
+          MISE_CACHE_DIR: path.join(home, "cache"),
+          MISE_SYSTEM_CONFIG_DIR: path.join(home, "system_config"),
+        });
+
+        // 1. Unset BASH_ENV resolves to <home>/.config/agent-env/bash-env
+        const unsetResult = Bun.spawnSync([MISE, "env", "--json"], {
+          cwd: home,
+          env: baseEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(unsetResult.exitCode).toBe(0);
+        const unsetOut: unknown = JSON.parse(unsetResult.stdout.toString());
+        if (!isPlainRecord(unsetOut)) {
+          throw new Error("mise env --json did not return an object");
+        }
+        expect(typeof unsetOut["BASH_ENV"]).toBe("string");
+        expect(path.resolve(String(unsetOut["BASH_ENV"]))).toBe(
+          path.resolve(home, ".config", "agent-env", "bash-env"),
+        );
+
+        // 2. Preset BASH_ENV is preserved verbatim
+        const preset = path.join(home, "caller-bash-env");
+        const presetResult = Bun.spawnSync([MISE, "env", "--json"], {
+          cwd: home,
+          env: { ...baseEnv, BASH_ENV: preset },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(presetResult.exitCode).toBe(0);
+        const presetOut: unknown = JSON.parse(presetResult.stdout.toString());
+        if (!isPlainRecord(presetOut)) {
+          throw new Error("mise env --json did not return an object");
+        }
+        expect(presetOut["BASH_ENV"]).toBe(preset);
+
+        // 3. Explicit empty BASH_ENV="" is preserved rather than overwritten
+        const emptyResult = Bun.spawnSync([MISE, "env", "--json"], {
+          cwd: home,
+          env: { ...baseEnv, BASH_ENV: "" },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(emptyResult.exitCode).toBe(0);
+        const emptyOut: unknown = JSON.parse(emptyResult.stdout.toString());
+        if (!isPlainRecord(emptyOut)) {
+          throw new Error("mise env --json did not return an object");
+        }
+        expect(emptyOut["BASH_ENV"]).toBe("");
+      } finally {
+        removeTempDir(folder);
       }
     },
     120_000,
