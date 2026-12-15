@@ -1,9 +1,10 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as http from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Schema } from "effect";
+import { Clock, Duration, Effect, Schema } from "effect";
 import { runScript, Stdio } from "../../lib/cli.ts";
 
 export const NO_MATCH_ERROR =
@@ -86,6 +87,9 @@ export interface ContainerRuntime {
   readonly startContainer: (
     request: ContainerStartRequest,
   ) => Effect.Effect<void, PwServerError>;
+  readonly waitUntilReady?:
+    | ((request: ContainerStartRequest) => Effect.Effect<void, PwServerError>)
+    | undefined;
   readonly stopContainer: (
     containerName: string,
   ) => Effect.Effect<void, PwServerError>;
@@ -220,7 +224,7 @@ export function matchPlaywrightContainerImage(
     const imgVersion = extractContainerImageVersion(requestedImage);
     return imgVersion === projectVersion ? requestedImage.trim() : null;
   }
-  if (availableImages !== undefined && availableImages.length > 0) {
+  if (availableImages !== undefined) {
     const matched = availableImages.find(
       (img) => extractContainerImageVersion(img) === projectVersion,
     );
@@ -418,11 +422,75 @@ function spawnText(
   });
 }
 
+const DEFAULT_READY_TIMEOUT_MS = 60_000;
+const DEFAULT_READY_POLL_MS = 200;
+
+function parsePositiveIntEnv(
+  raw: string | undefined,
+  fallback: number,
+): number {
+  if (raw === undefined) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** Probe 127.0.0.1:<port> for an HTTP response, proving the Playwright server inside the container is listening (not just Docker's userland proxy). */
+export function probePlaywrightServerReady(
+  port: number,
+  timeoutMs: number,
+): Effect.Effect<boolean> {
+  return Effect.callback<boolean>((resume) => {
+    let settled = false;
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/",
+        method: "GET",
+        timeout: timeoutMs,
+      },
+      (res) => {
+        res.resume();
+        if (!settled) {
+          settled = true;
+          resume(Effect.succeed(true));
+        }
+      },
+    );
+    const finishFalse = () => {
+      if (!settled) {
+        settled = true;
+        resume(Effect.succeed(false));
+      }
+    };
+    req.once("timeout", () => {
+      req.destroy();
+      finishFalse();
+    });
+    req.once("error", finishFalse);
+    req.end();
+    return Effect.sync(() => {
+      settled = true;
+      req.destroy();
+    });
+  });
+}
+
 export function createDockerContainerRuntime(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): ContainerRuntime {
   const dockerBin = () =>
     Bun.which("docker", { PATH: env["PATH"] ?? "" }) ?? "docker";
+  const readyTimeoutMs = parsePositiveIntEnv(
+    env["PW_SERVER_READY_TIMEOUT_MS"],
+    DEFAULT_READY_TIMEOUT_MS,
+  );
+  const readyPollMs = parsePositiveIntEnv(
+    env["PW_SERVER_READY_POLL_MS"],
+    DEFAULT_READY_POLL_MS,
+  );
   return {
     isAvailable: Effect.sync(() => {
       const bin = Bun.which("docker", { PATH: env["PATH"] ?? "" });
@@ -467,6 +535,44 @@ export function createDockerContainerRuntime(
             `Failed to start Playwright container ${req.containerName}: ${res.stderr.trim() || res.stdout.trim()}`,
           );
         }
+      }),
+    waitUntilReady: (req) =>
+      Effect.gen(function* () {
+        const startMs = yield* Clock.currentTimeMillis;
+        const deadline = startMs + readyTimeoutMs;
+        for (;;) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          if (nowMs >= deadline) {
+            break;
+          }
+          const remainingMs = Math.max(100, deadline - nowMs);
+          const ready = yield* probePlaywrightServerReady(
+            req.port,
+            Math.min(1_000, remainingMs),
+          );
+          if (ready) {
+            return;
+          }
+          const inspect = yield* spawnText(
+            [
+              dockerBin(),
+              "inspect",
+              "-f",
+              "{{.State.Running}}",
+              req.containerName,
+            ],
+            env,
+          );
+          if (inspect.exitCode !== 0 || inspect.stdout.trim() !== "true") {
+            return yield* fail(
+              `Playwright container ${req.containerName} exited before becoming ready on 127.0.0.1:${String(req.port)}`,
+            );
+          }
+          yield* Effect.sleep(Duration.millis(readyPollMs));
+        }
+        return yield* fail(
+          `Playwright container ${req.containerName} did not become ready on 127.0.0.1:${String(req.port)} within ${String(readyTimeoutMs)}ms`,
+        );
       }),
     stopContainer: (containerName) =>
       Effect.gen(function* () {
@@ -597,20 +703,26 @@ export const resolveBrowser = (
       return yield* fail(NO_MATCH_ERROR);
     }
 
-    // WebKit: prefer runnable local build, otherwise match project Playwright version to a container.
-    const localWebkit = host.findLocalPlaywrightBrowser(
-      options.projectDir,
-      "webkit",
-      projectVersion,
-    );
-    if (localWebkit !== null) {
-      return {
-        kind: "local-playwright",
-        engine: "webkit",
-        mode,
+    // WebKit: when an explicit container image is requested, route directly to container matching.
+    // Otherwise prefer a runnable local build, falling back to a version-matched container.
+    const hasExplicitImage =
+      options.containerImage !== undefined &&
+      options.containerImage.trim().length > 0;
+    if (!hasExplicitImage) {
+      const localWebkit = host.findLocalPlaywrightBrowser(
+        options.projectDir,
+        "webkit",
         projectVersion,
-        browserPath: localWebkit,
-      } satisfies ResolvedBrowser;
+      );
+      if (localWebkit !== null) {
+        return {
+          kind: "local-playwright",
+          engine: "webkit",
+          mode,
+          projectVersion,
+          browserPath: localWebkit,
+        } satisfies ResolvedBrowser;
+      }
     }
 
     const dockerReady = yield* host.containerRuntime.isAvailable;
@@ -664,12 +776,23 @@ export const launchContainerServer = (
     const port = yield* host.allocateLoopbackPort;
     const runId = host.randomId();
     const containerName = `pw-server-${runId}`;
-    yield* host.containerRuntime.startContainer({
+    const startRequest: ContainerStartRequest = {
       containerName,
       image: resolved.image,
       port,
       projectVersion: resolved.projectVersion,
-    });
+    };
+    yield* host.containerRuntime.startContainer(startRequest);
+
+    if (host.containerRuntime.waitUntilReady !== undefined) {
+      yield* host.containerRuntime
+        .waitUntilReady(startRequest)
+        .pipe(
+          Effect.onError(() =>
+            Effect.ignore(host.containerRuntime.stopContainer(containerName)),
+          ),
+        );
+    }
 
     let cleaned = false;
     const cleanup = Effect.gen(function* () {

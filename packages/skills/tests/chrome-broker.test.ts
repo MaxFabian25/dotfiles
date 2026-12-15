@@ -890,6 +890,122 @@ describe("ChromeBrokerStartupState (S08)", () => {
   );
 
   test.skipIf(NODE === null || IS_WINDOWS)(
+    "removing or corrupting DevToolsActivePort on a disconnected broker fails promptly without wedging in connecting",
+    async () => {
+      const dir = makeTempDir("cb-missing-");
+      let brokerProc: Bun.Subprocess | null = null;
+      let fakeWsServer: ReturnType<typeof Bun.serve> | null = null;
+      try {
+        const wsPath = "/devtools/browser/fake-missing-id";
+        const sockets = new Set<Bun.ServerWebSocket<undefined>>();
+        fakeWsServer = Bun.serve<undefined>({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch(req, server) {
+            if (
+              new URL(req.url).pathname === wsPath &&
+              server.upgrade(req, { data: undefined })
+            ) {
+              return undefined;
+            }
+            return new Response("not found", { status: 404 });
+          },
+          websocket: {
+            open(ws) {
+              sockets.add(ws);
+            },
+            message() {},
+            close(ws) {
+              sockets.delete(ws);
+            },
+          },
+        });
+
+        const portFile = path.join(dir, "DevToolsActivePort");
+        const socketPath = path.join(dir, "broker.sock");
+        const claimsDir = path.join(dir, "claims");
+        fs.mkdirSync(claimsDir, { recursive: true });
+        fs.writeFileSync(
+          portFile,
+          `${String(fakeWsServer.port)}\n${wsPath}\n`,
+          "utf8",
+        );
+
+        const env: Record<string, string | undefined> = {
+          ...process.env,
+          CHROME_BROKER_SOCKET: socketPath,
+          CHROME_BROKER_PORT_FILE: portFile,
+          CHROME_BROKER_CLAIMS: claimsDir,
+          CHROME_BROKER_START_MS: "5000",
+          CHROME_BROKER_PROBE_MS: "1000",
+        };
+
+        brokerProc = Bun.spawn(
+          [
+            NODE ?? "node",
+            BROKER,
+            "serve",
+            "--socket",
+            socketPath,
+            "--port-file",
+            portFile,
+          ],
+          { env, stdout: "pipe", stderr: "pipe" },
+        );
+
+        await waitForStatus(env, (reply) => reply["state"] === "connected");
+
+        for (const ws of sockets) {
+          ws.close();
+        }
+        await fakeWsServer.stop(true);
+        fakeWsServer = null;
+
+        await waitForStatus(env, (reply) => reply["state"] === "disconnected");
+
+        // Remove DevToolsActivePort (e.g. Chrome exited cleanly) and call start.
+        fs.unlinkSync(portFile);
+        const startedAt = Date.now();
+        const missingStart = await spawnNodeAsync(["start"], { env });
+        const elapsedMs = Date.now() - startedAt;
+        expect(missingStart.exitCode).toBe(1);
+        expect(missingStart.stderr).toContain("no DevToolsActivePort");
+        expect(missingStart.stderr).not.toContain("still waiting");
+        expect(elapsedMs).toBeLessThan(4_000);
+
+        const statusAfterMissing = await spawnNodeAsync(["status"], { env });
+        expect(statusAfterMissing.exitCode).toBe(0);
+        const missingStatusJson = parseJsonRecord(statusAfterMissing.stdout);
+        expect(missingStatusJson["state"]).toBe("disconnected");
+        expect(missingStatusJson["error"]).toEqual(
+          expect.stringContaining("no DevToolsActivePort"),
+        );
+
+        // Corrupt DevToolsActivePort and verify start also fails promptly without wedging.
+        fs.writeFileSync(portFile, "not-a-port\n", "utf8");
+        const malformedStart = await spawnNodeAsync(["start"], { env });
+        expect(malformedStart.exitCode).toBe(1);
+        expect(malformedStart.stderr).toContain("holds no DevTools address");
+
+        const statusAfterMalformed = await spawnNodeAsync(["status"], { env });
+        expect(statusAfterMalformed.exitCode).toBe(0);
+        expect(parseJsonRecord(statusAfterMalformed.stdout)["state"]).toBe(
+          "disconnected",
+        );
+      } finally {
+        if (fakeWsServer !== null) {
+          await fakeWsServer.stop(true);
+        }
+        if (brokerProc !== null) {
+          brokerProc.kill();
+          await brokerProc.exited;
+        }
+        removeTempDir(dir);
+      }
+    },
+  );
+
+  test.skipIf(NODE === null || IS_WINDOWS)(
     "pending consent is reported distinctly from stale browser startup state",
     async () => {
       const dir = makeTempDir("cb-consent-");

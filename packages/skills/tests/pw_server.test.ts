@@ -13,6 +13,7 @@ import {
   main,
   matchPlaywrightContainerImage,
   NO_MATCH_ERROR,
+  PwServerError,
   resolveBrowser,
   resolveProjectPlaywrightVersion,
   runWithContainerServer,
@@ -28,6 +29,7 @@ const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 
 interface FakeRuntimeState {
   readonly started: Array<ContainerStartRequest>;
+  readonly waited: Array<ContainerStartRequest>;
   readonly running: Set<string>;
   readonly stopped: Array<string>;
   readonly runtime: ContainerRuntime;
@@ -36,8 +38,12 @@ interface FakeRuntimeState {
 function makeFakeContainerRuntime(options?: {
   readonly available?: boolean | undefined;
   readonly images?: ReadonlyArray<string> | undefined;
+  readonly waitUntilReady?:
+    | ((request: ContainerStartRequest) => Effect.Effect<void, PwServerError>)
+    | undefined;
 }): FakeRuntimeState {
   const started: Array<ContainerStartRequest> = [];
+  const waited: Array<ContainerStartRequest> = [];
   const running = new Set<string>();
   const stopped: Array<string> = [];
   const available = options?.available ?? true;
@@ -51,13 +57,20 @@ function makeFakeContainerRuntime(options?: {
         started.push(req);
         running.add(req.containerName);
       }),
+    waitUntilReady: (req) =>
+      Effect.gen(function* () {
+        waited.push(req);
+        if (options?.waitUntilReady !== undefined) {
+          yield* options.waitUntilReady(req);
+        }
+      }),
     stopContainer: (containerName) =>
       Effect.sync(() => {
         stopped.push(containerName);
         running.delete(containerName);
       }),
   };
-  return { started, running, stopped, runtime };
+  return { started, waited, running, stopped, runtime };
 }
 
 function makeFakeHost(overrides?: {
@@ -244,6 +257,55 @@ describe("pw_server (S07)", () => {
         ).pipe(Effect.flip),
       );
       expect(refusedNoDocker.message).toBe(NO_MATCH_ERROR);
+
+      // Explicitly empty available image pool [] must return null / refuse with NO_MATCH_ERROR.
+      expect(matchPlaywrightContainerImage("1.52.0", undefined, [])).toBeNull();
+      const emptyPool = makeFakeContainerRuntime({
+        available: true,
+        images: [],
+      });
+      const refusedEmptyPool = await Effect.runPromise(
+        resolveBrowser(
+          { projectDir: dir, engine: "webkit" },
+          makeFakeHost({ containerRuntime: emptyPool.runtime }),
+        ).pipe(Effect.flip),
+      );
+      expect(refusedEmptyPool.message).toBe(NO_MATCH_ERROR);
+
+      // Explicit --image override must bypass local WebKit on disk and validate the image tag.
+      const hostWithLocalWebkit = makeFakeHost({
+        localBrowsers: { webkit: "/cache/ms-playwright/webkit-2158" },
+        containerRuntime: matchingRuntime.runtime,
+      });
+      const forcedContainer = await Effect.runPromise(
+        resolveBrowser(
+          {
+            projectDir: dir,
+            engine: "webkit",
+            containerImage: "mcr.microsoft.com/playwright:v1.52.0-noble",
+          },
+          hostWithLocalWebkit,
+        ),
+      );
+      expect(forcedContainer).toEqual({
+        kind: "container",
+        engine: "webkit",
+        mode: "exact",
+        projectVersion: "1.52.0",
+        image: "mcr.microsoft.com/playwright:v1.52.0-noble",
+      });
+
+      const forcedMismatch = await Effect.runPromise(
+        resolveBrowser(
+          {
+            projectDir: dir,
+            engine: "webkit",
+            containerImage: "mcr.microsoft.com/playwright:v1.49.0-noble",
+          },
+          hostWithLocalWebkit,
+        ).pipe(Effect.flip),
+      );
+      expect(forcedMismatch.message).toBe(NO_MATCH_ERROR);
     } finally {
       removeTempDir(dir);
     }
@@ -324,7 +386,54 @@ describe("pw_server (S07)", () => {
       );
       expect(code).toBe(7);
       expect(seenEndpoint).toBe("ws://127.0.0.1:46201/");
+      expect(fake.waited).toHaveLength(1);
       expect(fake.stopped).toEqual(["pw-server-run-fail"]);
+      expect(fake.running.has("pw-server-unrelated")).toBe(true);
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  test("readiness failure cleans up only that run's container and does not run the child command", async () => {
+    const dir = makeTempDir("pw-ready-fail-");
+    try {
+      writeProjectJson(dir, "package.json", {
+        devDependencies: { playwright: "1.53.0" },
+      });
+      const fake = makeFakeContainerRuntime({
+        available: true,
+        waitUntilReady: (req) =>
+          Effect.fail(
+            new PwServerError({
+              message: `Playwright container ${req.containerName} exited before becoming ready on 127.0.0.1:${String(req.port)}`,
+            }),
+          ),
+      });
+      fake.running.add("pw-server-unrelated");
+      let childInvoked = false;
+      const host = makeFakeHost({
+        containerRuntime: fake.runtime,
+        ports: [46301],
+        ids: ["ready-fail"],
+        runChildCommand: () =>
+          Effect.sync(() => {
+            childInvoked = true;
+            return 0;
+          }),
+      });
+
+      const err = await Effect.runPromise(
+        runWithContainerServer({ projectDir: dir }, ["bun", "test"], host).pipe(
+          Effect.flip,
+        ),
+      );
+      expect(err.message).toContain("pw-server-ready-fail");
+      expect(err.message).toContain("before becoming ready");
+      expect(childInvoked).toBe(false);
+      expect(fake.started).toHaveLength(1);
+      expect(fake.waited).toHaveLength(1);
+      expect(fake.stopped).toEqual(["pw-server-ready-fail"]);
+      expect(fake.running.has("pw-server-ready-fail")).toBe(false);
       expect(fake.running.has("pw-server-unrelated")).toBe(true);
     } finally {
       removeTempDir(dir);

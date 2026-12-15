@@ -212,7 +212,7 @@ function readPortFile(portFile) {
 	return { port, wsPath };
 }
 
-function probeDevToolsPort(portFile) {
+async function probeDevToolsPort(portFile) {
 	const { port, wsPath } = readPortFile(portFile);
 	return new Promise((resolveProbe, rejectProbe) => {
 		const tcp = net.createConnection({ host: '127.0.0.1', port });
@@ -985,7 +985,7 @@ async function waitWhileConnecting(socket) {
 	const deadline = Date.now() + START_MS;
 	for (;;) {
 		const reply = await request(socket, ['status']).catch(() => null);
-		if (reply && reply.result.state !== 'connecting') return reply;
+		if (reply && (!reply.ok || reply.result.state !== 'connecting')) return reply;
 		if (Date.now() > deadline) return reply;
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
@@ -996,12 +996,17 @@ async function start() {
 	const running = await request(socket, ['status']).catch(() => null);
 	let reply;
 	if (running) {
+		if (!running.ok) throw new Failure(running.error ?? 'the broker is not connected');
 		if (running.result.state === 'connected') {
 			return { ...running, result: { ...running.result, note: 'already running' } };
 		}
-		if (running.result.state === 'disconnected') await request(socket, ['connect']);
-		reply = await waitWhileConnecting(socket);
-		if (reply && running.result.state !== 'disconnected' && reply.result.state === 'connected') {
+		if (running.result.state === 'disconnected') {
+			const connectReply = await request(socket, ['connect']);
+			if (!connectReply.ok) throw new Failure(connectReply.error ?? 'the broker could not connect');
+			if (connectReply.result.state !== 'connecting') reply = connectReply;
+		}
+		reply ??= await waitWhileConnecting(socket);
+		if (reply && reply.ok && running.result.state !== 'disconnected' && reply.result.state === 'connected') {
 			reply.result.note = 'already running';
 		}
 	} else {
@@ -1016,6 +1021,7 @@ async function start() {
 		reply = await waitWhileConnecting(socket);
 	}
 	if (!reply) throw new Failure(`the broker did not answer; read: journalctl --user -u ${unitName()}`);
+	if (!reply.ok) throw new Failure(reply.error ?? 'the broker is not connected');
 	if (reply.result.state === 'connecting')
 		throw new Failure('still waiting for Chrome to accept the connection, such as an "Allow remote debugging?" prompt; check again with status');
 	if (reply.result.state !== 'connected') throw new Failure(reply.result.error ?? 'the broker is not connected');
