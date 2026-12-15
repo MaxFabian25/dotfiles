@@ -12,7 +12,7 @@ Linux, including WSL. Source review happens centrally. Each device reconciles a 
 | `setup/codex-runtime.toml` | The pin for Codex's workspace runtime archive. Pulls on Linux and WSL install the pinned archive, and `codex-runtime review --write` updates the pin |
 | `packages/prose/` | Owned Prose source and its release checks |
 | `skills/` | Owned portable skills |
-| `config/mise/config.toml` | Reviewed tool versions and the PATH entry that keeps the selected npm ahead of Node's own, without credentials or local environment settings |
+| `config/mise/config.toml` | Reviewed tool versions, the PATH entry that keeps the selected npm ahead of Node's own, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
 | `config/npm/npmrc.toml` | Reviewed top-level keys for each device's `~/.npmrc`. Other lines, such as registry credentials, stay local |
 | `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name because bun 1.4.5 matches no scope pattern. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
 | `config/agent-browser/chrome.toml` | Google Chrome's install paths for each platform. Each device sets only `executablePath` in `~/.agent-browser/config.json` to an installed one, never Chrome for Testing, and a device without Google Chrome blocks its pull |

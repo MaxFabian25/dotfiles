@@ -543,6 +543,18 @@ export {
 } from "./cua-mcp.ts";
 export type { McpOptions, McpOutcome } from "./cua-mcp.ts";
 export {
+  AGENT_BUN_INSTALL_TIMEOUT_MS,
+  AGENT_BUN_SHIM_SCHEMA_VERSION,
+  AgentBunError,
+  materializeNodePathShims,
+  syncAgentBun,
+} from "./agent-bun.ts";
+export type {
+  AgentBunShimResult,
+  AgentBunSyncResult,
+  SyncAgentBunOptions,
+} from "./agent-bun.ts";
+export {
   deliverHomeFiles,
   deliveryLines,
   HOME_RECORD,

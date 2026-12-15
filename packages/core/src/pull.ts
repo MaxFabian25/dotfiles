@@ -15,6 +15,8 @@ import {
   Runtime,
   Schema,
 } from "effect";
+import { syncAgentBun } from "./agent-bun.ts";
+import type { AgentBunError } from "./agent-bun.ts";
 import { reconcileMcpServers, mcpLines } from "./cua-mcp.ts";
 import { deliverHomeFiles, deliveryLines } from "./home-files.ts";
 import type { Delivery } from "./home-files.ts";
@@ -746,6 +748,10 @@ export interface PullOptions {
   readonly mcpLockPauseMs?: number | undefined;
   readonly hooksReconcileTimeoutSeconds?: number | undefined;
   readonly clientRecordRefreshTimeoutSeconds?: number | undefined;
+  readonly agentBunInstall?:
+    ((targetDir: string) => Effect.Effect<void, AgentBunError>) | undefined;
+  readonly agentBunInstallCommand?: ReadonlyArray<string> | undefined;
+  readonly agentBunTimeoutMs?: number | undefined;
 }
 
 /** The time as Python's datetime.now(timezone.utc).isoformat() writes it: to the microsecond, with no fraction when
@@ -1048,6 +1054,59 @@ const deliverHome = Effect.fn("deliverHome")(function* (
     attention: options.apply
       ? deliveryLines({ ...delivery, written: [] }, true)
       : lines,
+  } as const;
+});
+
+const syncAgentBunStep = Effect.fn("syncAgentBunStep")(function* (
+  options: PullOptions,
+) {
+  if (options.privateRoot === null) {
+    return null;
+  }
+  const outcome = yield* syncAgentBun(options.home, {
+    apply: options.apply,
+    env: nativeCliEnvironment(options.env),
+    install: options.agentBunInstall,
+    installCommand: options.agentBunInstallCommand,
+    timeoutMs: options.agentBunTimeoutMs,
+  }).pipe(Effect.catch((error) => Effect.succeed(error.message)));
+  if (outcome === null) {
+    return null;
+  }
+  if (typeof outcome === "string") {
+    yield* options.say.err(`Agent Bun dependencies not synced: ${outcome}`);
+    return {
+      outcome: "failed",
+      detail: outcome,
+      left: true,
+      attention: [outcome],
+    } as const;
+  }
+  if (outcome.status === "pending") {
+    const detail = outcome.reason ?? "sync pending";
+    yield* options.say.out(`Agent Bun dependencies to sync: ${detail}`);
+    return {
+      outcome: "changes",
+      detail,
+      left: true,
+      attention: [`Agent Bun dependencies to sync: ${detail}`],
+    } as const;
+  }
+  if (outcome.status === "synced") {
+    const detail = `synced ${outcome.digest.slice(0, 12)}`;
+    yield* options.say.out(`Agent Bun dependencies synced: ${detail}`);
+    return {
+      outcome: "done",
+      detail,
+      left: false,
+      attention: [],
+    } as const;
+  }
+  return {
+    outcome: "done",
+    detail: "up to date",
+    left: false,
+    attention: [],
   } as const;
 });
 
@@ -1464,6 +1523,7 @@ export const pull = (options: PullOptions) =>
           let privateDepsFailed = false;
           let agentFailed = false;
           let homeFailed = false;
+          let agentBunFailed = false;
           let hooksFailed = false;
           let mcpFailed = false;
           if (status === 0 || status === 1) {
@@ -1520,6 +1580,21 @@ export const pull = (options: PullOptions) =>
               }
               homeFailed = home.outcome === "failed";
               left = home.left || left;
+            }
+            if (!homeFailed && options.privateRoot !== null) {
+              const agentBun = yield* syncAgentBunStep(options);
+              if (agentBun !== null) {
+                record("agent-bun", agentBun.outcome, agentBun.detail);
+                for (const detail of agentBun.attention) {
+                  attention.push({
+                    step: "agent-bun",
+                    kind: agentBun.outcome,
+                    detail,
+                  });
+                }
+                agentBunFailed = agentBun.outcome === "failed";
+                left = agentBun.left || left;
+              }
             }
             if (!privateDepsFailed && !agentFailed) {
               const hooks = yield* reconcileHooks(options);
@@ -1586,6 +1661,7 @@ export const pull = (options: PullOptions) =>
             ...(depsFailed ? ["Bun dependency sync"] : []),
             ...(agentFailed ? ["agent bundle delivery"] : []),
             ...(homeFailed ? ["home file delivery"] : []),
+            ...(agentBunFailed ? ["agent-bun dependency sync"] : []),
             ...(hooksFailed ? ["hook reconciliation"] : []),
             ...(mcpFailed ? ["MCP server configuration"] : []),
             ...(clientRecordFailed ? ["client install record refresh"] : []),
@@ -1609,6 +1685,7 @@ export const pull = (options: PullOptions) =>
             !agentFailed &&
             !hooksFailed &&
             !homeFailed &&
+            !agentBunFailed &&
             !mcpFailed &&
             !clientRecordFailed &&
             options.apply &&

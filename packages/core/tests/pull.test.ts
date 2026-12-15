@@ -2322,4 +2322,120 @@ describe("the Bun sync step", () => {
     expect(fs.existsSync(path.join(pOk.private, "node_modules"))).toBe(true);
     expect(fs.existsSync(pOk.receipt)).toBe(true);
   });
+
+  test("pull runs agent-bun after home-files when ~/.config/agent-bun is delivered, and skips cleanly when absent", async () => {
+    // 1. Absent ~/.config/agent-bun: skipped cleanly (no agent-bun step recorded)
+    const pAbsent = pair();
+    const absentEnding = await runPull(pAbsent, { apply: true });
+    expect(absentEnding.exitCode).toBe(0);
+    expect(absentEnding.steps.some(({ step }) => step === "agent-bun")).toBe(
+      false,
+    );
+
+    // 2. Delivered ~/.config/agent-bun: runs right after home-files, materializes shims, and is idempotent
+    const p = pair();
+    commit(
+      p.private,
+      "config/agent-env/home/.config/agent-bun/package.json",
+      `${JSON.stringify({ name: "agent-bun", dependencies: { "fake-effect": "1.0.0" } }, null, 2)}\n`,
+    );
+    commit(
+      p.private,
+      "config/agent-env/home/.config/agent-bun/bun.lock",
+      '{"lockfileVersion":1}\n',
+    );
+
+    let installCalls = 0;
+    const fakeAgentBunInstall = (targetDir: string) =>
+      Effect.sync(() => {
+        installCalls += 1;
+        const pkgDir = path.join(targetDir, "node_modules", "fake-effect");
+        fs.mkdirSync(path.join(pkgDir, "dist", "testing"), { recursive: true });
+        fs.writeFileSync(
+          path.join(pkgDir, "dist", "index.js"),
+          'export const v = "root";\n',
+        );
+        fs.writeFileSync(
+          path.join(pkgDir, "dist", "testing", "index.js"),
+          'export const t = "testing";\n',
+        );
+        fs.writeFileSync(
+          path.join(pkgDir, "package.json"),
+          JSON.stringify({
+            name: "fake-effect",
+            type: "module",
+            exports: {
+              ".": "./dist/index.js",
+              "./testing": "./dist/testing/index.js",
+            },
+          }),
+        );
+      });
+
+    const firstApply = await runPull(p, {
+      apply: true,
+      agentBunInstall: fakeAgentBunInstall,
+    });
+    expect(firstApply.exitCode).toBe(0);
+    expect(installCalls).toBe(1);
+    const homeIdx = firstApply.steps.findIndex(
+      ({ step }) => step === "home-files",
+    );
+    const agentBunIdx = firstApply.steps.findIndex(
+      ({ step }) => step === "agent-bun",
+    );
+    expect(homeIdx).toBeGreaterThanOrEqual(0);
+    expect(agentBunIdx).toBe(homeIdx + 1);
+    expect(firstApply.steps[agentBunIdx]?.outcome).toBe("done");
+    expect(
+      fs.existsSync(
+        path.join(
+          p.home,
+          ".local",
+          "share",
+          "agent-bun",
+          "node_modules",
+          "fake-effect",
+          "testing",
+          "package.json",
+        ),
+      ),
+    ).toBe(true);
+    expect(fs.existsSync(p.receipt)).toBe(true);
+
+    // Repeat apply skips re-install when up to date
+    const secondApply = await runPull(p, {
+      apply: true,
+      agentBunInstall: fakeAgentBunInstall,
+    });
+    expect(secondApply.exitCode).toBe(0);
+    expect(installCalls).toBe(1);
+    expect(secondApply.steps).toContainEqual({
+      step: "agent-bun",
+      outcome: "done",
+      detail: "up to date",
+    });
+
+    // Check mode reports pending changes when lockfile changes
+    commit(
+      p.private,
+      "config/agent-env/home/.config/agent-bun/bun.lock",
+      '{"lockfileVersion":1,"rev":2}\n',
+    );
+    fs.writeFileSync(
+      path.join(p.home, ".config", "agent-bun", "bun.lock"),
+      '{"lockfileVersion":1,"rev":2}\n',
+    );
+    const checkChanged = await runPull(p, {
+      apply: false,
+      agentBunInstall: fakeAgentBunInstall,
+    });
+    expect(checkChanged.exitCode).toBe(1);
+    expect(checkChanged.steps).toContainEqual({
+      step: "agent-bun",
+      outcome: "changes",
+      detail: "config or lockfile changed",
+    });
+    expect(installCalls).toBe(1);
+  });
 });
