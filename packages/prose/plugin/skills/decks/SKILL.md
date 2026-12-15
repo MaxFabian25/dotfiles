@@ -1,6 +1,6 @@
 ---
 name: decks
-description: House rules for slide decks and presentations, in PowerPoint, pptxgenjs, python-pptx, Beamer, Keynote, or Google Slides. Use when making, reviewing, migrating, or fixing a deck, alongside any general slides skill, including a visual pass, a change of font, text that overflows its box, and briefs for a fresh reviewer.
+description: House rules for presentations, live or recorded demos, and slide decks, in PowerPoint, pptxgenjs, python-pptx, Beamer, Keynote, or Google Slides. Use when making, reviewing, migrating, or fixing a deck, alongside any general slides skill, including a visual pass, a change of font, text that overflows its box, and briefs for a fresh reviewer.
 ---
 
 # Decks

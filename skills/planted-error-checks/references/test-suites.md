@@ -21,9 +21,11 @@ faults go, and each test is a check.
   each branch the change adds; each failure of each call that leaves the process, such as a
   subprocess, the network or a file another program writes; each point where the code can be
   killed, refused or throw, with a test that asserts a non-zero exit and leftovers that the next run
-  cannot read as success; and, for each new guard, a swapped argument of the same type, a changed
-  constant, a member dropped from a list the code reads, a statement moved past its neighbour, and a
-  secret added to an output.
+  cannot read as success; and, for each guard, swapped same-type arguments, changed constants just
+  either side of each boundary, removed list members, reordered statements, and a synthetic
+  sensitive value leaked to output.
+- Map claimed behaviors to faults. Vary spelling and normalization, break set construction, test
+  both directions separately, and remove cleanup. Name claims left untested.
 - For the faults you choose yourself, run `scripts/plant.mjs` from this skill's folder. Start the run
   with `agent-job start NAME -- bun --no-env-file --config=/dev/null scripts/plant.mjs SOURCE TEST PLANTS_JSON ...` and
   wait with `agent-job wait NAME --timeout SECONDS` in background mode, because a restart of the agent
