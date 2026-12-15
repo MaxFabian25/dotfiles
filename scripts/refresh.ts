@@ -125,11 +125,14 @@ async function checkSingleRoot(
   privateRepoRoot: string | null,
   publicOnly: boolean,
   label?: string,
+  normalizeChunkHashes = false,
 ): Promise<ReadonlyArray<string>> {
   const prefix = label === undefined ? "" : `[${label}] `;
   const problems: Array<string> = [];
 
-  const staleBundles = await checkSkillBundles(publicRepoRoot);
+  const staleBundles = await checkSkillBundles(publicRepoRoot, [], {
+    normalizeChunkHashes,
+  });
   for (const file of staleBundles) {
     problems.push(
       `${prefix}bundle ${file}: differs from packages/skills/src; run bun run refresh`,
@@ -167,9 +170,13 @@ async function checkSingleRoot(
 }
 
 function linkNodeModules(fromRepo: string, intoDir: string): void {
-  const src = path.join(fromRepo, "node_modules");
+  const candidates = [
+    path.join(fromRepo, "node_modules"),
+    path.join(REPO_ROOT, "node_modules"),
+  ];
+  const src = candidates.find((candidate) => fs.existsSync(candidate));
   const dst = path.join(intoDir, "node_modules");
-  if (!fs.existsSync(src) || fs.existsSync(dst)) {
+  if (src === undefined || fs.existsSync(dst)) {
     return;
   }
   fs.symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
@@ -242,6 +249,7 @@ async function checkPushedRevisions(
         options.privateRoot,
         options.publicOnly,
         oid.slice(0, 12),
+        true,
       );
       allProblems.push(...revProblems);
     } finally {

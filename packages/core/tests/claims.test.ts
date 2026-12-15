@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { AtomicFs, ProcessLock } from "@dotfiles/platform";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Fiber, Layer, Result } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -22,7 +20,7 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
   test("creates, renews preserving since, rejects competing owner, and expires deterministically", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-claims-"));
+        const dir = makeTempDir("dotfiles-claims-");
         try {
           yield* TestClock.setTime(Date.parse("2026-11-29T12:00:00Z"));
           const first = yield* takeClaim({
@@ -84,7 +82,7 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
           );
           expect(yield* listActiveClaims(dir)).toEqual([]);
         } finally {
-          fs.rmSync(dir, { recursive: true, force: true });
+          removeTempDir(dir);
         }
       }).pipe(Effect.provide(ClaimsLayer)),
     ));
@@ -92,9 +90,7 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
   test("waitClaim returns free on release, free on expiry, follows a new owner, and times out at deadline", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const dir = fs.mkdtempSync(
-          path.join(os.tmpdir(), "dotfiles-claims-w-"),
-        );
+        const dir = makeTempDir("dotfiles-claims-w-");
         try {
           yield* TestClock.setTime(Date.parse("2026-11-29T12:00:00Z"));
 
@@ -203,7 +199,7 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
             expect(timeoutRes.holder.who).toBe("thread-b");
           }
         } finally {
-          fs.rmSync(dir, { recursive: true, force: true });
+          removeTempDir(dir);
         }
       }).pipe(Effect.provide(ClaimsLayer)),
     ));

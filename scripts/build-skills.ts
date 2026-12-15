@@ -3,6 +3,7 @@
 // skill runs each one as `bun scripts/NAME.mjs` with no node_modules beside it. Each skill gets one shared chunk
 // under scripts/lib/. With --check it builds into a temporary folder and exits 1 when a committed bundle differs.
 // Naming skills, as in `bun scripts/build-skills.ts imagegen`, builds or checks only those.
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -74,13 +75,92 @@ const buildSkill = async (skill: string, outdir: string, repoRoot = ROOT) => {
   }
 };
 
+const CHUNK_NAME_PATTERN = /^([A-Za-z0-9_]+)-[a-z0-9]{8}\.mjs$/u;
+
+function canonicalizeBundleDir(
+  dir: string,
+  entries: ReadonlyArray<string>,
+): {
+  readonly entries: ReadonlyMap<string, string>;
+  readonly chunks: ReadonlyMap<string, string>;
+  readonly chunkCanonicalToFile: ReadonlyMap<string, string>;
+} {
+  const libDir = path.join(dir, "scripts", "lib");
+  const chunkFiles = fs.existsSync(libDir)
+    ? fs
+        .readdirSync(libDir)
+        .filter((name) => name.endsWith(".mjs"))
+        .sort()
+    : [];
+  const rawChunks = new Map<string, string>();
+  for (const name of chunkFiles) {
+    rawChunks.set(name, fs.readFileSync(path.join(libDir, name), "utf8"));
+  }
+
+  // Iteratively map Bun's path-sensitive chunk hashes to content-addressed canonical names.
+  let nameMap = new Map<string, string>();
+  for (const name of chunkFiles) {
+    const match = CHUNK_NAME_PATTERN.exec(name);
+    nameMap.set(name, match ? `${match[1]}-chunk.mjs` : name);
+  }
+  const rewriteRefs = (
+    text: string,
+    map: ReadonlyMap<string, string>,
+  ): string => {
+    let out = text;
+    for (const [from, to] of map) {
+      if (out.includes(from)) {
+        out = out.replaceAll(from, to);
+      }
+    }
+    return out;
+  };
+  for (let pass = 0; pass < 3; pass += 1) {
+    const nextMap = new Map<string, string>();
+    for (const [name, body] of rawChunks) {
+      const normalized = rewriteRefs(body, nameMap);
+      const hash = crypto
+        .createHash("sha256")
+        .update(normalized)
+        .digest("hex")
+        .slice(0, 12);
+      const match = CHUNK_NAME_PATTERN.exec(name);
+      nextMap.set(name, match ? `${match[1]}-${hash}.mjs` : name);
+    }
+    nameMap = nextMap;
+  }
+
+  const chunks = new Map<string, string>();
+  const chunkCanonicalToFile = new Map<string, string>();
+  for (const [name, body] of rawChunks) {
+    const canonical = nameMap.get(name) ?? name;
+    chunks.set(canonical, rewriteRefs(body, nameMap));
+    chunkCanonicalToFile.set(canonical, path.join("scripts", "lib", name));
+  }
+
+  const entryContents = new Map<string, string>();
+  for (const entry of entries) {
+    const rel = entry.replace(/\.ts$/, ".mjs");
+    const full = path.join(dir, rel);
+    if (fs.existsSync(full)) {
+      entryContents.set(
+        rel,
+        rewriteRefs(fs.readFileSync(full, "utf8"), nameMap),
+      );
+    }
+  }
+  return { entries: entryContents, chunks, chunkCanonicalToFile };
+}
+
 /** Check committed skill bundles under repoRoot without writing; returns stale relative paths. */
 export const checkSkillBundles = async (
   repoRoot = ROOT,
   named: ReadonlyArray<string> = [],
+  options?: { readonly normalizeChunkHashes?: boolean | undefined },
 ): Promise<ReadonlyArray<string>> => {
   const stale: Array<string> = [];
   const selected = named.length > 0 ? named : Object.keys(SKILLS);
+  const normalizeChunkHashes = options?.normalizeChunkHashes ?? false;
   for (const skill of selected) {
     const entries = SKILLS[skill] ?? [];
     const sourceDir = path.join(repoRoot, "packages", "skills", "src", skill);
@@ -91,17 +171,44 @@ export const checkSkillBundles = async (
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "skill-bundle-"));
     try {
       await buildSkill(skill, scratch, repoRoot);
-      const fresh = generated(scratch, entries);
-      const kept = generated(committed, entries);
-      for (const file of new Set([...fresh, ...kept])) {
-        const a = path.join(scratch, file);
-        const b = path.join(committed, file);
-        if (
-          !fs.existsSync(a) ||
-          !fs.existsSync(b) ||
-          !fs.readFileSync(a).equals(fs.readFileSync(b))
-        ) {
-          stale.push(path.join("skills", skill, file));
+      if (normalizeChunkHashes) {
+        const fresh = canonicalizeBundleDir(scratch, entries);
+        const kept = canonicalizeBundleDir(committed, entries);
+        for (const entry of entries) {
+          const rel = entry.replace(/\.ts$/, ".mjs");
+          const a = fresh.entries.get(rel);
+          const b = kept.entries.get(rel);
+          if (a === undefined || b === undefined || a !== b) {
+            stale.push(path.join("skills", skill, rel));
+          }
+        }
+        for (const canonical of new Set([
+          ...fresh.chunks.keys(),
+          ...kept.chunks.keys(),
+        ])) {
+          const a = fresh.chunks.get(canonical);
+          const b = kept.chunks.get(canonical);
+          if (a === undefined || b === undefined || a !== b) {
+            const rel =
+              kept.chunkCanonicalToFile.get(canonical) ??
+              fresh.chunkCanonicalToFile.get(canonical) ??
+              path.join("scripts", "lib", canonical);
+            stale.push(path.join("skills", skill, rel));
+          }
+        }
+      } else {
+        const fresh = generated(scratch, entries);
+        const kept = generated(committed, entries);
+        for (const file of new Set([...fresh, ...kept])) {
+          const a = path.join(scratch, file);
+          const b = path.join(committed, file);
+          if (
+            !fs.existsSync(a) ||
+            !fs.existsSync(b) ||
+            !fs.readFileSync(a).equals(fs.readFileSync(b))
+          ) {
+            stale.push(path.join("skills", skill, file));
+          }
         }
       }
     } finally {

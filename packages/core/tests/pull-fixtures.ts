@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
+import { NULL_DEVICE, makeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Layer, Schema } from "effect";
 import { pull, PullRunReceipt, SyncStep, SyncStepError } from "../src/index.ts";
 import type {
@@ -18,7 +18,7 @@ export const ENV: Readonly<Record<string, string | undefined>> = (() => {
   const env: Record<string, string | undefined> = {
     ...process.env,
     // Python's os.devnull: git for Windows opens `nul` but refuses Node's `\\.\nul`.
-    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "nul" : os.devNull,
+    GIT_CONFIG_GLOBAL: NULL_DEVICE,
     GIT_CONFIG_NOSYSTEM: "1",
   };
   delete env["CLAUDE_CONFIG_DIR"];
@@ -29,7 +29,7 @@ export const ENV: Readonly<Record<string, string | undefined>> = (() => {
 export const PYTHON = Bun.which("python3") ?? Bun.which("python");
 
 export function tempRoot(prefix = "dotfiles-pull-"): string {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  return makeTempDir(prefix);
 }
 
 export function gitIn(root: string, ...args: ReadonlyArray<string>): string {

@@ -1,8 +1,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { CommandRunner } from "@dotfiles/platform";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Result } from "effect";
 import { computePrivateDisplayNames, scanLeaks } from "../src/leaks.ts";
 
@@ -13,7 +13,7 @@ describe("scanLeaks", () => {
   test("detects working-tree, unpublished-commit, and PR message leaks without printing the secret", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-leaks-"));
+        const dir = makeTempDir("dotfiles-leaks-");
         const pub = path.join(dir, "public");
         const priv = path.join(dir, "private");
         const msg = path.join(dir, "pr.md");
@@ -68,7 +68,7 @@ describe("scanLeaks", () => {
             "supersecrettoken",
           );
         } finally {
-          fs.rmSync(dir, { recursive: true, force: true });
+          removeTempDir(dir);
         }
       }).pipe(Effect.provide(CommandRunner.layer)),
     ));
@@ -76,7 +76,7 @@ describe("scanLeaks", () => {
   test("fails closed with LeakScanError when denylist is missing", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-leaks-m-"));
+        const dir = makeTempDir("dotfiles-leaks-m-");
         try {
           const res = yield* Effect.result(
             scanLeaks({ publicRoot: dir, privateRoot: dir }),
@@ -86,7 +86,7 @@ describe("scanLeaks", () => {
             expect(res.failure._tag).toBe("LeakScanError");
           }
         } finally {
-          fs.rmSync(dir, { recursive: true, force: true });
+          removeTempDir(dir);
         }
       }).pipe(Effect.provide(CommandRunner.layer)),
     ));
@@ -94,7 +94,7 @@ describe("scanLeaks", () => {
   test("fails closed with LeakScanError when git grep on commits exits 128", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-leaks-e-"));
+        const dir = makeTempDir("dotfiles-leaks-e-");
         fs.mkdirSync(path.join(dir, "config", "privacy"), { recursive: true });
         fs.writeFileSync(
           path.join(dir, "config", "privacy", "public-denylist.txt"),
@@ -111,7 +111,7 @@ describe("scanLeaks", () => {
             expect(res.failure.message).toContain("git grep on commits failed");
           }
         } finally {
-          fs.rmSync(dir, { recursive: true, force: true });
+          removeTempDir(dir);
         }
       }).pipe(
         Effect.provideService(
@@ -149,9 +149,7 @@ describe("scanLeaks", () => {
   test("flags private-only distinctive display names while allowing shared and common names and retaining all denylist detections", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const dir = fs.mkdtempSync(
-          path.join(os.tmpdir(), "dotfiles-leaks-dn-"),
-        );
+        const dir = makeTempDir("dotfiles-leaks-dn-");
         const pub = path.join(dir, "public");
         const priv = path.join(dir, "private");
         fs.mkdirSync(path.join(pub, "setup", "packages"), { recursive: true });
@@ -249,7 +247,7 @@ describe("scanLeaks", () => {
           expect(joined).not.toContain("northwind");
           expect(joined).not.toContain("knowndenylisttoken");
         } finally {
-          fs.rmSync(dir, { recursive: true, force: true });
+          removeTempDir(dir);
         }
       }).pipe(Effect.provide(CommandRunner.layer)),
     ));

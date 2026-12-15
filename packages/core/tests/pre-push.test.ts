@@ -2,20 +2,20 @@
 // (Bun leaks check across canonical and linked worktrees, branches, tags, and fail-closed checks).
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import {
+  isolatedGitEnv,
+  makeTempDir,
+  removeTempDir,
+  setModeIfPosix,
+} from "@dotfiles/platform/testing";
 
 setDefaultTimeout(60_000);
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const DENYLIST = path.join("config", "privacy", "public-denylist.txt");
 
-const GIT_ENV: Readonly<Record<string, string | undefined>> = {
-  ...process.env,
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
-  GIT_TERMINAL_PROMPT: "0",
-};
+const GIT_ENV = isolatedGitEnv();
 
 function linkDir(link: string, target: string): void {
   fs.symlinkSync(
@@ -49,9 +49,7 @@ class PrePushFixture {
   private readonly links: Array<string> = [];
 
   constructor() {
-    this.folder = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-pre-push-")),
-    );
+    this.folder = makeTempDir("dotfiles-pre-push-");
     this.publicRoot = path.join(this.folder, "dotfiles");
     fs.mkdirSync(this.publicRoot);
     this.privateRoot = path.join(this.folder, "dotfiles-private");
@@ -72,12 +70,10 @@ class PrePushFixture {
     fs.cpSync(path.join(REPO_ROOT, ".githooks"), hooksDest, {
       recursive: true,
     });
-    if (process.platform !== "win32") {
-      fs.chmodSync(path.join(hooksDest, "pre-push"), 0o755);
-    }
+    setModeIfPosix(path.join(hooksDest, "pre-push"), 0o755);
     fs.writeFileSync(
       path.join(this.publicRoot, ".gitignore"),
-      "node_modules/\npackages/\npackage.json\n",
+      "/node_modules/\n/packages/\n/scripts/\n/package.json\n",
       "utf8",
     );
 
@@ -146,7 +142,7 @@ class PrePushFixture {
     for (const link of this.links) {
       unlinkDirLink(link);
     }
-    fs.rmSync(this.folder, { recursive: true, force: true });
+    removeTempDir(this.folder);
   }
 }
 
@@ -345,5 +341,193 @@ describe(".githooks/pre-push", () => {
     expect(
       f.git(["for-each-ref", "--format=%(refname)"], { cwd: f.remote }).stdout,
     ).toBe("");
+  });
+
+  test("refresh check passes in a linked worktree without node_modules and ignores live private setup, while rejecting stale bundles and stale locks", () => {
+    const f = createFixture();
+    // Install scripts/ and tsconfig.json in the canonical checkout so pre-push invokes its refresh branch.
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "tsconfig.json"),
+      path.join(f.publicRoot, "tsconfig.json"),
+    );
+    const scriptsDest = path.join(f.publicRoot, "scripts");
+    fs.mkdirSync(scriptsDest, { recursive: true });
+    for (const script of ["refresh.ts", "build-skills.ts"] as const) {
+      fs.copyFileSync(
+        path.join(REPO_ROOT, "scripts", script),
+        path.join(scriptsDest, script),
+      );
+    }
+
+    // Plant an intentionally stale private setup beside the canonical checkout;
+    // public pre-push must pass --public-only and ignore it.
+    const stalePrivSetup = path.join(f.privateRoot, "setup");
+    fs.mkdirSync(path.join(stalePrivSetup, "skills"), { recursive: true });
+    fs.mkdirSync(path.join(f.privateRoot, "skills", "priv-only"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(stalePrivSetup, "setup.toml"),
+      "schema = 1\npublic = false\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(f.privateRoot, "skills", "priv-only", "SKILL.md"),
+      "---\nname: priv-only\ndescription: private\n---\nPrivate body.\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(stalePrivSetup, "skills", "priv-only.toml"),
+      [
+        "public = false",
+        'note = "private"',
+        "",
+        "[source]",
+        'local = "skills/priv-only"',
+        'tree = "sha256:0000000000000000000000000000000000000000000000000000000000000000"',
+        "",
+        "[place]",
+        "agents = true",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(stalePrivSetup, "lock.toml"), "", "utf8");
+
+    // Work in a linked worktree that has NO local node_modules (remove the fixture's committed symlinks in this branch).
+    const linked = f.linked();
+    f.git(["rm", "-qf", "node_modules", "packages"], { cwd: linked });
+    expect(fs.existsSync(path.join(linked, "node_modules"))).toBe(false);
+
+    // Add a minimal owned skill + a bundled skill importing "effect" (which requires the REPO_ROOT node_modules fallback).
+    fs.mkdirSync(path.join(linked, "setup", "skills"), { recursive: true });
+    fs.mkdirSync(path.join(linked, "skills", "demo-skill"), {
+      recursive: true,
+    });
+    fs.mkdirSync(
+      path.join(
+        linked,
+        "packages",
+        "skills",
+        "src",
+        "planted-error-checks",
+        "scripts",
+      ),
+      { recursive: true },
+    );
+    fs.mkdirSync(
+      path.join(linked, "skills", "planted-error-checks", "scripts"),
+      { recursive: true },
+    );
+    fs.writeFileSync(
+      path.join(linked, "setup", "setup.toml"),
+      "schema = 1\npublic = true\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(linked, "skills", "demo-skill", "SKILL.md"),
+      "---\nname: demo-skill\ndescription: demo\n---\nBody v1.\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(linked, "setup", "skills", "demo-skill.toml"),
+      [
+        "public = true",
+        'note = "demo"',
+        "",
+        "[source]",
+        'local = "skills/demo-skill"',
+        'tree = "sha256:0000000000000000000000000000000000000000000000000000000000000000"',
+        "",
+        "[place]",
+        "agents = true",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(linked, "setup", "lock.toml"), "", "utf8");
+    fs.writeFileSync(
+      path.join(
+        linked,
+        "packages",
+        "skills",
+        "src",
+        "planted-error-checks",
+        "scripts",
+        "plant.ts",
+      ),
+      'import { Effect } from "effect";\nconsole.log(Effect.runSync(Effect.succeed("ok")));\n',
+      "utf8",
+    );
+
+    // Run refresh against the linked worktree (using canonical node_modules via a temporary link for build-skills, then removing it).
+    const tempNm = path.join(linked, "node_modules");
+    linkDir(tempNm, path.join(REPO_ROOT, "node_modules"));
+    try {
+      const refreshed = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          path.join(scriptsDest, "refresh.ts"),
+          "--public",
+          linked,
+          "--public-only",
+        ],
+        { cwd: linked, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(refreshed.exitCode, refreshed.stderr.toString()).toBe(0);
+    } finally {
+      unlinkDirLink(tempNm);
+    }
+    expect(fs.existsSync(path.join(linked, "node_modules"))).toBe(false);
+
+    // Force-add packages/skills/src because .gitignore ignores packages/ in the test fixture.
+    f.git(["add", "-f", "packages/skills/src"], { cwd: linked });
+    const cleanHead = f.commit(linked, "Add clean setup and bundle");
+    f.git(["push", "-q", "origin", "HEAD"], { cwd: linked });
+    expect(
+      f.git(["rev-parse", "refs/heads/topic"], { cwd: f.remote }).stdout.trim(),
+    ).toBe(cleanHead);
+
+    // Stale bundle commit must be rejected by pre-push.
+    const bundlePath = path.join(
+      linked,
+      "skills",
+      "planted-error-checks",
+      "scripts",
+      "plant.mjs",
+    );
+    const cleanBundle = fs.readFileSync(bundlePath, "utf8");
+    fs.writeFileSync(bundlePath, `${cleanBundle}\n// stale\n`, "utf8");
+    f.commit(linked, "Make bundle stale");
+    const staleBundlePush = f.git(["push", "-q", "origin", "HEAD"], {
+      cwd: linked,
+      check: false,
+    });
+    expect(staleBundlePush.exitCode).not.toBe(0);
+    expect(staleBundlePush.stdout + staleBundlePush.stderr).toContain(
+      "run bun run refresh",
+    );
+    expect(staleBundlePush.stdout + staleBundlePush.stderr).toContain("bundle");
+
+    // Restore bundle, make owned skill lock stale, and verify pre-push rejects it.
+    fs.writeFileSync(bundlePath, cleanBundle, "utf8");
+    fs.writeFileSync(
+      path.join(linked, "skills", "demo-skill", "SKILL.md"),
+      "---\nname: demo-skill\ndescription: demo\n---\nBody v2 (unlocked).\n",
+      "utf8",
+    );
+    f.commit(linked, "Make owned lock stale");
+    const staleLockPush = f.git(["push", "-q", "origin", "HEAD"], {
+      cwd: linked,
+      check: false,
+    });
+    expect(staleLockPush.exitCode).not.toBe(0);
+    expect(staleLockPush.stdout + staleLockPush.stderr).toContain(
+      "lock demo-skill:",
+    );
+    expect(staleLockPush.stdout + staleLockPush.stderr).toContain(
+      "run bun run refresh",
+    );
   });
 });

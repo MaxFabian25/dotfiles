@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { isolatedGitEnv, withTempDirEffect } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
 import {
   DescriptionError,
@@ -24,18 +24,7 @@ import {
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const PUBLIC_SETUP = path.join(REPO_ROOT, "setup");
 
-const withTempDir = <A, E, R>(
-  prefix: string,
-  use: (dir: string) => Effect.Effect<A, E, R>,
-) =>
-  Effect.acquireUseRelease(
-    Effect.sync(() => fs.mkdtempSync(path.join(os.tmpdir(), prefix))),
-    use,
-    (dir) =>
-      Effect.sync(() => {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }),
-  );
+const withTempDir = withTempDirEffect;
 
 function writeMinimalPublicRoot(dir: string): void {
   fs.mkdirSync(path.join(dir, "packages"), { recursive: true });
@@ -615,11 +604,145 @@ describe("description loader, validator, and renderer", () => {
             checkReplacementExceptions(removedSetup, baseSetup, {}),
           ).toEqual([]);
 
-          // 5. Repository exception fixture loads cleanly.
+          // 5. Repository exception fixture loads cleanly and malformed files fail closed.
           const repoExceptions = loadOverlayExceptions(
             path.join(REPO_ROOT, "tests", "overlay-exceptions.json"),
           );
           expect(typeof repoExceptions).toBe("object");
+
+          const badSchemaPath = path.join(tmp, "bad-exceptions.json");
+          fs.writeFileSync(
+            badSchemaPath,
+            JSON.stringify({ schema: 2, exceptions: {} }),
+            "utf8",
+          );
+          expect(() => loadOverlayExceptions(badSchemaPath)).toThrow(
+            "invalid overlay exceptions file",
+          );
+        }),
+      ),
+    ));
+
+  test("scripts/check-overlays.ts enforces base-relative replacement exceptions end to end", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-check-overlays-", (tmp) =>
+        Effect.gen(function* () {
+          const gitEnv = isolatedGitEnv();
+          const git = (args: ReadonlyArray<string>): void => {
+            const res = Bun.spawnSync(["git", "-C", tmp, ...args], {
+              env: gitEnv,
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            if (res.exitCode !== 0) {
+              throw new Error(
+                `git ${args.join(" ")} failed: ${res.stderr.toString()}`,
+              );
+            }
+          };
+
+          const setupDir = path.join(tmp, "setup");
+          const excPath = path.join(tmp, "tests", "overlay-exceptions.json");
+          writeMinimalPublicRoot(setupDir);
+          fs.mkdirSync(path.dirname(excPath), { recursive: true });
+          fs.writeFileSync(
+            excPath,
+            `${JSON.stringify({ schema: 1, exceptions: {} }, null, 2)}\n`,
+            "utf8",
+          );
+
+          const pkgPath = path.join(setupDir, "packages", "demo-pkg.toml");
+          const basePkg = [
+            "public = true",
+            'note = "demo package"',
+            'platforms = ["linux", "windows"]',
+            "",
+            "[source]",
+            'repo = "demo-repo"',
+            "",
+            "[codex]",
+            'install = [{ via = "demo-mp", enabled = true }]',
+            "",
+          ].join("\n");
+          fs.writeFileSync(pkgPath, basePkg, "utf8");
+
+          git(["init", "-q", "-b", "main"]);
+          git(["config", "user.name", "Test"]);
+          git(["config", "user.email", "test@example.invalid"]);
+          git(["add", "-A"]);
+          git(["commit", "-qm", "Base setup"]);
+          git(["checkout", "-qb", "feature"]);
+
+          // Add an unapproved [[codex.replace]] on the feature branch.
+          fs.writeFileSync(
+            pkgPath,
+            `${basePkg}\n[[codex.replace]]\npath = "skills/demo/SKILL.md"\nfind = "upstream text"\nreplace = "custom text"\n`,
+            "utf8",
+          );
+          git(["add", "-A"]);
+          git(["commit", "-qm", "Add unapproved replacement"]);
+
+          const scriptPath = path.join(
+            REPO_ROOT,
+            "scripts",
+            "check-overlays.ts",
+          );
+          const runGate = (extraArgs: ReadonlyArray<string> = []) =>
+            Bun.spawnSync(
+              [
+                process.execPath,
+                "--no-env-file",
+                scriptPath,
+                "--repo",
+                tmp,
+                "--base",
+                "main",
+                ...extraArgs,
+              ],
+              { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+            );
+
+          // Unapproved replacement must fail with exit 1 and the exact guidance message.
+          const unapproved = runGate();
+          expect(unapproved.exitCode).toBe(1);
+          expect(unapproved.stderr.toString()).toContain(
+            REPLACEMENT_EXCEPTION_MESSAGE,
+          );
+          expect(unapproved.stderr.toString()).toContain("demo-pkg");
+
+          // Adding the reviewed exception key to tests/overlay-exceptions.json allows it.
+          const currentSetup = yield* loadSetup({
+            publicRoot: setupDir,
+            privateRoot: null,
+          });
+          const keys = [...collectReplacementIdentities(currentSetup).keys()];
+          expect(keys.length).toBe(1);
+          const key = keys[0];
+          if (key === undefined) {
+            throw new Error("expected one replacement key");
+          }
+          fs.writeFileSync(
+            excPath,
+            `${JSON.stringify({ schema: 1, exceptions: { [key]: { reason: "Upstream PR pending" } } }, null, 2)}\n`,
+            "utf8",
+          );
+          const approved = runGate();
+          expect(approved.exitCode, approved.stderr.toString()).toBe(0);
+
+          // Unresolvable explicit --base must fail closed with exit 2.
+          const badBase = Bun.spawnSync(
+            [
+              process.execPath,
+              "--no-env-file",
+              scriptPath,
+              "--repo",
+              tmp,
+              "--base",
+              "nonexistent-ref-xyz",
+            ],
+            { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+          );
+          expect(badBase.exitCode).toBe(2);
         }),
       ),
     ));

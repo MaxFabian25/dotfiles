@@ -18,5 +18,5 @@ trap 'rm -f "$push_input"' EXIT
 cat > "$push_input" || exit 3
 bun --no-env-file "$cli" leaks --public "$public" --private "$canonical/../dotfiles-private" --pre-push "$2" < "$push_input" || exit $?
 if test -f "$canonical/scripts/refresh.ts" && test -d "$public/setup"; then
-    bun --no-env-file "$canonical/scripts/refresh.ts" --check --public "$public" --pre-push-input "$push_input" || exit $?
+    bun --no-env-file "$canonical/scripts/refresh.ts" --check --public "$public" --public-only --pre-push-input "$push_input" || exit $?
 fi

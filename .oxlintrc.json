@@ -33,20 +33,26 @@
       "files": [
         "packages/platform/tests/atomic-fs.test.ts",
         "packages/platform/tests/fixtures.test.ts",
+        "packages/core/tests/apply-fixtures.ts",
+        "packages/core/tests/claims.test.ts",
+        "packages/core/tests/description.test.ts",
         "packages/core/tests/home-files.test.ts",
+        "packages/core/tests/leaks.test.ts",
+        "packages/core/tests/pre-push.test.ts",
+        "packages/core/tests/projection-harness.test.ts",
+        "packages/core/tests/pull-fixtures.ts",
         "packages/core/tests/source-ancestry.test.ts",
-        "packages/core/tests/sync-hosts.test.ts"
+        "packages/core/tests/sync-hosts.test.ts",
+        "packages/core/tests/which.test.ts"
       ],
       "rules": {
         "no-restricted-properties": [
           "error",
           {
-            "object": "fs",
             "property": "mkdtempSync",
             "message": "Use makeTempDir or withTempDir from @dotfiles/platform/testing."
           },
           {
-            "object": "fs",
             "property": "mkdtemp",
             "message": "Use makeTempDir or withTempDir from @dotfiles/platform/testing."
           }

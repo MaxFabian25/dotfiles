@@ -1,19 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { which } from "../src/which.ts";
 
 let tmp = "";
 const startDir = process.cwd();
 
 beforeEach(() => {
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "which-")));
+  tmp = makeTempDir("which-");
 });
 
 afterEach(() => {
   process.chdir(startDir);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  removeTempDir(tmp);
 });
 
 function file(relative: string, mode = 0o755): string {
