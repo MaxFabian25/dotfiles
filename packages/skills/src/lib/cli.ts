@@ -3,12 +3,14 @@ import * as os from "node:os";
 import { Context, Effect, Exit, Layer } from "effect";
 
 // The argv that runs a Bun skill script as python3 -I ran the Python one: Bun reads no .env and no bunfig.toml from
-// the folder it starts in, whose preload would otherwise run inside the script. os.devNull is /dev/null, or \\.\nul
+// the folder it starts in (whose preload would otherwise run inside the script), and disables runtime auto-install so
+// missing local dependencies fail instead of resolving from a cache or registry. os.devNull is /dev/null, or \\.\nul
 // on Windows, where Bun refuses /dev/null.
 export const bunScript = (script: string): Array<string> => [
   process.execPath,
   "--no-env-file",
   `--config=${os.devNull}`,
+  "--install=disable",
   script,
 ];
 

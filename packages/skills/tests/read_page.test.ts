@@ -927,10 +927,11 @@ describe("hyprland", () => {
     const argv = page.runs[0] ?? [];
     expect(argv[argv.indexOf("--frame") + 1]).toBe("A page - Google Chrome");
     expect(argv).toContain("--uri");
-    expect(argv.slice(0, 4)).toEqual([
+    expect(argv.slice(0, 5)).toEqual([
       process.execPath,
       "--no-env-file",
       `--config=${os.devNull}`,
+      "--install=disable",
       path.join(SOURCE, "atspi_do.ts"),
     ]);
     const same = fakeSystem({

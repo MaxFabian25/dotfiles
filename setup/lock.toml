@@ -5,8 +5,8 @@ intent = "sha256:a1977d1be585976998961efcffe9d2085c032fd5ce132f001c82305da6e9db2
 placements = { agents = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d", claude = "sha256:3f2171cf754e2797bc54f6936e8e78a161eedbacc114eef4e0a97ac6019b555d" }
 
 [browser-and-computer-use]
-intent = "sha256:f12fb47dc384e057f2d2bba256d3098d786eefa8ea0f124784d3a9fdce947091"
-placements = { agents = "sha256:2efaf0d3b93c2c245c4a539efc92a02df8e6d2c7958a8922953419ae78aa5990", claude = "sha256:2efaf0d3b93c2c245c4a539efc92a02df8e6d2c7958a8922953419ae78aa5990" }
+intent = "sha256:039ab38cea9ca245adfd3f7da86601a5782244fd8737fa14145b4d9e2c8ea217"
+placements = { agents = "sha256:ad27c66008ed91bc59ce6d9373fc1aad9ab9210dc314105dc11c4cb011c2e4c8", claude = "sha256:ad27c66008ed91bc59ce6d9373fc1aad9ab9210dc314105dc11c4cb011c2e4c8" }
 
 [cli-creator]
 intent = "sha256:8ef4f4dea04b0a2ecd893c00c8b50ea9d257ad44f2fa1fb73324b8142825a302"
@@ -18,8 +18,8 @@ codex = { version = "1.2.0+upstream.e5136d82418d.codex3.explicit.bc697828bceacdb
 claude = { version = "1.2.0+codex-aligned.aa8185477e01", tree = "sha256:a5c251e61590c9d96b0fb573e1f91a5a27a988f084b6c8abc560b603ce69546a" }
 
 [excel-com-wsl]
-intent = "sha256:0b2e17e8cf2a671749f0553bedb814e365280b28e010d7ecba22e9699e47b56f"
-placements = { agents = "sha256:caf3b88014cb109215c9c32dfc9048836fa48bbfdbf17c16a96bdfc34b97b889", claude = "sha256:caf3b88014cb109215c9c32dfc9048836fa48bbfdbf17c16a96bdfc34b97b889" }
+intent = "sha256:6d26bb7691a39369e367ee19e321ed0c80dba6101c5c6bbcece9699ebe6aa43e"
+placements = { agents = "sha256:bfb0d9ba13da78f24feb0af047cbb20c880da8ec1a22b58edfdbf01783d651c8", claude = "sha256:bfb0d9ba13da78f24feb0af047cbb20c880da8ec1a22b58edfdbf01783d651c8" }
 
 [imagegen]
 intent = "sha256:0554d32bcd3248f1833cf95973f06a48702809cf5207e78aeda3fa99837134b5"
