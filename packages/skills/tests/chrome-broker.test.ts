@@ -1,10 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { takeClaim } from "@dotfiles/core";
 import { AtomicFs, ProcessLock } from "@dotfiles/platform";
+import {
+  IS_WINDOWS,
+  makeTempDir,
+  removeTempDir,
+} from "@dotfiles/platform/testing";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
@@ -660,6 +666,307 @@ describe("ClaimTest (chrome-broker)", () => {
       expectAllowed(broker(["status", "--who", "this-task"]));
     });
   });
+});
+
+describe("ChromeBrokerStartupState (S08)", () => {
+  const BROWSER_UNAVAILABLE =
+    "Browser unavailable: open the approved browser and retry.";
+
+  async function allocateClosedPort(): Promise<number> {
+    return await Effect.runPromise(
+      Effect.callback<number>((resume) => {
+        const server = net.createServer();
+        server.once("error", (err) => resume(Effect.die(err)));
+        server.listen(0, "127.0.0.1", () => {
+          const address = server.address();
+          if (address === null || typeof address === "string") {
+            server.close(() =>
+              resume(Effect.die(new Error("no ephemeral port"))),
+            );
+            return;
+          }
+          const { port } = address;
+          server.close((err) => {
+            if (err !== undefined && err !== null) resume(Effect.die(err));
+            else resume(Effect.succeed(port));
+          });
+        });
+        return Effect.sync(() => {
+          server.close();
+        });
+      }),
+    );
+  }
+
+  async function waitForStatus(
+    env: Record<string, string | undefined>,
+    predicate: (reply: Record<string, unknown>) => boolean,
+    timeoutMs = 5_000,
+  ): Promise<Record<string, unknown>> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const res = await spawnNodeAsync(["status"], { env });
+      if (res.exitCode === 0) {
+        const parsed = parseJsonRecord(res.stdout);
+        if (predicate(parsed)) {
+          return parsed;
+        }
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `Timed out waiting for broker status (last exit=${String(res.exitCode)} stdout=${res.stdout} stderr=${res.stderr})`,
+        );
+      }
+      await sleep(50);
+    }
+  }
+
+  test.skipIf(NODE === null)(
+    "stale DevToolsActivePort fails promptly with Browser unavailable while preserving task claims",
+    async () => {
+      const dir = makeTempDir("cb-stale-");
+      try {
+        const closedPort = await allocateClosedPort();
+        const portFile = path.join(dir, "DevToolsActivePort");
+        const claimsDir = path.join(dir, "claims");
+        fs.mkdirSync(claimsDir, { recursive: true });
+        fs.writeFileSync(
+          portFile,
+          `${String(closedPort)}\n/devtools/browser/stale-id\n`,
+          "utf8",
+        );
+
+        const baseEnv: Record<string, string | undefined> = {
+          ...process.env,
+          CHROME_BROKER_SOCKET: path.join(dir, "broker.sock"),
+          CHROME_BROKER_PORT_FILE: portFile,
+          CHROME_BROKER_CLAIMS: claimsDir,
+          CHROME_BROKER_PROBE_MS: "1000",
+        };
+
+        const startedAt = Date.now();
+        const stale = spawnNode(["start"], { env: baseEnv });
+        const elapsedMs = Date.now() - startedAt;
+        expect(stale.exitCode).toBe(1);
+        expect(stale.stderr.trim()).toBe(BROWSER_UNAVAILABLE);
+        expect(elapsedMs).toBeLessThan(5_000);
+
+        // Missing file stays distinct from stale port file.
+        const missing = spawnNode(["start"], {
+          env: {
+            ...baseEnv,
+            CHROME_BROKER_PORT_FILE: path.join(dir, "missing-port-file"),
+          },
+        });
+        expect(missing.exitCode).toBe(1);
+        expect(missing.stderr).toContain("no DevToolsActivePort");
+
+        // Task claim check still runs before startup probing.
+        await Effect.runPromise(
+          takeClaim({
+            name: "windows-desktop",
+            who: "other-task",
+            hours: 1,
+            note: "active claim",
+            claimsDir,
+          }).pipe(
+            Effect.provide(Layer.merge(AtomicFs.layer, ProcessLock.layer)),
+          ),
+        );
+        const claimed = spawnNode(["start", "--who", "this-task"], {
+          env: baseEnv,
+        });
+        expect(claimed.exitCode).toBe(3);
+        expect(claimed.stderr).toContain(
+          "windows-desktop is claimed by other-task",
+        );
+      } finally {
+        removeTempDir(dir);
+      }
+    },
+  );
+
+  test.skipIf(NODE === null || IS_WINDOWS)(
+    "fake-browser already-running bridge and dropped connection distinguish live, disconnected, and stale states",
+    async () => {
+      const dir = makeTempDir("cb-fake-");
+      let brokerProc: Bun.Subprocess | null = null;
+      let fakeWsServer: ReturnType<typeof Bun.serve> | null = null;
+      try {
+        const wsPath = "/devtools/browser/fake-browser-id";
+        const sockets = new Set<Bun.ServerWebSocket<undefined>>();
+        fakeWsServer = Bun.serve<undefined>({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch(req, server) {
+            if (
+              new URL(req.url).pathname === wsPath &&
+              server.upgrade(req, { data: undefined })
+            ) {
+              return undefined;
+            }
+            return new Response("not found", { status: 404 });
+          },
+          websocket: {
+            open(ws) {
+              sockets.add(ws);
+            },
+            message() {},
+            close(ws) {
+              sockets.delete(ws);
+            },
+          },
+        });
+
+        const portFile = path.join(dir, "DevToolsActivePort");
+        const socketPath = path.join(dir, "broker.sock");
+        const claimsDir = path.join(dir, "claims");
+        fs.mkdirSync(claimsDir, { recursive: true });
+        fs.writeFileSync(
+          portFile,
+          `${String(fakeWsServer.port)}\n${wsPath}\n`,
+          "utf8",
+        );
+
+        const env: Record<string, string | undefined> = {
+          ...process.env,
+          CHROME_BROKER_SOCKET: socketPath,
+          CHROME_BROKER_PORT_FILE: portFile,
+          CHROME_BROKER_CLAIMS: claimsDir,
+          CHROME_BROKER_PROBE_MS: "1000",
+        };
+
+        brokerProc = Bun.spawn(
+          [
+            NODE ?? "node",
+            BROKER,
+            "serve",
+            "--socket",
+            socketPath,
+            "--port-file",
+            portFile,
+          ],
+          { env, stdout: "pipe", stderr: "pipe" },
+        );
+
+        await waitForStatus(env, (reply) => reply["state"] === "connected");
+
+        // Already-running bridge reports connected + note: "already running".
+        const already = await spawnNodeAsync(["start"], { env });
+        expect(already.exitCode).toBe(0);
+        const alreadyJson = parseJsonRecord(already.stdout);
+        expect(alreadyJson["state"]).toBe("connected");
+        expect(alreadyJson["note"]).toBe("already running");
+
+        // Drop the fake browser connection and stop listening.
+        for (const ws of sockets) {
+          ws.close();
+        }
+        await fakeWsServer.stop(true);
+        fakeWsServer = null;
+
+        // Broker transitions to disconnected and does NOT auto-reconnect (preserving explicit approval).
+        const dropped = await waitForStatus(
+          env,
+          (reply) => reply["state"] === "disconnected",
+        );
+        expect(dropped["state"]).toBe("disconnected");
+
+        // Calling start against the disconnected broker detects the stale port promptly.
+        const retryAfterDrop = await spawnNodeAsync(["start"], { env });
+        expect(retryAfterDrop.exitCode).toBe(1);
+        expect(retryAfterDrop.stderr.trim()).toBe(BROWSER_UNAVAILABLE);
+      } finally {
+        if (fakeWsServer !== null) {
+          await fakeWsServer.stop(true);
+        }
+        if (brokerProc !== null) {
+          brokerProc.kill();
+          await brokerProc.exited;
+        }
+        removeTempDir(dir);
+      }
+    },
+  );
+
+  test.skipIf(NODE === null || IS_WINDOWS)(
+    "pending consent is reported distinctly from stale browser startup state",
+    async () => {
+      const dir = makeTempDir("cb-consent-");
+      let brokerProc: Bun.Subprocess | null = null;
+      const heldSockets: Array<net.Socket> = [];
+      const hangingServer = net.createServer((socket) => {
+        heldSockets.push(socket);
+        // Accept TCP and hold the WebSocket upgrade open without replying, simulating pending user consent.
+      });
+      try {
+        const port = await Effect.runPromise(
+          Effect.callback<number>((resume) => {
+            hangingServer.once("error", (err) => resume(Effect.die(err)));
+            hangingServer.listen(0, "127.0.0.1", () => {
+              const addr = hangingServer.address();
+              if (addr === null || typeof addr === "string") {
+                resume(Effect.die(new Error("no ephemeral port")));
+                return;
+              }
+              resume(Effect.succeed(addr.port));
+            });
+          }),
+        );
+
+        const portFile = path.join(dir, "DevToolsActivePort");
+        const socketPath = path.join(dir, "broker.sock");
+        const claimsDir = path.join(dir, "claims");
+        fs.mkdirSync(claimsDir, { recursive: true });
+        fs.writeFileSync(
+          portFile,
+          `${String(port)}\n/devtools/browser/pending-consent\n`,
+          "utf8",
+        );
+
+        const env: Record<string, string | undefined> = {
+          ...process.env,
+          CHROME_BROKER_SOCKET: socketPath,
+          CHROME_BROKER_PORT_FILE: portFile,
+          CHROME_BROKER_CLAIMS: claimsDir,
+          CHROME_BROKER_START_MS: "400",
+          CHROME_BROKER_PROBE_MS: "1000",
+        };
+
+        brokerProc = Bun.spawn(
+          [
+            NODE ?? "node",
+            BROKER,
+            "serve",
+            "--socket",
+            socketPath,
+            "--port-file",
+            portFile,
+          ],
+          { env, stdout: "pipe", stderr: "pipe" },
+        );
+
+        await waitForStatus(env, (reply) => reply["state"] === "connecting");
+
+        const pending = await spawnNodeAsync(["start"], { env });
+        expect(pending.exitCode).toBe(1);
+        expect(pending.stderr).toContain(
+          "still waiting for Chrome to accept the connection",
+        );
+        expect(pending.stderr).not.toContain(BROWSER_UNAVAILABLE);
+      } finally {
+        for (const s of heldSockets) {
+          s.destroy();
+        }
+        hangingServer.close();
+        if (brokerProc !== null) {
+          brokerProc.kill();
+          await brokerProc.exited;
+        }
+        removeTempDir(dir);
+      }
+    },
+  );
 });
 
 describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {

@@ -76,6 +76,18 @@ replace = '''If the user doesn't specify a session, default to the current one.
 install = [{ via = "codex-aligned", enabled = true }]
 
 [[codex.replace]]
+path = 'skills/engineering/to-spec/SKILL.md'
+find = '''Check with the user that these seams match their expectations.'''
+replace = '''Check with the user that these seams match their expectations. When delegated, carry forward confirmed choices and the exact permission to draft or publish. Return open test coverage and dependency questions to the parent, with a recommendation. Keep dependent tickets waiting for the answer.'''
+
+[[codex.replace]]
+path = 'skills/engineering/to-tickets/SKILL.md'
+find = '''### 4. Quiz the user'''
+replace = '''When delegated, carry forward confirmed choices and the exact permission to draft or publish. Return open test coverage and dependency questions to the parent, with a recommendation. Keep dependent tickets waiting for the answer.
+
+### 4. Quiz the user'''
+
+[[codex.replace]]
 path = 'skills/engineering/to-tickets/SKILL.md'
 find = "The parent issue's title followed by its reference on the tracker."
 replace = "If the source was an existing issue, give its title followed by its tracker reference (for example, Payment retries #42). Otherwise omit the Parent section."

@@ -1,4 +1,14 @@
 {
   "schema": 1,
-  "exceptions": {}
+  "exceptions": {
+    "mattpocock-skills:codex:replace:skills/engineering/to-spec/SKILL.md#594267eb6ca8eb4c": {
+      "reason": "D04: upstream to-spec/SKILL.md lacks delegated-worker guidance to carry forward confirmed choices/permissions and return open test coverage and dependency questions to the parent."
+    },
+    "mattpocock-skills:codex:replace:skills/engineering/to-tickets/SKILL.md#3d6bdb4a888902ee": {
+      "reason": "D04: upstream to-tickets/SKILL.md lacks delegated-worker guidance to return open test coverage and dependency questions to the parent and keep dependent tickets waiting."
+    },
+    "pstack:codex:replace:skills/no-prose/SKILL.md#615dec3e920e795f": {
+      "reason": "S34: extends the owned dotfiles no-prose replacement to require splitting mixed instructions, tracing affected routes, and preserving exceptions and recovery steps when pruning prose."
+    }
+  }
 }

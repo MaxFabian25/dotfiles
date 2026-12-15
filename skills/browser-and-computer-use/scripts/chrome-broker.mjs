@@ -34,15 +34,22 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(import.meta.url);
+const parsePositiveMs = (raw, fallback) => {
+	const value = Number(raw);
+	return Number.isFinite(value) && value > 0 ? value : fallback;
+};
 const CALL_MS = 30_000;
 const LOAD_MS = 30_000;
 const ELEMENT_MS = 10_000;
-const START_MS = 120_000;
+const START_MS = parsePositiveMs(process.env.CHROME_BROKER_START_MS, 120_000);
+const PROBE_MS = parsePositiveMs(process.env.CHROME_BROKER_PROBE_MS, 2_000);
+const BROWSER_UNAVAILABLE = 'Browser unavailable: open the approved browser and retry.';
 const HAND_OVER_S = 300;
 const HAND_OVER_MAX_S = 900;
 const USAGE = `usage: node chrome-broker.mjs start | stop | status [PAGE] | COMMAND ... [--who TASK]
@@ -187,10 +194,45 @@ function refuseMask(value) {
 
 class Failure extends Error {}
 
-function connectDevTools(portFile, onClose) {
-	const [port, path] = readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
-	if (!/^\d+$/.test(port) || !path?.startsWith('/devtools/browser/')) throw new Failure(`${portFile} holds no DevTools address`);
-	const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+function readPortFile(portFile) {
+	let raw;
+	try {
+		raw = readFileSync(portFile, 'utf8');
+	} catch (error) {
+		if (error?.code === 'ENOENT') {
+			throw new Failure(`no DevToolsActivePort at ${portFile}; turn on remote debugging at chrome://inspect/#remote-debugging`);
+		}
+		throw error;
+	}
+	const [portStr, wsPath] = raw.trim().split(/\r?\n/);
+	const port = Number(portStr);
+	if (!/^\d+$/.test(portStr ?? '') || !Number.isInteger(port) || port < 1 || port > 65535 || !wsPath?.startsWith('/devtools/browser/')) {
+		throw new Failure(`${portFile} holds no DevTools address`);
+	}
+	return { port, wsPath };
+}
+
+function probeDevToolsPort(portFile) {
+	const { port, wsPath } = readPortFile(portFile);
+	return new Promise((resolveProbe, rejectProbe) => {
+		const tcp = net.createConnection({ host: '127.0.0.1', port });
+		let settled = false;
+		const finish = (err) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			tcp.destroy();
+			if (err) rejectProbe(err);
+			else resolveProbe({ port, wsPath });
+		};
+		const timer = setTimeout(() => finish(new Failure(BROWSER_UNAVAILABLE)), PROBE_MS);
+		tcp.once('connect', () => finish(null));
+		tcp.once('error', () => finish(new Failure(BROWSER_UNAVAILABLE)));
+	});
+}
+
+function connectDevToolsAddress(port, wsPath, onClose) {
+	const socket = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
 	let nextId = 0;
 	const pending = new Map();
 	const listeners = new Set();
@@ -271,36 +313,42 @@ class Broker {
 		// The URLs hand-over moved and their query values, hidden in every reply like held values but never typed.
 		this.caught = new Map();
 		this.counter = 0;
+		this.connectAttempt = 0;
 	}
 
 	connect() {
 		if (this.state !== 'disconnected') return;
 		this.state = 'connecting';
 		this.error = null;
-		let devtools;
-		try {
-			devtools = connectDevTools(this.portFile, () => {
-				if (this.devtools !== devtools) return;
-				this.devtools = null;
-				this.state = 'disconnected';
-				this.error ??= 'Chrome closed the DevTools connection; run start to connect again';
-				this.pages.clear();
-				this.contexts.clear();
-				this.initScripts.clear();
-			});
-		} catch (error) {
-			this.state = 'disconnected';
-			this.error = error.code === 'ENOENT' ? `no DevToolsActivePort at ${this.portFile}` : error.message;
-			return;
-		}
-		this.devtools = devtools;
-		devtools.listen((message) => this.trackFrames(message));
-		devtools.opened.then(
-			() => {
-				if (this.devtools === devtools) this.state = 'connected';
+		const attempt = ++this.connectAttempt;
+		probeDevToolsPort(this.portFile).then(
+			({ port, wsPath }) => {
+				if (this.connectAttempt !== attempt || this.state !== 'connecting') return;
+				const devtools = connectDevToolsAddress(port, wsPath, () => {
+					if (this.devtools !== devtools) return;
+					this.devtools = null;
+					this.state = 'disconnected';
+					this.error ??= 'Chrome closed the DevTools connection; run start to connect again';
+					this.pages.clear();
+					this.contexts.clear();
+					this.initScripts.clear();
+				});
+				this.devtools = devtools;
+				devtools.listen((message) => this.trackFrames(message));
+				devtools.opened.then(
+					() => {
+						if (this.devtools === devtools) this.state = 'connected';
+					},
+					(error) => {
+						if (this.devtools !== devtools) return;
+						this.devtools = null;
+						this.state = 'disconnected';
+						this.error = error.message;
+					},
+				);
 			},
 			(error) => {
-				if (this.devtools !== devtools) return;
+				if (this.connectAttempt !== attempt) return;
 				this.devtools = null;
 				this.state = 'disconnected';
 				this.error = error.message;
@@ -767,6 +815,7 @@ class Broker {
 	}
 
 	async shutDown() {
+		this.connectAttempt += 1;
 		if (this.state === 'connected') {
 			for (const id of [...this.pages.keys()]) await this.close(id).catch(() => {});
 			for (const context of [...this.contexts.keys()]) await this.dispose(context).catch(() => {});
@@ -947,13 +996,17 @@ async function start() {
 	const running = await request(socket, ['status']).catch(() => null);
 	let reply;
 	if (running) {
+		if (running.result.state === 'connected') {
+			return { ...running, result: { ...running.result, note: 'already running' } };
+		}
 		if (running.result.state === 'disconnected') await request(socket, ['connect']);
 		reply = await waitWhileConnecting(socket);
-		if (reply && running.result.state !== 'disconnected') reply.result.note = 'already running';
+		if (reply && running.result.state !== 'disconnected' && reply.result.state === 'connected') {
+			reply.result.note = 'already running';
+		}
 	} else {
 		const portFile = process.env.CHROME_BROKER_PORT_FILE || windowsPortFile();
-		if (!existsSync(portFile))
-			throw new Failure(`no DevToolsActivePort at ${portFile}; turn on remote debugging at chrome://inspect/#remote-debugging`);
+		await probeDevToolsPort(portFile);
 		const launched = spawnSync(
 			'systemd-run',
 			['--user', `--unit=${unitName()}`, '--collect', '--quiet', process.execPath, SCRIPT, 'serve', '--socket', socket, '--port-file', portFile],
