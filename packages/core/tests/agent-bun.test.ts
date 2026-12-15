@@ -2,6 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import {
+  makeTempDir as makePlatformTempDir,
+  removeTempDir,
+} from "@dotfiles/platform/testing";
 import { Effect, Result, Schema } from "effect";
 import {
   AGENT_BUN_SHIM_SCHEMA_VERSION,
@@ -12,14 +16,14 @@ import {
 const tempDirs: Array<string> = [];
 
 function makeTempDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = makePlatformTempDir(prefix);
   tempDirs.push(dir);
   return fs.realpathSync(dir);
 }
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTempDir(dir);
   }
 });
 
@@ -466,17 +470,24 @@ describe("materializeNodePathShims", () => {
     );
     expect(fs.existsSync(path.join(outsidePkg, "sub"))).toBe(false);
 
-    // 2. Symlinked package.json inside package dir: rejected
-    const symPkgDir = path.join(nodeModulesDir, "sym-pkg-json");
-    fs.mkdirSync(path.join(symPkgDir, "dist"), { recursive: true });
-    fs.writeFileSync(path.join(symPkgDir, "dist", "index.js"), "export {};\n");
-    fs.symlinkSync(outsidePkgJsonPath, path.join(symPkgDir, "package.json"));
-    const symPkgJsonResult = await Effect.runPromise(
-      Effect.result(materializeNodePathShims(nodeModulesDir, ["sym-pkg-json"])),
-    );
-    expect(Result.isFailure(symPkgJsonResult)).toBe(true);
-    if (Result.isFailure(symPkgJsonResult)) {
-      expect(symPkgJsonResult.failure.message).toContain("non-symlink file");
+    // 2. Symlinked package.json inside package dir: rejected (file symlinks require elevated privileges on non-dev Windows)
+    if (process.platform !== "win32") {
+      const symPkgDir = path.join(nodeModulesDir, "sym-pkg-json");
+      fs.mkdirSync(path.join(symPkgDir, "dist"), { recursive: true });
+      fs.writeFileSync(
+        path.join(symPkgDir, "dist", "index.js"),
+        "export {};\n",
+      );
+      fs.symlinkSync(outsidePkgJsonPath, path.join(symPkgDir, "package.json"));
+      const symPkgJsonResult = await Effect.runPromise(
+        Effect.result(
+          materializeNodePathShims(nodeModulesDir, ["sym-pkg-json"]),
+        ),
+      );
+      expect(Result.isFailure(symPkgJsonResult)).toBe(true);
+      if (Result.isFailure(symPkgJsonResult)) {
+        expect(symPkgJsonResult.failure.message).toContain("non-symlink file");
+      }
     }
 
     // 3. In-node_modules symlink (Bun isolated store .bun/<pkg>/node_modules/<pkg>): allowed

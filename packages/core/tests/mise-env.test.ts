@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const MISE = Bun.which("mise");
@@ -79,7 +79,7 @@ describe("MiseEnvironmentTests", () => {
         throw new Error("config/mise/config.toml must contain an [env] table");
       }
 
-      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-mise-"));
+      const folder = makeTempDir("dotfiles-mise-");
       try {
         // mise compares MISE_CEILING_PATHS with its resolved working folder, so behind a link it reads past the
         // ceiling into the real home's config.
@@ -149,7 +149,7 @@ describe("MiseEnvironmentTests", () => {
           .filter((entry) => entry.length > 0 && !inherited.has(entry));
         expect(added.filter((entry) => fs.existsSync(entry))).toEqual([]);
       } finally {
-        fs.rmSync(folder, { recursive: true, force: true });
+        removeTempDir(folder);
       }
     },
     120_000,
@@ -172,7 +172,7 @@ describe("MiseEnvironmentTests", () => {
         throw new Error("config/mise/config.toml must contain an [env] table");
       }
 
-      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-mise-"));
+      const folder = makeTempDir("dotfiles-mise-");
       try {
         const home = fs.realpathSync(folder);
         const configDir = path.join(home, ".config", "mise");
@@ -262,7 +262,7 @@ describe("MiseEnvironmentTests", () => {
         }
         expect(emptyOut["BASH_ENV"]).toBe("");
       } finally {
-        fs.rmSync(folder, { recursive: true, force: true });
+        removeTempDir(folder);
       }
     },
     120_000,
