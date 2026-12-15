@@ -531,5 +531,75 @@ describe(".githooks/pre-push", () => {
     expect(staleLockPush.stdout + staleLockPush.stderr).toContain(
       "run bun run refresh",
     );
+
+    // A branch that adds a new skill entrypoint to its own scripts/build-skills.ts
+    // must be checked against the pushed commit's SKILLS manifest, not canonical main's.
+    fs.writeFileSync(
+      path.join(linked, "skills", "demo-skill", "SKILL.md"),
+      "---\nname: demo-skill\ndescription: demo\n---\nBody v1.\n",
+      "utf8",
+    );
+    fs.mkdirSync(path.join(linked, "scripts"), { recursive: true });
+    const branchBuildSkills = fs
+      .readFileSync(path.join(REPO_ROOT, "scripts", "build-skills.ts"), "utf8")
+      .replace(
+        '"planted-error-checks": ["scripts/plant.ts"],',
+        '"planted-error-checks": ["scripts/plant.ts", "scripts/extra.ts"],',
+      );
+    expect(branchBuildSkills).toContain('"scripts/extra.ts"');
+    fs.writeFileSync(
+      path.join(linked, "scripts", "build-skills.ts"),
+      branchBuildSkills,
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(
+        linked,
+        "packages",
+        "skills",
+        "src",
+        "planted-error-checks",
+        "scripts",
+        "extra.ts",
+      ),
+      'import { Effect } from "effect";\nconsole.log(Effect.runSync(Effect.succeed("extra")));\n',
+      "utf8",
+    );
+    linkDir(tempNm, path.join(REPO_ROOT, "node_modules"));
+    try {
+      const rebuilt = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          path.join(scriptsDest, "refresh.ts"),
+          "--public",
+          linked,
+          "--public-only",
+        ],
+        { cwd: linked, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(rebuilt.exitCode, rebuilt.stderr.toString()).toBe(0);
+    } finally {
+      unlinkDirLink(tempNm);
+    }
+    expect(
+      fs.existsSync(
+        path.join(
+          linked,
+          "skills",
+          "planted-error-checks",
+          "scripts",
+          "extra.mjs",
+        ),
+      ),
+    ).toBe(true);
+    f.git(["add", "-f", "packages/skills/src", "scripts/build-skills.ts"], {
+      cwd: linked,
+    });
+    const addedEntryHead = f.commit(linked, "Add new skill entrypoint");
+    f.git(["push", "-q", "origin", "HEAD"], { cwd: linked });
+    expect(
+      f.git(["rev-parse", "refs/heads/topic"], { cwd: f.remote }).stdout.trim(),
+    ).toBe(addedEntryHead);
   });
 });
