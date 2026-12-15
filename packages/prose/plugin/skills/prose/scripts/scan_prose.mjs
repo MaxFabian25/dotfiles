@@ -2250,4 +2250,13 @@ const invokedDirectly = () => {
   }
 };
 
-if (invokedDirectly()) process.exitCode = main(process.argv.slice(2));
+export const runCli = (argv = process.argv.slice(2)) => {
+  try {
+    return main(argv);
+  } catch {
+    process.stderr.write("error: internal scanner failure\n");
+    return 2;
+  }
+};
+
+if (invokedDirectly()) process.exitCode = runCli(process.argv.slice(2));

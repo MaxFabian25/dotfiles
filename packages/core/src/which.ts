@@ -4,6 +4,8 @@ import * as path from "node:path";
 export interface WhichOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly platform?: NodeJS.Platform;
+  /** Whether a bare name may match in the current folder (Windows default CWD or POSIX empty PATH entry). Defaults to true. */
+  readonly includeCurrentDirectory?: boolean;
 }
 
 // What Python 3's shutil.which(name) returns: the first existing file on PATH that is not a folder and,
@@ -27,7 +29,9 @@ export function which(name: string, options: WhichOptions = {}): string | null {
       return null;
     }
     folders = searchPath.split(windows ? ";" : ":");
-    if (
+    if (options.includeCurrentDirectory === false) {
+      folders = folders.filter((dir) => dir !== "" && dir !== ".");
+    } else if (
       windows &&
       variable("NODEFAULTCURRENTDIRECTORYINEXEPATH") === undefined
     ) {

@@ -1,4 +1,13 @@
-export { AtomicFs, AtomicFsError, ConcurrentEditError } from "./atomic-fs.ts";
+export {
+  AtomicFs,
+  AtomicFsError,
+  ConcurrentEditError,
+  writeAtomicFileSync,
+} from "./atomic-fs.ts";
+export type {
+  WriteAtomicOptions,
+  WriteAtomicSyncOptions,
+} from "./atomic-fs.ts";
 export { CanonicalJsonError, encodeCanonicalJson } from "./canonical-json.ts";
 export { CdpClient, CdpError } from "./cdp-client.ts";
 export type { CdpSession, CdpSessionOptions } from "./cdp-client.ts";

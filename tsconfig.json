@@ -6,6 +6,7 @@
     "allowImportingTsExtensions": true,
     "paths": {
       "@dotfiles/platform": ["./packages/platform/src/index.ts"],
+      "@dotfiles/platform/testing": ["./packages/platform/testing/fixtures.ts"],
       "@dotfiles/core": ["./packages/core/src/index.ts"],
       "@dotfiles/cli": ["./packages/cli/src/index.ts"],
       "@dotfiles/devtools": ["./packages/devtools/src/index.ts"]
@@ -13,6 +14,7 @@
   },
   "include": [
     "packages/platform/src",
+    "packages/platform/testing",
     "packages/platform/tests",
     "packages/core/src",
     "packages/core/tests",

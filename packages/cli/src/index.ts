@@ -33,6 +33,7 @@ import {
   diffSetup,
   diffToJson,
   errorMessage,
+  findStaleOrEditedEntries,
   hashDeviceDescriptor,
   isInstallManaged,
   isPublicOnlyEnv,
@@ -59,6 +60,7 @@ import {
   setupForPlatform,
   staleEntries,
   takeClaim,
+  waitClaim,
   helpEnding,
   listenForPullStopSignals,
   LOCK_WAIT_SECONDS,
@@ -621,6 +623,8 @@ const CLAIMS_VALUE_FLAGS = new Set([
   "--who",
   "--hours",
   "--note",
+  "--timeout",
+  "--poll-ms",
 ]);
 const CLAIMS_BOOL_FLAGS = new Set<string>();
 
@@ -644,6 +648,8 @@ const runClaims = Effect.fn("runClaims")(function* (
   const whoFlag = parsedRes.parsed.values.get("--who") ?? "dotfiles-cli";
   const hoursRaw = parsedRes.parsed.values.get("--hours");
   const note = parsedRes.parsed.values.get("--note");
+  const timeoutRaw = parsedRes.parsed.values.get("--timeout");
+  const pollMsRaw = parsedRes.parsed.values.get("--poll-ms");
 
   const runEffect = Effect.gen(function* () {
     const hostInfo = yield* HostInfo;
@@ -679,6 +685,30 @@ const runClaims = Effect.fn("runClaims")(function* (
       }
       const released = yield* releaseClaim(claimsDir, nameFlag, whoFlag);
       yield* Console.log(JSON.stringify({ released }));
+      return 0;
+    }
+    if (sub === "wait") {
+      if (nameFlag === undefined) {
+        yield* Console.error("claims wait requires a claim name");
+        return 2;
+      }
+      const timeoutSeconds =
+        timeoutRaw !== undefined ? Number.parseFloat(timeoutRaw) : 300;
+      const pollIntervalMs =
+        pollMsRaw !== undefined ? Number.parseFloat(pollMsRaw) : undefined;
+      const result = yield* waitClaim({
+        claimsDir,
+        name: nameFlag,
+        timeoutSeconds,
+        pollIntervalMs,
+      });
+      yield* Console.log(JSON.stringify(result, null, 2));
+      if (result.status === "timeout") {
+        yield* Console.error(
+          `Claim ${result.claim} is still held by ${result.holder.who} until ${result.holder.until}`,
+        );
+        return 124;
+      }
       return 0;
     }
     yield* Console.error(`Unknown claims subcommand: ${sub}`);
@@ -938,6 +968,7 @@ const LOCK_VALUE_FLAGS = new Set([
 const LOCK_BOOL_FLAGS = new Set([
   "--refresh-owned",
   "--write",
+  "--check",
   "--public-only",
 ]);
 
@@ -962,6 +993,75 @@ const runLock = Effect.fn("runLock")(function* (
   }
   const outputArg = parsedRes.parsed.values.get("--output");
   const entries = parsedRes.parsed.multiValues.get("--entry") ?? [];
+  const checkOnly = parsedRes.parsed.booleans.has("--check");
+  const refreshOwned = parsedRes.parsed.booleans.has("--refresh-owned");
+  const writeFiles = parsedRes.parsed.booleans.has("--write");
+  if (checkOnly && writeFiles) {
+    yield* Console.error(
+      "Lock stopped: --check cannot be combined with --write",
+    );
+    return 2;
+  }
+  if (checkOnly) {
+    if (publicArg === undefined) {
+      yield* Console.error("Lock stopped: --public is required for --check");
+      return 2;
+    }
+    const checkEffect = Effect.gen(function* () {
+      const roots = yield* Effect.try({
+        try: () =>
+          resolveRoots({
+            publicRoot: publicArg,
+            privateRoot: privateArg,
+            publicOnly: publicOnly ? true : undefined,
+            env,
+          }),
+        catch: (error) =>
+          error instanceof DescriptionError
+            ? error
+            : new DescriptionError({ problems: [errorMessage(error)] }),
+      });
+      const setup = yield* loadSetup(roots);
+      const unknown = entries.filter(
+        (name) => !(name in setup.packages) && !(name in setup.loose),
+      );
+      if (unknown.length > 0) {
+        yield* Console.error(
+          `Lock stopped: unknown entries: ${unknown.join(", ")}`,
+        );
+        return 2;
+      }
+      const selected = new Set(entries);
+      const findings = (yield* findStaleOrEditedEntries(
+        setup,
+        DeviceRoots.current(),
+      )).filter((item) => selected.size === 0 || selected.has(item.name));
+      if (findings.length > 0) {
+        for (const finding of findings) {
+          yield* Console.error(
+            `${finding.name}: ${finding.reason}; run ${finding.refreshCommand}`,
+          );
+        }
+        return 1;
+      }
+      return 0;
+    });
+    return yield* checkEffect.pipe(
+      Effect.provide(BaseRuntimeLayer),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          yield* Console.error(`Lock stopped: ${errorMessage(error)}`);
+          return 3;
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.gen(function* () {
+          yield* Console.error(`Lock stopped: ${Cause.pretty(cause)}`);
+          return 3;
+        }),
+      ),
+    );
+  }
   if (
     publicArg === undefined ||
     outputArg === undefined ||
@@ -975,8 +1075,6 @@ const runLock = Effect.fn("runLock")(function* (
   const seeds = (parsedRes.parsed.multiValues.get("--seed") ?? []).map((s) =>
     path.resolve(s),
   );
-  const refreshOwned = parsedRes.parsed.booleans.has("--refresh-owned");
-  const writeFiles = parsedRes.parsed.booleans.has("--write");
 
   const runEffect = Effect.gen(function* () {
     const output = path.resolve(outputArg);
@@ -1942,7 +2040,7 @@ const TOP_LEVEL_COMMANDS = [
   },
   {
     name: "claims",
-    summary: "inspect, take or release maintenance claims",
+    summary: "inspect, take, wait on or release maintenance claims",
   },
   {
     name: "build",

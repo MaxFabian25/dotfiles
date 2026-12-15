@@ -4,7 +4,7 @@ The paired private checkout is the sibling `dotfiles-private`, or the `dotfiles-
 
 ## TypeScript and Effect 4
 
-Before writing or editing Effect 4 TypeScript in `packages/platform`, `packages/core`, `packages/cli`, `packages/devtools`, or `scripts`, read `node_modules/effect/AGENTS.md`. Run `bun run verify` after changes.
+Before writing or editing Effect 4 TypeScript in `packages/platform`, `packages/core`, `packages/cli`, `packages/devtools`, or `scripts`, read `node_modules/effect/AGENTS.md`. Use `@dotfiles/platform/testing` (`makeTempDir`, `removeTempDir`, `withTempDir`, `NULL_DEVICE`, `isolatedGitEnv`) for portable test folders and cleanup instead of direct `fs.mkdtempSync`. Run `bun run verify` after changes.
 
 ## Agent skills
 

@@ -42,6 +42,21 @@ describe.skipIf(process.platform === "win32")("which on POSIX", () => {
     process.chdir(tmp);
     expect(which("tool", { env: { PATH: "" } })).toBeNull();
     expect(which("tool", { env: { PATH: `/nonexistent:` } })).toBe("tool");
+    expect(
+      which("tool", {
+        env: { PATH: `/nonexistent:` },
+        includeCurrentDirectory: false,
+      }),
+    ).toBeNull();
+  });
+
+  test("excludes a current-directory match when includeCurrentDirectory is false", () => {
+    file("here/tool");
+    const later = file("bin/tool");
+    process.chdir(path.join(tmp, "here"));
+    const env = { PATH: `.:${path.join(tmp, "bin")}` };
+    expect(which("tool", { env })).toBe("./tool");
+    expect(which("tool", { env, includeCurrentDirectory: false })).toBe(later);
   });
 
   test("a name with a folder is looked up in that folder only", () => {
@@ -73,7 +88,7 @@ describe.skipIf(process.platform !== "win32")("which on Windows", () => {
     expect(which("notes.txt", { env })).toBeNull();
   });
 
-  test("searches the current folder first unless NoDefaultCurrentDirectoryInExePath is set", () => {
+  test("searches the current folder first unless NoDefaultCurrentDirectoryInExePath is set or excluded by policy", () => {
     file("here\\tool.exe");
     const later = file("bin\\tool.exe");
     process.chdir(path.join(tmp, "here"));
@@ -84,6 +99,21 @@ describe.skipIf(process.platform !== "win32")("which on Windows", () => {
         env: { ...env, NoDefaultCurrentDirectoryInExePath: "1" },
       }),
     ).toBe(`${path.dirname(later)}\\tool.EXE`);
+    expect(which("tool", { env, includeCurrentDirectory: false })).toBe(
+      `${path.dirname(later)}\\tool.EXE`,
+    );
+  });
+
+  test("explicit path lookup resolves directly and unavailable tools return null", () => {
+    const explicit = file("custom\\tool.EXE");
+    expect(which(explicit, { env: { PATH: "", PATHEXT: ".EXE" } })).toBe(
+      explicit,
+    );
+    expect(
+      which("missing-tool", {
+        env: { PATH: path.join(tmp, "custom"), PATHEXT: ".EXE" },
+      }),
+    ).toBeNull();
   });
 
   test("skips a folder that has the command's name", () => {

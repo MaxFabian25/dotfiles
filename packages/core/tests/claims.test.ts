@@ -3,9 +3,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AtomicFs, ProcessLock } from "@dotfiles/platform";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Fiber, Layer, Result } from "effect";
 import { TestClock } from "effect/testing";
-import { listActiveClaims, releaseClaim, takeClaim } from "../src/claims.ts";
+import {
+  listActiveClaims,
+  releaseClaim,
+  takeClaim,
+  waitClaim,
+} from "../src/claims.ts";
 
 const ClaimsLayer = Layer.mergeAll(
   ProcessLock.layer,
@@ -78,6 +83,125 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
             true,
           );
           expect(yield* listActiveClaims(dir)).toEqual([]);
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      }).pipe(Effect.provide(ClaimsLayer)),
+    ));
+
+  test("waitClaim returns free on release, free on expiry, follows a new owner, and times out at deadline", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = fs.mkdtempSync(
+          path.join(os.tmpdir(), "dotfiles-claims-w-"),
+        );
+        try {
+          yield* TestClock.setTime(Date.parse("2026-11-29T12:00:00Z"));
+
+          const waitForSleep = Effect.gen(function* () {
+            while (true) {
+              const sleeps = yield* TestClock.testClockWith((tc) =>
+                Effect.sync(() => tc.stateUnsafe().sleeps),
+              );
+              if (sleeps.length > 0) {
+                return;
+              }
+              yield* TestClock.testClockWith((tc) =>
+                tc.withLive(Effect.sleep("1 millis")),
+              );
+            }
+          });
+
+          // 1. Release: waiter wakes and returns free without acquiring the claim.
+          yield* takeClaim({
+            claimsDir: dir,
+            name: "desktop",
+            who: "thread-a",
+            hours: 2,
+          });
+          const releaseFiber = yield* Effect.forkChild(
+            waitClaim({
+              claimsDir: dir,
+              name: "desktop",
+              timeoutSeconds: 60,
+              pollIntervalMs: 1000,
+            }),
+          );
+          yield* waitForSleep;
+          yield* TestClock.adjust("500 millis");
+          yield* releaseClaim(dir, "desktop", "thread-a");
+          yield* TestClock.adjust("1 second");
+          const releasedRes = yield* Fiber.join(releaseFiber);
+          expect(releasedRes).toEqual({ status: "free", claim: "desktop" });
+          expect(yield* listActiveClaims(dir)).toEqual([]);
+
+          // 2. Expiry: waiter returns free once the claim reaches its until time.
+          yield* takeClaim({
+            claimsDir: dir,
+            name: "desktop",
+            who: "thread-a",
+            hours: 1,
+          });
+          const expiryFiber = yield* Effect.forkChild(
+            waitClaim({
+              claimsDir: dir,
+              name: "desktop",
+              timeoutSeconds: 7200,
+              pollIntervalMs: 60_000,
+            }),
+          );
+          yield* waitForSleep;
+          yield* TestClock.adjust("1 hour");
+          const expiredRes = yield* Fiber.join(expiryFiber);
+          expect(expiredRes).toEqual({ status: "free", claim: "desktop" });
+
+          // 3. New owner: claim changes hands before poll; waiter sees the new owner and times out at deadline.
+          yield* takeClaim({
+            claimsDir: dir,
+            name: "desktop",
+            who: "thread-a",
+            hours: 1,
+          });
+          const handoffFiber = yield* Effect.forkChild(
+            waitClaim({
+              claimsDir: dir,
+              name: "desktop",
+              timeoutSeconds: 10,
+              pollIntervalMs: 1000,
+            }),
+          );
+          yield* waitForSleep;
+          yield* TestClock.adjust("500 millis");
+          yield* releaseClaim(dir, "desktop", "thread-a");
+          yield* takeClaim({
+            claimsDir: dir,
+            name: "desktop",
+            who: "thread-b",
+            hours: 1,
+          });
+          yield* TestClock.adjust("10 seconds");
+          const handoffRes = yield* Fiber.join(handoffFiber);
+          expect(handoffRes.status).toBe("timeout");
+          if (handoffRes.status === "timeout") {
+            expect(handoffRes.holder.who).toBe("thread-b");
+          }
+
+          // 4. Timeout: claim stays occupied past deadline.
+          const timeoutFiber = yield* Effect.forkChild(
+            waitClaim({
+              claimsDir: dir,
+              name: "desktop",
+              timeoutSeconds: 5,
+              pollIntervalMs: 1000,
+            }),
+          );
+          yield* waitForSleep;
+          yield* TestClock.adjust("5 seconds");
+          const timeoutRes = yield* Fiber.join(timeoutFiber);
+          expect(timeoutRes.status).toBe("timeout");
+          if (timeoutRes.status === "timeout") {
+            expect(timeoutRes.holder.who).toBe("thread-b");
+          }
         } finally {
           fs.rmSync(dir, { recursive: true, force: true });
         }

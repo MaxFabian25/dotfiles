@@ -8,6 +8,7 @@ import {
   ConfigurationItem,
   DeviceRoots,
   EntrySource,
+  HOOK_PROJECTION_KINDS,
   Install,
   PackageBuilder,
   ProjectionError,
@@ -26,6 +27,179 @@ import {
   toPosixPath,
 } from "../src/index.ts";
 import type { LooseSkill, Package, Setup } from "../src/index.ts";
+
+interface JsonSchemaNode {
+  readonly "x-source"?: string | undefined;
+  readonly "x-pinned-date"?: string | undefined;
+  readonly type?:
+    "object" | "array" | "string" | "boolean" | "number" | undefined;
+  readonly const?: unknown;
+  readonly enum?: ReadonlyArray<unknown> | undefined;
+  readonly required?: ReadonlyArray<string> | undefined;
+  readonly properties?: Readonly<Record<string, JsonSchemaNode>> | undefined;
+  readonly additionalProperties?: boolean | JsonSchemaNode | undefined;
+  readonly items?: JsonSchemaNode | undefined;
+  readonly minItems?: number | undefined;
+  readonly oneOf?: ReadonlyArray<JsonSchemaNode> | undefined;
+}
+
+function parseJsonSchemaNode(value: unknown): JsonSchemaNode {
+  if (!isPlainRecord(value)) {
+    throw new Error("expected JSON schema object");
+  }
+  const typeVal = value["type"];
+  const type =
+    typeVal === "object" ||
+    typeVal === "array" ||
+    typeVal === "string" ||
+    typeVal === "boolean" ||
+    typeVal === "number"
+      ? typeVal
+      : undefined;
+  const rawProps = value["properties"];
+  const properties = isPlainRecord(rawProps)
+    ? Object.fromEntries(
+        Object.entries(rawProps).map(([k, v]) => [k, parseJsonSchemaNode(v)]),
+      )
+    : undefined;
+  const rawAdditional = value["additionalProperties"];
+  const additionalProperties =
+    typeof rawAdditional === "boolean"
+      ? rawAdditional
+      : isPlainRecord(rawAdditional)
+        ? parseJsonSchemaNode(rawAdditional)
+        : undefined;
+  const rawItems = value["items"];
+  const items = isPlainRecord(rawItems)
+    ? parseJsonSchemaNode(rawItems)
+    : undefined;
+  const rawOneOf = value["oneOf"];
+  const oneOf = Array.isArray(rawOneOf)
+    ? rawOneOf.map((branch) => parseJsonSchemaNode(branch))
+    : undefined;
+  return {
+    "x-source":
+      typeof value["x-source"] === "string" ? value["x-source"] : undefined,
+    "x-pinned-date":
+      typeof value["x-pinned-date"] === "string"
+        ? value["x-pinned-date"]
+        : undefined,
+    type,
+    const: value["const"],
+    enum: Array.isArray(value["enum"]) ? value["enum"] : undefined,
+    required: Array.isArray(value["required"])
+      ? value["required"].filter((r): r is string => typeof r === "string")
+      : undefined,
+    properties,
+    additionalProperties,
+    items,
+    minItems:
+      typeof value["minItems"] === "number" ? value["minItems"] : undefined,
+    oneOf,
+  };
+}
+
+function validateJsonSchema(
+  schema: JsonSchemaNode,
+  value: unknown,
+  tool: string,
+  jsonPath = "$",
+): Array<string> {
+  const errors: Array<string> = [];
+  if (schema.oneOf !== undefined) {
+    const matches = schema.oneOf.filter(
+      (branch) =>
+        validateJsonSchema(branch, value, tool, jsonPath).length === 0,
+    );
+    if (matches.length !== 1) {
+      errors.push(
+        `${tool}: ${jsonPath}: value does not match exactly one schema branch`,
+      );
+    }
+    return errors;
+  }
+  if (schema.const !== undefined && value !== schema.const) {
+    errors.push(
+      `${tool}: ${jsonPath}: expected ${JSON.stringify(schema.const)}`,
+    );
+    return errors;
+  }
+  if (schema.enum !== undefined && !schema.enum.includes(value)) {
+    errors.push(
+      `${tool}: ${jsonPath}: expected one of ${JSON.stringify(schema.enum)}`,
+    );
+    return errors;
+  }
+  if (schema.type === "string" && typeof value !== "string") {
+    errors.push(`${tool}: ${jsonPath}: expected string`);
+    return errors;
+  }
+  if (schema.type === "boolean" && typeof value !== "boolean") {
+    errors.push(`${tool}: ${jsonPath}: expected boolean`);
+    return errors;
+  }
+  if (schema.type === "number" && typeof value !== "number") {
+    errors.push(`${tool}: ${jsonPath}: expected number`);
+    return errors;
+  }
+  if (schema.type === "array") {
+    if (!Array.isArray(value)) {
+      errors.push(`${tool}: ${jsonPath}: expected array`);
+      return errors;
+    }
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      errors.push(
+        `${tool}: ${jsonPath}: expected at least ${String(schema.minItems)} items`,
+      );
+    }
+    if (schema.items !== undefined) {
+      for (let i = 0; i < value.length; i += 1) {
+        errors.push(
+          ...validateJsonSchema(
+            schema.items,
+            value[i],
+            tool,
+            `${jsonPath}[${String(i)}]`,
+          ),
+        );
+      }
+    }
+    return errors;
+  }
+  if (schema.type === "object") {
+    if (!isPlainRecord(value)) {
+      errors.push(`${tool}: ${jsonPath}: expected object`);
+      return errors;
+    }
+    for (const req of schema.required ?? []) {
+      if (!(req in value)) {
+        errors.push(`${tool}: ${jsonPath}: missing required property "${req}"`);
+      }
+    }
+    for (const [k, v] of Object.entries(value)) {
+      const childPath = `${jsonPath}.${k}`;
+      const propSchema = schema.properties?.[k];
+      if (propSchema !== undefined) {
+        errors.push(...validateJsonSchema(propSchema, v, tool, childPath));
+      } else if (schema.additionalProperties === false) {
+        errors.push(`${tool}: ${childPath}: unexpected property`);
+      } else if (
+        schema.additionalProperties !== undefined &&
+        schema.additionalProperties !== true
+      ) {
+        errors.push(
+          ...validateJsonSchema(
+            schema.additionalProperties,
+            v,
+            tool,
+            childPath,
+          ),
+        );
+      }
+    }
+  }
+  return errors;
+}
 
 function hookProjectionFixture(tmp: string, command: unknown, matcher = "*") {
   const config = path.join(tmp, "priv", "config");
@@ -580,7 +754,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     }
   });
 
-  for (const kind of ["antigravity", "opencode"] as const) {
+  for (const kind of HOOK_PROJECTION_KINDS) {
     test.each([
       ["missing Python isolation flag", '{python} "{adapter}" stop'],
       ["trailing arguments", '"{adapter}" session-start --extra'],
@@ -1600,6 +1774,50 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         expect(keys).toContain(fieldPathKey(["mcp", "cua-driver"]));
         expect(keys).not.toContain(
           fieldPathKey(["mcp", "servers", "cua-driver"]),
+        );
+
+        // Offline validation against the pinned published OpenCode schema.
+        const schemaPath = path.join(
+          import.meta.dir,
+          "fixtures",
+          "opencode-schema.json",
+        );
+        const rawSchema: unknown = JSON.parse(
+          fs.readFileSync(schemaPath, "utf8"),
+        );
+        expect(isPlainRecord(rawSchema)).toBe(true);
+        const schema = parseJsonSchemaNode(rawSchema);
+        expect(schema["x-source"]).toBe("https://opencode.ai/config.json");
+        expect(typeof schema["x-pinned-date"]).toBe("string");
+
+        const renderedBytes = patchFields(null, ocConfig.fields, "json");
+        const renderedRaw: unknown = JSON.parse(
+          new TextDecoder().decode(renderedBytes),
+        );
+        expect(isPlainRecord(renderedRaw)).toBe(true);
+        if (!isPlainRecord(renderedRaw)) {
+          throw new Error("expected rendered OpenCode config to be an object");
+        }
+        expect(validateJsonSchema(schema, renderedRaw, "opencode")).toEqual([]);
+
+        // Restoring the pre-bf1f3ed nested mcp.servers.<name> shape must fail validation at $.mcp.servers.
+        const renderedMcp = renderedRaw["mcp"];
+        expect(isPlainRecord(renderedMcp)).toBe(true);
+        const broken = {
+          ...renderedRaw,
+          mcp: {
+            servers: {
+              "cua-driver": isPlainRecord(renderedMcp)
+                ? renderedMcp["cua-driver"]
+                : undefined,
+            },
+          },
+        };
+        const brokenErrors = validateJsonSchema(schema, broken, "opencode");
+        expect(brokenErrors.length).toBeGreaterThan(0);
+        expect(brokenErrors.some((e) => e.includes("opencode"))).toBe(true);
+        expect(brokenErrors.some((e) => e.includes("$.mcp.servers"))).toBe(
+          true,
         );
       }
     } finally {

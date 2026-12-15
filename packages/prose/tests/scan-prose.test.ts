@@ -9,6 +9,7 @@ import {
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { RUNTIMES, SCRIPTS, runScript } from "./runtimes.ts";
 import { SCAN_CASES } from "./scan-prose-cases.ts";
 import type { Run, RunOptions } from "./runtimes.ts";
@@ -238,6 +239,53 @@ for (const runtime of RUNTIMES) {
         }
       },
     );
+
+    test("unexpected internal throw exits two with one sanitized line", () => {
+      const preload = writeFile(
+        "crash-preload.mjs",
+        `const originalSplit = String.prototype.split;
+String.prototype.split = function (...args) {
+  if (typeof this === "string" && this.includes("INJECT_INTERNAL_CRASH")) {
+    throw new Error("boom: SENSITIVE_INPUT_FRAGMENT");
+  }
+  return originalSplit.apply(this, args);
+};
+`,
+      );
+      const draft = writeFile(
+        "crash/draft.md",
+        "Line with INJECT_INTERNAL_CRASH trigger.\n",
+      );
+      const preloadArgs =
+        runtime.name === "node"
+          ? ["--import", pathToFileURL(preload).href]
+          : ["--preload", preload];
+      const result = Bun.spawnSync(
+        [runtime.executable, ...preloadArgs, SCRIPTS.scanProse, draft],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout.toString()).toBe("");
+      expect(result.stderr.toString()).toBe(
+        "error: internal scanner failure\n",
+      );
+    });
+
+    test("exit codes distinguish clean, findings, unreadable input, and usage errors", () => {
+      const clean = writeFile("codes/clean.md", "A clean sentence.\n");
+      const cleanRun = scan([clean]);
+      expect(cleanRun.exitCode, cleanRun.stderr).toBe(0);
+
+      const finding = writeFile("codes/finding.md", LIST);
+      const findingRun = scan([finding]);
+      expect(findingRun.exitCode, findingRun.stderr).toBe(1);
+
+      const missingRun = scan([path.join(folder, "codes", "missing.md")]);
+      expect(missingRun.exitCode, missingRun.stderr).toBe(1);
+
+      const usageRun = scan(["--unknown-flag"]);
+      expect(usageRun.exitCode, usageRun.stderr).toBe(2);
+    });
 
     test("introductory phrase and relative clause are not series", () => {
       const text =

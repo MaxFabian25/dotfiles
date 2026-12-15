@@ -17,6 +17,43 @@
   ],
   "overrides": [
     {
+      "files": ["packages/core/src/**/*.ts", "packages/cli/src/**/*.ts"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "Bun",
+            "property": "which",
+            "message": "Use the recorded-path resolver."
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/platform/tests/atomic-fs.test.ts",
+        "packages/platform/tests/fixtures.test.ts",
+        "packages/core/tests/home-files.test.ts",
+        "packages/core/tests/source-ancestry.test.ts",
+        "packages/core/tests/sync-hosts.test.ts"
+      ],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "fs",
+            "property": "mkdtempSync",
+            "message": "Use makeTempDir or withTempDir from @dotfiles/platform/testing."
+          },
+          {
+            "object": "fs",
+            "property": "mkdtemp",
+            "message": "Use makeTempDir or withTempDir from @dotfiles/platform/testing."
+          }
+        ]
+      }
+    },
+    {
       "files": ["packages/prose/plugin/skills/*/scripts/*.mjs"],
       "env": { "builtin": true, "shared-node-browser": true },
       "globals": { "process": "readonly", "Buffer": "readonly" },

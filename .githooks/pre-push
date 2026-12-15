@@ -13,4 +13,10 @@ if test ! -f "$cli" || test ! -d "$canonical/node_modules"; then
     printf '%s\n' 'Leak check stopped: run bun install --frozen-lockfile in the canonical dotfiles checkout to restore its Bun environment.' >&2
     exit 3
 fi
-exec bun --no-env-file "$cli" leaks --public "$public" --private "$canonical/../dotfiles-private" --pre-push "$2"
+push_input=$(mktemp) || exit 3
+trap 'rm -f "$push_input"' EXIT
+cat > "$push_input" || exit 3
+bun --no-env-file "$cli" leaks --public "$public" --private "$canonical/../dotfiles-private" --pre-push "$2" < "$push_input" || exit $?
+if test -f "$canonical/scripts/refresh.ts" && test -d "$public/setup"; then
+    bun --no-env-file "$canonical/scripts/refresh.ts" --check --public "$public" --pre-push-input "$push_input" || exit $?
+fi

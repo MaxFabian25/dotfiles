@@ -6,7 +6,7 @@ import type {
   CanonicalJsonError,
   ProcessLockError,
 } from "@dotfiles/platform";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Duration, Effect, Schema } from "effect";
 
 export const CLAIM_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}$/u;
 
@@ -92,11 +92,11 @@ const readActiveClaim = Effect.fn("readActiveClaim")(function* (
   name: string,
 ) {
   const afs = yield* AtomicFs;
-  const nowMs = yield* Clock.currentTimeMillis;
   const raw = yield* afs.readBytesOptional(claimFilePath(claimsDir, name));
   if (raw === null) {
     return null;
   }
+  const nowMs = yield* Clock.currentTimeMillis;
   const text = new TextDecoder().decode(raw);
   const parsed = yield* Effect.try({
     try: (): unknown => JSON.parse(text),
@@ -224,4 +224,78 @@ export const listActiveClaims = Effect.fn("listActiveClaims")(function* (
     }
   }
   return active;
+});
+
+const MAX_WAIT_TIMEOUT_SECONDS = 43_200;
+
+export interface WaitClaimInput {
+  readonly claimsDir: string;
+  readonly name: string;
+  /** Maximum time to wait in seconds (>= 0 and <= 43200). */
+  readonly timeoutSeconds: number;
+  /** Poll interval in milliseconds (defaults to 1000). */
+  readonly pollIntervalMs?: number | undefined;
+}
+
+export type WaitClaimResult =
+  | { readonly status: "free"; readonly claim: string }
+  | {
+      readonly status: "timeout";
+      readonly claim: string;
+      readonly holder: ClaimRecord;
+    };
+
+/** Wait once until a claim is free (released or expired) or until timeoutSeconds elapses. Never acquires the claim. */
+export const waitClaim = Effect.fn("waitClaim")(function* (
+  input: WaitClaimInput,
+) {
+  const name = yield* validateClaimName(input.name);
+  if (
+    !Number.isFinite(input.timeoutSeconds) ||
+    input.timeoutSeconds < 0 ||
+    input.timeoutSeconds > MAX_WAIT_TIMEOUT_SECONDS
+  ) {
+    return yield* new ClaimValidationError({
+      message: `Claim wait timeout must be >= 0 and <= ${String(MAX_WAIT_TIMEOUT_SECONDS)} seconds, got ${String(input.timeoutSeconds)}`,
+    });
+  }
+  const pollIntervalMs = input.pollIntervalMs ?? 1000;
+  if (!Number.isFinite(pollIntervalMs) || pollIntervalMs <= 0) {
+    return yield* new ClaimValidationError({
+      message: `Claim wait pollIntervalMs must be > 0, got ${String(pollIntervalMs)}`,
+    });
+  }
+  const startMs = yield* Clock.currentTimeMillis;
+  const deadlineMs = startMs + Math.round(input.timeoutSeconds * 1000);
+  while (true) {
+    const holder = yield* readActiveClaim(input.claimsDir, name);
+    if (holder === null) {
+      const free: WaitClaimResult = { status: "free", claim: name };
+      return free;
+    }
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (isExpired(holder, nowMs)) {
+      const free: WaitClaimResult = { status: "free", claim: name };
+      return free;
+    }
+    if (nowMs >= deadlineMs) {
+      const timedOut: WaitClaimResult = {
+        status: "timeout",
+        claim: name,
+        holder,
+      };
+      return timedOut;
+    }
+    const remainingMs = deadlineMs - nowMs;
+    const untilMs = Date.parse(holder.until);
+    const expiryMs =
+      Number.isFinite(untilMs) && untilMs > nowMs
+        ? untilMs - nowMs
+        : pollIntervalMs;
+    const sleepMs = Math.max(
+      1,
+      Math.min(pollIntervalMs, remainingMs, expiryMs),
+    );
+    yield* Effect.sleep(Duration.millis(sleepMs));
+  }
 });
