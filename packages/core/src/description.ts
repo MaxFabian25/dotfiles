@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { Data, Schema } from "effect";
+import { profileHasCapability } from "./host-profile.ts";
+import type { HostProfile } from "./host-profile.ts";
 import {
   ALIGNED_MARKETPLACE,
   ENGINE_MARKETPLACE,
@@ -66,9 +69,17 @@ function nonEmpty(value: string | undefined): string | undefined {
   return value !== undefined && value.length > 0 ? value : undefined;
 }
 
+export function isPublicOnlyEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const value = env["DOTFILES_PUBLIC_ONLY"]?.trim().toLowerCase();
+  return value === "1" || value === "true";
+}
+
 export function resolveRoots(options?: {
   readonly publicRoot?: string | undefined;
   readonly privateRoot?: string | undefined;
+  readonly publicOnly?: boolean | undefined;
   readonly engineDir?: string | undefined;
   readonly create?: boolean | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
@@ -80,10 +91,18 @@ export function resolveRoots(options?: {
     nonEmpty(options?.publicRoot) ??
     nonEmpty(env["AGENT_SETUP_PUBLIC"]) ??
     path.join(engineDir, "setup");
+  const explicitPrivate = nonEmpty(options?.privateRoot);
+  const publicOnly = options?.publicOnly ?? isPublicOnlyEnv(env);
+  if (publicOnly && explicitPrivate !== undefined) {
+    throw new DescriptionError({
+      problems: ["--public-only cannot be combined with --private"],
+    });
+  }
+  if (publicOnly) {
+    return { publicRoot, privateRoot: null };
+  }
   let privateRoot: string | null =
-    nonEmpty(options?.privateRoot) ??
-    nonEmpty(env["AGENT_SETUP_PRIVATE"]) ??
-    null;
+    explicitPrivate ?? nonEmpty(env["AGENT_SETUP_PRIVATE"]) ?? null;
   const sibling = path.join(
     path.dirname(engineDir),
     "dotfiles-private",
@@ -390,6 +409,7 @@ export interface Setup {
   readonly accountHomes: Readonly<
     Partial<Record<DeviceList, ReadonlyArray<string>>>
   >;
+  readonly profiles?: Readonly<Record<string, HostProfile>> | undefined;
 }
 
 export class DescriptionError extends Schema.TaggedError<
@@ -403,7 +423,14 @@ export class DescriptionError extends Schema.TaggedError<
   }
 }
 
-export function setupForPlatform(setup: Setup, platform: Platform): Setup {
+export function setupForPlatform(
+  setup: Setup,
+  platform: Platform,
+  options?: {
+    readonly profile?: HostProfile | undefined;
+    readonly machine?: string | undefined;
+  },
+): Setup {
   const packages: Record<EntryName, Package> = {};
   for (const [name, pkg] of Object.entries(setup.packages)) {
     if (pkg.platforms.size === 0 || pkg.platforms.has(platform)) {
@@ -464,8 +491,15 @@ export function setupForPlatform(setup: Setup, platform: Platform): Setup {
       claude,
     };
   }
+  const runtimeAllowed =
+    options?.profile === undefined
+      ? true
+      : profileHasCapability(options.profile, "codex-runtime") &&
+        (options.machine ?? os.machine()) === "x86_64";
   const runtime =
-    setup.runtime !== null && setup.runtime.platform === platform
+    setup.runtime !== null &&
+    setup.runtime.platform === platform &&
+    runtimeAllowed
       ? setup.runtime
       : null;
   return { ...setup, packages, runtime };

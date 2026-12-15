@@ -20,6 +20,7 @@ import type {
 } from "./drift.ts";
 import { projectClaude } from "./claude-host.ts";
 import { projectCodex } from "./codex-host.ts";
+import type { HostProfile } from "./host-profile.ts";
 import {
   Detail,
   ENGINE_MARKETPLACE,
@@ -227,6 +228,7 @@ export type Read = (target: string) => unknown;
 
 export interface AcceptedInstallationsOptions {
   readonly configurations?: boolean | undefined;
+  readonly profile?: HostProfile | undefined;
 }
 
 // The receipts of what this device accepted, and the plan's questions about each artifact. Only reads.
@@ -264,6 +266,7 @@ export class AcceptedInstallations {
               : path.dirname(setup.roots.privateRoot),
           roots: this.roots,
           platform: device.platform,
+          profile: options?.profile,
         }),
       ];
       this.opencode = planProjection({
@@ -272,6 +275,7 @@ export class AcceptedInstallations {
         roots: this.roots,
         platform: device.platform,
         adopted: isFile(this.receiptPath("configuration:opencode")),
+        profile: options?.profile,
       });
       if (this.opencode !== null) {
         configurations.push(...this.opencode.configurations);
@@ -282,6 +286,7 @@ export class AcceptedInstallations {
         roots: this.roots,
         platform: device.platform,
         adopted: isFile(this.receiptPath("configuration:antigravity-skills")),
+        profile: options?.profile,
       });
       if (this.antigravity !== null) {
         configurations.push(...this.antigravity.configurations);

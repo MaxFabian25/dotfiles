@@ -22,6 +22,8 @@ import {
   stateFolder,
   validateRuntime,
   verifyCodexRuntime,
+  DescriptionError,
+  HostProfileError,
   Install,
   LeakScanError,
   PackageBuilder,
@@ -33,6 +35,7 @@ import {
   errorMessage,
   hashDeviceDescriptor,
   isInstallManaged,
+  isPublicOnlyEnv,
   isPullRunId,
   isPlatform,
   isWslHost,
@@ -49,6 +52,7 @@ import {
   samePath,
   renderDiff,
   renderRoot,
+  resolveHostProfile,
   resolveRoots,
   rootOf,
   scanLeaks,
@@ -164,15 +168,19 @@ const BaseRuntimeLayer = Layer.mergeAll(
   ProcessLock.layer,
 );
 
-const DRIFT_VALUE_FLAGS = new Set(["--public", "--private"]);
+const DRIFT_VALUE_FLAGS = new Set(["--public", "--private", "--profile"]);
 const DRIFT_BOOL_FLAGS = new Set([
   "--json",
   "--notes",
   "--full-audit",
   "--expected-unmanaged",
+  "--public-only",
 ]);
 
-const runDrift = Effect.fn("runDrift")(function* (args: ReadonlyArray<string>) {
+const runDrift = Effect.fn("runDrift")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
   const parsedRes = parseArgs(args, DRIFT_VALUE_FLAGS, DRIFT_BOOL_FLAGS);
   if (!parsedRes.ok) {
     yield* Console.error(`Drift stopped: ${parsedRes.message}`);
@@ -187,6 +195,15 @@ const runDrift = Effect.fn("runDrift")(function* (args: ReadonlyArray<string>) {
 
   const publicArg = parsedRes.parsed.values.get("--public");
   const privateArg = parsedRes.parsed.values.get("--private");
+  const profileArg = parsedRes.parsed.values.get("--profile");
+  const publicOnly =
+    parsedRes.parsed.booleans.has("--public-only") || isPublicOnlyEnv(env);
+  if (publicOnly && privateArg !== undefined) {
+    yield* Console.error(
+      "Drift stopped: --public-only cannot be combined with --private",
+    );
+    return 2;
+  }
   const jsonOutput = parsedRes.parsed.booleans.has("--json");
   const showNotes = parsedRes.parsed.booleans.has("--notes");
   const fullAudit = parsedRes.parsed.booleans.has("--full-audit");
@@ -195,15 +212,41 @@ const runDrift = Effect.fn("runDrift")(function* (args: ReadonlyArray<string>) {
   );
 
   const runEffect = Effect.gen(function* () {
-    yield* refuseLinkedAgentHomes();
-    const roots = resolveRoots({
-      publicRoot: publicArg,
-      privateRoot: privateArg,
+    yield* refuseLinkedAgentHomes(env);
+    const roots = yield* Effect.try({
+      try: () =>
+        resolveRoots({
+          publicRoot: publicArg,
+          privateRoot: privateArg,
+          publicOnly: publicOnly ? true : undefined,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof DescriptionError
+          ? error
+          : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const setup = yield* loadSetup(roots);
     const engineDir = path.dirname(path.resolve(roots.publicRoot));
-    const deviceRoots = DeviceRoots.current({ engine: engineDir });
-    const device = detectCurrentDevice({ roots: deviceRoots });
+    const deviceRoots = DeviceRoots.current({ engine: engineDir, env });
+    const device = detectCurrentDevice({ roots: deviceRoots, env });
+    const profile = yield* Effect.try({
+      try: () =>
+        resolveHostProfile({
+          profiles: setup.profiles,
+          expectedUnmanaged: setup.expectedUnmanaged[device.deviceList],
+          accountHomes: setup.accountHomes[device.deviceList],
+          platform: device.platform,
+          wsl: device.wsl,
+          home: deviceRoots.home,
+          cliProfile: profileArg,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof HostProfileError
+          ? error
+          : new HostProfileError({ message: errorMessage(error) }),
+    });
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
     const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");
@@ -213,6 +256,7 @@ const runDrift = Effect.fn("runDrift")(function* (args: ReadonlyArray<string>) {
       return yield* diffSetup(setup, device, {
         treeOptions: { cache, snapshotOptions: { full: fullAudit } },
         applyExpectedUnmanaged,
+        profile,
       });
     }).pipe(Effect.provide(DigestCache.makeLayer(cacheDbPath)));
 
@@ -241,16 +285,25 @@ const runDrift = Effect.fn("runDrift")(function* (args: ReadonlyArray<string>) {
   );
 });
 
-const SYNC_VALUE_FLAGS = new Set(["--public", "--private", "--ending"]);
+const SYNC_VALUE_FLAGS = new Set([
+  "--public",
+  "--private",
+  "--ending",
+  "--profile",
+]);
 const SYNC_BOOL_FLAGS = new Set([
   "--apply",
   "--check",
   "--candidate",
   "--json",
   "--notes",
+  "--public-only",
 ]);
 
-const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
+const runSync = Effect.fn("runSync")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
   const parsedRes = parseArgs(args, SYNC_VALUE_FLAGS, SYNC_BOOL_FLAGS);
   if (!parsedRes.ok) {
     yield* Console.error(`Sync stopped: ${parsedRes.message}`);
@@ -260,6 +313,13 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
   if (positionals.length > 0) {
     yield* Console.error(
       `Sync stopped: unexpected arguments: ${positionals.join(" ")}`,
+    );
+    return 2;
+  }
+  const publicOnly = booleans.has("--public-only") || isPublicOnlyEnv(env);
+  if (publicOnly && values.get("--private") !== undefined) {
+    yield* Console.error(
+      "Sync stopped: --public-only cannot be combined with --private",
     );
     return 2;
   }
@@ -275,21 +335,31 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
   const jsonOutput = booleans.has("--json");
   const showNotes = booleans.has("--notes");
   const ending = values.get("--ending");
+  const profileArg = values.get("--profile");
 
   const applying = booleans.has("--apply");
   const candidate = booleans.has("--candidate");
   const assessment: { plan?: Plan } = {};
   const backups: Array<string> = [];
   const runEffect = Effect.gen(function* () {
-    yield* refuseLinkedAgentHomes();
-    const roots = resolveRoots({
-      publicRoot: values.get("--public"),
-      privateRoot: values.get("--private"),
+    yield* refuseLinkedAgentHomes(env);
+    const roots = yield* Effect.try({
+      try: () =>
+        resolveRoots({
+          publicRoot: values.get("--public"),
+          privateRoot: values.get("--private"),
+          publicOnly: publicOnly ? true : undefined,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof DescriptionError
+          ? error
+          : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const setup = yield* loadSetup(roots);
     // The engine is the checkout whose setup this sync reads, as for drift.
     const engineDir = path.dirname(path.resolve(roots.publicRoot));
-    const deviceRoots = DeviceRoots.current({ engine: engineDir });
+    const deviceRoots = DeviceRoots.current({ engine: engineDir, env });
     const installed = deviceRoots.installedEngine();
     // A candidate's engine is not the one Claude installs from, so its plan also lists the plugin builds
     // it cannot see as changes. Only a stop or a blocker tells whether the pull could apply the release.
@@ -302,20 +372,37 @@ const runSync = Effect.fn("runSync")(function* (args: ReadonlyArray<string>) {
         message: `this device installs from the checkout at ${installed}, whose plugin builds this engine at ${engineDir} cannot see; run bun packages/cli/src/index.ts sync or bun packages/cli/src/index.ts pull from that checkout`,
       });
     }
-    const device = detectCurrentDevice({ roots: deviceRoots });
+    const device = detectCurrentDevice({ roots: deviceRoots, env });
+    const profile = yield* Effect.try({
+      try: () =>
+        resolveHostProfile({
+          profiles: setup.profiles,
+          expectedUnmanaged: setup.expectedUnmanaged[device.deviceList],
+          accountHomes: setup.accountHomes[device.deviceList],
+          platform: device.platform,
+          wsl: device.wsl,
+          home: deviceRoots.home,
+          cliProfile: profileArg,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof HostProfileError
+          ? error
+          : new HostProfileError({ message: errorMessage(error) }),
+    });
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
     const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");
-    const projected = setupForPlatform(setup, device.platform);
+    const projected = setupForPlatform(setup, device.platform, { profile });
     const plan = yield* Effect.gen(function* () {
       const cache = yield* DigestCache;
-      const treeOptions = { treeOptions: { cache } };
+      const treeOptions = { treeOptions: { cache }, profile };
       let current: Plan = yield* planSync(setup, device, treeOptions);
       assessment.plan = current;
       if (candidate) {
         // The apply step, which a candidate never reaches, validates changed settings and checks each
         // file against the copy it last accepted, and a pull stops there too.
-        const owner = new AcceptedInstallations(projected, device);
+        const owner = new AcceptedInstallations(projected, device, { profile });
         yield* validateRuntime(owner.configurations, device.roots, {
           proposed: true,
         });
@@ -631,7 +718,7 @@ const BUILD_VALUE_FLAGS = new Set([
   "--platform",
   "--package",
 ]);
-const BUILD_BOOL_FLAGS = new Set(["--unmanaged"]);
+const BUILD_BOOL_FLAGS = new Set(["--unmanaged", "--public-only"]);
 
 function switchOnPackageInstalls(pkg: Package): Package {
   return {
@@ -673,7 +760,10 @@ function switchOnPackageInstalls(pkg: Package): Package {
   };
 }
 
-const runBuild = Effect.fn("runBuild")(function* (args: ReadonlyArray<string>) {
+const runBuild = Effect.fn("runBuild")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
   const parsedRes = parseArgs(args, BUILD_VALUE_FLAGS, BUILD_BOOL_FLAGS);
   if (!parsedRes.ok) {
     yield* Console.error(`Build stopped: ${parsedRes.message}`);
@@ -681,6 +771,14 @@ const runBuild = Effect.fn("runBuild")(function* (args: ReadonlyArray<string>) {
   }
   const publicArg = parsedRes.parsed.values.get("--public");
   const privateArg = parsedRes.parsed.values.get("--private");
+  const publicOnly =
+    parsedRes.parsed.booleans.has("--public-only") || isPublicOnlyEnv(env);
+  if (publicOnly && privateArg !== undefined) {
+    yield* Console.error(
+      "Build stopped: --public-only cannot be combined with --private",
+    );
+    return 2;
+  }
   const outputArg = parsedRes.parsed.values.get("--output");
   if (publicArg === undefined || outputArg === undefined) {
     yield* Console.error("Build stopped: --public and --output are required");
@@ -701,9 +799,18 @@ const runBuild = Effect.fn("runBuild")(function* (args: ReadonlyArray<string>) {
 
   const runEffect = Effect.gen(function* () {
     const output = path.resolve(outputArg);
-    const roots = resolveRoots({
-      publicRoot: publicArg,
-      privateRoot: privateArg,
+    const roots = yield* Effect.try({
+      try: () =>
+        resolveRoots({
+          publicRoot: publicArg,
+          privateRoot: privateArg,
+          publicOnly: publicOnly ? true : undefined,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof DescriptionError
+          ? error
+          : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const loaded = yield* loadSetup(roots);
     const stale = staleEntries(loaded);
@@ -828,9 +935,16 @@ const LOCK_VALUE_FLAGS = new Set([
   "--entry",
   "--seed",
 ]);
-const LOCK_BOOL_FLAGS = new Set(["--refresh-owned", "--write"]);
+const LOCK_BOOL_FLAGS = new Set([
+  "--refresh-owned",
+  "--write",
+  "--public-only",
+]);
 
-const runLock = Effect.fn("runLock")(function* (args: ReadonlyArray<string>) {
+const runLock = Effect.fn("runLock")(function* (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+) {
   const parsedRes = parseArgs(args, LOCK_VALUE_FLAGS, LOCK_BOOL_FLAGS);
   if (!parsedRes.ok) {
     yield* Console.error(`Lock stopped: ${parsedRes.message}`);
@@ -838,6 +952,14 @@ const runLock = Effect.fn("runLock")(function* (args: ReadonlyArray<string>) {
   }
   const publicArg = parsedRes.parsed.values.get("--public");
   const privateArg = parsedRes.parsed.values.get("--private");
+  const publicOnly =
+    parsedRes.parsed.booleans.has("--public-only") || isPublicOnlyEnv(env);
+  if (publicOnly && privateArg !== undefined) {
+    yield* Console.error(
+      "Lock stopped: --public-only cannot be combined with --private",
+    );
+    return 2;
+  }
   const outputArg = parsedRes.parsed.values.get("--output");
   const entries = parsedRes.parsed.multiValues.get("--entry") ?? [];
   if (
@@ -858,9 +980,18 @@ const runLock = Effect.fn("runLock")(function* (args: ReadonlyArray<string>) {
 
   const runEffect = Effect.gen(function* () {
     const output = path.resolve(outputArg);
-    const roots = resolveRoots({
-      publicRoot: publicArg,
-      privateRoot: privateArg,
+    const roots = yield* Effect.try({
+      try: () =>
+        resolveRoots({
+          publicRoot: publicArg,
+          privateRoot: privateArg,
+          publicOnly: publicOnly ? true : undefined,
+          env,
+        }),
+      catch: (error) =>
+        error instanceof DescriptionError
+          ? error
+          : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const setup = yield* loadSetup(roots);
     const unknown = entries.filter(
@@ -1108,8 +1239,8 @@ const scriptArgs = Effect.fn("scriptArgs")(function* (
 });
 
 const PULL_FLAGS: ScriptFlags = {
-  values: ["--root", "--private", "--wait", "--run-id"],
-  booleans: ["--update", "--apply", "--notes", "--json"],
+  values: ["--root", "--private", "--profile", "--wait", "--run-id"],
+  booleans: ["--public-only", "--update", "--apply", "--notes", "--json"],
   required: [],
   check: (flag, value) => {
     if (flag === "--run-id" && !isPullRunId(value)) {
@@ -1119,7 +1250,7 @@ const PULL_FLAGS: ScriptFlags = {
     return typeof wait === "string" ? wait : null;
   },
   help: [
-    "usage: dotfiles pull [-h] [--root ROOT] [--private PRIVATE] [--update] [--apply] [--notes] [--wait WAIT] [--json] [--run-id ID]",
+    "usage: dotfiles pull [-h] [--root ROOT] [--private PRIVATE | --public-only] [--profile PROFILE] [--update] [--apply] [--notes] [--wait WAIT] [--json] [--run-id ID]",
     "",
     "Pull reviewed dotfiles releases and reconcile this device. Check-only unless --apply is supplied.",
     "",
@@ -1127,6 +1258,8 @@ const PULL_FLAGS: ScriptFlags = {
     "  -h, --help         show this help message and exit",
     "  --root ROOT",
     "  --private PRIVATE",
+    "  --public-only      suppress sibling private checkout auto-discovery",
+    "  --profile PROFILE  select a host profile from setup/profiles/<id>.toml",
     "  --update           fetch and fast-forward clean checkouts",
     "  --apply            apply the verified device plan",
     "  --notes            list each of sync's notes in full instead of counting them",
@@ -1149,14 +1282,23 @@ const runPull = Effect.fn("runPull")(function* (
   }
   const { json } = read;
   const { values, booleans } = read.parsed;
+  const privateArg = values.get("--private");
+  const publicOnly = booleans.has("--public-only") || isPublicOnlyEnv(env);
+  if (publicOnly && privateArg !== undefined) {
+    const reason = "--public-only cannot be combined with --private";
+    yield* Console.error(`Dotfiles pull stopped: ${reason}`);
+    return yield* finish(usageEnding("pull", reason), json);
+  }
   const text = values.get("--wait");
   const wait =
     text === undefined ? LOCK_WAIT_SECONDS : (parseWaitSeconds(text) ?? 0);
-  const privateArg = values.get("--private");
   const runId = values.get("--run-id");
   const ending = yield* pull({
     root: resolved(values.get("--root") ?? ENGINE_ROOT),
-    privateRoot: privateArg === undefined ? null : resolved(privateArg),
+    privateRoot:
+      publicOnly || privateArg === undefined ? null : resolved(privateArg),
+    publicOnly,
+    profile: values.get("--profile"),
     update: booleans.has("--update"),
     apply: booleans.has("--apply"),
     notes: booleans.has("--notes"),
@@ -1173,16 +1315,18 @@ const runPull = Effect.fn("runPull")(function* (
 });
 
 const SCHEDULE_FLAGS: ScriptFlags = {
-  values: ["--root", "--private"],
-  booleans: ["--install", "--json"],
-  required: ["--private"],
+  values: ["--root", "--private", "--profile"],
+  booleans: ["--public-only", "--install", "--json"],
+  required: [],
   help: [
-    "usage: dotfiles schedule [-h] [--root ROOT] --private PRIVATE [--install] [--json]",
+    "usage: dotfiles schedule [-h] [--root ROOT] [--private PRIVATE | --public-only] [--profile PROFILE] [--install] [--json]",
     "",
     "options:",
     "  -h, --help         show this help message and exit",
     "  --root ROOT",
     "  --private PRIVATE",
+    "  --public-only      schedule public-only pulls without a private checkout",
+    "  --profile PROFILE  select a host profile from setup/profiles/<id>.toml",
     "  --install          install and enable the local schedule",
     "  --json             write only the ending to stdout, as one JSON document",
   ].join("\n"),
@@ -1198,9 +1342,20 @@ const runSchedule = Effect.fn("runSchedule")(function* (
   }
   const { json } = read;
   const { values, booleans } = read.parsed;
+  const privateArg = values.get("--private");
+  const publicOnly = booleans.has("--public-only") || isPublicOnlyEnv(env);
+  if (publicOnly && privateArg !== undefined) {
+    const reason = "--public-only cannot be combined with --private";
+    yield* Console.error(`Dotfiles schedule stopped: ${reason}`);
+    return yield* finish(usageEnding("schedule", reason), json);
+  }
+  const privateRoot =
+    publicOnly || privateArg === undefined ? null : resolved(privateArg);
   const ending = yield* schedule({
     root: resolved(values.get("--root") ?? ENGINE_ROOT),
-    privateRoot: resolved(values.get("--private") ?? ""),
+    privateRoot,
+    publicOnly: publicOnly || privateRoot === null,
+    profile: values.get("--profile"),
     install: booleans.has("--install"),
     home: os.homedir(),
     platform: process.platform,
@@ -1353,30 +1508,32 @@ const FEEDS_HELP = [
 
 const FEEDS_AUDIT_FLAGS: ScriptFlags = {
   values: ["--public", "--private"],
-  booleans: ["--json"],
+  booleans: ["--public-only", "--json"],
   required: [],
   help: [
-    "usage: dotfiles feeds audit [-h] [--public SETUP] [--private SETUP] [--json]",
+    "usage: dotfiles feeds audit [-h] [--public SETUP] [--private SETUP | --public-only] [--json]",
     "",
     "options:",
     "  -h, --help         show this help message and exit",
     "  --public SETUP     public setup directory",
     "  --private SETUP    optional private setup directory",
+    "  --public-only      suppress sibling private setup auto-discovery",
     "  --json             emit JSON output",
   ].join("\n"),
 };
 
 const FEEDS_SCAN_FLAGS: ScriptFlags = {
   values: ["--public", "--private", "--out", "--previous", "--feed"],
-  booleans: ["--json"],
+  booleans: ["--public-only", "--json"],
   required: [],
   help: [
-    "usage: dotfiles feeds scan [-h] [--public SETUP] [--private SETUP] [--out DIR] [--previous DIR] [--feed ID] [--json]",
+    "usage: dotfiles feeds scan [-h] [--public SETUP] [--private SETUP | --public-only] [--out DIR] [--previous DIR] [--feed ID] [--json]",
     "",
     "options:",
     "  -h, --help         show this help message and exit",
     "  --public SETUP     public setup directory",
     "  --private SETUP    optional private setup directory",
+    "  --public-only      suppress sibling private setup auto-discovery",
     "  --out DIR          directory to write diffs/, feed-scan.json and feed-plan.json",
     "  --previous DIR     earlier scan directory to compare diffs (same/changed/new)",
     "  --feed ID          scan only one feed by id",
@@ -1386,16 +1543,17 @@ const FEEDS_SCAN_FLAGS: ScriptFlags = {
 
 const FEEDS_PLAN_FLAGS: ScriptFlags = {
   values: ["--public", "--private", "--scan", "--feed"],
-  booleans: ["--json"],
+  booleans: ["--public-only", "--json"],
   required: [],
   help: [
-    "usage: dotfiles feeds plan [-h] [--scan DIR] [--public SETUP] [--private SETUP] [--feed ID] [--json]",
+    "usage: dotfiles feeds plan [-h] [--scan DIR] [--public SETUP] [--private SETUP | --public-only] [--feed ID] [--json]",
     "",
     "options:",
     "  -h, --help         show this help message and exit",
     "  --scan DIR         existing scan directory containing feed-scan.json",
     "  --public SETUP     public setup directory (used when --scan is omitted)",
     "  --private SETUP    optional private setup directory",
+    "  --public-only      suppress sibling private setup auto-discovery",
     "  --feed ID          filter plan to one feed id",
     "  --json             emit JSON output",
   ].join("\n"),
@@ -1413,10 +1571,10 @@ const FEEDS_MARK_REVIEWED_FLAGS: ScriptFlags = {
     "--reject-path",
     "--reject-date",
   ],
-  booleans: ["--json"],
+  booleans: ["--public-only", "--json"],
   required: ["--feed", "--commit"],
   help: [
-    "usage: dotfiles feeds mark-reviewed [-h] --feed ID --commit SHA [--subscription SUB] [--reject-id ID --reject-reason TEXT [--reject-path PATH] [--reject-date YYYY-MM-DD]] [--public SETUP] [--private SETUP] [--json]",
+    "usage: dotfiles feeds mark-reviewed [-h] --feed ID --commit SHA [--subscription SUB] [--reject-id ID --reject-reason TEXT [--reject-path PATH] [--reject-date YYYY-MM-DD]] [--public SETUP] [--private SETUP | --public-only] [--json]",
     "",
     "options:",
     "  -h, --help               show this help message and exit",
@@ -1429,6 +1587,7 @@ const FEEDS_MARK_REVIEWED_FLAGS: ScriptFlags = {
     "  --reject-date DATE       optional YYYY-MM-DD date (default: today UTC)",
     "  --public SETUP           public setup directory",
     "  --private SETUP          optional private setup directory",
+    "  --public-only            suppress sibling private setup auto-discovery",
     "  --json                   emit JSON output",
   ].join("\n"),
 };
@@ -1436,6 +1595,7 @@ const FEEDS_MARK_REVIEWED_FLAGS: ScriptFlags = {
 function resolveFeedSetupDirs(
   publicFlag: string | undefined,
   privateFlag: string | undefined,
+  publicOnly: boolean,
   env: Readonly<Record<string, string | undefined>>,
 ): {
   readonly publicSetup: string;
@@ -1445,18 +1605,24 @@ function resolveFeedSetupDirs(
     publicFlag !== undefined
       ? path.resolve(publicFlag)
       : path.join(ENGINE_ROOT, "setup");
+  if (publicOnly || isPublicOnlyEnv(env)) {
+    if (privateFlag !== undefined) {
+      throw new DescriptionError({
+        problems: ["--public-only cannot be combined with --private"],
+      });
+    }
+    return { publicSetup };
+  }
   if (privateFlag !== undefined) {
     return { publicSetup, privateSetup: path.resolve(privateFlag) };
   }
   const resolved = resolveRoots({
-    publicRoot: path.dirname(publicSetup),
+    publicRoot: publicSetup,
+    engineDir: path.dirname(publicSetup),
     env,
   });
-  if (resolved.privateRoot !== null) {
-    const defaultPrivateSetup = path.join(resolved.privateRoot, "setup");
-    if (fs.existsSync(defaultPrivateSetup)) {
-      return { publicSetup, privateSetup: defaultPrivateSetup };
-    }
+  if (resolved.privateRoot !== null && fs.existsSync(resolved.privateRoot)) {
+    return { publicSetup, privateSetup: resolved.privateRoot };
   }
   return { publicSetup };
 }
@@ -1509,9 +1675,19 @@ const runFeeds = Effect.fn("runFeeds")(function* (
       yield* Console.error(`dotfiles feeds audit: error: ${parsed.message}`);
       return 2;
     }
+    if (
+      (parsed.booleans.has("--public-only") || isPublicOnlyEnv(env)) &&
+      parsed.values.get("--private") !== undefined
+    ) {
+      yield* Console.error(
+        "dotfiles feeds audit: error: --public-only cannot be combined with --private",
+      );
+      return 2;
+    }
     const dirs = resolveFeedSetupDirs(
       parsed.values.get("--public"),
       parsed.values.get("--private"),
+      parsed.booleans.has("--public-only"),
       env,
     );
     const result = auditFeeds(dirs);
@@ -1556,9 +1732,19 @@ const runFeeds = Effect.fn("runFeeds")(function* (
       yield* Console.error(`dotfiles feeds scan: error: ${parsed.message}`);
       return 2;
     }
+    if (
+      (parsed.booleans.has("--public-only") || isPublicOnlyEnv(env)) &&
+      parsed.values.get("--private") !== undefined
+    ) {
+      yield* Console.error(
+        "dotfiles feeds scan: error: --public-only cannot be combined with --private",
+      );
+      return 2;
+    }
     const dirs = resolveFeedSetupDirs(
       parsed.values.get("--public"),
       parsed.values.get("--private"),
+      parsed.booleans.has("--public-only"),
       env,
     );
     const outDir = parsed.values.get("--out");
@@ -1592,6 +1778,15 @@ const runFeeds = Effect.fn("runFeeds")(function* (
     }
     if (parsed.kind === "usage") {
       yield* Console.error(`dotfiles feeds plan: error: ${parsed.message}`);
+      return 2;
+    }
+    if (
+      (parsed.booleans.has("--public-only") || isPublicOnlyEnv(env)) &&
+      parsed.values.get("--private") !== undefined
+    ) {
+      yield* Console.error(
+        "dotfiles feeds plan: error: --public-only cannot be combined with --private",
+      );
       return 2;
     }
     const scanDir = parsed.values.get("--scan");
@@ -1637,6 +1832,7 @@ const runFeeds = Effect.fn("runFeeds")(function* (
       const dirs = resolveFeedSetupDirs(
         parsed.values.get("--public"),
         parsed.values.get("--private"),
+        parsed.booleans.has("--public-only"),
         env,
       );
       const outcome = yield* Effect.result(
@@ -1677,9 +1873,19 @@ const runFeeds = Effect.fn("runFeeds")(function* (
       );
       return 2;
     }
+    if (
+      (parsed.booleans.has("--public-only") || isPublicOnlyEnv(env)) &&
+      parsed.values.get("--private") !== undefined
+    ) {
+      yield* Console.error(
+        "dotfiles feeds mark-reviewed: error: --public-only cannot be combined with --private",
+      );
+      return 2;
+    }
     const dirs = resolveFeedSetupDirs(
       parsed.values.get("--public"),
       parsed.values.get("--private"),
+      parsed.booleans.has("--public-only"),
       env,
     );
     const outcome = yield* Effect.result(
@@ -1811,17 +2017,17 @@ export const runCli = Effect.fn("runCli")(function* (
       return 0;
     }
     case "sync":
-      return yield* runSync(rest);
+      return yield* runSync(rest, env);
     case "drift":
-      return yield* runDrift(rest);
+      return yield* runDrift(rest, env);
     case "leaks":
       return yield* runLeaks(rest);
     case "claims":
       return yield* runClaims(rest);
     case "build":
-      return yield* runBuild(rest);
+      return yield* runBuild(rest, env);
     case "lock":
-      return yield* runLock(rest);
+      return yield* runLock(rest, env);
     case "pull":
       return yield* runPull(rest, env);
     case "schedule":

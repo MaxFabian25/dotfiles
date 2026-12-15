@@ -27,6 +27,8 @@ import type {
   HookTable,
   RenderedAntigravityHooksDocument,
 } from "./hook-reconciler.ts";
+import { profileHasCapability } from "./host-profile.ts";
+import type { HostProfile } from "./host-profile.ts";
 import {
   bytesDigest,
   canonicalJsonDigest,
@@ -214,6 +216,7 @@ function resolveCuaExecutable(
   roots: DeviceRoots,
   platform: Platform,
   kind: ProjectionKind,
+  profile?: HostProfile,
 ): { readonly command: string; readonly environment: Record<string, string> } {
   const label = kind === "opencode" ? "OpenCode" : "Antigravity";
   let command: string | null = which("cua-driver");
@@ -252,9 +255,10 @@ function resolveCuaExecutable(
     CUA_TELEMETRY_ENABLED: "false",
   };
   if (platform === "linux") {
-    if (os.release().toLowerCase().includes("microsoft")) {
+    const isWsl = os.release().toLowerCase().includes("microsoft");
+    if (isWsl) {
       environment["DISPLAY"] = ":99";
-    } else {
+    } else if (profileHasCapability(profile, "wayland", true)) {
       environment["CUA_DRIVER_RS_ENABLE_WAYLAND"] = "1";
     }
     command = cuaDefaults(roots, command, environment);
@@ -928,8 +932,9 @@ export function planProjection(options: {
   readonly roots: DeviceRoots;
   readonly platform: Platform;
   readonly adopted?: boolean | undefined;
+  readonly profile?: HostProfile | undefined;
 }): ProjectionPlan | null {
-  const { kind, setup, roots, platform, adopted = false } = options;
+  const { kind, setup, roots, platform, adopted = false, profile } = options;
   const label = kind === "opencode" ? "OpenCode" : "Antigravity";
   if (setup.roots.privateRoot === null) {
     return null;
@@ -1121,8 +1126,11 @@ export function planProjection(options: {
 
     const permissions: Array<unknown> = [...retainedPerms];
     const mcpList = Array.isArray(rawSettings["mcp"]) ? rawSettings["mcp"] : [];
-    if (mcpList.includes("cua-driver")) {
-      const cua = resolveCuaExecutable(roots, platform, kind);
+    if (
+      mcpList.includes("cua-driver") &&
+      profileHasCapability(profile, "cua", true)
+    ) {
+      const cua = resolveCuaExecutable(roots, platform, kind, profile);
       fields.push([
         ["mcp", "cua-driver"],
         {
@@ -1553,8 +1561,11 @@ export function planProjection(options: {
 
   const profileItems: Array<ConfigurationItem> = [];
   const mcpList = Array.isArray(rawSettings["mcp"]) ? rawSettings["mcp"] : [];
-  if (mcpList.includes("cua-driver")) {
-    const cua = resolveCuaExecutable(roots, platform, kind);
+  if (
+    mcpList.includes("cua-driver") &&
+    profileHasCapability(profile, "cua", true)
+  ) {
+    const cua = resolveCuaExecutable(roots, platform, kind, profile);
     const filtersPath = path.join(
       privateRepoRoot,
       "config",

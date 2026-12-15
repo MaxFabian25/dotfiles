@@ -76,6 +76,8 @@ import {
   checkPrivacy,
   checkReferences,
 } from "./description-checks.ts";
+import { parseProfileToml, resolveProfileDefinitions } from "./host-profile.ts";
+import type { ParsedProfileEntry } from "./host-profile.ts";
 import { RUNTIME_PIN_FILE, readRuntimePin } from "./runtime-pin.ts";
 import type { RuntimePin } from "./runtime-pin.ts";
 
@@ -975,6 +977,7 @@ interface ParsedRoot {
   >;
   runtime: RuntimePin | null;
   readonly accountHomes: Partial<Record<DeviceList, ReadonlyArray<string>>>;
+  readonly profiles: Record<string, ParsedProfileEntry>;
 }
 
 function emptyRoot(): ParsedRoot {
@@ -991,6 +994,7 @@ function emptyRoot(): ParsedRoot {
     expectedUnmanaged: {},
     runtime: null,
     accountHomes: {},
+    profiles: {},
   };
 }
 
@@ -1158,6 +1162,17 @@ function readRoot(
     }
   }
 
+  for (const filePath of sortedTomlFiles(path.join(rootDir, "profiles"))) {
+    const stem = path.basename(filePath, ".toml");
+    const data = readTomlFile(filePath, errors);
+    if (data !== undefined) {
+      const entry = parseProfileToml(stem, filePath, data, errors);
+      if (entry !== undefined) {
+        found.profiles[stem] = entry;
+      }
+    }
+  }
+
   const rulesPath = path.join(rootDir, "rules", "AGENTS.md");
   if (fs.existsSync(rulesPath) && fs.statSync(rulesPath).isFile()) {
     const buf = fs.readFileSync(rulesPath);
@@ -1176,7 +1191,19 @@ function readRoot(
   return found;
 }
 
-function mergeRoots(roots: Roots, pub: ParsedRoot, priv: ParsedRoot): Setup {
+function mergeRoots(
+  roots: Roots,
+  pub: ParsedRoot,
+  priv: ParsedRoot,
+  profileErrors?: Array<string>,
+): Setup {
+  const profiles =
+    profileErrors === undefined
+      ? {}
+      : resolveProfileDefinitions(
+          { ...pub.profiles, ...priv.profiles },
+          profileErrors,
+        );
   return {
     roots,
     packages: { ...pub.packages, ...priv.packages },
@@ -1193,6 +1220,7 @@ function mergeRoots(roots: Roots, pub: ParsedRoot, priv: ParsedRoot): Setup {
     },
     runtime: pub.runtime,
     accountHomes: priv.accountHomes,
+    profiles,
   };
 }
 
@@ -1246,7 +1274,7 @@ export const loadSetup = Effect.fn("loadSetup")(function* (roots: Roots) {
       }
     }
 
-    const setup = mergeRoots(roots, pub, priv);
+    const setup = mergeRoots(roots, pub, priv, errors);
     if (roots.privateRoot !== null) {
       checkReferences(setup, "private", errors);
     }

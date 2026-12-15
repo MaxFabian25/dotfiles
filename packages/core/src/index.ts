@@ -129,6 +129,7 @@ export {
   installVia,
   isHooks,
   isInstallManaged,
+  isPublicOnlyEnv,
   isSkillRoot,
   isToolNotes,
   packagePlacement,
@@ -207,6 +208,35 @@ export type {
   EntryRef,
   Verdict,
 } from "./drift.ts";
+export {
+  CapabilitySchema,
+  DEFAULT_PROFILE_HARNESSES,
+  HostProfileError,
+  MiseTierSchema,
+  PROFILE_ID_PATTERN,
+  ProfileHarnessSchema,
+  ProfileIdSchema,
+  RawHostProfileSchema,
+  defaultCapabilitiesFor,
+  defaultHostProfile,
+  hostConfigPath,
+  loadHostProfileForRoots,
+  parseProfileToml,
+  profileHasCapability,
+  profileIncludesHarness,
+  resolveHostProfile,
+  resolveProfileDefinitions,
+} from "./host-profile.ts";
+export type {
+  Capability,
+  HostProfile,
+  MiseTier,
+  ParsedProfileEntry,
+  ProfileHarness,
+  ProfileId,
+  RawHostProfile,
+  ResolveHostProfileOptions,
+} from "./host-profile.ts";
 export {
   DEFAULT_COMMAND_TIMEOUT_MS,
   Observer,

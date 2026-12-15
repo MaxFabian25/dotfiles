@@ -19,12 +19,19 @@ import { reconcileMcpServers, mcpLines } from "./cua-mcp.ts";
 import { deliverHomeFiles, deliveryLines } from "./home-files.ts";
 import type { Delivery } from "./home-files.ts";
 import {
+  loadHostProfileForRoots,
+  profileHasCapability,
+} from "./host-profile.ts";
+import type { HostProfile } from "./host-profile.ts";
+import {
   DeviceRoots,
   GIT_BASE_ARGS,
   isPlainRecord,
+  isWslHost,
   nativeCliEnvironment,
   refuseLinkedAgentHomes,
 } from "./host-state.ts";
+import type { Platform } from "./host-state.ts";
 import { installTools } from "./mise-tools.ts";
 import type { MiseInstallError } from "./mise-tools.ts";
 import { machineStarted, sweepOldBuilds } from "./old-builds.ts";
@@ -149,6 +156,8 @@ export interface Say {
 export interface SyncRequest {
   readonly root: string;
   readonly privateRoot: string | null;
+  readonly publicOnly?: boolean | undefined;
+  readonly profile?: string | undefined;
   readonly state: string;
   readonly apply: boolean;
   readonly notes: boolean;
@@ -254,8 +263,11 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
     path.join(request.root, "setup"),
     request.apply ? "--apply" : "--check",
     ...(request.privateRoot === null
-      ? []
+      ? request.publicOnly
+        ? ["--public-only"]
+        : []
       : ["--private", path.join(request.privateRoot, "setup")]),
+    ...(request.profile !== undefined ? ["--profile", request.profile] : []),
     ...(request.notes ? ["--notes"] : []),
     "--ending",
     ending,
@@ -696,6 +708,9 @@ export const withPullLock = <A, E, R>(
 export interface PullOptions {
   readonly root: string;
   readonly privateRoot: string | null;
+  readonly publicOnly?: boolean | undefined;
+  readonly profile?: string | undefined;
+  readonly resolvedProfile?: HostProfile | undefined;
   readonly update: boolean;
   readonly apply: boolean;
   readonly notes: boolean;
@@ -1105,14 +1120,26 @@ const reconcileHooks = Effect.fn("reconcileHooks")(function* (
   } as const;
 });
 
+function platformOfNode(platform: NodeJS.Platform): Platform {
+  if (platform === "win32") {
+    return "windows";
+  }
+  if (platform === "darwin") {
+    return "macos";
+  }
+  return "linux";
+}
+
 const pointMcpServers = Effect.fn("pointMcpServers")(function* (
   options: PullOptions,
   state: string,
+  activeProfile: HostProfile | undefined,
 ) {
   const privateRoot = options.privateRoot;
   if (
     privateRoot === null ||
-    (options.platform !== "linux" && options.platform !== "darwin")
+    (options.platform !== "linux" && options.platform !== "darwin") ||
+    !profileHasCapability(activeProfile, "cua", true)
   ) {
     return null;
   }
@@ -1305,11 +1332,37 @@ export const pull = (options: PullOptions) =>
               left = publicDeps.left || left;
             }
           }
+          const activeProfile =
+            options.resolvedProfile ??
+            (yield* Effect.try({
+              try: () =>
+                loadHostProfileForRoots({
+                  publicSetupRoot: path.join(options.root, "setup"),
+                  privateSetupRoot:
+                    options.privateRoot === null
+                      ? null
+                      : path.join(options.privateRoot, "setup"),
+                  platform: platformOfNode(options.platform),
+                  wsl: options.platform === "linux" && isWslHost(),
+                  home: options.home,
+                  cliProfile: options.profile,
+                  env: options.env,
+                }),
+              catch: (error) =>
+                new PullError({
+                  message:
+                    error instanceof Error ? error.message : String(error),
+                }),
+            }));
           const sync = yield* SyncStep;
           // Windows gets an hour: there the first open of each of the sync's 15,400 files waits on Defender's scan.
           syncEnding = yield* sync.run({
             root: options.root,
             privateRoot: options.privateRoot,
+            ...(options.publicOnly ? { publicOnly: true } : {}),
+            ...(options.profile !== undefined
+              ? { profile: options.profile }
+              : {}),
             state,
             apply: options.apply,
             notes: options.notes,
@@ -1394,7 +1447,11 @@ export const pull = (options: PullOptions) =>
               }
             }
             // After the home files, which bring the wrapper it points the servers at.
-            const servers = yield* pointMcpServers(options, state);
+            const servers = yield* pointMcpServers(
+              options,
+              state,
+              activeProfile,
+            );
             if (servers !== null) {
               record("mcp-servers", servers.outcome, servers.detail);
               for (const detail of servers.attention) {

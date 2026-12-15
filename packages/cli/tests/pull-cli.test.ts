@@ -30,7 +30,12 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
         }
         expect(yield* runCli(["pull", "--wait=-1"])).toBe(2);
         expect(yield* runCli(["pull", "stray"])).toBe(2);
-        expect(yield* runCli(["schedule"])).toBe(2);
+        expect(
+          yield* runCli(["pull", "--public-only", "--private", "/p"]),
+        ).toBe(2);
+        expect(
+          yield* runCli(["schedule", "--public-only", "--private", "/p"]),
+        ).toBe(2);
         expect(yield* runCli(["schedule", "--private", "/p", "--apply"])).toBe(
           2,
         );
@@ -570,6 +575,57 @@ describe("dotfiles pull end to end", () => {
         3,
         "Install bun before scheduling dotfiles",
       ]);
+    } finally {
+      pair.dispose();
+    }
+  });
+
+  test("DOTFILES_PUBLIC_ONLY=1 conflicts cleanly with --private across CLI commands and unknown --profile emits no Effect stack trace", async () => {
+    const pair = new Pair();
+    try {
+      const envWithPublicOnly = {
+        ...ENV,
+        HOME: pair.home,
+        USERPROFILE: pair.home,
+        DOTFILES_PUBLIC_ONLY: "1",
+      };
+      for (const argv of [
+        ["feeds", "audit", "--private", path.join(pair.private, "setup")],
+        ["sync", "--private", path.join(pair.private, "setup")],
+        ["drift", "--private", path.join(pair.private, "setup")],
+        ["pull", "--root", pair.public, "--private", pair.private],
+        ["schedule", "--root", pair.public, "--private", pair.private],
+      ]) {
+        const child = Bun.spawnSync([process.execPath, CLI, ...argv], {
+          env: envWithPublicOnly,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(child.exitCode).toBe(2);
+        expect(child.stderr.toString()).toContain(
+          "--public-only cannot be combined with --private",
+        );
+      }
+
+      const unknownProfile = Bun.spawnSync(
+        [
+          process.execPath,
+          CLI,
+          "sync",
+          "--public-only",
+          "--profile",
+          "does-not-exist",
+        ],
+        {
+          env: { ...ENV, HOME: pair.home, USERPROFILE: pair.home },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(unknownProfile.exitCode).toBe(3);
+      const stderr = unknownProfile.stderr.toString();
+      expect(stderr).toContain('Unknown host profile "does-not-exist"');
+      expect(stderr).not.toContain("at resolveHostProfile");
     } finally {
       pair.dispose();
     }

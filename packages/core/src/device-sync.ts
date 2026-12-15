@@ -26,8 +26,15 @@ import {
   verdictOf,
 } from "./drift.ts";
 import type { DeviceInfo, Difference, DiffResult } from "./drift.ts";
+import { defaultHostProfile } from "./host-profile.ts";
 import { factKeyId, requestOf } from "./host-state.ts";
-import type { FactSet, Host, Observation, Surface } from "./host-state.ts";
+import type {
+  FactKey,
+  FactSet,
+  Host,
+  Observation,
+  Surface,
+} from "./host-state.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
 import { lockHeldText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
@@ -97,7 +104,12 @@ export const planSync = Effect.fn("planSync")(function* (
   options?: PlanOptions,
 ) {
   const configured = options?.configurations ?? true;
-  const projected = setupForPlatform(setup, device.platform);
+  const activeProfile =
+    options?.profile ?? defaultHostProfile(device.platform, device.wsl);
+  const projected = setupForPlatform(setup, device.platform, {
+    profile: activeProfile,
+    machine: options?.runtimeMachine,
+  });
   const projects = new Map<Host, FactSet>();
   const observations: Partial<Record<Host, Observation>> = {};
   for (const state of device.hosts) {
@@ -126,6 +138,8 @@ export const planSync = Effect.fn("planSync")(function* (
   const diff = yield* diffSetup(setup, device, {
     observations,
     treeOptions: options?.treeOptions,
+    profile: activeProfile,
+    machine: options?.runtimeMachine,
   });
   const owner = new AcceptedInstallations(projected, device, options);
   const validate: RuntimeValidator =
@@ -143,6 +157,7 @@ export const planSync = Effect.fn("planSync")(function* (
         codexObservation.offered,
         options?.runtimeMachine,
         codexObservation.unknown,
+        activeProfile,
       )),
     );
   }
@@ -153,10 +168,16 @@ export const planSync = Effect.fn("planSync")(function* (
       : codexCli !== undefined
         ? (home: string) => readApprovedHooks(codexCli, device.roots.home, home)
         : null;
+  const accountHomeList = [
+    ...new Set([
+      ...(options?.profile?.accountHomes ?? []),
+      ...(setup.accountHomes[device.deviceList] ?? []),
+    ]),
+  ];
   const profile = yield* inspectProfilePlugins(
     projected,
     device.roots,
-    setup.accountHomes[device.deviceList] ?? [],
+    accountHomeList,
     (identity) => owner.accepted(identity),
     approved,
   );
@@ -181,8 +202,15 @@ export const planSync = Effect.fn("planSync")(function* (
   const unmanagedAll = all.filter(
     (d) => d.kind === "extra" && d.entry === null,
   );
+  const expectedUnmanagedMap = new Map<string, FactKey>();
+  for (const key of [
+    ...(options?.profile?.expectedUnmanaged ?? []),
+    ...(setup.expectedUnmanaged[device.deviceList] ?? []),
+  ]) {
+    expectedUnmanagedMap.set(factKeyId(key), key);
+  }
   const { known, notes } = expectedUnmanaged(
-    setup.expectedUnmanaged[device.deviceList] ?? [],
+    [...expectedUnmanagedMap.values()],
     unmanagedAll,
     device.deviceList,
     new Set(device.hosts.map((state) => state.host)),
@@ -373,7 +401,11 @@ export const applySync = Effect.fn("applySync")(function* (
   });
   const lockPath = path.join(device.roots.codexHome, "dotfiles", "sync.lock");
   const lock = yield* ProcessLock;
-  const projected = setupForPlatform(setup, device.platform);
+  const projected = setupForPlatform(setup, device.platform, {
+    profile:
+      options?.profile ?? defaultHostProfile(device.platform, device.wsl),
+    machine: options?.runtimeMachine,
+  });
   const apply = Effect.fnUntraced(function* (writes: AcceptedApply) {
     const checked = yield* planSync(setup, device, planOptions());
     const before = current.result.differences.map(differenceKey);
@@ -439,7 +471,10 @@ export const applySync = Effect.fn("applySync")(function* (
     Effect.sync(
       () =>
         new AcceptedApply(
-          new AcceptedInstallations(projected, device, { configurations }),
+          new AcceptedInstallations(projected, device, {
+            configurations,
+            profile: options?.profile,
+          }),
           options,
         ),
     ),

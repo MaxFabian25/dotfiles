@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Data, Schema } from "effect";
+import { profileHasCapability } from "./host-profile.ts";
+import type { HostProfile } from "./host-profile.ts";
 import { isPlainRecord } from "./host-state.ts";
 import type { DeviceRoots, Platform } from "./host-state.ts";
 import {
@@ -415,8 +417,9 @@ export function desiredConfigurations(options: {
   readonly roots: DeviceRoots;
   readonly platform: Platform;
   readonly environ?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly profile?: HostProfile | undefined;
 }): ReadonlyArray<ConfigurationItem> {
-  const { publicRoot, privateRoot, roots, platform } = options;
+  const { publicRoot, privateRoot, roots, platform, profile } = options;
   const environ = options.environ ?? process.env;
   const result: Array<ConfigurationItem> = [];
 
@@ -513,7 +516,11 @@ export function desiredConfigurations(options: {
       "agent-browser",
       "chrome.toml",
     );
-    if (fs.existsSync(chromePath) && fs.statSync(chromePath).isFile()) {
+    if (
+      profileHasCapability(profile, "browser", true) &&
+      fs.existsSync(chromePath) &&
+      fs.statSync(chromePath).isFile()
+    ) {
       const parsed: unknown = Bun.TOML.parse(
         fs.readFileSync(chromePath, "utf8"),
       );
