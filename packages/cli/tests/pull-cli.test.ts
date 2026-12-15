@@ -30,7 +30,12 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
         }
         expect(yield* runCli(["pull", "--wait=-1"])).toBe(2);
         expect(yield* runCli(["pull", "stray"])).toBe(2);
-        expect(yield* runCli(["schedule"])).toBe(2);
+        expect(
+          yield* runCli(["pull", "--public-only", "--private", "/p"]),
+        ).toBe(2);
+        expect(
+          yield* runCli(["schedule", "--public-only", "--private", "/p"]),
+        ).toBe(2);
         expect(yield* runCli(["schedule", "--private", "/p", "--apply"])).toBe(
           2,
         );

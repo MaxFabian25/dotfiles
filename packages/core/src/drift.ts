@@ -1,6 +1,8 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { Data, Effect } from "effect";
+import { profileIncludesHarness } from "./host-profile.ts";
+import type { HostProfile } from "./host-profile.ts";
 import {
   ALL_NOTE_KINDS,
   CATALOGS,
@@ -561,10 +563,15 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
       Readonly<Partial<Record<Host, Observation>>> | undefined;
     readonly treeOptions?: TreeHashOptions | undefined;
     readonly applyExpectedUnmanaged?: boolean | undefined;
+    readonly profile?: HostProfile | undefined;
+    readonly machine?: string | undefined;
   },
 ) {
   const stale = staleEntries(setup);
-  const projected = setupForPlatform(setup, device.platform);
+  const projected = setupForPlatform(setup, device.platform, {
+    profile: options?.profile,
+    machine: options?.machine,
+  });
   const differences: Array<Difference> = [];
   const notes: Array<Note> = [];
 
@@ -596,7 +603,10 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
   }
 
   for (const host of device.absent) {
-    if (setupTargetsHost(setup, host)) {
+    if (
+      setupTargetsHost(setup, host) &&
+      profileIncludesHarness(options?.profile, host)
+    ) {
       differences.push({
         kind: "host-absent",
         key: null,
@@ -781,7 +791,17 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
   let finalDifferences: ReadonlyArray<Difference> = differences;
   let finalNotes: ReadonlyArray<Note> = notes;
   if (options?.applyExpectedUnmanaged === true) {
-    const expectedList = setup.expectedUnmanaged[device.deviceList] ?? [];
+    const deviceExpected = setup.expectedUnmanaged[device.deviceList] ?? [];
+    const profileExpected = options?.profile?.expectedUnmanaged ?? [];
+    const seen = new Set<string>();
+    const expectedList: Array<FactKey> = [];
+    for (const key of [...profileExpected, ...deviceExpected]) {
+      const id = factKeyId(key);
+      if (!seen.has(id)) {
+        seen.add(id);
+        expectedList.push(key);
+      }
+    }
     const filtered = applyExpectedUnmanagedFilter(
       expectedList,
       differences,

@@ -8,6 +8,7 @@ Linux, including WSL. Source review happens centrally. Each device reconciles a 
 | Path | Purpose |
 | --- | --- |
 | `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
+| `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities, harnesses, and tool tiers |
 | `setup/codex-runtime.toml` | The pin for Codex's workspace runtime archive. Pulls on Linux and WSL install the pinned archive, and `codex-runtime review --write` updates the pin |
 | `packages/prose/` | Owned Prose source and its release checks |
 | `skills/` | Owned portable skills |
@@ -22,6 +23,38 @@ Linux, including WSL. Source review happens centrally. Each device reconciles a 
 A separate private checkout contains private manifests, licensed source snapshots, user rules,
 model routing, maintenance policy, and migration evidence. It is never a subtree of this repository.
 Runtime caches, acceptance receipts, and backups stay on each device.
+
+## Standalone quickstart (public-only)
+
+You can use this repository without a private checkout. Pass `--public-only` (or set
+`DOTFILES_PUBLIC_ONLY=1`) to suppress sibling `../dotfiles-private` auto-discovery, and select a
+host profile from `setup/profiles/` (`public-default` for a desktop with Chrome, Codex, and Claude
+Code; `headless-linux` for a headless Linux x86_64/ARM64 VM or container with no browser or agent
+CLIs required):
+
+```sh
+git clone https://github.com/MaxFabian25/dotfiles.git
+cd dotfiles
+bun install --frozen-lockfile
+
+# Optional: persist your host profile locally instead of passing --profile each time
+mkdir -p ~/.config/dotfiles
+printf 'profile = "headless-linux"\n' > ~/.config/dotfiles/host.toml
+
+# Preview and apply public-only sync
+bun packages/cli/src/index.ts sync --public-only --profile headless-linux --check
+bun packages/cli/src/index.ts sync --public-only --profile headless-linux --apply
+
+# Pull updates and reconcile on demand
+bun packages/cli/src/index.ts pull --public-only --profile headless-linux --update --apply
+
+# Optional: install a half-hourly local pull schedule (requires systemd user services on Linux)
+bun packages/cli/src/index.ts schedule --public-only --profile headless-linux --install
+```
+
+Profile selection follows `--profile <id>` > `DOTFILES_PROFILE` > `~/.config/dotfiles/host.toml` >
+OS-inferred defaults. When no explicit profile is set, existing macOS, WSL, Linux, and Windows
+setups keep their backward-compatible defaults.
 
 ## Inspect a device
 

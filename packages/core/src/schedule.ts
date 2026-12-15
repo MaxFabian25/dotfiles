@@ -41,8 +41,11 @@ export function resolveBun(options: WhichOptions = {}): string | null {
 /** What the schedule runs: this engine's pull through bun. */
 export function scheduledCommand(
   root: string,
-  privateRoot: string,
+  privateRoot: string | null,
   bun: string | null,
+  options?: {
+    readonly profile?: string | undefined;
+  },
 ): Array<string> {
   if (bun === null) {
     throw new ScheduleError({
@@ -55,8 +58,8 @@ export function scheduledCommand(
     "pull",
     "--root",
     root,
-    "--private",
-    privateRoot,
+    ...(privateRoot === null ? ["--public-only"] : ["--private", privateRoot]),
+    ...(options?.profile !== undefined ? ["--profile", options.profile] : []),
     "--update",
     "--apply",
   ];
@@ -305,7 +308,9 @@ const runRegistration = (registration: Registration) =>
 
 export interface ScheduleOptions {
   readonly root: string;
-  readonly privateRoot: string;
+  readonly privateRoot: string | null;
+  readonly publicOnly?: boolean | undefined;
+  readonly profile?: string | undefined;
   readonly install: boolean;
   readonly home: string;
   readonly platform: NodeJS.Platform;
@@ -318,6 +323,7 @@ export interface ScheduleOptions {
   readonly register?:
     | ((registration: Registration) => Effect.Effect<void, ScheduleError>)
     | undefined;
+  readonly hasSystemd?: (() => boolean) | undefined;
 }
 
 /** Render this device's pull schedule, or with install, write and enable it once a sync check finds no drift. Never
@@ -328,7 +334,9 @@ export const schedule = (options: ScheduleOptions) =>
     const run = Effect.gen(function* () {
       const argv = yield* Effect.try({
         try: () =>
-          scheduledCommand(options.root, options.privateRoot, options.bun),
+          scheduledCommand(options.root, options.privateRoot, options.bun, {
+            profile: options.profile,
+          }),
         catch: (error) =>
           error instanceof ScheduleError
             ? error
@@ -349,6 +357,17 @@ export const schedule = (options: ScheduleOptions) =>
         });
         return endingOf("schedule", 0, steps, null);
       }
+      const checkSystemd =
+        options.hasSystemd ??
+        (options.register === undefined
+          ? () => fs.existsSync("/run/systemd/system")
+          : () => true);
+      if (options.platform === "linux" && !checkSystemd()) {
+        return yield* new ScheduleError({
+          message:
+            "systemd user services are unavailable in this environment (/run/systemd/system is absent); run `dotfiles pull --update --apply` from cron, CI, or on demand instead",
+        });
+      }
       yield* clean(options.root, options.privateRoot, { env: options.env });
       steps.push({ step: "clean", outcome: "done" });
       const state = stateFolder(options.home);
@@ -356,6 +375,10 @@ export const schedule = (options: ScheduleOptions) =>
       const { status } = yield* sync.run({
         root: options.root,
         privateRoot: options.privateRoot,
+        ...(options.publicOnly || options.privateRoot === null
+          ? { publicOnly: true }
+          : {}),
+        ...(options.profile !== undefined ? { profile: options.profile } : {}),
         state,
         apply: false,
         notes: false,

@@ -9,6 +9,8 @@ import { Data, Effect, Equal, Result, Schema } from "effect";
 import type { Roots } from "./description.ts";
 import { loadSetup } from "./description-toml.ts";
 import type { Difference, DifferenceKind } from "./drift.ts";
+import { profileHasCapability } from "./host-profile.ts";
+import type { HostProfile } from "./host-profile.ts";
 import {
   FactValue,
   GIT_BASE_ARGS,
@@ -613,8 +615,15 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
   offered: ReadonlySet<string>,
   machine: string = os.machine(),
   unknown: ReadonlyArray<Unknown> = [],
+  profile?: HostProfile,
 ): Effect.fn.Return<ReadonlyArray<Difference>> {
   if (pin === null) {
+    return [];
+  }
+  if (
+    profile !== undefined &&
+    (!profileHasCapability(profile, "codex-runtime") || machine !== "x86_64")
+  ) {
     return [];
   }
   const expected = FactValue.RuntimeCatalog({

@@ -1,0 +1,5 @@
+# Headless Linux x86_64 or ARM64 VM/container profile: no browser, no CUA, no Wayland, no required host CLIs.
+platform = "linux"
+capabilities = []
+harnesses = []
+mise_tier = "minimal"
