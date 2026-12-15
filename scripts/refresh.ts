@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   DeviceRoots,
   findStaleOrEditedEntries,
@@ -120,6 +121,56 @@ function pushedCommitOids(inputFile: string): ReadonlyArray<string> {
   return [...new Set(oids)];
 }
 
+interface BuildSkillsModule {
+  readonly SKILLS: typeof SKILLS;
+  readonly buildSkillBundles: typeof buildSkillBundles;
+  readonly checkSkillBundles: typeof checkSkillBundles;
+}
+
+function isBuildSkillsModule(value: unknown): value is BuildSkillsModule {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const skills: unknown = Reflect.get(value, "SKILLS");
+  const build: unknown = Reflect.get(value, "buildSkillBundles");
+  const check: unknown = Reflect.get(value, "checkSkillBundles");
+  return (
+    typeof skills === "object" &&
+    skills !== null &&
+    typeof build === "function" &&
+    typeof check === "function"
+  );
+}
+
+function canonicalPath(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+async function loadBuildSkillsModule(
+  publicRepoRoot: string,
+): Promise<BuildSkillsModule> {
+  const targetScript = path.join(publicRepoRoot, "scripts", "build-skills.ts");
+  if (
+    canonicalPath(publicRepoRoot) !== canonicalPath(REPO_ROOT) &&
+    fs.existsSync(targetScript)
+  ) {
+    const hash = Bun.hash(fs.readFileSync(targetScript)).toString(36);
+    const url = `${pathToFileURL(targetScript).href}?h=${hash}`;
+    const loaded: unknown = await import(url);
+    if (!isBuildSkillsModule(loaded)) {
+      throw new Error(
+        `${targetScript} does not export SKILLS, buildSkillBundles, and checkSkillBundles`,
+      );
+    }
+    return loaded;
+  }
+  return { SKILLS, buildSkillBundles, checkSkillBundles };
+}
+
 async function checkSingleRoot(
   publicRepoRoot: string,
   privateRepoRoot: string | null,
@@ -130,9 +181,14 @@ async function checkSingleRoot(
   const prefix = label === undefined ? "" : `[${label}] `;
   const problems: Array<string> = [];
 
-  const staleBundles = await checkSkillBundles(publicRepoRoot, [], {
-    normalizeChunkHashes,
-  });
+  const targetBuildSkills = await loadBuildSkillsModule(publicRepoRoot);
+  const staleBundles = await targetBuildSkills.checkSkillBundles(
+    publicRepoRoot,
+    [],
+    {
+      normalizeChunkHashes,
+    },
+  );
   for (const file of staleBundles) {
     problems.push(
       `${prefix}bundle ${file}: differs from packages/skills/src; run bun run refresh`,
@@ -271,7 +327,10 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
   }
 
   // 1. Rebuild only skills whose bundles are stale.
-  const staleBundles = await checkSkillBundles(options.publicRoot);
+  const targetBuildSkills = await loadBuildSkillsModule(options.publicRoot);
+  const staleBundles = await targetBuildSkills.checkSkillBundles(
+    options.publicRoot,
+  );
   if (staleBundles.length > 0) {
     const changedSkills = [
       ...new Set(
@@ -280,8 +339,8 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
           return parts[1] ?? "";
         }),
       ),
-    ].filter((name) => name in SKILLS);
-    await buildSkillBundles(
+    ].filter((name) => name in targetBuildSkills.SKILLS);
+    await targetBuildSkills.buildSkillBundles(
       options.publicRoot,
       changedSkills.length > 0 ? changedSkills : [],
     );
