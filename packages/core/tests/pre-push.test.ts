@@ -396,7 +396,9 @@ describe(".githooks/pre-push", () => {
 
     // Work in a linked worktree that has NO local node_modules (remove the fixture's committed symlinks in this branch).
     const linked = f.linked();
-    f.git(["rm", "-qf", "node_modules", "packages"], { cwd: linked });
+    f.git(["rm", "-qf", "--ignore-unmatch", "node_modules", "packages"], {
+      cwd: linked,
+    });
     expect(fs.existsSync(path.join(linked, "node_modules"))).toBe(false);
 
     // Add a minimal owned skill + a bundled skill importing "effect" (which requires the REPO_ROOT node_modules fallback).
