@@ -7,7 +7,12 @@ note = "Discovery watch for official Anthropic skill-authoring and incubation pa
 [[subscriptions]]
 id = "example-skills"
 path = "skills"
-targets = []
-reviewed_commit = "dbd4588f9e1033efb41dad4bef2f7947c8993d44"
+reviewed_commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
 mode = "discovery"
 notes = "Watches doc-coauthoring, skill-creator, mcp-builder, and newly added incubation skills."
+
+[[rejections]]
+id = "example-skills-2026-12-15-no-import"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+reason = "Discovery watch reviewed on 2026-12-15; example skills stay disabled with no import needed."
+recorded_at = "2026-12-15"

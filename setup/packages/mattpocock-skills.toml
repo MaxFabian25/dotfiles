@@ -1,10 +1,10 @@
 public = true
-note = "Upstream's exported skills, except setup-matt-pocock-skills and diagnosing-bugs, which patched copies replace, plus four the user chose on 2026-10-14 from upstream's in-progress and misc folders: chief-of-staff, scaffold-exercises, setup-ts-deep-modules and setup-pre-commit, explicit-only in both hosts. On 2026-11-15 the user took out ask-matt, implement, pr, grill-me, handoff, wait-what and claude-handoff, which pstack or another kept skill covers, and made wizard explicit-only. On 2026-11-20 the user added software-factory as a manual design guide in both hosts. On 2026-12-08 the user selected perfect-docs from in-progress as model-invocable (upstream default) across Codex, Claude Code, Antigravity and OpenCode. Listed by path so other upstream additions stay out."
+note = "Upstream's exported skills, except setup-matt-pocock-skills and diagnosing-bugs, which patched copies replace, plus three remaining skills the user chose on 2026-10-14 from upstream's in-progress and misc folders: chief-of-staff, scaffold-exercises and setup-ts-deep-modules, explicit-only in both hosts (setup-pre-commit was removed upstream at 665a2d04a and dropped on 2026-12-15). On 2026-11-15 the user took out ask-matt, implement, pr, grill-me, handoff, wait-what and claude-handoff, which pstack or another kept skill covers, and made wizard explicit-only. On 2026-11-20 the user added software-factory as a manual design guide in both hosts. On 2026-12-08 the user selected perfect-docs from in-progress as model-invocable (upstream default) across Codex, Claude Code, Antigravity and OpenCode. Listed by path so other upstream additions stay out."
 
 [source]
 build = "generic"
 repository = "https://github.com/mattpocock/skills.git"
-commit = "dc4eb4d7e5e8c7a6720fb10d7823984ad11b49bf"
+commit = "665a2d04a818b88e57e5f535f958794134857c25"
 manifest = ".claude-plugin/plugin.json"
 packaging = 7
 display_name = "Matt Pocock skills"
@@ -33,7 +33,6 @@ select = [
   "./skills/in-progress/software-factory",
   "./skills/misc/scaffold-exercises",
   "./skills/in-progress/setup-ts-deep-modules",
-  "./skills/misc/setup-pre-commit",
 ]
 
 [source.metadata]
@@ -50,7 +49,6 @@ explicit = [
   "research",
   "retro",
   "scaffold-exercises",
-  "setup-pre-commit",
   "setup-ts-deep-modules",
   "software-factory",
   "tdd",
