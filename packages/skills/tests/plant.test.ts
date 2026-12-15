@@ -967,51 +967,60 @@ describe("multi-file isolation and copy-on-write snapshots (S06)", () => {
     }
   });
 
-  test("R1-B1: cloneSnapshot fallback and plant accept internal relative symlinks when TMPDIR traverses a symlink", () => {
-    const realTmp = path.join(base, "real-tmp");
-    const linkTmp = path.join(base, "link-tmp");
-    fs.mkdirSync(realTmp, { recursive: true });
-    fs.symlinkSync(realTmp, linkTmp);
+  unix(
+    "R1-B1: cloneSnapshot fallback and plant accept internal relative symlinks when TMPDIR traverses a symlink",
+    () => {
+      const realTmp = path.join(base, "real-tmp");
+      const linkTmp = path.join(base, "link-tmp");
+      fs.mkdirSync(realTmp, { recursive: true });
+      fs.symlinkSync(realTmp, linkTmp);
 
-    const snap = path.join(realTmp, "snap-sym");
-    fs.mkdirSync(path.join(snap, "code"), { recursive: true });
-    fs.writeFileSync(path.join(snap, "code/value.ts"), "export const v = 1;\n");
-    fs.symlinkSync("./value.ts", path.join(snap, "code/alias.ts"));
+      const snap = path.join(realTmp, "snap-sym");
+      fs.mkdirSync(path.join(snap, "code"), { recursive: true });
+      fs.writeFileSync(
+        path.join(snap, "code/value.ts"),
+        "export const v = 1;\n",
+      );
+      fs.symlinkSync("./value.ts", path.join(snap, "code/alias.ts"));
 
-    const viaSymlinkSnap = path.join(linkTmp, "snap-sym");
-    const dest = path.join(base, "dest-sym");
-    const mode = cloneSnapshot(viaSymlinkSnap, dest, { supported: false });
-    expect(mode).toBe("copy");
-    expect(
-      fs.lstatSync(path.join(dest, "code/alias.ts")).isSymbolicLink(),
-    ).toBe(true);
-    expect(fs.readlinkSync(path.join(dest, "code/alias.ts"))).toBe(
-      "./value.ts",
-    );
+      const viaSymlinkSnap = path.join(linkTmp, "snap-sym");
+      const dest = path.join(base, "dest-sym");
+      const mode = cloneSnapshot(viaSymlinkSnap, dest, { supported: false });
+      expect(mode).toBe("copy");
+      expect(
+        fs.lstatSync(path.join(dest, "code/alias.ts")).isSymbolicLink(),
+      ).toBe(true);
+      expect(fs.readlinkSync(path.join(dest, "code/alias.ts"))).toBe(
+        "./value.ts",
+      );
 
-    fs.mkdirSync(
-      path.join(root, "node_modules/.bun/dep@1.0.0/node_modules/dep"),
-      {
-        recursive: true,
-      },
-    );
-    fs.writeFileSync(
-      path.join(root, "node_modules/.bun/dep@1.0.0/node_modules/dep/index.js"),
-      "module.exports = 1;\n",
-    );
-    fs.symlinkSync(
-      ".bun/dep@1.0.0/node_modules/dep",
-      path.join(root, "node_modules/dep"),
-    );
-    const symlinkTmpEnv = {
-      TMPDIR: linkTmp,
-      TEMP: linkTmp,
-      TMP: linkTmp,
-    };
-    const r = plant([TS_TRIPLED], [root], { ...ts, env: symlinkTmpEnv });
-    expect(r.status, r.error).toBe(0);
-    expect(r.lines.join("\n")).toContain("1 of 1 plants caught");
-  });
+      fs.mkdirSync(
+        path.join(root, "node_modules/.bun/dep@1.0.0/node_modules/dep"),
+        {
+          recursive: true,
+        },
+      );
+      fs.writeFileSync(
+        path.join(
+          root,
+          "node_modules/.bun/dep@1.0.0/node_modules/dep/index.js",
+        ),
+        "module.exports = 1;\n",
+      );
+      fs.symlinkSync(
+        ".bun/dep@1.0.0/node_modules/dep",
+        path.join(root, "node_modules/dep"),
+      );
+      const symlinkTmpEnv = {
+        TMPDIR: linkTmp,
+        TEMP: linkTmp,
+        TMP: linkTmp,
+      };
+      const r = plant([TS_TRIPLED], [root], { ...ts, env: symlinkTmpEnv });
+      expect(r.status, r.error).toBe(0);
+      expect(r.lines.join("\n")).toContain("1 of 1 plants caught");
+    },
+  );
 });
 
 describe("skill prose contracts (S19, S20, S22, S23, S24, S26)", () => {
