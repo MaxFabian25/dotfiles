@@ -23,10 +23,9 @@ const SyncState = Schema.Struct({
   digest: Schema.String,
   schemaVersion: Schema.String,
 });
-const decodeSyncState = Schema.decodeUnknownResult(
-  Schema.fromJsonString(SyncState),
-  { onExcessProperty: "error" },
-);
+const decodeSyncState = Schema.decodeResult(Schema.fromJsonString(SyncState), {
+  onExcessProperty: "error",
+});
 
 export interface AgentBunShimResult {
   readonly patchedRoots: ReadonlyArray<string>;
@@ -61,7 +60,35 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
 
 function isStrictlyInside(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
-  return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel);
+  return (
+    rel.length > 0 &&
+    rel !== ".." &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  );
+}
+
+function validateSubpathKey(subpathKey: string): ReadonlyArray<string> | null {
+  if (!subpathKey.startsWith("./")) {
+    return null;
+  }
+  const subpathRel = subpathKey.slice(2);
+  if (
+    subpathRel.length === 0 ||
+    subpathRel.includes("\\") ||
+    subpathRel.endsWith("/")
+  ) {
+    return null;
+  }
+  const segments = subpathRel.split("/");
+  if (
+    segments.some(
+      (segment) => segment.length === 0 || segment === "." || segment === "..",
+    )
+  ) {
+    return null;
+  }
+  return segments;
 }
 
 function validatePackageName(
@@ -91,10 +118,19 @@ function resolveExportTarget(entry: unknown): string | null {
   if (Predicate.isString(entry)) {
     return entry;
   }
+  if (Array.isArray(entry)) {
+    for (const candidate of entry) {
+      const resolved = resolveExportTarget(candidate);
+      if (resolved !== null) {
+        return resolved;
+      }
+    }
+    return null;
+  }
   if (!isRecordObject(entry)) {
     return null;
   }
-  for (const condition of ["import", "default"] as const) {
+  for (const condition of ["bun", "import", "node", "default"] as const) {
     if (Object.hasOwn(entry, condition)) {
       const resolved = resolveExportTarget(entry[condition]);
       if (resolved !== null) {
@@ -103,6 +139,44 @@ function resolveExportTarget(entry: unknown): string | null {
     }
   }
   return null;
+}
+
+function inspectExportsField(exportsField: unknown): {
+  readonly rootExport: unknown;
+  readonly subpathEntries: Array<readonly [string, unknown]>;
+} {
+  let rootExport: unknown = undefined;
+  const subpathEntries: Array<readonly [string, unknown]> = [];
+  if (Predicate.isString(exportsField) || Array.isArray(exportsField)) {
+    rootExport = exportsField;
+  } else if (isRecordObject(exportsField)) {
+    const keys = Object.keys(exportsField);
+    const isSubpathMap = keys.some((key) => key.startsWith("."));
+    if (isSubpathMap) {
+      rootExport = Object.hasOwn(exportsField, ".")
+        ? exportsField["."]
+        : undefined;
+      for (const key of keys) {
+        if (
+          key === "." ||
+          key === "./package.json" ||
+          !key.startsWith("./") ||
+          key.includes("*")
+        ) {
+          continue;
+        }
+        subpathEntries.push([key, exportsField[key]]);
+      }
+    } else {
+      rootExport = exportsField;
+    }
+  }
+  // Shallowest subpaths first so parent shims (e.g. ./ui) exist before nested ones (e.g. ./ui/testing).
+  subpathEntries.sort(([a], [b]) => {
+    const depthDiff = a.split("/").length - b.split("/").length;
+    return depthDiff !== 0 ? depthDiff : compareCodeUnits(a, b);
+  });
+  return { rootExport, subpathEntries };
 }
 
 function validateTargetInsidePackage(
@@ -187,6 +261,27 @@ function isOwnedShimDirectory(subpathDir: string): boolean {
   }
 }
 
+function isOnlyOwnedShimsOrEmpty(dir: string): boolean {
+  const stat = lstatOrAbsent(dir);
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) {
+    return false;
+  }
+  if (isOwnedShimDirectory(dir)) {
+    return true;
+  }
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    return entries.every(
+      (entry) =>
+        !entry.isSymbolicLink() &&
+        entry.isDirectory() &&
+        isOnlyOwnedShimsOrEmpty(path.join(dir, entry.name)),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function hasUnsafeAncestor(pkgRoot: string, subpathDir: string): boolean {
   const rel = path.relative(pkgRoot, subpathDir);
   const parts = rel.split(path.sep);
@@ -206,9 +301,7 @@ function hasUnsafeAncestor(pkgRoot: string, subpathDir: string): boolean {
 }
 
 function toPosixRelative(fromDir: string, targetFile: string): string {
-  const fromPosix = fromDir.split(path.sep).join("/");
-  const targetPosix = targetFile.split(path.sep).join("/");
-  const rel = path.posix.relative(fromPosix, targetPosix);
+  const rel = path.relative(fromDir, targetFile).split(path.sep).join("/");
   return rel.startsWith(".") ? rel : `./${rel}`;
 }
 
@@ -223,6 +316,16 @@ export const materializeNodePathShims = Effect.fn("materializeNodePathShims")(
     const patchedRoots: Array<string> = [];
     const writtenSubpaths: Array<string> = [];
     const skippedSubpaths: Array<string> = [];
+    if (packageNames.length === 0) {
+      return { patchedRoots, writtenSubpaths, skippedSubpaths };
+    }
+    const realNodeModulesRoot = yield* Effect.try({
+      try: () => fs.realpathSync(nodeModulesRoot),
+      catch: (error) =>
+        new AgentBunError({
+          message: `${nodeModulesRoot}: cannot resolve node_modules directory: ${osErrorText(error)}`,
+        }),
+    });
 
     for (const packageName of packageNames) {
       const segments = validatePackageName(packageName);
@@ -244,40 +347,30 @@ export const materializeNodePathShims = Effect.fn("materializeNodePathShims")(
             message: `${pkgLinkPath}: cannot resolve installed package: ${osErrorText(error)}`,
           }),
       });
+      if (!isStrictlyInside(realNodeModulesRoot, pkgRoot)) {
+        return yield* new AgentBunError({
+          message: `Package ${JSON.stringify(packageName)} resolves via symlink outside node_modules`,
+        });
+      }
       const pkgJsonPath = path.join(pkgRoot, "package.json");
+      const pkgJsonStat = lstatOrAbsent(pkgJsonPath);
+      if (
+        pkgJsonStat === undefined ||
+        pkgJsonStat.isSymbolicLink() ||
+        !pkgJsonStat.isFile()
+      ) {
+        return yield* new AgentBunError({
+          message: `${pkgJsonPath}: package.json must be a regular non-symlink file inside the package root`,
+        });
+      }
       const pkg = yield* parseJsonObjectFile(pkgJsonPath);
       if (!Object.hasOwn(pkg, "exports") || pkg["exports"] === undefined) {
         continue;
       }
 
-      const exportsField = pkg["exports"];
-      let rootExport: unknown = undefined;
-      const subpathEntries: Array<readonly [string, unknown]> = [];
-
-      if (Predicate.isString(exportsField)) {
-        rootExport = exportsField;
-      } else if (isRecordObject(exportsField)) {
-        const keys = Object.keys(exportsField);
-        const isSubpathMap = keys.some((key) => key.startsWith("."));
-        if (isSubpathMap) {
-          rootExport = Object.hasOwn(exportsField, ".")
-            ? exportsField["."]
-            : undefined;
-          for (const key of keys) {
-            if (
-              key === "." ||
-              key === "./package.json" ||
-              !key.startsWith("./") ||
-              key.includes("*")
-            ) {
-              continue;
-            }
-            subpathEntries.push([key, exportsField[key]]);
-          }
-        } else {
-          rootExport = exportsField;
-        }
-      }
+      const { rootExport, subpathEntries } = inspectExportsField(
+        pkg["exports"],
+      );
 
       const existingMain = pkg["main"];
       const hasStringMain =
@@ -312,20 +405,15 @@ export const materializeNodePathShims = Effect.fn("materializeNodePathShims")(
         }
       }
 
-      // Shallowest subpaths first so parent shims (e.g. ./ui) exist before nested ones (e.g. ./ui/testing).
-      subpathEntries.sort(([a], [b]) => {
-        const depthDiff = a.split("/").length - b.split("/").length;
-        return depthDiff !== 0 ? depthDiff : compareCodeUnits(a, b);
-      });
-
       for (const [subpathKey, entry] of subpathEntries) {
-        const subpathRel = subpathKey.slice(2);
-        if (subpathRel.length === 0 || subpathRel.includes("\\")) {
+        const subpathSegments = validateSubpathKey(subpathKey);
+        if (subpathSegments === null) {
           return yield* new AgentBunError({
             message: `${packageName}: invalid export subpath ${JSON.stringify(subpathKey)}`,
           });
         }
-        const subpathDir = path.resolve(pkgRoot, ...subpathRel.split("/"));
+        const subpathRel = subpathSegments.join("/");
+        const subpathDir = path.resolve(pkgRoot, ...subpathSegments);
         if (!isStrictlyInside(pkgRoot, subpathDir)) {
           return yield* new AgentBunError({
             message: `${packageName}: export subpath ${JSON.stringify(subpathKey)} escapes package root`,
@@ -349,7 +437,7 @@ export const materializeNodePathShims = Effect.fn("materializeNodePathShims")(
           if (
             existingStat.isSymbolicLink() ||
             !existingStat.isDirectory() ||
-            !isOwnedShimDirectory(subpathDir)
+            !isOnlyOwnedShimsOrEmpty(subpathDir)
           ) {
             skippedSubpaths.push(`${packageName}/${subpathRel}`);
             continue;
@@ -413,37 +501,100 @@ function readSyncState(statePath: string): typeof SyncState.Type | null {
   }
 }
 
-function checkDeclaredDepsHaveMain(
+function checkDeclaredDepsReady(
   nodeModulesDir: string,
   packageNames: ReadonlyArray<string>,
 ): string | null {
+  if (packageNames.length === 0) {
+    return null;
+  }
   const nodeModulesRoot = path.resolve(nodeModulesDir);
+  let realNodeModulesRoot: string;
+  try {
+    realNodeModulesRoot = fs.realpathSync(nodeModulesRoot);
+  } catch {
+    return "missing node_modules directory";
+  }
   for (const packageName of packageNames) {
     const segments = validatePackageName(packageName);
     if (segments === null) {
       return `invalid dependency name ${JSON.stringify(packageName)}`;
     }
-    const pkgDir = path.resolve(nodeModulesRoot, ...segments);
-    if (!isStrictlyInside(nodeModulesRoot, pkgDir)) {
+    const pkgLinkPath = path.resolve(nodeModulesRoot, ...segments);
+    if (!isStrictlyInside(nodeModulesRoot, pkgLinkPath)) {
       return `dependency ${JSON.stringify(packageName)} resolves outside node_modules`;
     }
-    const pkgJsonPath = path.join(pkgDir, "package.json");
-    if (!isFile(pkgJsonPath)) {
+    let pkgRoot: string;
+    try {
+      pkgRoot = fs.realpathSync(pkgLinkPath);
+    } catch {
       return `missing installed package ${packageName}`;
     }
+    if (!isStrictlyInside(realNodeModulesRoot, pkgRoot)) {
+      return `dependency ${JSON.stringify(packageName)} resolves via symlink outside node_modules`;
+    }
+    const pkgJsonPath = path.join(pkgRoot, "package.json");
+    const pkgJsonStat = lstatOrAbsent(pkgJsonPath);
+    if (
+      pkgJsonStat === undefined ||
+      pkgJsonStat.isSymbolicLink() ||
+      !pkgJsonStat.isFile()
+    ) {
+      return `missing installed package ${packageName}`;
+    }
+    let parsed: Record<string, unknown>;
     try {
-      const parsed: unknown = JSON.parse(
+      const raw: unknown = JSON.parse(
         utf8(new Uint8Array(fs.readFileSync(pkgJsonPath))),
       );
-      if (
-        !isRecordObject(parsed) ||
-        !Predicate.isString(parsed["main"]) ||
-        parsed["main"].length === 0
-      ) {
-        return `missing string main in node_modules/${packageName}/package.json`;
+      if (!isRecordObject(raw)) {
+        return `unreadable node_modules/${packageName}/package.json`;
       }
+      parsed = raw;
     } catch {
       return `unreadable node_modules/${packageName}/package.json`;
+    }
+    if (!Object.hasOwn(parsed, "exports") || parsed["exports"] === undefined) {
+      continue;
+    }
+    const { rootExport, subpathEntries } = inspectExportsField(
+      parsed["exports"],
+    );
+    if (rootExport !== undefined && resolveExportTarget(rootExport) !== null) {
+      if (!Predicate.isString(parsed["main"]) || parsed["main"].length === 0) {
+        return `missing string main in node_modules/${packageName}/package.json`;
+      }
+    }
+    for (const [subpathKey, entry] of subpathEntries) {
+      const subpathSegments = validateSubpathKey(subpathKey);
+      if (subpathSegments === null) {
+        return `invalid export subpath ${JSON.stringify(subpathKey)} in ${packageName}`;
+      }
+      const target = resolveExportTarget(entry);
+      if (target === null) {
+        continue;
+      }
+      const subpathRel = subpathSegments.join("/");
+      const subpathDir = path.resolve(pkgRoot, ...subpathSegments);
+      if (!isStrictlyInside(pkgRoot, subpathDir)) {
+        return `export subpath ${JSON.stringify(subpathKey)} escapes ${packageName}`;
+      }
+      if (hasUnsafeAncestor(pkgRoot, subpathDir)) {
+        continue;
+      }
+      const existingStat = lstatOrAbsent(subpathDir);
+      if (existingStat === undefined) {
+        return `missing subpath shim ${packageName}/${subpathRel}`;
+      }
+      if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+        continue;
+      }
+      if (isOwnedShimDirectory(subpathDir)) {
+        continue;
+      }
+      if (isOnlyOwnedShimsOrEmpty(subpathDir)) {
+        return `missing subpath shim ${packageName}/${subpathRel}`;
+      }
     }
   }
   return null;
@@ -553,7 +704,7 @@ export const syncAgentBun = Effect.fn("syncAgentBun")(function* (
     currentState !== null &&
     currentState.digest === digest &&
     currentState.schemaVersion === AGENT_BUN_SHIM_SCHEMA_VERSION;
-  const depProblem = checkDeclaredDepsHaveMain(nodeModulesDir, packageNames);
+  const depProblem = checkDeclaredDepsReady(nodeModulesDir, packageNames);
 
   if (stateMatches && depProblem === null) {
     return {
@@ -579,6 +730,8 @@ export const syncAgentBun = Effect.fn("syncAgentBun")(function* (
   yield* Effect.try({
     try: () => {
       fs.mkdirSync(targetDir, { recursive: true });
+      // Invalidate any prior sync state before mutating targetDir so interrupted repairs always retry.
+      fs.rmSync(statePath, { force: true });
       writeAtomicFileSync(path.join(targetDir, "package.json"), pkgBytes, {
         tempPrefix: ".agent-bun-pkg-",
       });

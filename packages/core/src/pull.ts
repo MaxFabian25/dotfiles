@@ -1352,7 +1352,8 @@ function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
 
 /** Pull reviewed dotfiles releases and reconcile this device, in pull.py's order: the lock, the update, the clean
  * check, the tools and optional client install record refresh before an applying sync, the sync, the agent bundle
- * (on --apply when the private checkout defines scripts/deliver-agent.ts), the home files, POSIX hook reconciliation
+ * (on --apply when the private checkout defines scripts/deliver-agent.ts), the home files, agent-bun (when the
+ * private checkout is present and ~/.config/agent-bun/{package.json,bun.lock} exists), POSIX hook reconciliation
  * (on --apply when the private checkout defines scripts/reconcile-hooks.ts) and MCP servers after a sync that nothing
  * blocked, and after an applied sync the tools, optional client install record refresh, the release receipt and the
  * sweep of old plugin builds. Never fails: a stop is an ending with status 3 that names its reason. */

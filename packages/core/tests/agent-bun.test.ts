@@ -213,7 +213,7 @@ describe("materializeNodePathShims", () => {
       fakeHome,
     );
     expect(afterSubpath.exitCode).toBe(0);
-    const parsed = Schema.decodeUnknownSync(
+    const parsed = Schema.decodeSync(
       Schema.fromJsonString(
         Schema.Struct({
           rootValue: Schema.String,
@@ -369,6 +369,218 @@ describe("materializeNodePathShims", () => {
       Effect.result(materializeNodePathShims(nodeModulesDir, ["bad-target"])),
     );
     expect(Result.isFailure(badTargetResult)).toBe(true);
+
+    // 5. Non-normalized subpath keys (.. or empty segments) are rejected
+    const pkgDotDot = path.join(nodeModulesDir, "bad-dotdot");
+    fs.mkdirSync(path.join(pkgDotDot, "dist"), { recursive: true });
+    fs.writeFileSync(path.join(pkgDotDot, "dist", "index.js"), "export {};\n");
+    fs.writeFileSync(
+      path.join(pkgDotDot, "package.json"),
+      JSON.stringify({
+        name: "bad-dotdot",
+        exports: {
+          ".": "./dist/index.js",
+          "./a/../testing": "./dist/index.js",
+        },
+      }),
+    );
+    const badDotDotResult = await Effect.runPromise(
+      Effect.result(materializeNodePathShims(nodeModulesDir, ["bad-dotdot"])),
+    );
+    expect(Result.isFailure(badDotDotResult)).toBe(true);
+
+    const pkgEmptySeg = path.join(nodeModulesDir, "bad-empty-seg");
+    fs.mkdirSync(path.join(pkgEmptySeg, "dist"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgEmptySeg, "dist", "index.js"),
+      "export {};\n",
+    );
+    fs.writeFileSync(
+      path.join(pkgEmptySeg, "package.json"),
+      JSON.stringify({
+        name: "bad-empty-seg",
+        exports: {
+          ".": "./dist/index.js",
+          "./a//testing": "./dist/index.js",
+        },
+      }),
+    );
+    const badEmptySegResult = await Effect.runPromise(
+      Effect.result(
+        materializeNodePathShims(nodeModulesDir, ["bad-empty-seg"]),
+      ),
+    );
+    expect(Result.isFailure(badEmptySegResult)).toBe(true);
+
+    // 6. Legitimate entry literally named ..foo inside pkgRoot is allowed
+    const pkgDoubleDotName = path.join(nodeModulesDir, "dotdot-name");
+    fs.mkdirSync(path.join(pkgDoubleDotName, "..foo"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDoubleDotName, "..foo", "index.js"),
+      "export const ok = 1;\n",
+    );
+    fs.writeFileSync(
+      path.join(pkgDoubleDotName, "package.json"),
+      JSON.stringify({
+        name: "dotdot-name",
+        type: "module",
+        exports: { ".": "./..foo/index.js" },
+      }),
+    );
+    const dotDotOk = await Effect.runPromise(
+      materializeNodePathShims(nodeModulesDir, ["dotdot-name"]),
+    );
+    expect(dotDotOk.patchedRoots).toEqual(["dotdot-name"]);
+  });
+
+  test("rejects node_modules symlinks escaping node_modules and symlinked package.json, while allowing in-node_modules symlinks", async () => {
+    const sandbox = makeTempDir("dotfiles-agent-bun-symlink-");
+    const nodeModulesDir = path.join(sandbox, "env", "node_modules");
+    fs.mkdirSync(nodeModulesDir, { recursive: true });
+
+    // 1. Out-of-node_modules symlink: rejected and target package.json stays untouched
+    const outsidePkg = path.join(sandbox, "outside-pkg");
+    fs.mkdirSync(path.join(outsidePkg, "dist"), { recursive: true });
+    fs.writeFileSync(
+      path.join(outsidePkg, "dist", "index.js"),
+      "export const v = 1;\n",
+    );
+    const outsidePkgJsonPath = path.join(outsidePkg, "package.json");
+    const originalOutsidePkgJson = `${JSON.stringify({ name: "ext-pkg", type: "module", exports: { ".": "./dist/index.js", "./sub": "./dist/index.js" } }, null, 2)}\n`;
+    fs.writeFileSync(outsidePkgJsonPath, originalOutsidePkgJson, "utf8");
+    fs.symlinkSync(
+      outsidePkg,
+      path.join(nodeModulesDir, "ext-pkg"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    const escapeResult = await Effect.runPromise(
+      Effect.result(materializeNodePathShims(nodeModulesDir, ["ext-pkg"])),
+    );
+    expect(Result.isFailure(escapeResult)).toBe(true);
+    if (Result.isFailure(escapeResult)) {
+      expect(escapeResult.failure.message).toContain("outside node_modules");
+    }
+    expect(fs.readFileSync(outsidePkgJsonPath, "utf8")).toBe(
+      originalOutsidePkgJson,
+    );
+    expect(fs.existsSync(path.join(outsidePkg, "sub"))).toBe(false);
+
+    // 2. Symlinked package.json inside package dir: rejected
+    const symPkgDir = path.join(nodeModulesDir, "sym-pkg-json");
+    fs.mkdirSync(path.join(symPkgDir, "dist"), { recursive: true });
+    fs.writeFileSync(path.join(symPkgDir, "dist", "index.js"), "export {};\n");
+    fs.symlinkSync(outsidePkgJsonPath, path.join(symPkgDir, "package.json"));
+    const symPkgJsonResult = await Effect.runPromise(
+      Effect.result(materializeNodePathShims(nodeModulesDir, ["sym-pkg-json"])),
+    );
+    expect(Result.isFailure(symPkgJsonResult)).toBe(true);
+    if (Result.isFailure(symPkgJsonResult)) {
+      expect(symPkgJsonResult.failure.message).toContain("non-symlink file");
+    }
+
+    // 3. In-node_modules symlink (Bun isolated store .bun/<pkg>/node_modules/<pkg>): allowed
+    const storePkgDir = path.join(
+      nodeModulesDir,
+      ".bun",
+      "isolated-pkg@1.0.0",
+      "node_modules",
+      "isolated-pkg",
+    );
+    fs.mkdirSync(path.join(storePkgDir, "dist"), { recursive: true });
+    fs.writeFileSync(
+      path.join(storePkgDir, "dist", "index.js"),
+      "export const isolated = true;\n",
+    );
+    fs.writeFileSync(
+      path.join(storePkgDir, "package.json"),
+      JSON.stringify({
+        name: "isolated-pkg",
+        type: "module",
+        exports: { ".": "./dist/index.js" },
+      }),
+    );
+    fs.symlinkSync(
+      storePkgDir,
+      path.join(nodeModulesDir, "isolated-pkg"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const inStoreResult = await Effect.runPromise(
+      materializeNodePathShims(nodeModulesDir, ["isolated-pkg"]),
+    );
+    expect(inStoreResult.patchedRoots).toEqual(["isolated-pkg"]);
+  });
+
+  test("resolves bun, node, and array fallback export conditions under --install=disable", async () => {
+    const sandbox = makeTempDir("dotfiles-agent-bun-conditions-");
+    const nodeModulesDir = path.join(sandbox, "env", "node_modules");
+    const workDir = path.join(sandbox, "isolated-cwd");
+    const fakeHome = path.join(sandbox, "home");
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.mkdirSync(fakeHome, { recursive: true });
+
+    const pkgDir = path.join(nodeModulesDir, "cond-pkg");
+    fs.mkdirSync(path.join(pkgDir, "dist"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, "dist", "bun.js"),
+      'export const src = "bun";\n',
+    );
+    fs.writeFileSync(
+      path.join(pkgDir, "dist", "node.js"),
+      'export const src = "node";\n',
+    );
+    fs.writeFileSync(
+      path.join(pkgDir, "dist", "array.js"),
+      'export const src = "array";\n',
+    );
+    fs.writeFileSync(
+      path.join(pkgDir, "package.json"),
+      JSON.stringify({
+        name: "cond-pkg",
+        type: "module",
+        exports: {
+          ".": { bun: "./dist/bun.js", node: "./dist/node.js" },
+          "./node-only": { node: { import: "./dist/node.js" } },
+          "./arr": [
+            { types: "./dist/arr.d.ts" },
+            { import: "./dist/array.js" },
+          ],
+        },
+      }),
+    );
+
+    const shims = await Effect.runPromise(
+      materializeNodePathShims(nodeModulesDir, ["cond-pkg"]),
+    );
+    expect(shims.patchedRoots).toEqual(["cond-pkg"]);
+    expect(shims.writtenSubpaths).toEqual([
+      "cond-pkg/arr",
+      "cond-pkg/node-only",
+    ]);
+
+    const probe = path.join(workDir, "probe.ts");
+    fs.writeFileSync(
+      probe,
+      [
+        'import { src as rootSrc } from "cond-pkg";',
+        'import { src as nodeSrc } from "cond-pkg/node-only";',
+        'import { src as arrSrc } from "cond-pkg/arr";',
+        "console.log(JSON.stringify({ rootSrc, nodeSrc, arrSrc }));",
+      ].join("\n"),
+    );
+    const run = runIsolatedScript(probe, workDir, nodeModulesDir, fakeHome);
+    expect(run.exitCode).toBe(0);
+    const out = Schema.decodeSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          rootSrc: Schema.String,
+          nodeSrc: Schema.String,
+          arrSrc: Schema.String,
+        }),
+      ),
+      { onExcessProperty: "error" },
+    )(run.stdout.toString());
+    expect(out).toEqual({ rootSrc: "bun", nodeSrc: "node", arrSrc: "array" });
   });
 });
 
@@ -440,7 +652,7 @@ describe("syncAgentBun", () => {
     expect(installCount).toBe(1);
     expect(first.shims?.patchedRoots).toEqual(["fake-effect"]);
     const targetDir = path.join(home, ".local", "share", "agent-bun");
-    const stateJson = Schema.decodeUnknownSync(
+    const stateJson = Schema.decodeSync(
       Schema.fromJsonString(
         Schema.Struct({
           digest: Schema.String,
@@ -479,7 +691,7 @@ describe("syncAgentBun", () => {
       "package.json",
     );
     const parsedInstalled = {
-      ...Schema.decodeUnknownSync(
+      ...Schema.decodeSync(
         Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
         { onExcessProperty: "error" },
       )(fs.readFileSync(installedPkgJson, "utf8")),
@@ -501,14 +713,163 @@ describe("syncAgentBun", () => {
     );
     expect(repaired?.status).toBe("synced");
     expect(installCount).toBe(3);
-    const repairedPkg = Schema.decodeUnknownSync(
+    const repairedPkg = Schema.decodeSync(
       Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
       { onExcessProperty: "error" },
     )(fs.readFileSync(installedPkgJson, "utf8"));
     expect(repairedPkg["main"]).toBe("./dist/index.js");
+
+    // 6. Missing subpath shim (leaf package.json deleted leaving empty dir, and parent shim deleted with nested child intact)
+    const testingShimJson = path.join(
+      targetDir,
+      "node_modules",
+      "fake-effect",
+      "testing",
+      "package.json",
+    );
+    fs.rmSync(testingShimJson);
+    const checkMissingSubpath = await Effect.runPromise(
+      syncAgentBun(home, { apply: false, install: fakeInstall }),
+    );
+    expect(checkMissingSubpath?.status).toBe("pending");
+    expect(checkMissingSubpath?.reason).toContain(
+      "missing subpath shim fake-effect/testing",
+    );
+    const repairedSubpath = await Effect.runPromise(
+      syncAgentBun(home, { apply: true, install: fakeInstall }),
+    );
+    expect(repairedSubpath?.status).toBe("synced");
+    expect(fs.existsSync(testingShimJson)).toBe(true);
+
+    const uiShimJson = path.join(
+      targetDir,
+      "node_modules",
+      "fake-effect",
+      "ui",
+      "package.json",
+    );
+    fs.rmSync(uiShimJson);
+    const checkMissingParentShim = await Effect.runPromise(
+      syncAgentBun(home, { apply: false, install: fakeInstall }),
+    );
+    expect(checkMissingParentShim?.status).toBe("pending");
+    expect(checkMissingParentShim?.reason).toContain(
+      "missing subpath shim fake-effect/ui",
+    );
+    // Repair without deleting node_modules (simulating bun install leaving shim dirs intact)
+    const noopInstall = () => Effect.void;
+    const repairedParentShim = await Effect.runPromise(
+      syncAgentBun(home, { apply: true, install: noopInstall }),
+    );
+    expect(repairedParentShim?.status).toBe("synced");
+    expect(fs.existsSync(uiShimJson)).toBe(true);
   });
 
-  test("propagates install subprocess failure output and enforces timeout", async () => {
+  test("stays idempotent for no-exports and subpath-only packages, and invalidates .sync-state.json on mid-repair failure", async () => {
+    const home = makeTempDir("dotfiles-agent-bun-edge-");
+    const configDir = path.join(home, ".config", "agent-bun");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(configDir, "package.json"),
+      JSON.stringify({
+        name: "agent-bun",
+        dependencies: {
+          "@types/fake": "1.0.0",
+          "subpath-only": "1.0.0",
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(configDir, "bun.lock"),
+      '{"lockfileVersion":1}\n',
+    );
+
+    let installCalls = 0;
+    const installDeps = (targetDir: string) =>
+      Effect.sync(() => {
+        installCalls += 1;
+        const typesDir = path.join(targetDir, "node_modules", "@types", "fake");
+        fs.mkdirSync(typesDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(typesDir, "package.json"),
+          JSON.stringify({ name: "@types/fake", types: "index.d.ts" }),
+        );
+
+        const subpathPkg = path.join(targetDir, "node_modules", "subpath-only");
+        fs.mkdirSync(path.join(subpathPkg, "dist"), { recursive: true });
+        fs.writeFileSync(
+          path.join(subpathPkg, "dist", "cli.js"),
+          "export const cli = true;\n",
+        );
+        fs.writeFileSync(
+          path.join(subpathPkg, "package.json"),
+          JSON.stringify({
+            name: "subpath-only",
+            type: "module",
+            exports: { "./cli": "./dist/cli.js" },
+          }),
+        );
+      });
+
+    const synced = await Effect.runPromise(
+      syncAgentBun(home, { apply: true, install: installDeps }),
+    );
+    expect(synced?.status).toBe("synced");
+    expect(installCalls).toBe(1);
+
+    // Check and apply must both report up-to-date even though neither package has a root main.
+    const checkAfter = await Effect.runPromise(
+      syncAgentBun(home, { apply: false, install: installDeps }),
+    );
+    expect(checkAfter?.status).toBe("up-to-date");
+    const applyAfter = await Effect.runPromise(
+      syncAgentBun(home, { apply: true, install: installDeps }),
+    );
+    expect(applyAfter?.status).toBe("up-to-date");
+    expect(installCalls).toBe(1);
+
+    // Mid-repair failure invalidates .sync-state.json so the next run never falsely reports up-to-date.
+    const targetDir = path.join(home, ".local", "share", "agent-bun");
+    fs.rmSync(
+      path.join(
+        targetDir,
+        "node_modules",
+        "subpath-only",
+        "cli",
+        "package.json",
+      ),
+    );
+    const brokenInstall = (dir: string) =>
+      Effect.sync(() => {
+        // Restore valid cli shim on disk? No: inject a traversal export so materializeNodePathShims fails mid-way.
+        const subpathPkg = path.join(dir, "node_modules", "subpath-only");
+        fs.writeFileSync(
+          path.join(subpathPkg, "package.json"),
+          JSON.stringify({
+            name: "subpath-only",
+            type: "module",
+            exports: {
+              "./cli": "./dist/cli.js",
+              "./bad": "../../escape.js",
+            },
+          }),
+        );
+      });
+    const failedRepair = await Effect.runPromise(
+      Effect.result(
+        syncAgentBun(home, { apply: true, install: brokenInstall }),
+      ),
+    );
+    expect(Result.isFailure(failedRepair)).toBe(true);
+    expect(fs.existsSync(path.join(targetDir, ".sync-state.json"))).toBe(false);
+
+    const checkAfterFailure = await Effect.runPromise(
+      syncAgentBun(home, { apply: false, install: installDeps }),
+    );
+    expect(checkAfterFailure?.status).toBe("pending");
+  });
+
+  test("propagates install subprocess failure output, spawn errors, and enforces timeout", async () => {
     const home = makeTempDir("dotfiles-agent-bun-errors-");
     const configDir = path.join(home, ".config", "agent-bun");
     fs.mkdirSync(configDir, { recursive: true });
@@ -520,6 +881,19 @@ describe("syncAgentBun", () => {
       path.join(configDir, "bun.lock"),
       '{"lockfileVersion":1}\n',
     );
+
+    const spawnFailed = await Effect.runPromise(
+      Effect.result(
+        syncAgentBun(home, {
+          apply: true,
+          installCommand: [path.join(home, "definitely-missing-binary")],
+        }),
+      ),
+    );
+    expect(Result.isFailure(spawnFailed)).toBe(true);
+    if (Result.isFailure(spawnFailed)) {
+      expect(spawnFailed.failure.message).toContain("did not start");
+    }
 
     const failed = await Effect.runPromise(
       Effect.result(

@@ -50,7 +50,7 @@ duckdb = "2.0.1"
 
 [env]
 # Activate the agent shell environment in non-interactive bash shells without touching interactive terminals or overriding caller BASH_ENV.
-BASH_ENV = "{% if env.BASH_ENV %}{{ env.BASH_ENV }}{% else %}{{ config_root }}/.config/agent-env/bash-env{% endif %}"
+BASH_ENV = "{% if env.BASH_ENV is defined %}{{ env.BASH_ENV }}{% else %}{{ config_root }}/.config/agent-env/bash-env{% endif %}"
 
 # Keep the selected npm ahead of Node's bundled npm, including after directory changes.
 # mise resolves an empty entry to config_root, the home folder here, so the else branch names a missing folder.

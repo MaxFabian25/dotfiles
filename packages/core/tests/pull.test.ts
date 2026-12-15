@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { LockHeldError, ProcessLock, processStart } from "@dotfiles/platform";
 import { Effect, Layer, Result, Schema } from "effect";
 import {
+  AgentBunError,
   clean,
   Ending,
   fetchOrigin,
@@ -2437,5 +2438,90 @@ describe("the Bun sync step", () => {
       detail: "config or lockfile changed",
     });
     expect(installCalls).toBe(1);
+  });
+
+  test("pull withholds last-applied.json on agent-bun failure, and skips agent-bun on public-only or home-files failure", async () => {
+    // 1. Failing agent-bun step returns exit 1, records failure/attention, and withholds last-applied.json
+    const pFail = pair();
+    commit(
+      pFail.private,
+      "config/agent-env/home/.config/agent-bun/package.json",
+      `${JSON.stringify({ name: "agent-bun", dependencies: { "fake-effect": "1.0.0" } }, null, 2)}\n`,
+    );
+    commit(
+      pFail.private,
+      "config/agent-env/home/.config/agent-bun/bun.lock",
+      '{"lockfileVersion":1}\n',
+    );
+    const heardFail = listener();
+    const failEnding = await runPull(pFail, {
+      runId: runIdOf("agent-bun-fail"),
+      apply: true,
+      heard: heardFail,
+      agentBunInstall: () =>
+        Effect.fail(new AgentBunError({ message: "simulated install boom" })),
+    });
+    expect(failEnding.exitCode).toBe(1);
+    expect(
+      failEnding.steps.find(({ step }) => step === "agent-bun")?.outcome,
+    ).toBe("failed");
+    const failRun = readPullRun(pFail, "agent-bun-fail");
+    if (failRun.status === "running") {
+      throw new Error("expected finished pull run receipt");
+    }
+    expect(failRun.attention.some(({ step }) => step === "agent-bun")).toBe(
+      true,
+    );
+    expect(heardFail.err.join("\n")).toContain("agent-bun dependency sync");
+    expect(fs.existsSync(pFail.receipt)).toBe(false);
+
+    // 2. --public-only (privateRoot: null) skips agent-bun even when ~/.config/agent-bun exists in home
+    const pPub = pair();
+    const pubConfigDir = path.join(pPub.home, ".config", "agent-bun");
+    fs.mkdirSync(pubConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pubConfigDir, "package.json"),
+      '{"name":"agent-bun","dependencies":{}}\n',
+    );
+    fs.writeFileSync(path.join(pubConfigDir, "bun.lock"), "{}\n");
+    let pubInstallCalls = 0;
+    const pubEnding = await runPull(pPub, {
+      apply: true,
+      privateRoot: null,
+      agentBunInstall: () =>
+        Effect.sync(() => {
+          pubInstallCalls += 1;
+        }),
+    });
+    expect(pubEnding.exitCode).toBe(0);
+    expect(pubInstallCalls).toBe(0);
+    expect(pubEnding.steps.some(({ step }) => step === "agent-bun")).toBe(
+      false,
+    );
+
+    // 3. When home-files fails, agent-bun does not run
+    const pHomeFail = pair();
+    const homeFailConfigDir = path.join(pHomeFail.home, ".config", "agent-bun");
+    fs.mkdirSync(homeFailConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(homeFailConfigDir, "package.json"),
+      '{"name":"agent-bun","dependencies":{}}\n',
+    );
+    fs.writeFileSync(path.join(homeFailConfigDir, "bun.lock"), "{}\n");
+    fs.mkdirSync(pHomeFail.state, { recursive: true });
+    fs.writeFileSync(path.join(pHomeFail.state, "home-files.json"), "{invalid");
+    let gatedInstallCalls = 0;
+    const homeFailEnding = await runPull(pHomeFail, {
+      apply: true,
+      agentBunInstall: () =>
+        Effect.sync(() => {
+          gatedInstallCalls += 1;
+        }),
+    });
+    expect(homeFailEnding.exitCode).toBe(1);
+    expect(gatedInstallCalls).toBe(0);
+    expect(homeFailEnding.steps.some(({ step }) => step === "agent-bun")).toBe(
+      false,
+    );
   });
 });

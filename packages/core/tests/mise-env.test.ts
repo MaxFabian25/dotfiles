@@ -247,6 +247,20 @@ describe("MiseEnvironmentTests", () => {
           throw new Error("mise env --json did not return an object");
         }
         expect(presetOut["BASH_ENV"]).toBe(preset);
+
+        // 3. Explicit empty BASH_ENV="" is preserved rather than overwritten
+        const emptyResult = Bun.spawnSync([MISE, "env", "--json"], {
+          cwd: home,
+          env: { ...baseEnv, BASH_ENV: "" },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(emptyResult.exitCode).toBe(0);
+        const emptyOut: unknown = JSON.parse(emptyResult.stdout.toString());
+        if (!isPlainRecord(emptyOut)) {
+          throw new Error("mise env --json did not return an object");
+        }
+        expect(emptyOut["BASH_ENV"]).toBe("");
       } finally {
         fs.rmSync(folder, { recursive: true, force: true });
       }
