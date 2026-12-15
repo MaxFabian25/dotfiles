@@ -1,9 +1,9 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Drive one agent-browser session's page over the Chrome DevTools Protocol, for what agent-browser's own
 // commands cannot do: real pointer presses, forced :hover states, Emulation.* settings, awaited evaluations.
 //
-//   node cdp.mjs NAME < steps.json        run each [method, params] step on NAME's current page
-//   node cdp.mjs --url WS NAME < steps.json
+//   bun --no-env-file --config=/dev/null cdp.mjs NAME < steps.json        run each [method, params] step on NAME's current page
+//   bun --no-env-file --config=/dev/null cdp.mjs --url WS NAME < steps.json
 //
 // A step is ["Domain.method", {params}] or ["sleep", ms]. Each result prints as one JSON line, and the first
 // DevTools error stops the run with exit 1. Focus emulation is on before the first step, because a headless
@@ -15,7 +15,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { devNull, homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,7 +23,7 @@ function agentBrowser(name, args) {
 	const saved = join(homedir(), '.local/state/agent-browser-sessions', `${name}.json`);
 	const [file, argv] = existsSync(saved)
 		? [process.versions.bun ? process.execPath : 'bun',
-			['--no-env-file', join(dirname(fileURLToPath(import.meta.url)), 'ab_session.mjs'), 'run', name, ...args]]
+			['--no-env-file', `--config=${devNull}`, join(dirname(fileURLToPath(import.meta.url)), 'ab_session.mjs'), 'run', name, ...args]]
 		: ['agent-browser', ['--session', name, ...args]];
 	return execFileSync(file, argv, { encoding: 'utf8' }).trim();
 }
@@ -75,7 +75,7 @@ if (import.meta.main) {
 	const urlAt = args.indexOf('--url');
 	const url = urlAt === -1 ? undefined : args.splice(urlAt, 2)[1];
 	const [name] = args;
-	const usage = 'usage: node cdp.mjs [--url WS] NAME < steps.json';
+	const usage = 'usage: bun --no-env-file --config=/dev/null cdp.mjs [--url WS] NAME < steps.json';
 	if (name === '--help' || name === '-h') {
 		console.log(usage);
 		process.exit(0);

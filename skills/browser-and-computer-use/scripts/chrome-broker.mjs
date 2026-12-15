@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // One long-lived DevTools connection to the user's Windows Chrome, shared by every agent command, so Chrome asks
 // "Allow remote debugging?" once per start and no client of its own leaves that prompt behind. Run with --help for
 // the commands.
@@ -35,7 +35,7 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import { homedir } from 'node:os';
+import { devNull, homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -52,7 +52,7 @@ const PROBE_MS = parsePositiveMs(process.env.CHROME_BROKER_PROBE_MS, 2_000);
 const BROWSER_UNAVAILABLE = 'Browser unavailable: open the approved browser and retry.';
 const HAND_OVER_S = 300;
 const HAND_OVER_MAX_S = 900;
-const USAGE = `usage: node chrome-broker.mjs start | stop | status [PAGE] | COMMAND ... [--who TASK]
+const USAGE = `usage: bun --no-env-file --config=/dev/null chrome-broker.mjs start | stop | status [PAGE] | COMMAND ... [--who TASK]
   --who TASK                     the task, as named in its windows-desktop claim (or CHROME_BROKER_WHO); start
                                  and open exit 3 while a claim runs that another task, or a nameless caller, lacks
   start                          start the broker as a systemd user unit, or report the running one
@@ -973,7 +973,7 @@ function request(socket, argv, stdin) {
 		req.on('error', (error) =>
 			reject(
 				['ENOENT', 'ECONNREFUSED'].includes(error.code)
-					? new Failure('no broker is running; start one with: node chrome-broker.mjs start')
+					? new Failure('no broker is running; start one with: bun --no-env-file --config=/dev/null chrome-broker.mjs start')
 					: error,
 			),
 		);
@@ -1014,7 +1014,20 @@ async function start() {
 		await probeDevToolsPort(portFile);
 		const launched = spawnSync(
 			'systemd-run',
-			['--user', `--unit=${unitName()}`, '--collect', '--quiet', process.execPath, SCRIPT, 'serve', '--socket', socket, '--port-file', portFile],
+			[
+				'--user',
+				`--unit=${unitName()}`,
+				'--collect',
+				'--quiet',
+				process.execPath,
+				...(process.versions.bun ? ['--no-env-file', `--config=${devNull}`] : []),
+				SCRIPT,
+				'serve',
+				'--socket',
+				socket,
+				'--port-file',
+				portFile,
+			],
 			{ encoding: 'utf8' },
 		);
 		if (launched.status !== 0) throw new Failure(`systemd-run could not start the broker: ${(launched.stderr || launched.error?.message || '').trim()}`);
