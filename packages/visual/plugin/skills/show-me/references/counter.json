@@ -1,0 +1,91 @@
+{
+  "title": "Did the timeout undo the change?",
+  "context": {
+    "source": "Simulated request and reply",
+    "date": "16 December 2026",
+    "conclusion": "Both screens say “Timed out.” If the request went missing, the counter is still 5. If the reply went missing, the service already added 2.",
+    "limits": "The retry arrives once. When the service keeps a record, it saves the result with the change and remembers it until the retry."
+  },
+  "blocks": [
+    {
+      "_tag": "Playground",
+      "title": "Retry the change",
+      "controls": [
+        {
+          "_tag": "Select",
+          "label": "Retry policy",
+          "id": "policy",
+          "display": "radio",
+          "options": [
+            {
+              "label": "No record",
+              "value": 0
+            },
+            {
+              "label": "Same ID",
+              "value": 1
+            },
+            {
+              "label": "New ID",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "id": "request",
+          "label": "If the request was lost",
+          "expr": "5 + 2"
+        },
+        {
+          "id": "reply",
+          "label": "If the reply was lost",
+          "expr": "7 + (policy == 1 ? 0 : 2)"
+        }
+      ],
+      "feedback": [
+        {
+          "when": "policy == 0",
+          "text": "Without a record, a lost reply lets the service count the change twice."
+        },
+        {
+          "when": "policy == 1",
+          "text": "With the original ID, the service adds 2 once or returns the result it saved."
+        },
+        {
+          "when": "policy == 2",
+          "text": "The new ID makes this a new request. A lost reply leads to a second change."
+        }
+      ],
+      "chart": {
+        "chartType": "hbar",
+        "ariaLabel": "Counter values for the same timeout, before and after the retry",
+        "categories": [
+          "Lost request",
+          "Lost reply"
+        ],
+        "series": [
+          {
+            "name": "At timeout",
+            "values": [
+              5,
+              7
+            ]
+          },
+          {
+            "name": "After retry",
+            "values": [
+              "request",
+              "reply"
+            ]
+          }
+        ],
+        "referenceLine": {
+          "label": "Intended result",
+          "value": 7
+        }
+      }
+    }
+  ]
+}
