@@ -1,0 +1,49 @@
+{
+  "title": "Why did the display skip fog?",
+  "context": {
+    "source": "Illustrative weather radio log",
+    "date": "16 December 2026",
+    "conclusion": "The radio switched to South before North reported fog. Both stations sent an update. Only one reached the display.",
+    "limits": "The radio listens to one station at a time. This model assumes instant delivery and no replay."
+  },
+  "blocks": [
+    {
+      "_tag": "Stepper",
+      "title": "Follow the receiver",
+      "steps": [
+        {
+          "id": "tune",
+          "label": "Tune in",
+          "summary": "The radio starts on North. The screen is blank.",
+          "code": "  Tuned   Report       Screen\n1 North   —            —"
+        },
+        {
+          "id": "switch",
+          "label": "Switch",
+          "summary": "It switches to South and stops listening to North.",
+          "code": "  Tuned   Report       Screen\n1 North   —            —\n2 South   —            —"
+        },
+        {
+          "id": "fog",
+          "label": "Fog",
+          "summary": "North sends Fog. The radio is already listening to South, so the screen stays blank.",
+          "code": "  Tuned   Report       Screen\n1 North   —            —\n2 South   —            —\n3 South   North: Fog   —",
+          "callout": {
+            "title": "What if you switched later?",
+            "text": "Fog would appear if you were still listening to North."
+          }
+        },
+        {
+          "id": "sun",
+          "label": "Sun",
+          "summary": "South sends Sun. The screen shows the first report it received.",
+          "code": "  Tuned   Report       Screen\n1 North   —            —\n2 South   —            —\n3 South   North: Fog   —\n4 South   South: Sun   Sun",
+          "callout": {
+            "title": "Same ending",
+            "text": "Switching just after Fog would show Fog, then Sun. The final display alone cannot tell you when the switch happened."
+          }
+        }
+      ]
+    }
+  ]
+}

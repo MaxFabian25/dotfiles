@@ -1,0 +1,123 @@
+{
+  "title": "Can 22 hours cover five four-hour shifts?",
+  "context": {
+    "source": "Fictional rota",
+    "date": "16 December 2026",
+    "conclusion": "Yes. Move one hour from Thursday to Wednesday and two from Tuesday to Monday.",
+    "limits": "One shift per day. People can switch days and work in whole hours."
+  },
+  "blocks": [
+    {
+      "_tag": "Playground",
+      "title": "Try moving hours",
+      "controls": [
+        {
+          "_tag": "Select",
+          "id": "x",
+          "label": "Tuesday to Monday",
+          "display": "radio",
+          "options": [
+            {
+              "value": 0,
+              "label": "0 h"
+            },
+            {
+              "value": 1,
+              "label": "1 h"
+            },
+            {
+              "value": 2,
+              "label": "2 h"
+            }
+          ]
+        },
+        {
+          "_tag": "Select",
+          "id": "y",
+          "label": "Thursday to Wednesday",
+          "display": "radio",
+          "options": [
+            {
+              "value": 0,
+              "label": "0 h"
+            },
+            {
+              "value": 1,
+              "label": "1 h"
+            }
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "id": "covered",
+          "label": "Days covered",
+          "expr": "3 + (2 + x >= 4) + (3 + y >= 4)",
+          "unit": "of 5"
+        },
+        {
+          "id": "short",
+          "label": "Still to move",
+          "expr": "max(0, 4 - (2 + x)) + max(0, 4 - (3 + y))",
+          "unit": "h"
+        }
+      ],
+      "feedback": [
+        {
+          "when": "x == 0",
+          "text": "Monday needs 2 h."
+        },
+        {
+          "when": "x == 1",
+          "text": "Monday needs 1 h."
+        },
+        {
+          "when": "y == 0",
+          "text": "Wednesday needs 1 h."
+        },
+        {
+          "when": "short == 0",
+          "text": "All five days have at least 4 h."
+        }
+      ],
+      "chart": {
+        "chartType": "hbar",
+        "ariaLabel": "Hours by day for the original schedule and your trial. Each day needs at least four hours.",
+        "categories": [
+          "Mon",
+          "Tue",
+          "Wed",
+          "Thu",
+          "Fri"
+        ],
+        "series": [
+          {
+            "name": "Original",
+            "values": [
+              2,
+              6,
+              3,
+              5,
+              6
+            ]
+          },
+          {
+            "name": "Trial",
+            "values": [
+              "2 + x",
+              "6 - x",
+              "3 + y",
+              "5 - y",
+              6
+            ]
+          }
+        ],
+        "unit": "h",
+        "referenceLine": {
+          "value": 4,
+          "label": "Daily minimum"
+        }
+      }
+    }
+  ]
+}

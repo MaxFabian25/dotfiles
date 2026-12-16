@@ -6,29 +6,22 @@ disable-model-invocation: false
 
 # Show me
 
-Help the user understand the current topic visually. Pick the smallest view that makes the point clear, place each visual beside the brief prose it supports, and keep only the calls, files, states, and boundaries that answer the question.
+Start with the question the reader should be able to answer. Name the most plausible wrong answer for yourself. Find the smallest example that distinguishes the two. A timeout, for instance, can mean that a request went missing or that the change succeeded and the reply went missing. Show the value at the service.
 
-## Choose the medium
+## Choose a form
 
-- **Text blocks** for short logic, call order, component trees, shallow file layout, or focused diffs.
-- **Compiled interactive HTML** for architecture graphs, sequence diagrams, interactive state machines, data charts, explorable parameter playgrounds, before/after comparisons, or guided steppers. In T3 Code, Mermaid renders as raw code and `open` shows nothing, so compile a declarative `VisualDocument` JSON spec with `effect-visual` and show it via `html_preview` and `html_render`.
-- **Mermaid** only in Markdown destinations that render it natively (such as GitHub PRs or docs).
+- **A short path:** use indented text for calls or files, pseudocode for logic, a component tree for UI, or a focused diff for a change. Show the complete target when most of it is new. Put each sketch beside the sentence it supports. Use Mermaid where the destination renders it, such as GitHub Markdown.
+- **A comparison:** align exact values, units and any target. Keep the deciding evidence visible without a click. For a sequence, follow one object and retain the earlier event that explains the result.
+- **An experiment:** give the reader a choice that can change the answer. Say what changes and what stays fixed. Keep the original in view, update the result and explanation together, and provide a way back.
 
-## Concise text views
+When a design needs work, find the matching question in [Design sources](references/design-sources.md). Study an example and try its failure case with your own inputs. Use the relevant design skill for the weak point, such as typography for a crowded table or accessibility for a choice that is hard to discover.
 
-- **Algorithm or control flow** as pseudocode (`text` block).
-- **Runtime call flow** as an indented call tree (`text` block).
-- **UI structure** as a component tree with module paths and hooks (`tsx` block).
-- **File responsibility** as a shallow file tree (`text` block).
-- **Focused changes** as a `diff` block matching the shape that changed (component tree, file layout, call tree, or pseudocode); show the complete target block when most of it is new.
+## Make an HTML explanation
 
-## Interactive HTML visuals
+1. Read the [spec guide and working examples](references/html-kit.md). Write one strict `VisualDocument` JSON spec for `effect-visual`. Distinguish observations, estimates and hypothetical changes. Use real labels and data or identify a fictional example.
+2. Lead with the answer. Build one continuous figure with Geist text, Geist Mono quantities, alignment, space and fine rules. Keep the controls next to the evidence they change. Reserve outlines for controls, focus and meaningful boundaries.
+3. Run `effect-visual compile --input spec.json --mode t3 --output inline.html --check`. For a saved file, compile the same input with `--mode standalone` and a different output path. Include the question, conclusion, source, date and limits in the document so it makes sense away from chat.
+4. Run `effect-visual check --browser` on the outputs when `agent-browser` is available. Inspect the result at 390 and 728 px. Try a case that could disprove the claim, then restore the starting state. Check labels, marks, focus and the answer against the source in each requested format. Correct any failures and verify the result before delivery.
+5. In T3 Code, use `html_preview` on the inline file, then `html_render` with its measured `contentHeight` (up to 2000 px). If preview times out twice, inspect with local Chromium at both widths. Outside T3, use a browser to view the standalone file. Link the file directly when requested. Keep it self-contained and private unless the user asks to share it.
 
-When the topic benefits from an interactive diagram, state machine, sequence scrubber, chart, playground, comparison, or stepper, read [references/html-kit.md](references/html-kit.md) before writing the spec.
-
-1. Write a strict `VisualDocument` JSON file (`spec.json`) using typed `blocks` (`Graph`, `Sequence`, `Fsm`, `Chart`, `Playground`, `Compare`, `Stepper`, `Panel`) rather than hand-coding HTML or SVG strings.
-2. Compile one self-contained `@effect/ui` HTML file with `effect-visual compile --input spec.json --output out.html --check` (pass `--mode standalone` outside T3 Code; run `effect-visual schema` for a quick block reference).
-3. Run `effect-visual check --browser out.html` when `agent-browser` is available to verify rendered light/dark WCAG 2.1 contrast, Geist typography, mounted accessibility, zero overflow, and 12 px minimum SVG text at 390 px and 728 px.
-4. In T3 Code, inspect with `html_preview` (if it times out twice, inspect with headless Chromium screenshots via `agent-browser` at 728 px and 390 px) and show with `html_render` using the returned `contentHeight` (capped at 2000 px). Outside T3 Code, open `out.html` in a browser.
-
-Done when the visual answers the question with real labels and data, passes `effect-visual check`, and renders cleanly at both desktop (728 px) and mobile (390 px) widths.
+Finish when the reader can point to the evidence that settles the question. State which checks actually ran. A browser can check clipping. Only a reader can tell you whether the explanation made sense.

@@ -39,6 +39,44 @@ describe("VisualKitTests", () => {
     expect(fs.existsSync(path.join(VISUAL_ROOT, "scripts"))).toBe(false);
   });
 
+  test("the skill reaches the design index and portable examples through package-local links", () => {
+    const root = path.join(PLUGIN_DIR, "skills", "show-me");
+    const files = new Set<string>();
+    function visit(file: string) {
+      if (files.has(file)) return;
+      files.add(file);
+      const body = fs.readFileSync(file, "utf8");
+      if (!file.endsWith(".md")) return;
+      for (const [, href] of body.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/gu)) {
+        if (href === undefined || href.startsWith("https://")) continue;
+        const next = path.resolve(path.dirname(file), href);
+        expect(next.startsWith(root + path.sep)).toBe(true);
+        visit(next);
+      }
+    }
+    visit(path.join(root, "SKILL.md"));
+    const references = path.join(root, "references");
+    expect(files.has(path.join(references, "design-sources.md"))).toBe(true);
+    for (const name of ["workweek", "counter", "receiver"]) {
+      const file = path.join(references, name + ".json");
+      expect(files.has(file)).toBe(true);
+      const spec = asRecord(JSON.parse(fs.readFileSync(file, "utf8")));
+      const context = asRecord(spec["context"]);
+      for (const field of [
+        spec["title"],
+        context["source"],
+        context["date"],
+        context["conclusion"],
+        context["limits"],
+      ]) {
+        expect(typeof field === "string" && field.trim().length > 0).toBe(true);
+      }
+      expect(Array.isArray(spec["blocks"]) && spec["blocks"].length > 0).toBe(
+        true,
+      );
+    }
+  });
+
   test("skills and references use effect-visual cli", () => {
     const showMe = fs.readFileSync(
       path.join(PLUGIN_DIR, "skills", "show-me", "SKILL.md"),

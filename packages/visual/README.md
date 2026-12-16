@@ -11,6 +11,12 @@ Thin owned skill pack for Codex, Claude Code, and Antigravity backed by the stan
 
 Interactive HTML visuals and PR workbenches require the `effect-visual` CLI on `PATH` (installed from `MaxFabian25/effect-visual` with Bun `1.4.5`). Run `effect-visual schema` to print the supported `VisualDocument` JSON blocks.
 
+## Try an explanation
+
+The [authoring guide](plugin/skills/show-me/references/html-kit.md) uses a compiler with document `context`, radio choices and conditional feedback. Compile the [shift comparison](plugin/skills/show-me/references/workweek.json) twice from the same input. Try moving an hour from each source separately. Why does only one of those moves cover another day?
+
+For a different question, use the [design source index](plugin/skills/show-me/references/design-sources.md) to find a worked example and a way to check the result.
+
 ## Tests
 
 From the repository root:
