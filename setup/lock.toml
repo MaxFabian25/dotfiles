@@ -32,9 +32,9 @@ claude = { version = "4.13.16", tree = "sha256:ed831dbf07ed58e9b316c979e78249e3e
 hooks = 3
 
 [mattpocock-skills]
-intent = "sha256:146047878181ae544d46f35cdea9501d78a18b23bd2d0112d7b305923821d5f9"
-codex = { version = "1.3.2+upstream.665a2d04a818.codex7.explicit.914c73c713a68d22", tree = "sha256:b1de892232630f08bcd428ced9e6d7665020996b12f3ebc9a2832c35780abf17" }
-claude = { version = "1.3.2+codex-aligned.1bfb2ee338db", tree = "sha256:7423669703c8ecf76f4fe0ff81493a68917567c6b3b5f2404e00639ca71f2d23" }
+intent = "sha256:6bb9cf4af0e2034a357a32288ffe591d02f2bd3a0cf35b6986f24151c52a5d4d"
+codex = { version = "1.3.2+upstream.4cf254eb8ad1.codex7.explicit.504ba26bfdb276b6", tree = "sha256:e20648d8f21c5ae94b2cebc31f0ffc558d83a6828cc9609b47e455c7555f909b" }
+claude = { version = "1.3.2+codex-aligned.7f4377fdfc24", tree = "sha256:49abc6d1eef4e232df85b50702168c2d52f01396564a920b59c4a4a294708cd9" }
 
 [planted-error-checks]
 intent = "sha256:31c9d86f3d6b01d79dfe8ad2ff8583ea78eeefc47247d68efaa51179b202c072"
@@ -50,9 +50,9 @@ codex = { version = "0.4.8+dotfiles.20261215.explicit.cff11d1c23c2d7e3", tree = 
 claude = { version = "0.4.8+codex-aligned.d07b222970b5", tree = "sha256:58b6747b116ec1ba0029be687482681af9eb840a085ef6712c5581ae3f7f408f" }
 
 [pstack]
-intent = "sha256:553f08b0f97458a61462506cd851c4d2929be1f354cfe9a4856a94e545af8140"
+intent = "sha256:c30ac7aa72118f3a6b5f3e5d11eea58eb04b1adc9a448560e3fdd9055e288681"
 codex = { version = "0.15.51+upstream.ecaecf2a4bcd.codex3.explicit.ebd02c92e347c9ca", tree = "sha256:80737f41dd75329cb2ef039cd82eeb54b27cf2f2ce9ecc9c1a44a072888d27ae" }
-claude = { version = "0.15.51+codex-aligned.5aa7c2dabc91", tree = "sha256:8128b473ef35841992ba9a8f138a12b5363789a7641cb3b08b9acdf2bc6c1482" }
+claude = { version = "0.15.51+codex-aligned.d08f3d248669", tree = "sha256:ef38032af1b138670255a346e09b3375c4db8dbada937b1c5767b71138dbb9a8" }
 roles = { "comment-sicko.toml" = "sha256:48e7d91b0420f7b04a8ea378a4bd01cc2233d6ca5b6569e444fed27490fabf0a", "poteto-agent.toml" = "sha256:7693b7e8153d0e9f33b9b81a4491a0211d98cdf316b36af09eb861a4cd0a5688" }
 
 [visual]
