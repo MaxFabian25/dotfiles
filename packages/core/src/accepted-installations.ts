@@ -437,6 +437,33 @@ export class AcceptedInstallations {
     );
   }
 
+  resolveArtifact(artifact: Artifact): {
+    readonly artifact: Artifact;
+    readonly receipt: Receipt | null;
+  } {
+    const receipt = this.receipt(artifact);
+    if (
+      artifact.identity !== "configuration:opencode" ||
+      artifact.fields === null ||
+      receipt === null
+    ) {
+      return { artifact, receipt };
+    }
+    const fields = [...artifact.fields];
+    for (const record of [receipt.accepted, receipt.pending?.target]) {
+      if (!record || !samePath(record.path, artifact.destination)) continue;
+      for (const key of treeFields(record.image)) {
+        if (
+          isOpencodeAgentField(key) &&
+          !fields.some(([planned]) => compareFieldPaths(planned, key) === 0)
+        ) {
+          fields.push([key, null, "remove"]);
+        }
+      }
+    }
+    return { artifact: { ...artifact, fields }, receipt };
+  }
+
   artifacts(
     observations: Readonly<Partial<Record<Host, Observation>>>,
   ): ReadonlyArray<Artifact> {
@@ -1262,12 +1289,12 @@ export class AcceptedInstallations {
   }
 
   // What the plan reports for one artifact: null when it is in step.
-  assess(artifact: Artifact): Assessment {
-    const retiring = artifact.kind === "retired-file";
-    if (retiring && isLinked(artifact.destination)) {
+  assess(candidate: Artifact): Assessment {
+    const retiring = candidate.kind === "retired-file";
+    if (retiring && isLinked(candidate.destination)) {
       return NONE;
     }
-    const receipt = this.receipt(artifact);
+    const { artifact, receipt } = this.resolveArtifact(candidate);
     const pending = receipt?.pending ?? null;
     const accepted = receipt?.accepted ?? null;
     if (retiring) {
@@ -1790,6 +1817,16 @@ function rebind(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {
       return bound;
     }),
   );
+}
+
+function isOpencodeAgentField(key: FieldPath): boolean {
+  const [section, name, field] = key;
+  if (section !== "agents") return false;
+  return key.length === 2
+    ? name === "comment-sicko" || name?.startsWith("pstack-") === true
+    : key.length === 3 &&
+        (name === "general" || name === "explore") &&
+        field === "model";
 }
 
 function treeFields(value: unknown): ReadonlyArray<FieldPath> {

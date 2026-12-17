@@ -199,7 +199,7 @@ function openCodeWorkers() {
     "spawn_overrides = false\n",
   );
   const file = path.join(f.roots.home, ".config", "opencode", "opencode.json");
-  const apply = (worker: string, reviewer = "opus@high") => {
+  const apply = (worker: string | null, reviewer = "opus@high") => {
     write(
       path.join(config, "pstack", "models.md"),
       [
@@ -209,7 +209,7 @@ function openCodeWorkers() {
         "swarm workers: opus@high",
         "## opencode",
         `reviewer: ${reviewer}`,
-        `swarm workers: ${worker}`,
+        ...(worker === null ? [] : [`swarm workers: ${worker}`]),
       ].join("\n"),
     );
     const files = new Files(path.join(f.dir, "backup"));
@@ -220,35 +220,47 @@ function openCodeWorkers() {
   return { apply, file };
 }
 
-test.each(["auto@high", "inherit-parent@high"])(
+test.each([
+  ["auto", "auto@high", "opus@high"],
+  ["parent inheritance", "inherit-parent@high", "opus@high"],
+  ["removing the worker line", null, "codex:gpt-5@medium"],
+] as const)(
   "OpenCode restores its last named worker after %s",
-  (inherit) => {
+  (_mode, inherit, reviewer) => {
     const { apply, file } = openCodeWorkers();
     const worker = "codex:gpt-5@max";
     const model = "openai-api/gpt-5#max";
     const name = "pstack-gpt-5-max";
-    const initial = apply(worker);
+    const initial = apply(worker, reviewer);
     expect(field(initial.agents, name, "model")).toBe(model);
     const local = { model: "custom" };
     const before = JSON.stringify({
       ...initial.document,
-      agents: { ...initial.agents, "pstack-local": local },
+      agents: {
+        ...initial.agents,
+        "pstack-local": local,
+        general: { model, description: "Local notes" },
+      },
     });
     write(file, before);
-    const inherited = apply(inherit);
+    const inherited = apply(inherit, reviewer);
     expect(inherited.files.saved.get(file)).toEqual(
       new TextEncoder().encode(before),
     );
     for (const agent of ["general", "explore", "comment-sicko"]) {
       expect(field(inherited.agents, agent, "model")).toBeUndefined();
     }
-    expect(apply(inherit).files.changed).toEqual([]);
-    const restored = apply(worker);
+    expect(inherited.agents).not.toHaveProperty(name);
+    expect(apply(inherit, reviewer).files.changed).toEqual([]);
+    const restored = apply(worker, reviewer);
     for (const agent of ["general", "explore", "comment-sicko", name]) {
       expect(field(restored.agents, agent, "model")).toBe(model);
     }
     expect(restored.agents["pstack-local"]).toEqual(local);
-    expect(apply(worker).files.changed).toEqual([]);
+    expect(field(restored.agents, "general", "description")).toBe(
+      "Local notes",
+    );
+    expect(apply(worker, reviewer).files.changed).toEqual([]);
   },
 );
 
