@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Schema } from "effect";
 import { readFields } from "./configuration.ts";
-import type { FieldPath } from "./configuration.ts";
+import type { FieldEntry, FieldPath } from "./configuration.ts";
 import {
   bytesDigest,
   canonicalJsonDigest,
@@ -306,13 +306,15 @@ export function fieldsImageOf(
   );
 }
 
-// The image the desired fields would leave: each one present with its value.
 export function desiredFieldsImage(
-  fields: ReadonlyArray<readonly [FieldPath, unknown]>,
+  fields: ReadonlyArray<FieldEntry>,
   syntax: FieldSyntax,
 ): Image {
   return fieldsImage(
-    fields.map(([fieldPath, value]) => [fieldPath, { present: true, value }]),
+    fields.map(([fieldPath, value, operation]) => [
+      fieldPath,
+      operation === "remove" ? { present: false } : { present: true, value },
+    ]),
     syntax,
   );
 }

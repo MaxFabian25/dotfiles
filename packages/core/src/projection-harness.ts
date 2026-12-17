@@ -1371,12 +1371,12 @@ export function planProjection(options: {
               system: sickoSys,
             },
           ]);
-        }
-        if (typeof defaultRef === "string") {
-          fields.push(
-            [["agents", "general", "model"], defaultRef],
-            [["agents", "explore", "model"], defaultRef],
-          );
+          for (const name of ["general", "explore"]) {
+            const key = ["agents", name, "model"];
+            fields.push(
+              defaultRef === null ? [key, null, "remove"] : [key, defaultRef],
+            );
+          }
         }
       }
     }

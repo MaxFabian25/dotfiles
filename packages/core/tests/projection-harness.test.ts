@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
 import { stringifyCanonicalJson } from "../src/host-state.ts";
+import { desiredFieldsImage, fieldsImageOf } from "../src/installed-image.ts";
 import {
   ConfigurationItem,
   DeviceRoots,
@@ -248,6 +249,29 @@ function hookProjectionFixture(tmp: string, command: unknown, matcher = "*") {
 }
 
 describe("Configuration, PstackRuntime & ProjectionHarness", () => {
+  test("a removed JSON field stays distinct from a null value", () => {
+    const fields = [
+      [["keep"], null],
+      [["retire"], null, "remove"],
+    ] as const;
+    const before = new TextEncoder().encode('{"retire":null}');
+    const after = patchFields(before, fields, "json");
+    const image = fieldsImageOf(after, [["keep"], ["retire"]], "json");
+    expect(image).toEqual(desiredFieldsImage(fields, "json"));
+    expect(image).toEqual({
+      kind: "json-fields",
+      fields: [
+        { path: ["keep"], present: true, value: null },
+        { path: ["retire"], present: false },
+      ],
+    });
+    for (const syntax of ["toml", "npmrc"] as const) {
+      expect(() => patchFields(null, fields, syntax)).toThrow(
+        "Only managed JSON fields",
+      );
+    }
+  });
+
   test("readFields and patchFields handle JSON, TOML, and npmrc cleanly", () => {
     const jsonIn = new TextEncoder().encode(
       '{\n  "keep": 1,\n  "a": { "b": 2 }\n}\n',
@@ -435,19 +459,51 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       if (!item || !ConfigurationItem.$is("JsonConfiguration")(item)) {
         throw new Error("expected an OpenCode JSON configuration");
       }
-      const rendered = patchFields(null, item.fields, "json");
-      const fields = readFields(rendered, [["agents"]], "json");
-      expect(fields.get(fieldPathKey(["agents"]))?.value).toMatchObject({
-        ...named,
-        "comment-sicko": { mode: "subagent" },
-      });
-      for (const name of ["comment-sicko", "general", "explore"]) {
-        const key = ["agents", name, "model"];
-        expect(
-          readFields(rendered, [key], "json").get(fieldPathKey(key)),
-        ).toEqual(
-          model === null ? { present: false } : { present: true, value: model },
+      const local = {
+        general: { description: "local general" },
+        explore: { description: "local explore" },
+      };
+      const previous = new TextEncoder().encode(
+        JSON.stringify({
+          agents: {
+            general: {
+              ...local.general,
+              model: "anthropic-api/claude-opus-5-5#high",
+            },
+            explore: {
+              ...local.explore,
+              model: "anthropic-api/claude-opus-5-5#high",
+            },
+          },
+        }),
+      );
+      const paths = item.fields.map(([key]) => key);
+      for (const existing of [null, previous]) {
+        const rendered = patchFields(existing, item.fields, "json");
+        const fields = readFields(rendered, [["agents"]], "json");
+        const agents = fields.get(fieldPathKey(["agents"]))?.value;
+        expect(agents).toMatchObject({
+          ...named,
+          ...(existing ? local : {}),
+          "comment-sicko": { mode: "subagent" },
+        });
+        for (const name of ["comment-sicko", "general", "explore"]) {
+          const key = ["agents", name, "model"];
+          expect(
+            readFields(rendered, [key], "json").get(fieldPathKey(key)),
+          ).toEqual(
+            model === null
+              ? { present: false }
+              : { present: true, value: model },
+          );
+          if (!existing && model === null && name !== "comment-sicko") {
+            expect(agents).not.toHaveProperty(name);
+          }
+        }
+        expect(fieldsImageOf(rendered, paths, "json")).toEqual(
+          desiredFieldsImage(item.fields, "json"),
         );
+        expect(patchFields(rendered, item.fields, "json")).toBe(rendered);
       }
     } finally {
       removeTempDir(tmp);

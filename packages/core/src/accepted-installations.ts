@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Option, Schema } from "effect";
 import { ConfigurationItem, desiredConfigurations } from "./configuration.ts";
-import type { FieldPath } from "./configuration.ts";
+import type { FieldEntry, FieldPath } from "./configuration.ts";
 import {
   EntrySource,
   Install,
@@ -109,7 +109,7 @@ export interface Artifact {
   readonly kind: ArtifactKind;
   readonly expected: FactValue | null;
   readonly data: Uint8Array | null;
-  readonly fields: ReadonlyArray<readonly [FieldPath, unknown]> | null;
+  readonly fields: ReadonlyArray<FieldEntry> | null;
   readonly syntax: FieldSyntax;
   // Codex or Claude has still to install the plugin with its own command.
   readonly native: boolean;
@@ -570,9 +570,7 @@ export class AcceptedInstallations {
         data !== null
           ? bytesDigest(data)
           : canonicalJsonDigest(
-              [...(fields ?? [])]
-                .sort(([a], [b]) => compareFieldPaths(a, b))
-                .map(([fieldPath, value]) => [[...fieldPath], value]),
+              [...(fields ?? [])].sort(([a], [b]) => compareFieldPaths(a, b)),
             );
       units.push(
         this.artifact({

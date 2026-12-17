@@ -29,7 +29,9 @@ export class ConfigurationError extends Schema.TaggedError<
 }) {}
 
 export type FieldPath = ReadonlyArray<string>;
-export type FieldEntry = readonly [FieldPath, unknown];
+export type FieldEntry =
+  | readonly [path: FieldPath, value: unknown]
+  | readonly [path: FieldPath, value: null, operation: "remove"];
 
 export type ConfigurationItem = Data.TaggedEnum<{
   readonly FileConfiguration: {
@@ -256,6 +258,11 @@ export function patchFields(
   syntax: "toml" | "json" | "npmrc" = "toml",
 ): Uint8Array {
   const hasBom = data !== null && stripBom(data).hasBom;
+  if (syntax !== "json" && fields.some(([, , op]) => op === "remove")) {
+    throw new ConfigurationError({
+      message: "Only managed JSON fields support removal",
+    });
+  }
 
   if (syntax === "npmrc") {
     const text = data !== null ? stripBom(data).text : "";
@@ -315,10 +322,11 @@ export function patchFields(
     });
   }
   let changed = false;
-  for (const [fieldPath, desiredValue] of fields) {
+  fieldsLoop: for (const [fieldPath, desiredValue, operation] of fields) {
     let table: Record<string, unknown> = document;
     for (const key of fieldPath.slice(0, -1)) {
       if (!Object.hasOwn(table, key)) {
+        if (operation === "remove") continue fieldsLoop;
         table[key] = {};
       }
       const next = table[key];
@@ -330,6 +338,13 @@ export function patchFields(
       table = next;
     }
     const leaf = fieldPath.at(-1) ?? "";
+    if (operation === "remove") {
+      if (Object.hasOwn(table, leaf)) {
+        delete table[leaf];
+        changed = true;
+      }
+      continue;
+    }
     if (!Object.hasOwn(table, leaf) || !equalJson(table[leaf], desiredValue)) {
       table[leaf] = desiredValue;
       changed = true;
