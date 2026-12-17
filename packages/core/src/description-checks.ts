@@ -321,6 +321,7 @@ export function checkReferences(
             repo !== undefined ? repoMarketplace(repo, host) : null;
           if (
             repo !== undefined &&
+            (install.enabled || !CATALOGS[host].has(install.marketplace)) &&
             (marketplace === null || marketplace.name !== install.marketplace)
           ) {
             errors.push(

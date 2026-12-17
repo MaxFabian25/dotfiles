@@ -94,6 +94,35 @@ describe("description loader, validator, and renderer", () => {
       }),
     ));
 
+  test("a repository plugin can opt out of its catalog namesake without registering that catalog", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-catalog-", (pub) =>
+        Effect.gen(function* () {
+          writeMinimalPublicRoot(pub);
+          const file = path.join(pub, "packages", "demo-pkg.toml");
+          const original = fs.readFileSync(file, "utf8");
+          const load = (via: string, enabled: boolean) => {
+            fs.writeFileSync(
+              file,
+              original.replace(
+                'via = "demo-mp", enabled = true',
+                `via = "personal", enabled = true }, { via = "${via}", enabled = ${String(enabled)}`,
+              ),
+            );
+            return loadSetup({ publicRoot: pub, privateRoot: null });
+          };
+          yield* load("openai-curated-remote", false);
+          for (const [via, enabled] of [
+            ["openai-curated-remote", true],
+            ["unknown", false],
+          ] as const) {
+            const error = yield* load(via, enabled).pipe(Effect.flip);
+            expect(error.problems.join(" ")).toContain("does not register");
+          }
+        }),
+      ),
+    ));
+
   test("round-trips TOML rendering and preserves comments on unchanged files", () =>
     Effect.runPromise(
       withTempDir("dotfiles-desc-", (dir) =>
