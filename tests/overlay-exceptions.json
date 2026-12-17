@@ -1,6 +1,42 @@
 {
   "schema": 1,
   "exceptions": {
+    "impeccable:claude:replace:skills/impeccable/reference/animate.md#5414dc90e8e9ed21": {
+      "reason": "The motion reviewer instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:claude:replace:skills/impeccable/reference/live.md#c036588ea3c5df02": {
+      "reason": "The manual editor instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:claude:replace:skills/impeccable/reference/new-work-comp.md#0e6fd2d982792226": {
+      "reason": "The asset producer instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:claude:replace:skills/impeccable/reference/new-work-world.md#49acafe3a4ac743d": {
+      "reason": "The parallel asset producer instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:claude:replace:skills/impeccable/reference/new-work.md#2a7b2324dc7231cd": {
+      "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:claude:replace:skills/impeccable/reference/new-work.md#773f26447430b5ac": {
+      "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/animate.md#5414dc90e8e9ed21": {
+      "reason": "The motion reviewer instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/live.md#c036588ea3c5df02": {
+      "reason": "The manual editor instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/new-work-comp.md#0e6fd2d982792226": {
+      "reason": "The asset producer instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/new-work-world.md#49acafe3a4ac743d": {
+      "reason": "The parallel asset producer instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/new-work.md#2a7b2324dc7231cd": {
+      "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/new-work.md#773f26447430b5ac": {
+      "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
+    },
     "mattpocock-skills:codex:replace:skills/engineering/to-spec/SKILL.md#594267eb6ca8eb4c": {
       "reason": "D04: upstream to-spec/SKILL.md lacks delegated-worker guidance to carry forward confirmed choices/permissions and return open test coverage and dependency questions to the parent."
     },

@@ -1303,7 +1303,8 @@ export function planProjection(options: {
         string,
         { readonly ref: string; readonly roles: Array<string> }
       >();
-      const opusEfforts: Array<EffortLevel> = [];
+      let workerRef: string | undefined;
+      const opusByEffort = new Map<EffortLevel, string>();
       for (const entry of entries) {
         if (
           entry.section !== "opencode" ||
@@ -1327,11 +1328,14 @@ export function planProjection(options: {
         } else {
           existing.roles.push(entry.role);
         }
+        if (entry.role === "swarm workers") {
+          workerRef ??= ref;
+        }
         if (harness === "claude-code" && slug === "opus") {
-          opusEfforts.push(entry.effort);
+          opusByEffort.set(entry.effort, ref);
         }
       }
-      if (seats.size > 0 || opusEfforts.length > 0) {
+      if (seats.size > 0) {
         if (!base.packages.some((pkg) => pkg.name === "pstack")) {
           throw new ProjectionError({
             message:
@@ -1352,11 +1356,12 @@ export function planProjection(options: {
             },
           ]);
         }
-        if (opusEfforts.length > 0) {
-          const minEffort = opusEfforts.sort(
-            (a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b),
-          )[0];
-          const defaultRef = formatOpencodeModel("opus", minEffort ?? "high");
+        const defaultRef =
+          workerRef ??
+          EFFORT_ORDER.map((effort) => opusByEffort.get(effort)).find(
+            (ref) => ref !== undefined,
+          );
+        if (defaultRef !== undefined) {
           fields.push(
             [
               ["agents", "comment-sicko"],
