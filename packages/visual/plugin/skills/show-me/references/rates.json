@@ -1,0 +1,29 @@
+{
+  "title": "Did half the visitors sign up?",
+  "context": {
+    "source": "Fictional registration counts",
+    "date": "17 December 2026",
+    "conclusion": "Only 18% signed up. Giving a group of 10 the same weight as a group of 90 would suggest 50%.",
+    "limits": "Each visitor belongs to one cohort. These figures describe visitors during the trial."
+  },
+  "blocks": [
+    {
+      "_tag": "Rates",
+      "title": "Sign-ups by invitation group",
+      "population": "disjoint",
+      "pool": true,
+      "rows": [
+        {
+          "label": "Early",
+          "numerator": 9,
+          "denominator": 10
+        },
+        {
+          "label": "Later",
+          "numerator": 9,
+          "denominator": 90
+        }
+      ]
+    }
+  ]
+}

@@ -13,9 +13,9 @@ Interactive HTML visuals and PR workbenches require the `effect-visual` CLI on `
 
 ## Try an explanation
 
-The [authoring guide](plugin/skills/show-me/references/html-kit.md) uses a compiler with document `context`, radio choices and conditional feedback. Compile the [shift comparison](plugin/skills/show-me/references/workweek.json) twice from the same input. Try moving an hour from each source separately. Why does only one of those moves cover another day?
+Follow the [authoring guide](plugin/skills/show-me/references/html-kit.md) to compile the [shift comparison](plugin/skills/show-me/references/workweek.json) for T3 and as an offline file. Raise the daily minimum from four hours to five. Which plan covers the most days within 22 hours? Why can no rearrangement cover all five? Use **Copy current scenario** to bring a trial back to chat.
 
-For a different question, use the [design source index](plugin/skills/show-me/references/design-sources.md) to find a worked example and a way to check the result.
+For other questions, [check a calculation or compare plans](plugin/skills/show-me/references/decisions-and-data.md), [follow a value through a system or explore a scene](plugin/skills/show-me/references/html-kit.md#choose-a-scene) or [find a design example to study](plugin/skills/show-me/references/design-sources.md).
 
 ## Tests
 

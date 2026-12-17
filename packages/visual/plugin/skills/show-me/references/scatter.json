@@ -1,0 +1,52 @@
+{
+  "title": "Does a larger batch always finish more jobs per second?",
+  "context": {
+    "source": "Illustrative benchmark. Ten runs of each batch size.",
+    "date": "17 December 2026",
+    "conclusion": "The median rises through eight jobs per batch. At sixteen jobs it slips, and the ranges of the two fastest settings overlap.",
+    "limits": "The whiskers span the slowest and fastest of ten runs. Future results could fall outside that range."
+  },
+  "blocks": [
+    {
+      "_tag": "Scatter",
+      "title": "Batch size and throughput",
+      "subtitle": "Select a dot to inspect the median and the full range of the ten runs.",
+      "ariaLabel": "Median throughput at five batch sizes with the minimum and maximum of each set of ten runs",
+      "xLabel": "Jobs per batch",
+      "yLabel": "Median jobs per second",
+      "intervalLabel": "Observed range in jobs per second",
+      "points": [
+        {
+          "label": "Single",
+          "x": 1,
+          "y": 42,
+          "interval": { "low": 32, "high": 51 }
+        },
+        {
+          "label": "Pair",
+          "x": 2,
+          "y": 61,
+          "interval": { "low": 50, "high": 72 }
+        },
+        {
+          "label": "Four",
+          "x": 4,
+          "y": 84,
+          "interval": { "low": 71, "high": 96 }
+        },
+        {
+          "label": "Eight",
+          "x": 8,
+          "y": 110,
+          "interval": { "low": 94, "high": 122 }
+        },
+        {
+          "label": "Sixteen",
+          "x": 16,
+          "y": 105,
+          "interval": { "low": 82, "high": 116 }
+        }
+      ]
+    }
+  ]
+}

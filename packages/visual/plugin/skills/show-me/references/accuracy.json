@@ -1,0 +1,90 @@
+{
+  "title": "Did both depots meet the on-time target?",
+  "context": {
+    "source": "Illustrative delivery records for two depots",
+    "date": "2026-12-11",
+    "conclusion": "East finished 10 percentage points above its 80% target. West recorded no on-time deliveries on the final day.",
+    "limits": "These are daily rates, not a monthly average. West did not report on 2 December. The trial below changes the last day only."
+  },
+  "blocks": [
+    {
+      "_tag": "Compare",
+      "title": "East gained 10 percentage points",
+      "beforeLabel": "1 Dec",
+      "afterLabel": "11 Dec",
+      "rows": [
+        {
+          "label": "On time",
+          "before": 80,
+          "after": 90,
+          "unit": "%",
+          "higherIsBetter": true,
+          "showRelativeChange": true
+        }
+      ]
+    },
+    {
+      "_tag": "Chart",
+      "title": "Nine days passed between the last two readings",
+      "subtitle": "Inspect 2 December to see the missing report. A dot at zero means that the depot measured zero.",
+      "ariaLabel": "On-time rates by reporting date",
+      "chartType": "line",
+      "xScale": "time",
+      "categories": ["2026-12-01", "2026-12-02", "2026-12-11"],
+      "unit": "%",
+      "series": [
+        { "name": "East", "values": [80, 85, 90] },
+        { "name": "West", "values": [70, null, 0] }
+      ]
+    },
+    {
+      "_tag": "Chart",
+      "title": "The gap to target on 11 December",
+      "ariaLabel": "Rates compared with the on-time target",
+      "chartType": "hbar",
+      "unit": "%",
+      "categories": ["East", "West"],
+      "series": [{ "name": "On time", "values": [90, 0] }],
+      "referenceLine": { "label": "Target", "value": 80 }
+    },
+    {
+      "_tag": "Playground",
+      "title": "What would it take for West to meet the target?",
+      "controls": [
+        {
+          "_tag": "Range",
+          "id": "onTime",
+          "label": "On time out of 20 deliveries on 11 December",
+          "min": 0,
+          "max": 20,
+          "step": 1,
+          "value": 0
+        }
+      ],
+      "outputs": [
+        {
+          "id": "rate",
+          "label": "West on 11 December",
+          "expr": "100 * onTime / 20",
+          "format": "percent"
+        }
+      ],
+      "feedback": [
+        {
+          "when": "rate < 80",
+          "text": "West needs 16 on-time deliveries out of 20."
+        },
+        { "when": "rate >= 80", "text": "West meets the target in this trial." }
+      ],
+      "chart": {
+        "ariaLabel": "West on-time rates with a proposed final day",
+        "chartType": "line",
+        "xScale": "time",
+        "categories": ["2026-12-01", "2026-12-02", "2026-12-11"],
+        "unit": "%",
+        "series": [{ "name": "West", "values": [70, null, "rate"] }],
+        "referenceLine": { "label": "Target", "value": 80 }
+      }
+    }
+  ]
+}

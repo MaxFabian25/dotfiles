@@ -4,9 +4,11 @@ Choose the example closest to the reader's question. Each link opens a complete 
 
 | Reader's question | What to keep visible | Check a different answer |
 | --- | --- | --- |
-| [Can 22 hours cover five shifts?](workweek.json) | A fixed original, a trial, exact hours and the four-hour mark on each row. | Move two hours from Tuesday. Then try one from each donor. Both trials cover four days. The short day changes from Wednesday to Monday. |
+| [Can 22 hours cover five shifts?](workweek.json) | A fixed original, a trial, exact hours and the four-hour mark on each row. | Start each trial from **Original**. Move two hours from Tuesday. Then try one from Tuesday and one from Thursday. Both trials cover four days. The short day changes from Wednesday to Monday. |
 | [Did the timeout undo the change?](counter.json) | The value at timeout beside the result of retrying. | Compare a lost request with a lost reply. Reusing the recorded ID yields 7 in both cases. A new ID yields 7 and 9. |
 | [Why did the display skip fog?](receiver.json) | Each broadcast beside the selected station and the display at that moment. | At step three, find the previous switch. Swap those events mentally. The final display stays the same and the earlier display changes. |
+
+For plans, rates, paired changes, uneven dates, missing data, uncertainty, linked charts or a request timeline, see [Decisions and data](decisions-and-data.md). For objects, flows, places, design choices or motion, [choose a scene](#choose-a-scene).
 
 ## Compile and inspect
 
@@ -20,9 +22,9 @@ effect-visual check --browser inline.html report.html
 
 - **T3** is transparent. The compiler warns above 512,000 bytes. Keep the smallest example that still demonstrates the distinction.
 - **Standalone** gives the question more space and puts appearance settings at the end. Use `--style nova` (default), `vega` or `maia` for either destination. Each uses embedded Latin Geist and Geist Mono. Check fallback glyphs for other scripts.
-- **Validation.** Unknown fields fail strict decoding. Run `effect-visual schema` for the block overview. If your compiler predates `context`, update it before using these examples.
-- **Browser check.** With `agent-browser`, inspect the initial render in light and dark at 390 and 728 CSS pixels. This samples text size, contrast, accessible names, page overflow and chart evidence inside nested viewports. On a clipping or overlap diagnostic, shorten a label without losing its meaning, switch to horizontal bars or split the question. Keep visible text at least 12 px.
-- **Changed states.** Try the keyboard and pointer. Move one step, change an assumption, and reverse it. Compare the decisive values, units, labels, table, source and conclusion with the input in both outputs. A missing measurement must stay distinct from zero. Check the narrowest expected pane too.
+- **Validation.** Unknown fields fail strict decoding. Run `effect-visual schema` for the block overview. If it lacks a block you need, such as `Rates` or `Simulation`, update the compiler before using that example.
+- **Browser check.** With `agent-browser`, the checker samples the initial render in light and dark at 390 and 728 CSS pixels and tries a change on supported controls. It checks text size, contrast, accessible names, page overflow and chart evidence inside nested viewports. On a clipping or overlap diagnostic, shorten a label without losing its meaning, switch to horizontal bars or split the question. Keep visible text at least 12 px.
+- **Changed states.** Try the keyboard and pointer yourself. Move one step or change an assumption. Compare the decisive values, units, labels, table and conclusion with the source in both outputs. Check the narrowest expected pane too. Reverse the change and check that the original values and focus still make sense.
 
 ## Give the page its own meaning
 
@@ -135,7 +137,7 @@ Put each block in `blocks`. Choose the form by the evidence: dependencies, order
 }
 ```
 
-### 5. `Playground` (controls, chained outputs, and optional embedded linked chart)
+### 5. `Playground` (controls, chained outputs and an optional chart driven by the controls)
 
 ```json
 {
@@ -166,9 +168,33 @@ Put each block in `blocks`. Choose the form by the evidence: dependencies, order
 - **`Stepper`** follows one object. Keep the deciding event as the reader moves on: `{ "_tag": "Stepper", "title": "What happened to the order?", "steps": [{ "id": "saved", "label": "Save", "summary": "The store records order 42.", "code": "42  saved" }, { "id": "lost", "label": "Timeout", "summary": "The app missed the reply. The order still exists.", "code": "42  saved\n42  reply lost" }] }`
 - **`Panel`** explains a limit or a next step: `{ "_tag": "Panel", "title": "What can the app conclude?", "paragraphs": ["A timeout tells the app that it missed a reply."], "callout": { "tone": "warn", "text": "The order may already exist." }, "checklist": ["Look up order 42 before retrying."] }`
 
+## Choose a scene
+
+### Where did a value change?
+
+Use `Graph` to trace dependencies and [`Illustration`](illustration.json) to show what each object contains. Pick one recognizable value. Follow it through at least two steps. For each `repository`, `file`, `database` or `screen`, give a short `label`, representative lines of `contents` and a `detail` that explains what passes to the next step. Leave out secrets and unrelated fields.
+
+In the example, order 42 starts with the note “Call first”. The line `write({ id })` in `save.ts` drops the note. The saved row has `note: null` and the page reloads without it. Could a display fix recover the note? Check the row before answering.
+
+### What should the reader be able to inspect?
+
+- **A route through a total.** Use [`Flow`](flow.json) for two columns of categories. Give each source and destination pair one positive value in the same unit. Check both totals. The app supplied 12 of the 18 retries, but only 12 of its 40 orders needed a retry.
+- **A place.** Use [`Map`](map.json) when location explains the answer. Give each place a name, latitude, longitude and detail. Supply local `outlines` as polygons of at least three coordinates each. The example needs the coastlines to show why the school requires a crossing. Use the local projection for orientation, not navigation. The page needs no tile service.
+- **A design choice.** Use [`Variants`](variants.json) for two or more named, editable drafts. Try the same longer action label beside the text (`inline`) and below it (`stacked`). Hold the emphasis (`solid` or `outline`) constant to judge layout alone. Switch back to check that each draft retained its own edits. Reset restores the starting drafts.
+- **Motion in three dimensions.** Use [`Simulation`](simulation.json) when depth or time changes the explanation. State the units and duration. Give each body a radius, starting position, velocity and optional constant acceleration in three axes, with `y` up. For a circular path, use an orbit radius and period instead. Set `orbit: 0` for a fixed center. Label assumptions such as omitted drag.
+
+In the throws example, pause at one second. Both throws reach five meters. Rotate and tilt the view. Their paths separate but the heights must stay the same. Check that both land at two seconds without relying on playback.
+
 ## Make the evidence easy to inspect
 
 - Use two `hbar` series for an original and a trial on a common scale. Put the threshold in `referenceLine`: `{ "label": "Daily minimum", "value": 4 }`. The selected row shows its difference from the target. Keep differences meaningful even with color removed.
-- In a `Playground`, use a `Range` for many values, a `Toggle` for a switch or a `Select` with `"display": "radio"` for a few visible choices. Use a regular `Select` for a longer list. Compute outputs in order. Chart expressions and `feedback` rules can refer to controls and named outputs. Each matching rule adds a sentence. For example, `x` in the shift example counts the hours moved to Monday. `{ "when": "x == 1", "text": "Monday needs 1 h." }` identifies the right day even when two trials have the same total shortfall. Check an intermediate result and Reset.
+- In a `Playground`, use a `Range` for many values, a `Toggle` for a switch or a `Select` with `"display": "radio"` for a few visible choices. Use a regular `Select` for a longer list. Compute outputs in order. Chart expressions and `feedback` rules can refer to controls and named outputs. Each matching rule adds a sentence. In the shift example, `{ "when": "covered == 5 && hours == 22", "text": "All five shifts fit the original budget." }` checks the result and cost together. Try **Add three hours** to make sure the sentence disappears.
 - Theme tokens carry color. Use a stable label, shape or position as a second cue. Keep aligned quantities beside their marks. Let text and rules group the figure instead of framing every section as a card.
-- For a choice that will inform code or design, hand back the changes from the default in plain language with their exact values.
+
+## Bring a trial back to chat
+
+In T3 and in the offline file, **Copy current scenario** copies a snapshot of one block. The reader chooses what to paste. The page never sends it to chat.
+
+1. Set the `Playground` controls, choose a `Variants` draft, or pause a `Simulation`. For `Map`, `Illustration` and `Flow`, select a place, step or route. For `Chart`, `Linked`, `Scatter` and `Requests`, select the reading explicitly. Hover alone is temporary.
+2. Choose **Copy current scenario** before resetting or reloading. If the host blocks clipboard access, select and copy the text that appears. A reload starts over.
+3. Check the values and remove private details before pasting the text with the follow-up question. For example, “At five hours per shift, why does this plan leave Wednesday short?” If copy is unavailable, state the changed settings and their exact values in plain language.

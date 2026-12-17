@@ -57,7 +57,22 @@ describe("VisualKitTests", () => {
     visit(path.join(root, "SKILL.md"));
     const references = path.join(root, "references");
     expect(files.has(path.join(references, "design-sources.md"))).toBe(true);
-    for (const name of ["workweek", "counter", "receiver"]) {
+    for (const name of [
+      "workweek",
+      "counter",
+      "receiver",
+      "accuracy",
+      "rates",
+      "scatter",
+      "connected",
+      "linked",
+      "requests",
+      "variants",
+      "flow",
+      "map",
+      "illustration",
+      "simulation",
+    ]) {
       const file = path.join(references, name + ".json");
       expect(files.has(file)).toBe(true);
       const spec = asRecord(JSON.parse(fs.readFileSync(file, "utf8")));
@@ -75,6 +90,32 @@ describe("VisualKitTests", () => {
         true,
       );
     }
+  });
+
+  test("the workweek ranks the plans under a shared minimum and shows the original hours", () => {
+    const file = path.join(
+      PLUGIN_DIR,
+      "skills",
+      "show-me",
+      "references",
+      "workweek.json",
+    );
+    const spec = asRecord(JSON.parse(fs.readFileSync(file, "utf8")));
+    const blocks = spec["blocks"];
+    if (!Array.isArray(blocks)) throw new Error("Missing workweek blocks");
+    const trial = asRecord(blocks[0]);
+    const goal = asRecord(trial["decision"]);
+    expect(goal).toMatchObject({
+      budget: 22,
+      costUnit: "h",
+      target: 5,
+      resultUnit: "days",
+    });
+    const chart = asRecord(trial["chart"]);
+    expect(asRecord(chart["referenceLine"])["value"]).toBe(goal["assumption"]);
+    const series = chart["series"];
+    if (!Array.isArray(series)) throw new Error("Missing schedules");
+    expect(asRecord(series[0])["values"]).toEqual([2, 6, 3, 5, 6]);
   });
 
   test("skills and references use effect-visual cli", () => {

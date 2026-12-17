@@ -1,0 +1,24 @@
+{
+  "title": "Which channel accounts for most retries?",
+  "context": {
+    "source": "Illustrative batch of 100 order submissions",
+    "date": "17 December 2026",
+    "conclusion": "The app accounts for 12 of 18 retries even though it sent only 40 of the 100 orders.",
+    "limits": "Each order appears once. The sample does not explain why a retry was needed."
+  },
+  "blocks": [
+    {
+      "_tag": "Flow",
+      "title": "Orders by channel and first result",
+      "subtitle": "Band width shows order count. Select a route to isolate it.",
+      "ariaLabel": "60 orders came from the web and 40 from the app. 82 went through and 18 needed a retry.",
+      "unit": "orders",
+      "links": [
+        { "from": "Web", "to": "Accepted", "value": 54 },
+        { "from": "Web", "to": "Retry", "value": 6 },
+        { "from": "App", "to": "Accepted", "value": 28 },
+        { "from": "App", "to": "Retry", "value": 12 }
+      ]
+    }
+  ]
+}

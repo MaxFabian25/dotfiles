@@ -1,0 +1,24 @@
+{
+  "title": "Did more visitors finish checkout on every device?",
+  "context": {
+    "source": "Illustrative trial. Each version had 100 distinct visitors per device.",
+    "date": "17 December 2026",
+    "conclusion": "Phone completion rose by ten percentage points. Tablet completion fell by three points, and desktop held steady.",
+    "limits": "These rates describe the trial groups. Other differences between visitors could affect the result."
+  },
+  "blocks": [
+    {
+      "_tag": "Connected",
+      "title": "Share of checkout visitors who placed an order",
+      "ariaLabel": "Completion rates in the original and revised checkout by device",
+      "beforeLabel": "Original",
+      "afterLabel": "Revised",
+      "unit": "%",
+      "rows": [
+        { "label": "Phone", "before": 80, "after": 90 },
+        { "label": "Tablet", "before": 89, "after": 86 },
+        { "label": "Desktop", "before": 94, "after": 94 }
+      ]
+    }
+  ]
+}

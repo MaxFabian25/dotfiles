@@ -1,0 +1,43 @@
+{
+  "title": "Where did the draft note go?",
+  "context": {
+    "source": "Fictional order editor and sample order 42",
+    "date": "17 December 2026",
+    "conclusion": "The save rule keeps the order number and drops the note. Reloading the order cannot bring the note back.",
+    "limits": "This traces one save and reload, not a production incident."
+  },
+  "blocks": [
+    {
+      "_tag": "Illustration",
+      "title": "Follow one order through the save rule",
+      "subtitle": "Select an object to see which fields it passes on.",
+      "ariaLabel": "The repository contains save.ts. The file writes only the ID. The database and reloaded page have no note.",
+      "steps": [
+        {
+          "kind": "repository",
+          "label": "Order editor",
+          "contents": ["edit.ts", "save.ts"],
+          "detail": "The editor sends order 42 and the note ‘Call first’ to save.ts."
+        },
+        {
+          "kind": "file",
+          "label": "save.ts",
+          "contents": ["const { id }", "  = draft", "write({ id })"],
+          "detail": "The write call omits the note. The database never receives ‘Call first’."
+        },
+        {
+          "kind": "database",
+          "label": "Saved row",
+          "contents": ["id: 42", "note: null"],
+          "detail": "The new row contains the order number and takes the default value for the note."
+        },
+        {
+          "kind": "screen",
+          "label": "After reload",
+          "contents": ["Order 42", "No note"],
+          "detail": "The page displays the stored row. Changing the page alone would not preserve the note."
+        }
+      ]
+    }
+  ]
+}

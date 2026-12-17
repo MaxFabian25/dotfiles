@@ -1,0 +1,33 @@
+{
+  "title": "How prominent should the save action be?",
+  "context": {
+    "source": "Two fictional editor designs",
+    "date": "17 December 2026",
+    "conclusion": "A short action fits beside the text. A longer label leaves more reading room below the text.",
+    "limits": "These are editable design previews. Only the local draft changes."
+  },
+  "blocks": [
+    {
+      "_tag": "Variants",
+      "title": "Select a design and try a longer label",
+      "variants": [
+        {
+          "name": "Beside the text",
+          "heading": "Save your draft",
+          "description": "Only you can see this version.",
+          "action": "Save",
+          "layout": "inline",
+          "emphasis": "outline"
+        },
+        {
+          "name": "Below the text",
+          "heading": "Save your draft",
+          "description": "Only you can see this version.",
+          "action": "Save",
+          "layout": "stacked",
+          "emphasis": "solid"
+        }
+      ]
+    }
+  ]
+}

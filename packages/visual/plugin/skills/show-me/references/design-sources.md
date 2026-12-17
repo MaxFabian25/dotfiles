@@ -8,7 +8,7 @@ Sources reviewed 16 December 2026. A public example is a reference. Before reusi
 
 ## Which change would tell the two explanations apart?
 
-**Try this.** Keep the total constant. Move one hour to Monday, then restore and move one to Wednesday. Only Wednesday crosses the four-hour threshold.
+**Try this.** Start each [shift trial](workweek.json) from **Original** with a four-hour minimum. Move one hour from Tuesday to Monday in the first trial and one from Thursday to Wednesday in the second. Only Wednesday crosses the threshold.
 
 - [Bret Victor · Explorable Explanations](https://worrydream.com/ExplorableExplanations/) — Let a reader challenge an assumption inside the argument and see the consequence where the claim was made.
 - [Amit Patel, Red Blob Games · Making of A*](https://www.redblobgames.com/pathfinding/a-star/making-of.html) — Feed one starting state into the algorithm, controls and drawings. Move the starting point and check every view.
@@ -32,7 +32,7 @@ Sources reviewed 16 December 2026. A public example is a reference. Before reusi
 
 ## What does the number actually measure?
 
-**Try this.** Change the denominator while holding the count fixed. A forecast needs its range, a ratio needs its base, and an illustration needs its unit.
+**Try this.** Hold [sign-ups](rates.json) at nine and change the group size from 10 to 90. Which rate describes all 100 visitors? Check the calculation in [Decisions and data](decisions-and-data.md#who-counts-toward-the-total).
 
 - [Taisuke Fukuno (福野泰介) · A request for hospital capacity data](https://fukuno.jig.jp/2799) — Trace a utilization rate to the capacity estimate. Mark unknown or changing inputs and date them.
 - [Matthew Kay, Tara Kola, Jessica Hullman and Sean Munson · When (ish) Is My Bus?](https://www.mjskay.com/papers/chi_2016_uncertain_bus.pdf) — Compare a point estimate with a distribution of possible arrival times. State what a dot represents.
@@ -79,7 +79,7 @@ Sources reviewed 16 December 2026. A public example is a reference. Before reusi
 
 ## What should stay in the conversation?
 
-**Try this.** Compare the short inline reading with the file opened on its own. Both should support the same decision and expose the same limits.
+**Try this.** Compare the inline reading with the file opened on its own. Select the same [delivery option](linked.json) in each and [copy the scenario](html-kit.md#bring-a-trial-back-to-chat). Both should give the same price and say when a delivery time is unknown.
 
 - [Jenny Wen on Claude and Cowork · Lenny’s Podcast, around 1:04:00](https://www.lennysnewsletter.com/p/the-design-process-is-dead) — Identify which parts of a dense prototype people use to follow the work. Keep the relevant plan, inputs or files in view.
 - [Joel Lewenstein on Anthropic · Academy UX interview](https://blog.academyux.com/learn-how-anthropic-designs-for-ai-joel-lewenstein-head-of-product-design-anthropic/) — Try the real result logic, including failure states. After an open-ended question, use explicit parameters for a bounded choice.
