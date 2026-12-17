@@ -1,0 +1,58 @@
+{
+  "title": "Which stops share an island?",
+  "context": {
+    "source": "Invented coordinates and coastlines for a ferry planning exercise",
+    "date": "17 December 2026",
+    "conclusion": "The clinic and warehouse share the western island. The school is across the channel.",
+    "limits": "The coastlines are schematic. This local projection is not a navigation chart."
+  },
+  "blocks": [
+    {
+      "_tag": "Map",
+      "title": "Three stops on two islands",
+      "subtitle": "Select a stop to find out which supplies it needs.",
+      "ariaLabel": "Two islands with the clinic in the northwest, the warehouse in the southwest and the school to the east.",
+      "places": [
+        {
+          "label": "Clinic",
+          "latitude": 56.15,
+          "longitude": 10.1,
+          "detail": "Deliver the temperature-controlled box first."
+        },
+        {
+          "label": "Warehouse",
+          "latitude": 56.02,
+          "longitude": 10.24,
+          "detail": "Collect the remaining supplies before boarding the ferry."
+        },
+        {
+          "label": "School",
+          "latitude": 56.11,
+          "longitude": 10.61,
+          "detail": "Unload the classroom kits after the crossing."
+        }
+      ],
+      "outlines": [
+        [
+          { "latitude": 56.19, "longitude": 10.02 },
+          { "latitude": 56.23, "longitude": 10.15 },
+          { "latitude": 56.18, "longitude": 10.28 },
+          { "latitude": 56.1, "longitude": 10.3 },
+          { "latitude": 56.08, "longitude": 10.4 },
+          { "latitude": 55.98, "longitude": 10.33 },
+          { "latitude": 55.95, "longitude": 10.1 },
+          { "latitude": 56.04, "longitude": 10.04 },
+          { "latitude": 56.09, "longitude": 10.09 }
+        ],
+        [
+          { "latitude": 56.21, "longitude": 10.58 },
+          { "latitude": 56.17, "longitude": 10.78 },
+          { "latitude": 56.06, "longitude": 10.75 },
+          { "latitude": 56.02, "longitude": 10.6 },
+          { "latitude": 56.07, "longitude": 10.46 },
+          { "latitude": 56.14, "longitude": 10.48 }
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "title": "Why did 580 ms of requests finish in 400 ms?",
+  "context": {
+    "source": "Illustrative load trace. All times start at the same navigation event.",
+    "date": "17 December 2026",
+    "conclusion": "The image and the prices loaded together for 180 ms. The last response arrived 400 ms after navigation began.",
+    "limits": "This example counts network requests only. Rendering work could continue after the last response."
+  },
+  "blocks": [
+    {
+      "_tag": "Requests",
+      "title": "When each request ran",
+      "subtitle": "Select a request to check which other requests ran at the same time.",
+      "ariaLabel": "Request start, end and duration in milliseconds since navigation",
+      "unit": "ms",
+      "requests": [
+        { "label": "Page", "start": 0, "end": 60 },
+        { "label": "Prices", "start": 60, "end": 320 },
+        { "label": "Image", "start": 140, "end": 400 }
+      ]
+    }
+  ]
+}

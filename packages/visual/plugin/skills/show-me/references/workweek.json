@@ -1,20 +1,38 @@
 {
-  "title": "Can 22 hours cover five four-hour shifts?",
+  "title": "Can 22 hours cover five shifts?",
   "context": {
-    "source": "Fictional rota",
-    "date": "16 December 2026",
-    "conclusion": "Yes. Move one hour from Thursday to Wednesday and two from Tuesday to Monday.",
-    "limits": "One shift per day. People can switch days and work in whole hours."
+    "source": "Fictional rota, Monday to Friday",
+    "date": "17 December 2026",
+    "conclusion": "At four hours per shift, yes. At five hours, even the best rearrangement covers only four days. Five full shifts take 25 hours.",
+    "limits": "One shift a day, whole hours, free reassignment. The comparison ranks the four listed plans. The weekly total sets the upper bound."
   },
   "blocks": [
     {
       "_tag": "Playground",
-      "title": "Try moving hours",
+      "title": "Try a plan or move hours yourself",
+      "subtitle": "Start by moving two hours from Tuesday to Monday and one from Thursday to Wednesday. Then raise the daily minimum.",
       "controls": [
         {
           "_tag": "Select",
-          "id": "x",
+          "label": "Daily minimum",
+          "id": "minimum",
+          "display": "radio",
+          "options": [
+            {
+              "label": "4 h",
+              "value": 4
+            },
+            {
+              "label": "5 h",
+              "value": 5
+            }
+          ]
+        },
+        {
+          "_tag": "Select",
           "label": "Tuesday to Monday",
+          "id": "x",
+          "value": 2,
           "display": "radio",
           "options": [
             {
@@ -33,8 +51,9 @@
         },
         {
           "_tag": "Select",
-          "id": "y",
           "label": "Thursday to Wednesday",
+          "id": "y",
+          "value": 1,
           "display": "radio",
           "options": [
             {
@@ -46,75 +65,118 @@
               "label": "1 h"
             }
           ]
+        },
+        {
+          "_tag": "Toggle",
+          "id": "pair",
+          "label": "Give Monday 1 h each from Wednesday and Friday",
+          "value": false
+        },
+        {
+          "_tag": "Toggle",
+          "id": "extra",
+          "label": "Add 3 new hours to Wednesday",
+          "value": false
+        }
+      ],
+      "presets": [
+        {
+          "label": "Original",
+          "values": {
+            "x": 0,
+            "y": 0,
+            "pair": false,
+            "extra": false
+          }
+        },
+        {
+          "label": "Balance weekdays",
+          "values": {
+            "x": 2,
+            "y": 1,
+            "pair": false,
+            "extra": false
+          }
+        },
+        {
+          "label": "Protect four days",
+          "values": {
+            "x": 1,
+            "y": 0,
+            "pair": true,
+            "extra": false
+          }
+        },
+        {
+          "label": "Add three hours",
+          "values": {
+            "x": 1,
+            "y": 0,
+            "pair": true,
+            "extra": true
+          }
         }
       ],
       "outputs": [
         {
           "id": "covered",
           "label": "Days covered",
-          "expr": "3 + (2 + x >= 4) + (3 + y >= 4)",
+          "expr": "(2+x+2*pair >= minimum) + (6-x >= minimum) + (3+y-pair+3*extra >= minimum) + (5-y >= minimum) + (6-pair >= minimum)",
           "unit": "of 5"
         },
         {
+          "id": "hours",
+          "label": "Scheduled",
+          "expr": "22 + 3*extra",
+          "unit": "h"
+        },
+        {
           "id": "short",
-          "label": "Still to move",
-          "expr": "max(0, 4 - (2 + x)) + max(0, 4 - (3 + y))",
+          "label": "Unfilled time",
+          "expr": "max(0,minimum-2-x-2*pair) + max(0,minimum-6+x) + max(0,minimum-3-y+pair-3*extra) + max(0,minimum-5+y) + max(0,minimum-6+pair)",
           "unit": "h"
         }
       ],
       "feedback": [
         {
-          "when": "x == 0",
-          "text": "Monday needs 2 h."
+          "when": "covered == 5 && hours == 22",
+          "text": "All five shifts fit the original budget."
         },
         {
-          "when": "x == 1",
-          "text": "Monday needs 1 h."
+          "when": "minimum == 5 && hours == 22",
+          "text": "Five days need 5 × 5 = 25 h. Moving hours alone cannot close the 3 h gap."
         },
         {
-          "when": "y == 0",
-          "text": "Wednesday needs 1 h."
-        },
-        {
-          "when": "short == 0",
-          "text": "All five days have at least 4 h."
+          "when": "extra",
+          "text": "This trial exceeds the weekly budget by 3 h."
         }
       ],
+      "decision": {
+        "cost": "hours",
+        "budget": 22,
+        "costUnit": "h",
+        "result": "covered",
+        "target": 5,
+        "resultUnit": "days",
+        "assumption": "minimum"
+      },
       "chart": {
         "chartType": "hbar",
-        "ariaLabel": "Hours by day for the original schedule and your trial. Each day needs at least four hours.",
-        "categories": [
-          "Mon",
-          "Tue",
-          "Wed",
-          "Thu",
-          "Fri"
-        ],
+        "ariaLabel": "Daily hours before and after the moves",
+        "categories": ["Mon", "Tue", "Wed", "Thu", "Fri"],
         "series": [
           {
             "name": "Original",
-            "values": [
-              2,
-              6,
-              3,
-              5,
-              6
-            ]
+            "values": [2, 6, 3, 5, 6]
           },
           {
             "name": "Trial",
-            "values": [
-              "2 + x",
-              "6 - x",
-              "3 + y",
-              "5 - y",
-              6
-            ]
+            "values": ["2+x+2*pair", "6-x", "3+y-pair+3*extra", "5-y", "6-pair"]
           }
         ],
         "unit": "h",
         "referenceLine": {
-          "value": 4,
+          "value": "minimum",
           "label": "Daily minimum"
         }
       }

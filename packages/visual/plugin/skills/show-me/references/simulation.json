@@ -1,0 +1,35 @@
+{
+  "title": "Does a faster throw stay in the air longer?",
+  "context": {
+    "source": "Constant-acceleration model, with distances in metres and time in seconds",
+    "date": "17 December 2026",
+    "conclusion": "Both throws reach a height of 5 m at 1 s and land at 2 s. The faster horizontal throw travels farther.",
+    "limits": "Both start at zero height with an upward speed of 10 m/s. Gravity is rounded to 10 m/s². The model omits drag."
+  },
+  "blocks": [
+    {
+      "_tag": "Simulation",
+      "title": "Two throws from the same point",
+      "subtitle": "Move time to 1 s and compare the heights (y). Rotate the view to see how the paths diverge.",
+      "ariaLabel": "Two parabolic paths in 3D. A travels horizontally at 8 metres per second and B at 5 metres per second.",
+      "timeUnit": "s",
+      "duration": 2,
+      "bodies": [
+        {
+          "label": "A · 8 m/s",
+          "radius": 0.4,
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "velocity": { "x": 8, "y": 10, "z": 0 },
+          "acceleration": { "x": 0, "y": -10, "z": 0 }
+        },
+        {
+          "label": "B · 5 m/s",
+          "radius": 0.4,
+          "position": { "x": 0, "y": 0, "z": 0 },
+          "velocity": { "x": 3, "y": 10, "z": 4 },
+          "acceleration": { "x": 0, "y": -10, "z": 0 }
+        }
+      ]
+    }
+  ]
+}

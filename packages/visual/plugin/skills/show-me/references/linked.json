@@ -1,0 +1,28 @@
+{
+  "title": "Which delivery option costs the least for a two-day deadline?",
+  "context": {
+    "source": "Illustrative quotes for one parcel on the same route.",
+    "date": "17 December 2026",
+    "conclusion": "Priority meets the two-day deadline for €8. Express saves a day and costs €7 more.",
+    "limits": "These quotes exclude weekends and surcharges. Economy has no promised delivery time."
+  },
+  "blocks": [
+    {
+      "_tag": "Linked",
+      "title": "Price and promised delivery time",
+      "subtitle": "Select a shipping option in either chart to follow it in both.",
+      "ariaLabel": "Shipping quotes by price and promised business days",
+      "initialId": "priority",
+      "metrics": [
+        { "label": "Price", "unit": "€" },
+        { "label": "Business days" }
+      ],
+      "rows": [
+        { "id": "economy", "label": "Economy", "values": [3, null] },
+        { "id": "standard", "label": "Standard", "values": [5, 4] },
+        { "id": "priority", "label": "Priority", "values": [8, 2] },
+        { "id": "express", "label": "Express", "values": [15, 1] }
+      ]
+    }
+  ]
+}
