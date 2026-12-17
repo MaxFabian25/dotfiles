@@ -22,14 +22,12 @@ blind to it.
   match both the quote and the subject it is about, such as the tier or product, because a quote
   true of one tier passes for another.
 
-## Check which cases a generated test reached
+## Check generated cases
 
-For each case the test claims to cover, count the passing trials that actually reached it.
-Count each trial once per case, even if it retried the same operation. For example, a timeout
-before the write began does not exercise recovery from a lost reply after a successful write.
-Report the count out of all passing trials and keep a seed or input that replays the case.
-If a required case never occurred, report the gap. Add a fixed example or change the
-generator and rerun. Report fixed examples separately from the generated trials.
+Report how many passing trials reached each case out of all passing trials. Count a trial
+once per case, even on retries. A timeout before a write misses the case where the write
+succeeded but the reply was lost. Keep a seed or input that replays each case. For a missing
+case, report the gap and adjust the generator or add a separate fixed example.
 
 ## Plant errors
 
