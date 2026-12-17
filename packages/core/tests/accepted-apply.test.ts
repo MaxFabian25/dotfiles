@@ -45,6 +45,7 @@ import { lockHeldText } from "../src/portable.ts";
 import { ownPendingWork } from "../src/accepted-installations.ts";
 import { bindings, imageDigest } from "../src/installed-image.ts";
 import {
+  applyOwned,
   asRecord,
   check,
   cleanUp,
@@ -161,6 +162,113 @@ function editReceipt(
     JSON.stringify(value),
   );
 }
+
+function openCodeWorkers() {
+  const base = fixture({ plugin: false });
+  const f = {
+    ...base,
+    device: { ...base.device, hosts: [] },
+    configurations: true,
+  };
+  reviseKit(
+    f,
+    {
+      "agents/comment-sicko.md":
+        "---\nname: comment-sicko\n---\nReview comments.\n",
+      "agents/poteto-agent.md": "---\nname: poteto-agent\n---\nRun the task.\n",
+    },
+    "1.0.0",
+    "pstack",
+  );
+  const config = path.join(f.dir, "private", "config");
+  f.setup = {
+    ...f.setup,
+    roots: {
+      ...f.setup.roots,
+      privateRoot: path.join(f.dir, "private", "setup"),
+    },
+    loose: {},
+    rules: null,
+  };
+  write(
+    path.join(config, "opencode", "setup.toml"),
+    'enabled = true\nbaseline = "codex"\n',
+  );
+  write(
+    path.join(config, "pstack", "runtime.toml"),
+    "spawn_overrides = false\n",
+  );
+  const file = path.join(f.roots.home, ".config", "opencode", "opencode.json");
+  const apply = (worker: string, reviewer = "opus@high") => {
+    write(
+      path.join(config, "pstack", "models.md"),
+      [
+        "## codex",
+        "swarm workers: gpt-5@max",
+        "## claude-code",
+        "swarm workers: opus@high",
+        "## opencode",
+        `reviewer: ${reviewer}`,
+        `swarm workers: ${worker}`,
+      ].join("\n"),
+    );
+    const files = new Files(path.join(f.dir, "backup"));
+    applyOwned(f, { files });
+    const document = asRecord(JSON.parse(read(file)));
+    return { document, agents: asRecord(document["agents"]), files };
+  };
+  return { apply, file };
+}
+
+test.each(["auto@high", "inherit-parent@high"])(
+  "OpenCode restores its last named worker after %s",
+  (inherit) => {
+    const { apply, file } = openCodeWorkers();
+    const worker = "codex:gpt-5@max";
+    const model = "openai-api/gpt-5#max";
+    const name = "pstack-gpt-5-max";
+    const initial = apply(worker);
+    expect(field(initial.agents, name, "model")).toBe(model);
+    const local = { model: "custom" };
+    const before = JSON.stringify({
+      ...initial.document,
+      agents: { ...initial.agents, "pstack-local": local },
+    });
+    write(file, before);
+    const inherited = apply(inherit);
+    expect(inherited.files.saved.get(file)).toEqual(
+      new TextEncoder().encode(before),
+    );
+    for (const agent of ["general", "explore", "comment-sicko"]) {
+      expect(field(inherited.agents, agent, "model")).toBeUndefined();
+    }
+    expect(apply(inherit).files.changed).toEqual([]);
+    const restored = apply(worker);
+    for (const agent of ["general", "explore", "comment-sicko", name]) {
+      expect(field(restored.agents, agent, "model")).toBe(model);
+    }
+    expect(restored.agents["pstack-local"]).toEqual(local);
+    expect(apply(worker).files.changed).toEqual([]);
+  },
+);
+
+test("OpenCode keeps shared named agents and protects edits when their last role leaves", () => {
+  const { apply, file } = openCodeWorkers();
+  const worker = "codex:gpt-5@max";
+  const name = "pstack-gpt-5-max";
+  apply(worker, worker);
+  const shared = apply("auto@high", worker);
+  expect(field(shared.agents, name, "model")).toBe("openai-api/gpt-5#max");
+  const edited = JSON.stringify({
+    ...shared.document,
+    agents: { ...shared.agents, [name]: { model: "local override" } },
+  });
+  write(file, edited);
+  expect(() => apply("auto@high")).toThrow(
+    /Unverified existing content|Installed bytes differ/,
+  );
+  expect(read(file)).toBe(edited);
+});
 
 function projectionRetirementFixture() {
   const f = fixture({ plugin: false });
