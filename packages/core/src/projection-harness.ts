@@ -1303,14 +1303,14 @@ export function planProjection(options: {
         string,
         { readonly ref: string; readonly roles: Array<string> }
       >();
-      let workerRef: string | undefined;
+      let workerRef: string | null | undefined;
       const opusByEffort = new Map<EffortLevel, string>();
       for (const entry of entries) {
-        if (
-          entry.section !== "opencode" ||
-          entry.model === "auto" ||
-          entry.model === "inherit-parent"
-        ) {
+        if (entry.section !== "opencode") continue;
+        const worker =
+          entry.role === "swarm workers" && workerRef === undefined;
+        if (entry.model === "auto" || entry.model === "inherit-parent") {
+          if (worker) workerRef = null;
           continue;
         }
         const { harness, slug } = resolveModelTarget(
@@ -1328,14 +1328,12 @@ export function planProjection(options: {
         } else {
           existing.roles.push(entry.role);
         }
-        if (entry.role === "swarm workers") {
-          workerRef ??= ref;
-        }
+        if (worker) workerRef = ref;
         if (harness === "claude-code" && slug === "opus") {
           opusByEffort.set(entry.effort, ref);
         }
       }
-      if (seats.size > 0) {
+      if (seats.size > 0 || workerRef === null) {
         if (!base.packages.some((pkg) => pkg.name === "pstack")) {
           throw new ProjectionError({
             message:
@@ -1357,22 +1355,25 @@ export function planProjection(options: {
           ]);
         }
         const defaultRef =
-          workerRef ??
-          EFFORT_ORDER.map((effort) => opusByEffort.get(effort)).find(
-            (ref) => ref !== undefined,
-          );
+          workerRef === undefined
+            ? EFFORT_ORDER.map((effort) => opusByEffort.get(effort)).find(
+                (ref) => ref !== undefined,
+              )
+            : workerRef;
         if (defaultRef !== undefined) {
+          fields.push([
+            ["agents", "comment-sicko"],
+            {
+              description:
+                "pstack comment-sicko, which the no-comments skill spawns to find comments and workaround code to delete.",
+              mode: "subagent",
+              ...(defaultRef === null ? {} : { model: defaultRef }),
+              system: sickoSys,
+            },
+          ]);
+        }
+        if (typeof defaultRef === "string") {
           fields.push(
-            [
-              ["agents", "comment-sicko"],
-              {
-                description:
-                  "pstack comment-sicko, which the no-comments skill spawns to find comments and workaround code to delete.",
-                mode: "subagent",
-                model: defaultRef,
-                system: sickoSys,
-              },
-            ],
             [["agents", "general", "model"], defaultRef],
             [["agents", "explore", "model"], defaultRef],
           );

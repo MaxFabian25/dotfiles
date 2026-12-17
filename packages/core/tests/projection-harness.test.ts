@@ -331,6 +331,33 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     expect(longId).toBe(portableProjectionId(longInput, "Test"));
   });
 
+  test("Impeccable launch instructions keep the selected role in T3 and standalone sessions", async () => {
+    const setup = await Effect.runPromise(
+      loadSetup({
+        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+        privateRoot: null,
+      }),
+    );
+    for (const host of ["codex", "claude"] as const) {
+      const launches =
+        setup.packages["impeccable"]?.[host]?.replace.filter((rule) =>
+          rule.replace.includes("agents/impeccable-"),
+        ) ?? [];
+      expect(launches).toHaveLength(6);
+      for (const { path, replace } of launches) {
+        const role = replace.includes("-reviewer.md")
+          ? "judgment and prose"
+          : "feature, refactoring";
+        expect(replace, path).toContain(
+          "first `model@effort` for `" + role + "`",
+        );
+        expect(replace, path).toContain("`delegate_task` in T3");
+        expect(replace, path).toContain("CLI outside T3");
+        expect(replace, path).toContain("named pstack agent");
+      }
+    }
+  });
+
   test.each([
     [
       "the worker over an Opus reviewer",
@@ -343,6 +370,18 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       "swarm workers: codex:gpt-5@medium",
       "openai-api/gpt-5#medium",
       { "pstack-gpt-5-medium": { model: "openai-api/gpt-5#medium" } },
+    ],
+    [
+      "the parent even with a named reviewer",
+      "reviewer: opus@high\nswarm workers: inherit-parent@high",
+      null,
+      { "pstack-opus-high": { model: "anthropic-api/claude-opus-5-5#high" } },
+    ],
+    [
+      "the parent for auto",
+      "reviewer: opus@high\nswarm workers: auto@high",
+      null,
+      { "pstack-opus-high": { model: "anthropic-api/claude-opus-5-5#high" } },
     ],
     [
       "the lowest Opus effort for lead-specific workers",
@@ -400,10 +439,16 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       const fields = readFields(rendered, [["agents"]], "json");
       expect(fields.get(fieldPathKey(["agents"]))?.value).toMatchObject({
         ...named,
-        "comment-sicko": { model },
-        general: { model },
-        explore: { model },
+        "comment-sicko": { mode: "subagent" },
       });
+      for (const name of ["comment-sicko", "general", "explore"]) {
+        const key = ["agents", name, "model"];
+        expect(
+          readFields(rendered, [key], "json").get(fieldPathKey(key)),
+        ).toEqual(
+          model === null ? { present: false } : { present: true, value: model },
+        );
+      }
     } finally {
       removeTempDir(tmp);
     }

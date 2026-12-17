@@ -1,41 +1,47 @@
 {
   "schema": 1,
   "exceptions": {
-    "impeccable:claude:replace:skills/impeccable/reference/animate.md#5414dc90e8e9ed21": {
+    "impeccable:claude:replace:skills/impeccable/reference/animate.md#aacee909c922b55c": {
       "reason": "The motion reviewer instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:claude:replace:skills/impeccable/reference/live.md#c036588ea3c5df02": {
+    "impeccable:claude:replace:skills/impeccable/reference/live.md#8a8ba90562a773ba": {
       "reason": "The manual editor instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:claude:replace:skills/impeccable/reference/new-work-comp.md#0e6fd2d982792226": {
+    "impeccable:claude:replace:skills/impeccable/reference/new-work-comp.md#eb19765b2c6472c1": {
       "reason": "The asset producer instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:claude:replace:skills/impeccable/reference/new-work-world.md#49acafe3a4ac743d": {
+    "impeccable:claude:replace:skills/impeccable/reference/new-work-world.md#7ece6b9abd864248": {
       "reason": "The parallel asset producer instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:claude:replace:skills/impeccable/reference/new-work.md#2a7b2324dc7231cd": {
+    "impeccable:claude:replace:skills/impeccable/reference/new-work.md#5ecb4270a18778dd": {
       "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:claude:replace:skills/impeccable/reference/new-work.md#773f26447430b5ac": {
+    "impeccable:claude:replace:skills/impeccable/reference/new-work.md#98ca3cef911df61d": {
       "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/animate.md#5414dc90e8e9ed21": {
+    "impeccable:claude:replace:skills/impeccable/reference/visualize.md#84ce2391da58fa06": {
+      "reason": "The asset producer can run in a different harness, so this instruction must point to the launch policy."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/animate.md#aacee909c922b55c": {
       "reason": "The motion reviewer instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/live.md#c036588ea3c5df02": {
+    "impeccable:codex:replace:skills/impeccable/reference/live.md#8a8ba90562a773ba": {
       "reason": "The manual editor instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/new-work-comp.md#0e6fd2d982792226": {
+    "impeccable:codex:replace:skills/impeccable/reference/new-work-comp.md#eb19765b2c6472c1": {
       "reason": "The asset producer instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/new-work-world.md#49acafe3a4ac743d": {
+    "impeccable:codex:replace:skills/impeccable/reference/new-work-world.md#7ece6b9abd864248": {
       "reason": "The parallel asset producer instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/new-work.md#2a7b2324dc7231cd": {
+    "impeccable:codex:replace:skills/impeccable/reference/new-work.md#5ecb4270a18778dd": {
       "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/new-work.md#773f26447430b5ac": {
+    "impeccable:codex:replace:skills/impeccable/reference/new-work.md#98ca3cef911df61d": {
       "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/visualize.md#84ce2391da58fa06": {
+      "reason": "The asset producer can run in a different harness, so this instruction must point to the launch policy."
     },
     "mattpocock-skills:codex:replace:skills/engineering/to-spec/SKILL.md#594267eb6ca8eb4c": {
       "reason": "D04: upstream to-spec/SKILL.md lacks delegated-worker guidance to carry forward confirmed choices/permissions and return open test coverage and dependency questions to the parent."
