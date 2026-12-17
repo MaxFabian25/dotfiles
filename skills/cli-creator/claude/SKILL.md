@@ -35,12 +35,9 @@ Before choosing, inspect the user's machine and source material:
 command -v cargo rustc bun || true
 ```
 
-Then choose the least surprising toolchain:
+Default to **Effect 4 TypeScript on Bun**, including for standalone commands. Use `bun build --compile` to ship a single executable. Choose **Rust** only for a native requirement that Effect with existing libraries or tools cannot meet, or when a representative run shows that it misses a speed or memory target.
 
-- Default to **Rust** for a durable standalone compiled binary Claude Code should run from any repo: one fast binary, strong argument parsing, good JSON handling, easy copy/install into `~/.local/bin`.
-- Use **TypeScript (Effect 4 on Bun)** (`bun`, `effect`) when an official TypeScript SDK, auth helper, browser automation library, local data/file transform, or existing Bun/TypeScript repo tooling makes the CLI faster to build and maintain.
-
-Do not pick a language that adds setup friction unless it materially improves the CLI. If the best language is not installed, either install the missing toolchain (without asking on the Mac and the Omarchy laptop; with the user's approval on the work PC) or choose the next-best installed option.
+If the best language is not installed, either install the missing toolchain (without asking on the Mac and the Omarchy laptop; with the user's approval on the work PC) or choose an installed option that meets the same criteria.
 
 State the choice in one sentence before scaffolding, including the reason and the installed toolchain you found.
 
@@ -94,7 +91,7 @@ Use screenshots to infer workflow, UI vocabulary, fields, and confirmation point
 
 If a live write is needed for confidence, ask first and make it reversible or draft-only.
 
-When the source is an existing script or shell history, split the working invocation into real phases: setup, discovery, download/export, transform/index, draft, upload, poll, live write. Preserve the flags, paths, and environment variables the user already relies on, then wrap the repeatable phases with stable IDs, bounded JSON, and file outputs. When migrating an existing legacy Python script into a durable CLI, rewrite it in Effect 4 on Bun or Rust rather than keeping Python as the CLI runtime.
+When the source is an existing script or shell history, split the working invocation into real phases: setup, discovery, download/export, transform/index, draft, upload, poll, live write. Preserve the flags, paths, and environment variables the user already relies on, then wrap the repeatable phases with stable IDs, bounded JSON, and file outputs. Port legacy Python scripts to the runtime chosen above.
 
 For raw escape hatches, support read-only calls first. Do not run raw non-GET/HEAD requests against a live service unless the user asked for that specific write.
 

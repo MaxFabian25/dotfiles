@@ -11,7 +11,7 @@ export const PYTHON_KEPT_UNDER: ReadonlyArray<string> = [
 ];
 
 export const PYTHON_FIX =
-  "Python is retired for new work in this repository. Write it in Effect 4 on Bun (or Rust) instead; Python stays only under archive/, setup/snapshots/ or docs/.";
+  "Write new code in this repository in Effect 4 on Bun. Python stays only under archive/, setup/snapshots/ or docs/.";
 
 const UV_RUN =
   /^#!\s*(?:(?:\S+\/)?env\s+(?:-S\s+)?)?(?:\S+\/)?uv\s+run\s+(.+)$/u;
@@ -102,6 +102,7 @@ describe("no live Python", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("scripts/runner is Python.");
     expect(errors[0]).toContain("Effect 4 on Bun");
+    expect(errors[0]).not.toContain("or Rust");
   });
 
   test.each([
