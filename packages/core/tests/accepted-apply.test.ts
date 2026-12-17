@@ -252,22 +252,39 @@ test.each(["auto@high", "inherit-parent@high"])(
   },
 );
 
-test("OpenCode keeps shared named agents and protects edits when their last role leaves", () => {
-  const { apply, file } = openCodeWorkers();
+test("OpenCode keeps a worker that still has a reviewer role", () => {
+  const { apply } = openCodeWorkers();
   const worker = "codex:gpt-5@max";
-  const name = "pstack-gpt-5-max";
   apply(worker, worker);
   const shared = apply("auto@high", worker);
-  expect(field(shared.agents, name, "model")).toBe("openai-api/gpt-5#max");
+  expect(field(shared.agents, "pstack-gpt-5-max", "model")).toBe(
+    "openai-api/gpt-5#max",
+  );
+});
+
+test("OpenCode retires an unneeded reviewer only while it matches the receipt", () => {
+  const { apply, file } = openCodeWorkers();
+  const worker = "codex:gpt-5@max";
+  const name = "pstack-opus-high";
+  const initial = apply(worker);
+  const original = read(file);
+  expect(field(initial.agents, name, "model")).toBe(
+    "anthropic-api/claude-opus-5-5#high",
+  );
   const edited = JSON.stringify({
-    ...shared.document,
-    agents: { ...shared.agents, [name]: { model: "local override" } },
+    ...initial.document,
+    agents: { ...initial.agents, [name]: { model: "local override" } },
   });
   write(file, edited);
-  expect(() => apply("auto@high")).toThrow(
+  expect(() => apply(worker, "auto@high")).toThrow(
     /Unverified existing content|Installed bytes differ/,
   );
   expect(read(file)).toBe(edited);
+  write(file, original);
+  const retired = apply(worker, "auto@high");
+  expect(retired.agents).not.toHaveProperty(name);
+  expect(apply(worker, "auto@high").files.changed).toEqual([]);
+  expect(apply(worker).agents).toEqual(initial.agents);
 });
 
 function projectionRetirementFixture() {
