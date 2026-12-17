@@ -12,7 +12,7 @@ forbid = [
 ]
 
 [codex]
-install = [{ via = "personal", enabled = true }]
+install = [{ via = "personal", enabled = true }, { via = "openai-curated-remote", enabled = false }]
 hooks = "trusted"
 
 [claude]

@@ -14,7 +14,7 @@ Issues live in the GitHub Issues of `MaxFabian25/dotfiles-private`, not this pub
 
 ### Triage labels
 
-None: the private tracker is a flat backlog, so agents apply no triage label to an issue. `/triage`, run by name, uses the five canonical roles in the paired private checkout.
+Give each new issue one state label. Follow `docs/agents/triage-labels.md` in the paired private checkout.
 
 ### Domain docs
 
