@@ -45,6 +45,7 @@ import { lockHeldText } from "../src/portable.ts";
 import { ownPendingWork } from "../src/accepted-installations.ts";
 import { bindings, imageDigest } from "../src/installed-image.ts";
 import {
+  applyOwned,
   asRecord,
   check,
   cleanUp,
@@ -161,6 +162,142 @@ function editReceipt(
     JSON.stringify(value),
   );
 }
+
+function openCodeWorkers() {
+  const base = fixture({ plugin: false });
+  const f = {
+    ...base,
+    device: { ...base.device, hosts: [] },
+    configurations: true,
+  };
+  reviseKit(
+    f,
+    {
+      "agents/comment-sicko.md":
+        "---\nname: comment-sicko\n---\nReview comments.\n",
+      "agents/poteto-agent.md": "---\nname: poteto-agent\n---\nRun the task.\n",
+    },
+    "1.0.0",
+    "pstack",
+  );
+  const config = path.join(f.dir, "private", "config");
+  f.setup = {
+    ...f.setup,
+    roots: {
+      ...f.setup.roots,
+      privateRoot: path.join(f.dir, "private", "setup"),
+    },
+    loose: {},
+    rules: null,
+  };
+  write(
+    path.join(config, "opencode", "setup.toml"),
+    'enabled = true\nbaseline = "codex"\n',
+  );
+  write(
+    path.join(config, "pstack", "runtime.toml"),
+    "spawn_overrides = false\n",
+  );
+  const file = path.join(f.roots.home, ".config", "opencode", "opencode.json");
+  const apply = (worker: string | null, reviewer = "opus@high") => {
+    write(
+      path.join(config, "pstack", "models.md"),
+      [
+        "## codex",
+        "swarm workers: gpt-5@max",
+        "## claude-code",
+        "swarm workers: opus@high",
+        "## opencode",
+        `reviewer: ${reviewer}`,
+        ...(worker === null ? [] : [`swarm workers: ${worker}`]),
+      ].join("\n"),
+    );
+    const files = new Files(path.join(f.dir, "backup"));
+    applyOwned(f, { files });
+    const document = asRecord(JSON.parse(read(file)));
+    return { document, agents: asRecord(document["agents"]), files };
+  };
+  return { apply, file };
+}
+
+test.each([
+  ["auto", "auto@high", "opus@high"],
+  ["parent inheritance", "inherit-parent@high", "opus@high"],
+  ["removing the worker line", null, "codex:gpt-5@medium"],
+] as const)(
+  "OpenCode restores its last named worker after %s",
+  (_mode, inherit, reviewer) => {
+    const { apply, file } = openCodeWorkers();
+    const worker = "codex:gpt-5@max";
+    const model = "openai-api/gpt-5#max";
+    const name = "pstack-gpt-5-max";
+    const initial = apply(worker, reviewer);
+    expect(field(initial.agents, name, "model")).toBe(model);
+    const local = { model: "custom" };
+    const before = JSON.stringify({
+      ...initial.document,
+      agents: {
+        ...initial.agents,
+        "pstack-local": local,
+        general: { model, description: "Local notes" },
+      },
+    });
+    write(file, before);
+    const inherited = apply(inherit, reviewer);
+    expect(inherited.files.saved.get(file)).toEqual(
+      new TextEncoder().encode(before),
+    );
+    for (const agent of ["general", "explore", "comment-sicko"]) {
+      expect(field(inherited.agents, agent, "model")).toBeUndefined();
+    }
+    expect(inherited.agents).not.toHaveProperty(name);
+    expect(apply(inherit, reviewer).files.changed).toEqual([]);
+    const restored = apply(worker, reviewer);
+    for (const agent of ["general", "explore", "comment-sicko", name]) {
+      expect(field(restored.agents, agent, "model")).toBe(model);
+    }
+    expect(restored.agents["pstack-local"]).toEqual(local);
+    expect(field(restored.agents, "general", "description")).toBe(
+      "Local notes",
+    );
+    expect(apply(worker, reviewer).files.changed).toEqual([]);
+  },
+);
+
+test("OpenCode keeps a worker that still has a reviewer role", () => {
+  const { apply } = openCodeWorkers();
+  const worker = "codex:gpt-5@max";
+  apply(worker, worker);
+  const shared = apply("auto@high", worker);
+  expect(field(shared.agents, "pstack-gpt-5-max", "model")).toBe(
+    "openai-api/gpt-5#max",
+  );
+});
+
+test("OpenCode retires an unneeded reviewer only while it matches the receipt", () => {
+  const { apply, file } = openCodeWorkers();
+  const worker = "codex:gpt-5@max";
+  const name = "pstack-opus-high";
+  const initial = apply(worker);
+  const original = read(file);
+  expect(field(initial.agents, name, "model")).toBe(
+    "anthropic-api/claude-opus-5-5#high",
+  );
+  const edited = JSON.stringify({
+    ...initial.document,
+    agents: { ...initial.agents, [name]: { model: "local override" } },
+  });
+  write(file, edited);
+  expect(() => apply(worker, "auto@high")).toThrow(
+    /Unverified existing content|Installed bytes differ/,
+  );
+  expect(read(file)).toBe(edited);
+  write(file, original);
+  const retired = apply(worker, "auto@high");
+  expect(retired.agents).not.toHaveProperty(name);
+  expect(apply(worker, "auto@high").files.changed).toEqual([]);
+  expect(apply(worker).agents).toEqual(initial.agents);
+});
 
 function projectionRetirementFixture() {
   const f = fixture({ plugin: false });

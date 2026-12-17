@@ -134,10 +134,10 @@ export interface Fixture {
 
 const KIT_MANIFEST = '{"name":"kit","version":"1.0.0"}';
 
-function kitPackage(roots: DeviceRoots, source: string): Package {
+function kitPackage(roots: DeviceRoots, source: string, name: string): Package {
   return {
     entryKind: "package",
-    name: "kit",
+    name,
     visibility: "public",
     note: "",
     source: EntrySource.LocalSource({
@@ -280,18 +280,19 @@ export function reviseKit(
   f: Fixture,
   files: Readonly<Record<string, string>>,
   version = "1.0.0",
+  name = "kit",
 ): void {
   for (const [relative, text] of Object.entries(files)) {
     write(path.join(f.kitSource, ...relative.split("/")), text);
   }
   write(
     path.join(f.kitSource, ".codex-plugin", "plugin.json"),
-    `{"name":"kit","version":"${version}"}`,
+    JSON.stringify({ name, version }),
   );
-  const pkg = kitPackage(f.roots, f.kitSource);
+  const pkg = kitPackage(f.roots, f.kitSource, name);
   const unlocked: Setup = {
     ...f.setup,
-    packages: { ...f.setup.packages, kit: pkg },
+    packages: { ...f.setup.packages, [name]: pkg },
   };
   const built = new PackageBuilder(unlocked, f.roots, f.roots.engine).codex(
     pkg,
@@ -301,7 +302,7 @@ export function reviseKit(
     ...unlocked,
     lock: {
       ...f.setup.lock,
-      kit: {
+      [name]: {
         intent: computeIntent(pkg, {}),
         trees: { codex: { version: built.version, digest: built.digest } },
         roles: {},

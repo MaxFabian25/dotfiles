@@ -728,15 +728,7 @@ export class AcceptedApply {
       } else if (artifact.kind === "loose") {
         source = this.owner.looseSource(artifact);
       }
-      prepared.push(
-        this.prepareArtifact(
-          artifact,
-          this.owner.target(artifact, source, data),
-          source,
-          data,
-          pristine,
-        ),
-      );
+      prepared.push(this.prepareArtifact(artifact, source, data, pristine));
     }
     return { prepared, built, claude, catalogs };
   }
@@ -782,13 +774,7 @@ export class AcceptedApply {
         });
       }
       if (kind !== null) {
-        this.prepareArtifact(
-          artifact,
-          this.owner.target(artifact, null, artifact.data),
-          null,
-          artifact.data,
-          null,
-        );
+        this.prepareArtifact(artifact, null, artifact.data, null);
       }
     }
   }
@@ -840,13 +826,13 @@ export class AcceptedApply {
   }
 
   private prepareArtifact(
-    artifact: Artifact,
-    target: Image,
+    candidate: Artifact,
     source: string | null,
     data: Uint8Array | null,
     pristine: Image | null,
   ): PreparedArtifact {
-    const receipt = this.owner.receipt(artifact);
+    const { artifact, receipt } = this.owner.resolveArtifact(candidate);
+    const target = this.owner.target(artifact, source, data);
     const pending = receipt?.pending ?? null;
     let accepted = receipt?.accepted ?? null;
     let read: Read = (where) => this.read(artifact, where);

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Option, Schema } from "effect";
 import { ConfigurationItem, desiredConfigurations } from "./configuration.ts";
-import type { FieldPath } from "./configuration.ts";
+import type { FieldEntry, FieldPath } from "./configuration.ts";
 import {
   EntrySource,
   Install,
@@ -109,7 +109,7 @@ export interface Artifact {
   readonly kind: ArtifactKind;
   readonly expected: FactValue | null;
   readonly data: Uint8Array | null;
-  readonly fields: ReadonlyArray<readonly [FieldPath, unknown]> | null;
+  readonly fields: ReadonlyArray<FieldEntry> | null;
   readonly syntax: FieldSyntax;
   // Codex or Claude has still to install the plugin with its own command.
   readonly native: boolean;
@@ -437,6 +437,33 @@ export class AcceptedInstallations {
     );
   }
 
+  resolveArtifact(artifact: Artifact): {
+    readonly artifact: Artifact;
+    readonly receipt: Receipt | null;
+  } {
+    const receipt = this.receipt(artifact);
+    if (
+      artifact.identity !== "configuration:opencode" ||
+      artifact.fields === null ||
+      receipt === null
+    ) {
+      return { artifact, receipt };
+    }
+    const fields = [...artifact.fields];
+    for (const record of [receipt.accepted, receipt.pending?.target]) {
+      if (!record || !samePath(record.path, artifact.destination)) continue;
+      for (const key of treeFields(record.image)) {
+        if (
+          isOpencodeAgentField(key) &&
+          !fields.some(([planned]) => compareFieldPaths(planned, key) === 0)
+        ) {
+          fields.push([key, null, "remove"]);
+        }
+      }
+    }
+    return { artifact: { ...artifact, fields }, receipt };
+  }
+
   artifacts(
     observations: Readonly<Partial<Record<Host, Observation>>>,
   ): ReadonlyArray<Artifact> {
@@ -570,9 +597,7 @@ export class AcceptedInstallations {
         data !== null
           ? bytesDigest(data)
           : canonicalJsonDigest(
-              [...(fields ?? [])]
-                .sort(([a], [b]) => compareFieldPaths(a, b))
-                .map(([fieldPath, value]) => [[...fieldPath], value]),
+              [...(fields ?? [])].sort(([a], [b]) => compareFieldPaths(a, b)),
             );
       units.push(
         this.artifact({
@@ -1264,12 +1289,12 @@ export class AcceptedInstallations {
   }
 
   // What the plan reports for one artifact: null when it is in step.
-  assess(artifact: Artifact): Assessment {
-    const retiring = artifact.kind === "retired-file";
-    if (retiring && isLinked(artifact.destination)) {
+  assess(candidate: Artifact): Assessment {
+    const retiring = candidate.kind === "retired-file";
+    if (retiring && isLinked(candidate.destination)) {
       return NONE;
     }
-    const receipt = this.receipt(artifact);
+    const { artifact, receipt } = this.resolveArtifact(candidate);
     const pending = receipt?.pending ?? null;
     const accepted = receipt?.accepted ?? null;
     if (retiring) {
@@ -1792,6 +1817,16 @@ function rebind(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {
       return bound;
     }),
   );
+}
+
+function isOpencodeAgentField(key: FieldPath): boolean {
+  const [section, name, field] = key;
+  if (section !== "agents") return false;
+  return key.length === 2
+    ? name === "comment-sicko" || name?.startsWith("pstack-") === true
+    : key.length === 3 &&
+        (name === "general" || name === "explore") &&
+        field === "model";
 }
 
 function treeFields(value: unknown): ReadonlyArray<FieldPath> {

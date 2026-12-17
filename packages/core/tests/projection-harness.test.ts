@@ -3,7 +3,9 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
+import { Effect } from "effect";
 import { stringifyCanonicalJson } from "../src/host-state.ts";
+import { desiredFieldsImage, fieldsImageOf } from "../src/installed-image.ts";
 import {
   ConfigurationItem,
   DeviceRoots,
@@ -18,6 +20,7 @@ import {
   formatOpencodeModel,
   installedChrome,
   isPlainRecord,
+  loadSetup,
   materialiseProjection,
   parseModelEntries,
   patchFields,
@@ -246,6 +249,29 @@ function hookProjectionFixture(tmp: string, command: unknown, matcher = "*") {
 }
 
 describe("Configuration, PstackRuntime & ProjectionHarness", () => {
+  test("a removed JSON field stays distinct from a null value", () => {
+    const fields = [
+      [["keep"], null],
+      [["retire"], null, "remove"],
+    ] as const;
+    const before = new TextEncoder().encode('{"retire":null}');
+    const after = patchFields(before, fields, "json");
+    const image = fieldsImageOf(after, [["keep"], ["retire"]], "json");
+    expect(image).toEqual(desiredFieldsImage(fields, "json"));
+    expect(image).toEqual({
+      kind: "json-fields",
+      fields: [
+        { path: ["keep"], present: true, value: null },
+        { path: ["retire"], present: false },
+      ],
+    });
+    for (const syntax of ["toml", "npmrc"] as const) {
+      expect(() => patchFields(null, fields, syntax)).toThrow(
+        "Only managed JSON fields",
+      );
+    }
+  });
+
   test("readFields and patchFields handle JSON, TOML, and npmrc cleanly", () => {
     const jsonIn = new TextEncoder().encode(
       '{\n  "keep": 1,\n  "a": { "b": 2 }\n}\n',
@@ -327,6 +353,161 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       /^long-package-name-prefix-very-long-skill-identifier-[a-z0-9-]+-[0-9a-f]{8}$/u,
     );
     expect(longId).toBe(portableProjectionId(longInput, "Test"));
+  });
+
+  test("Impeccable launch instructions keep the selected role in T3 and standalone sessions", async () => {
+    const setup = await Effect.runPromise(
+      loadSetup({
+        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+        privateRoot: null,
+      }),
+    );
+    for (const host of ["codex", "claude"] as const) {
+      const launches =
+        setup.packages["impeccable"]?.[host]?.replace.filter((rule) =>
+          rule.replace.includes("agents/impeccable-"),
+        ) ?? [];
+      expect(launches).toHaveLength(6);
+      for (const { path, replace } of launches) {
+        const role = replace.includes("-reviewer.md")
+          ? "judgment and prose"
+          : "feature, refactoring";
+        expect(replace, path).toContain(
+          "first `model@effort` for `" + role + "`",
+        );
+        expect(replace, path).toContain("`delegate_task` in T3");
+        expect(replace, path).toContain("CLI outside T3");
+        expect(replace, path).toContain("named pstack agent");
+      }
+    }
+  });
+
+  test.each([
+    [
+      "the worker over an Opus reviewer",
+      "reviewer: opus@xhigh\nswarm workers: codex:gpt-5@max",
+      "openai-api/gpt-5#max",
+      { "pstack-opus-xhigh": { model: "anthropic-api/claude-opus-5-5#xhigh" } },
+    ],
+    [
+      "the worker when it is the only seat",
+      "swarm workers: codex:gpt-5@medium",
+      "openai-api/gpt-5#medium",
+      { "pstack-gpt-5-medium": { model: "openai-api/gpt-5#medium" } },
+    ],
+    [
+      "the parent even with a named reviewer",
+      "reviewer: opus@high\nswarm workers: inherit-parent@high",
+      null,
+      { "pstack-opus-high": { model: "anthropic-api/claude-opus-5-5#high" } },
+    ],
+    [
+      "the parent for auto",
+      "reviewer: opus@high\nswarm workers: auto@high",
+      null,
+      { "pstack-opus-high": { model: "anthropic-api/claude-opus-5-5#high" } },
+    ],
+    [
+      "the lowest Opus effort for lead-specific workers",
+      [
+        "swarm workers (GPT lead): codex:gpt-5@max",
+        "reviewer: opus@xhigh",
+        "swarm workers (Opus lead): opus@high",
+      ].join("\n"),
+      "anthropic-api/claude-opus-5-5#high",
+      { "pstack-gpt-5-max": { model: "openai-api/gpt-5#max" } },
+    ],
+  ])("OpenCode built-ins use %s", async (_name, roles, model, named) => {
+    const tmp = makeTempDir("dotfiles-oc-workers-");
+    try {
+      const privateRoot = path.join(tmp, "setup");
+      const config = path.join(tmp, "config");
+      fs.mkdirSync(privateRoot);
+      fs.mkdirSync(path.join(config, "opencode"), { recursive: true });
+      fs.mkdirSync(path.join(config, "pstack"));
+      fs.writeFileSync(
+        path.join(config, "opencode", "setup.toml"),
+        'enabled = true\nbaseline = "codex"\n',
+      );
+      fs.writeFileSync(
+        path.join(config, "pstack", "models.md"),
+        [
+          "## codex",
+          "swarm workers: gpt-5@high",
+          "## claude-code",
+          "swarm workers: opus@high",
+          "## opencode",
+          roles,
+        ].join("\n"),
+      );
+      const setup = await Effect.runPromise(
+        loadSetup({
+          publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+          privateRoot,
+        }),
+      );
+      const plan = planProjection({
+        kind: "opencode",
+        setup,
+        roots: DeviceRoots.current({
+          home: path.join(tmp, "home"),
+          engine: tmp,
+        }),
+        platform: "linux",
+      });
+      const item = plan?.configurations.find((c) => c.name === "opencode");
+      if (!item || !ConfigurationItem.$is("JsonConfiguration")(item)) {
+        throw new Error("expected an OpenCode JSON configuration");
+      }
+      const local = {
+        general: { description: "local general" },
+        explore: { description: "local explore" },
+      };
+      const previous = new TextEncoder().encode(
+        JSON.stringify({
+          agents: {
+            general: {
+              ...local.general,
+              model: "anthropic-api/claude-opus-5-5#high",
+            },
+            explore: {
+              ...local.explore,
+              model: "anthropic-api/claude-opus-5-5#high",
+            },
+          },
+        }),
+      );
+      const paths = item.fields.map(([key]) => key);
+      for (const existing of [null, previous]) {
+        const rendered = patchFields(existing, item.fields, "json");
+        const fields = readFields(rendered, [["agents"]], "json");
+        const agents = fields.get(fieldPathKey(["agents"]))?.value;
+        expect(agents).toMatchObject({
+          ...named,
+          ...(existing ? local : {}),
+          "comment-sicko": { mode: "subagent" },
+        });
+        for (const name of ["comment-sicko", "general", "explore"]) {
+          const key = ["agents", name, "model"];
+          expect(
+            readFields(rendered, [key], "json").get(fieldPathKey(key)),
+          ).toEqual(
+            model === null
+              ? { present: false }
+              : { present: true, value: model },
+          );
+          if (!existing && model === null && name !== "comment-sicko") {
+            expect(agents).not.toHaveProperty(name);
+          }
+        }
+        expect(fieldsImageOf(rendered, paths, "json")).toEqual(
+          desiredFieldsImage(item.fields, "json"),
+        );
+        expect(patchFields(rendered, item.fields, "json")).toBe(rendered);
+      }
+    } finally {
+      removeTempDir(tmp);
+    }
   });
 
   test("planProjection and materialiseProjection project both OpenCode and Antigravity through one engine", () => {
