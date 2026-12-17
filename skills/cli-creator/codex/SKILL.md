@@ -11,12 +11,12 @@ Create a CLI that future Codex tasks can run by command name from any working di
 
 Use the user's stated jobs to choose the commands. Identify the source, install name, and expected inputs and outputs. Prefer `~/code/clis/<tool-name>` for a personal tool when the user has not named a repo. Check `command -v <tool-name>` before creating it to avoid replacing an unrelated command.
 
-Choose a runtime that fits the source and installed toolchains. Respect the user's choice and existing repo conventions. Explain the command design, runtime choice, and installation path briefly before implementation.
+Respect the user's choice and existing repo conventions. Explain the command design, runtime choice, and installation path briefly before implementation. Apply the same criteria to any fallback if a toolchain is missing.
 
 Load only the runtime reference you choose:
 
-- [Rust](references/runtime-rust.md) for a standalone compiled binary.
-- [TypeScript (Effect 4 on Bun)](references/runtime-typescript.md) when an SDK, auth helper, local data/file transform, or existing Bun/TypeScript tooling is useful.
+- Default to [Effect 4 TypeScript on Bun](references/runtime-typescript.md), including for standalone commands. Use `bun build --compile` to ship a single executable.
+- Choose [Rust](references/runtime-rust.md) only for a native requirement that Effect with existing libraries or tools cannot meet, or when a representative run shows that it misses a speed or memory target.
 
 Load source guidance only when it applies:
 
