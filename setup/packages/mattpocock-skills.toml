@@ -40,6 +40,7 @@ url = "https://github.com/mattpocock/skills"
 claudeDevelopmentManifests = ["package.json", "package-lock.json"]
 
 [skills]
+on = ["retro"]
 explicit = [
   "code-review",
   "ea",
@@ -47,7 +48,6 @@ explicit = [
   "implement-spec",
   "improve-codebase-architecture",
   "research",
-  "retro",
   "scaffold-exercises",
   "setup-ts-deep-modules",
   "software-factory",

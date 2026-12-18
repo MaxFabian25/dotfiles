@@ -355,6 +355,26 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     expect(longId).toBe(portableProjectionId(longInput, "Test"));
   });
 
+  test("learning skills allow natural requests while manual workflows stay manual", async () => {
+    const setup = await Effect.runPromise(
+      loadSetup({
+        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+        privateRoot: null,
+      }),
+    );
+    for (const [pack, name, mode] of [
+      ["pstack", "correct", "on"],
+      ["pstack", "reflect", "on"],
+      ["mattpocock-skills", "retro", "on"],
+      ["pstack", "ketchup-video", "explicit"],
+      ["mattpocock-skills", "software-factory", "explicit"],
+    ] as const) {
+      const pkg = setup.packages[pack];
+      expect(pkg?.modes[name], name).toBe(mode);
+      expect(pkg?.claude?.modes[name] ?? pkg?.modes[name], name).toBe(mode);
+    }
+  });
+
   test("Impeccable launch instructions keep the selected role in T3 and standalone sessions", async () => {
     const setup = await Effect.runPromise(
       loadSetup({
