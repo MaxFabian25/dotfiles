@@ -10,7 +10,7 @@
     {
       "_tag": "Requests",
       "title": "When each request ran",
-      "subtitle": "Select a request to check which other requests ran at the same time.",
+      "subtitle": "The overlap begins when the image starts at 140 ms and ends when the prices arrive at 320 ms.",
       "ariaLabel": "Request start, end and duration in milliseconds since navigation",
       "unit": "ms",
       "requests": [

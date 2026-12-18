@@ -1,0 +1,101 @@
+{
+  "title": "Why is the pinhole image upside down?",
+  "context": {
+    "source": "Ray construction using OpenStax College Physics 2e, §25.1",
+    "date": "18 December 2026",
+    "conclusion": "Light travels straight through the hole. Rays from the top and bottom of the tree cross there, so they reach opposite ends of the screen.",
+    "limits": "This side view traces the rays through the centre of the hole. A real hole has width, and diffraction also blurs the image."
+  },
+  "blocks": [
+    {
+      "_tag": "Figure",
+      "title": "Two paths through a pinhole camera",
+      "subtitle": "Both rays travel at once. Trace them one at a time.",
+      "layout": "sequence",
+      "height": 196,
+      "frames": [
+        {
+          "label": "Trace the treetop",
+          "caption": "Light leaves the round dot in many directions. The camera wall blocks the dashed rays. The solid ray passes through the hole and continues down to the screen.",
+          "drawing": {
+            "alt": "A round dot marks the treetop. Two dashed lines stop at the wall. A solid line slopes down through the pinhole to a low dot on the screen.",
+            "paths": [
+              { "d": "M31 108 H39 V148 H31 Z", "fill": "ink" },
+              { "d": "M35 48 L18 81 L26 78 L12 103 L22 99 L7 127 L35 119 L63 127 L48 99 L58 103 L44 78 L52 81 Z", "fill": "tint" },
+              { "d": "M35 62 V121 M26 76 L35 70 L44 76 M22 93 L35 84 L48 93 M19 115 L35 103 L51 115", "stroke": "muted", "width": 1 },
+              { "d": "M160 93 V29 H285 V167 H160 V103", "width": 3 },
+              { "d": "M285 31 V165", "stroke": "muted", "width": 5 },
+              { "d": "M35 48 L158 40 M35 48 L158 143", "stroke": "muted", "dash": true },
+              { "d": "M35 48 L285 148", "stroke": "accent", "width": 2 },
+              { "d": "M102 70 L110 78 L99 78 M203 110 L210 118 L199 118", "stroke": "accent", "width": 2 },
+              { "d": "M31 48 A4 4 0 1 0 39 48 A4 4 0 1 0 31 48 Z M281 148 A4 4 0 1 0 289 148 A4 4 0 1 0 281 148 Z", "stroke": "accent", "fill": "accent" },
+              { "d": "M149 98 A11 11 0 1 0 171 98 A11 11 0 1 0 149 98 Z", "stroke": "accent", "width": 1 }
+            ],
+            "labels": [
+              { "x": 35, "y": 19, "text": "Treetop", "anchor": "middle" },
+              { "x": 160, "y": 19, "text": "Pinhole", "anchor": "middle" },
+              { "x": 285, "y": 19, "text": "Screen", "anchor": "middle" },
+              { "x": 285, "y": 188, "text": "Low", "anchor": "middle" }
+            ]
+          }
+        },
+        {
+          "label": "Trace the base",
+          "caption": "The square marks the base of the trunk. Light from here has to travel up to reach the same hole. It hits the screen near the top.",
+          "drawing": {
+            "alt": "A second ray slopes up from the base of the tree, crosses the first ray at the pinhole and reaches a high square on the screen.",
+            "paths": [
+              { "d": "M31 108 H39 V148 H31 Z", "fill": "ink" },
+              { "d": "M35 48 L18 81 L26 78 L12 103 L22 99 L7 127 L35 119 L63 127 L48 99 L58 103 L44 78 L52 81 Z", "fill": "tint" },
+              { "d": "M35 62 V121 M26 76 L35 70 L44 76 M22 93 L35 84 L48 93 M19 115 L35 103 L51 115", "stroke": "muted", "width": 1 },
+              { "d": "M160 93 V29 H285 V167 H160 V103", "width": 3 },
+              { "d": "M285 31 V165", "stroke": "muted", "width": 5 },
+              { "d": "M35 48 L285 148", "stroke": "accent", "width": 2 },
+              { "d": "M102 70 L110 78 L99 78 M203 110 L210 118 L199 118", "stroke": "accent", "width": 2 },
+              { "d": "M31 48 A4 4 0 1 0 39 48 A4 4 0 1 0 31 48 Z M281 148 A4 4 0 1 0 289 148 A4 4 0 1 0 281 148 Z", "stroke": "accent", "fill": "accent" },
+              { "d": "M35 148 L285 48", "stroke": "ink", "width": 2 },
+              { "d": "M99 118 L110 118 L102 126 M199 78 L210 78 L203 86", "width": 2 },
+              { "d": "M29 142 H41 V154 H29 Z M279 42 H291 V54 H279 Z", "fill": "ink", "stroke": "paper" },
+              { "d": "M149 98 A11 11 0 1 0 171 98 A11 11 0 1 0 149 98 Z", "stroke": "accent", "width": 1 }
+            ],
+            "labels": [
+              { "x": 35, "y": 188, "text": "Base", "anchor": "middle" },
+              { "x": 160, "y": 19, "text": "Pinhole", "anchor": "middle" },
+              { "x": 285, "y": 19, "text": "High", "anchor": "middle" }
+            ]
+          }
+        },
+        {
+          "label": "Fill in the image",
+          "caption": "The points between the dot and the square land in reverse order too. Here the tree and screen are equally far from the hole, so the image is as tall as the tree.",
+          "drawing": {
+            "alt": "The tree on the left has its tip up. The screen image on the right has its tip down. The tree and image have equal height and are equally far from the hole.",
+            "paths": [
+              { "d": "M31 108 H39 V148 H31 Z", "fill": "ink" },
+              { "d": "M35 48 L18 81 L26 78 L12 103 L22 99 L7 127 L35 119 L63 127 L48 99 L58 103 L44 78 L52 81 Z", "fill": "tint" },
+              { "d": "M35 62 V121 M26 76 L35 70 L44 76 M22 93 L35 84 L48 93 M19 115 L35 103 L51 115", "stroke": "muted", "width": 1 },
+              { "d": "M289 88 H281 V48 H289 Z", "fill": "ink" },
+              { "d": "M285 148 L302 115 L294 118 L308 93 L298 97 L313 69 L285 77 L257 69 L272 97 L262 93 L276 118 L268 115 Z", "fill": "tint" },
+              { "d": "M285 134 V75 M294 120 L285 126 L276 120 M298 103 L285 112 L272 103 M301 81 L285 93 L269 81", "stroke": "muted", "width": 1 },
+              { "d": "M160 93 V29 M160 167 V103", "width": 3 },
+              { "d": "M35 48 L285 148", "stroke": "accent", "width": 2 },
+              { "d": "M102 70 L110 78 L99 78 M203 110 L210 118 L199 118", "stroke": "accent", "width": 2 },
+              { "d": "M31 48 A4 4 0 1 0 39 48 A4 4 0 1 0 31 48 Z M281 148 A4 4 0 1 0 289 148 A4 4 0 1 0 281 148 Z", "stroke": "accent", "fill": "accent" },
+              { "d": "M35 148 L285 48", "stroke": "ink", "width": 2 },
+              { "d": "M99 118 L110 118 L102 126 M199 78 L210 78 L203 86", "width": 2 },
+              { "d": "M29 142 H41 V154 H29 Z M279 42 H291 V54 H279 Z", "fill": "ink", "stroke": "paper" },
+              { "d": "M149 98 A11 11 0 1 0 171 98 A11 11 0 1 0 149 98 Z", "stroke": "accent", "width": 1 },
+              { "d": "M35 163 V173 M35 168 H151 M169 168 H285 M285 163 V173", "stroke": "muted", "width": 1 }
+            ],
+            "labels": [
+              { "x": 35, "y": 19, "text": "Tree", "anchor": "middle" },
+              { "x": 160, "y": 19, "text": "Pinhole", "anchor": "middle" },
+              { "x": 285, "y": 19, "text": "Image", "anchor": "middle" },
+              { "x": 160, "y": 188, "text": "Equal distances", "anchor": "middle" }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

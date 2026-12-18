@@ -10,7 +10,7 @@
     {
       "_tag": "Simulation",
       "title": "Two throws from the same point",
-      "subtitle": "Move time to 1 s and compare the heights (y). Rotate the view to see how the paths diverge.",
+      "subtitle": "Both start at ground level. Height in metres is 10t − 5t² for both throws, so their heights match at every second. By landing, A has travelled 16 m horizontally and B has travelled 10 m.",
       "ariaLabel": "Two parabolic paths in 3D. A travels horizontally at 8 metres per second and B at 5 metres per second.",
       "timeUnit": "s",
       "duration": 2,

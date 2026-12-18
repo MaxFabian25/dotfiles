@@ -2,6 +2,8 @@
 
 Choose the example closest to the reader's question. Each link opens a complete `VisualDocument` for the [Effect UI compiler](https://github.com/MaxFabian25/effect-visual). Use the same JSON for both outputs.
 
+For annotated parts, illustrated steps, time snapshots, paired alternatives, enlarged details or worked equations, start with [six illustrated examples](figures.md). Use `"_tag": "Figure"` to show the full explanation in order. The examples below show how to add optional investigation.
+
 | Reader's question | What to keep visible | Check a different answer |
 | --- | --- | --- |
 | [Can 22 hours cover five shifts?](workweek.json) | A fixed original, a trial, exact hours and the four-hour mark on each row. | Start each trial from **Original**. Move two hours from Tuesday. Then try one from Tuesday and one from Thursday. Both trials cover four days. The short day changes from Wednesday to Monday. |
@@ -22,9 +24,10 @@ effect-visual check --browser inline.html report.html
 
 - **T3** is transparent. The compiler warns above 512,000 bytes. Keep the smallest example that still demonstrates the distinction.
 - **Standalone** gives the question more space and puts appearance settings at the end. Use `--style nova` (default), `vega` or `maia` for either destination. Each uses embedded Latin Geist and Geist Mono. Check fallback glyphs for other scripts.
-- **Validation.** Unknown fields fail strict decoding. Run `effect-visual schema` for the block overview. If it lacks a block you need, such as `Rates` or `Simulation`, update the compiler before using that example.
+- **Validation.** Unknown fields fail strict decoding. Run `effect-visual schema` for the block overview. If it lacks a block you need, such as `Figure`, update the compiler before using that example.
 - **Browser check.** With `agent-browser`, the checker samples the initial render in light and dark at 390 and 728 CSS pixels and tries a change on supported controls. It checks text size, contrast, accessible names, page overflow and chart evidence inside nested viewports. On a clipping or overlap diagnostic, shorten a label without losing its meaning, switch to horizontal bars or split the question. Keep visible text at least 12 px.
-- **Changed states.** Try the keyboard and pointer yourself. Move one step or change an assumption. Compare the decisive values, units, labels, table and conclusion with the source in both outputs. Check the narrowest expected pane too. Reverse the change and check that the original values and focus still make sense.
+- **First read.** Compare every figure with its source. The browser check flags hidden annotations, missing frames, empty drawing paths and overlapping labels. Check the geometry and claims yourself. Read the print preview to catch missing steps and awkward page breaks.
+- **Optional controls.** Try the keyboard and pointer yourself. Highlight a step or change an assumption. Compare the decisive values, units, labels, table and conclusion with the source in both outputs. Check the narrowest expected pane too. Reverse the change and check that the original values and focus still make sense.
 
 ## Give the page its own meaning
 
@@ -65,7 +68,7 @@ Put each block in `blocks`. Choose the form by the evidence: dependencies, order
 {
   "_tag": "Graph",
   "title": "Request pipeline",
-  "subtitle": "Click any node to trace upstream callers and downstream dependents.",
+  "subtitle": "The router checks the request. The order service decides what to change and writes the result to Postgres.",
   "ariaLabel": "Request pipeline architecture",
   "groups": [{ "id": "edge", "label": "Edge" }, { "id": "core", "label": "Core" }],
   "nodes": [
@@ -80,7 +83,7 @@ Put each block in `blocks`. Choose the form by the evidence: dependencies, order
 }
 ```
 
-### 2. `Sequence` (scrubbable message timeline)
+### 2. `Sequence` (message timeline with optional replay)
 
 ```json
 {
@@ -143,6 +146,7 @@ Put each block in `blocks`. Choose the form by the evidence: dependencies, order
 {
   "_tag": "Playground",
   "title": "How long do three retries add?",
+  "subtitle": "With a 200 ms base, the three limits are 200, 400 and 800 ms. Waiting the full time adds 1,400 ms. Drawing uniformly from zero to each limit halves the expected wait to 700 ms.",
   "presets": [{ "label": "Fast", "values": { "base": 100, "jitter": true } }],
   "controls": [
     { "_tag": "Range", "id": "base", "label": "Base delay", "min": 50, "max": 500, "step": 50, "value": 200, "unit": "ms" },
@@ -165,7 +169,7 @@ Put each block in `blocks`. Choose the form by the evidence: dependencies, order
 ### 6. `Compare`, `Stepper` and `Panel`
 
 - **`Compare`** puts values side by side. Use the complete route comparison above, or one row: `{ "_tag": "Compare", "title": "Search time", "beforeLabel": "Before", "afterLabel": "After", "rows": [{ "label": "95th percentile", "before": 320, "after": 165, "unit": "ms", "higherIsBetter": false }] }`
-- **`Stepper`** follows one object. Keep the deciding event as the reader moves on: `{ "_tag": "Stepper", "title": "What happened to the order?", "steps": [{ "id": "saved", "label": "Save", "summary": "The store records order 42.", "code": "42  saved" }, { "id": "lost", "label": "Timeout", "summary": "The app missed the reply. The order still exists.", "code": "42  saved\n42  reply lost" }] }`
+- **`Stepper`** follows one object in a continuous list. Show the new information at each step: `{ "_tag": "Stepper", "title": "What happened to the order?", "steps": [{ "id": "saved", "label": "Save", "summary": "The store records order 42.", "code": "42  saved" }, { "id": "lost", "label": "Timeout", "summary": "The app missed the reply. The order still exists.", "code": "42  reply lost" }] }`
 - **`Panel`** explains a limit or a next step: `{ "_tag": "Panel", "title": "What can the app conclude?", "paragraphs": ["A timeout tells the app that it missed a reply."], "callout": { "tone": "warn", "text": "The order may already exist." }, "checklist": ["Look up order 42 before retrying."] }`
 
 ## Choose a scene
@@ -183,7 +187,7 @@ In the example, order 42 starts with the note “Call first”. The line `write(
 - **A design choice.** Use [`Variants`](variants.json) for two or more named, editable drafts. Try the same longer action label beside the text (`inline`) and below it (`stacked`). Hold the emphasis (`solid` or `outline`) constant to judge layout alone. Switch back to check that each draft retained its own edits. Reset restores the starting drafts.
 - **Motion in three dimensions.** Use [`Simulation`](simulation.json) when depth or time changes the explanation. State the units and duration. Give each body a radius, starting position, velocity and optional constant acceleration in three axes, with `y` up. For a circular path, use an orbit radius and period instead. Set `orbit: 0` for a fixed center. Label assumptions such as omitted drag.
 
-In the throws example, pause at one second. Both throws reach five meters. Rotate and tilt the view. Their paths separate but the heights must stay the same. Check that both land at two seconds without relying on playback.
+For motion, show the key [snapshots](snapshots.json) or give the positions at each decisive time before any playback. In the throws example both throws reach five metres at one second and land at two seconds. Rotate and tilt the view to check that the heights stay the same even when the paths appear to separate.
 
 ## Make the evidence easy to inspect
 

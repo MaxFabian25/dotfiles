@@ -1,0 +1,89 @@
+{
+  "title": "Why add 9 to x² + 6x?",
+  "context": {
+    "source": "Area of a square and two rectangles, drawn with x = 6 for scale",
+    "date": "18 December 2026",
+    "conclusion": "The two strips are each 3 units wide. They leave a 3 by 3 corner, so the missing area is 9.",
+    "limits": "The drawing uses a positive side length x. The expanded identity holds for any real x."
+  },
+  "blocks": [
+    {
+      "_tag": "Figure",
+      "title": "Completing the square",
+      "layout": "sequence",
+      "height": 186,
+      "frames": [
+        {
+          "label": "Split the long strip",
+          "equation": "x² + 6x = x² + 3x + 3x",
+          "caption": "Start with a square of side x. The adjoining strip is 6 units wide and x units tall. Cut it down the middle.",
+          "drawing": {
+            "alt": "A square of side x sits next to a shaded rectangle of width 6. A dashed vertical cut divides that rectangle into equal strips of width 3.",
+            "paths": [
+              { "d": "M64 46H160V142H64Z" },
+              { "d": "M160 46H256V142H160Z", "fill": "tint", "stroke": "accent" },
+              { "d": "M208 46V142", "stroke": "accent", "dash": true },
+              { "d": "M64 37V31H160V37 M160 31H256V37 M160 150V156H256V150 M208 150V156", "stroke": "muted", "width": 1 }
+            ],
+            "labels": [
+              { "x": 112, "y": 22, "text": "x", "anchor": "middle" },
+              { "x": 208, "y": 22, "text": "6", "anchor": "middle" },
+              { "x": 49, "y": 99, "text": "x", "anchor": "middle" },
+              { "x": 112, "y": 99, "text": "x²", "anchor": "middle" },
+              { "x": 184, "y": 99, "text": "3x", "anchor": "middle" },
+              { "x": 232, "y": 99, "text": "3x", "anchor": "middle" },
+              { "x": 184, "y": 175, "text": "3", "anchor": "middle" },
+              { "x": 232, "y": 175, "text": "3", "anchor": "middle" }
+            ]
+          }
+        },
+        {
+          "label": "Turn one strip a quarter turn",
+          "equation": "x² + 6x = (x + 3)² − 3²",
+          "caption": "Move the outer strip below the square. Each side now spans x + 3. The dashed corner is the only gap.",
+          "drawing": {
+            "alt": "One strip runs down the right edge, the other along the bottom. The empty bottom-right corner measures 3 by 3.",
+            "paths": [
+              { "d": "M88 18H184V114H88Z" },
+              { "d": "M184 18H232V114H184Z M88 114H184V162H88Z", "fill": "tint", "stroke": "accent" },
+              { "d": "M232 114V162H184", "dash": true },
+              { "d": "M245 114H250V162H245", "stroke": "muted", "width": 1 }
+            ],
+            "labels": [
+              { "x": 136, "y": 71, "text": "x²", "anchor": "middle" },
+              { "x": 208, "y": 71, "text": "3x", "anchor": "middle" },
+              { "x": 136, "y": 143, "text": "3x", "anchor": "middle" },
+              { "x": 208, "y": 143, "text": "3 × 3", "anchor": "middle" },
+              { "x": 260, "y": 143, "text": "3" },
+              { "x": 72, "y": 71, "text": "x" },
+              { "x": 72, "y": 143, "text": "3" }
+            ]
+          }
+        },
+        {
+          "label": "Fill the corner",
+          "equation": "x² + 6x + 9 = (x + 3)²",
+          "caption": "The hatched tile adds 9 square units. For x = 6, the original area was 72. The new square has area 81.",
+          "drawing": {
+            "alt": "The missing corner is filled with a hatched tile of area 9. The completed square has side x plus 3.",
+            "paths": [
+              { "d": "M88 30H184V126H88Z" },
+              { "d": "M184 30H232V126H184Z M88 126H184V174H88Z", "fill": "tint", "stroke": "accent" },
+              { "d": "M184 126H232V174H184Z", "stroke": "accent", "width": 2 },
+              { "d": "M184 134L192 126 M184 142L200 126 M184 150L208 126 M184 158L216 126 M184 166L224 126 M184 174L232 126 M192 174L232 134 M200 174L232 142 M208 174L232 150 M216 174L232 158 M224 174L232 166", "stroke": "accent", "width": 1 },
+              { "d": "M197 138H219V162H197Z", "fill": "paper", "stroke": "none" },
+              { "d": "M88 25V20H232V25", "stroke": "muted", "width": 1 }
+            ],
+            "labels": [
+              { "x": 160, "y": 14, "text": "x + 3", "anchor": "middle" },
+              { "x": 136, "y": 83, "text": "x²", "anchor": "middle" },
+              { "x": 208, "y": 83, "text": "3x", "anchor": "middle" },
+              { "x": 136, "y": 155, "text": "3x", "anchor": "middle" },
+              { "x": 208, "y": 155, "text": "9", "anchor": "middle" }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

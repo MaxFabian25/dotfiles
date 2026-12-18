@@ -10,7 +10,7 @@
     {
       "_tag": "Illustration",
       "title": "Follow one order through the save rule",
-      "subtitle": "Select an object to see which fields it passes on.",
+      "subtitle": "Compare the draft in the editor with the fields that save.ts writes.",
       "ariaLabel": "The repository contains save.ts. The file writes only the ID. The database and reloaded page have no note.",
       "steps": [
         {

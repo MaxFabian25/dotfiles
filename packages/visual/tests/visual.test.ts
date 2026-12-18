@@ -4,6 +4,14 @@ import * as path from "node:path";
 
 const VISUAL_ROOT = path.resolve(import.meta.dir, "..");
 const PLUGIN_DIR = path.join(VISUAL_ROOT, "plugin");
+const figures = [
+  "mechanism",
+  "process",
+  "snapshots",
+  "alternatives",
+  "system",
+  "derivation",
+];
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -58,6 +66,7 @@ describe("VisualKitTests", () => {
     const references = path.join(root, "references");
     expect(files.has(path.join(references, "design-sources.md"))).toBe(true);
     for (const name of [
+      ...figures,
       "workweek",
       "counter",
       "receiver",
@@ -91,6 +100,46 @@ describe("VisualKitTests", () => {
       );
     }
   });
+
+  test.each(figures)(
+    "%s teaches the whole example before any controls",
+    (name) => {
+      const file = path.join(
+        PLUGIN_DIR,
+        "skills",
+        "show-me",
+        "references",
+        name + ".json",
+      );
+      const spec = asRecord(JSON.parse(fs.readFileSync(file, "utf8")));
+      const blocks = spec["blocks"];
+      if (!Array.isArray(blocks)) throw new Error("Missing explanation");
+      const figure = asRecord(blocks[0]);
+      expect(figure["_tag"]).toBe("Figure");
+      expect(figure["layout"]).toBe(
+        name === "alternatives" ? "parallel" : "sequence",
+      );
+      const frames = figure["frames"];
+      if (!Array.isArray(frames)) throw new Error("Missing frames");
+      const stages = frames.map(asRecord);
+      if (name === "mechanism") {
+        expect(asRecord(stages[0]?.["drawing"])["notes"]).toHaveLength(3);
+      } else if (name === "system" || name === "alternatives") {
+        expect(stages).toHaveLength(2);
+      } else {
+        expect(stages.length).toBeGreaterThanOrEqual(3);
+      }
+      for (const stage of stages) {
+        const art = asRecord(stage["drawing"]);
+        expect(art["paths"]).toBeArray();
+        expect(art["paths"]).not.toHaveLength(0);
+        for (const field of [stage["label"], stage["caption"], art["alt"]]) {
+          expect(field).toMatch(/\S/u);
+        }
+        if (name === "derivation") expect(stage["equation"]).toMatch(/=/u);
+      }
+    },
+  );
 
   test("the workweek ranks the plans under a shared minimum and shows the original hours", () => {
     const file = path.join(
