@@ -51,6 +51,42 @@ export function livePython(
     .map((name) => `${name} is Python. ${PYTHON_FIX}`);
 }
 
+// Shell scripts that were here before 18 December 2026. This list only shrinks: delete a row when its script goes.
+const SHELL_SCRIPTS: ReadonlySet<string> = new Set([
+  "skills/imagegen/scripts/imagegen_codex.sh",
+]);
+
+const SHELL_FIX =
+  "Write it in Effect 4 on Bun. A launcher that only starts Bun can use #!/bin/sh without the .sh ending.";
+
+const isShell = (name: string, firstLine: string): boolean =>
+  name.endsWith(".sh") || /^#!.*\b(?:bash|zsh)\b/u.test(firstLine);
+
+function newShell(
+  files: ReadonlyArray<string>,
+  firstLine: (name: string) => string,
+): Array<string> {
+  return files
+    .filter((name) => !PYTHON_KEPT_UNDER.some((dir) => name.startsWith(dir)))
+    .filter((name) => !SHELL_SCRIPTS.has(name))
+    .filter((name) => isShell(name, firstLine(name)))
+    .map((name) => `${name} is a new shell script. ${SHELL_FIX}`);
+}
+
+const NODE_COMMAND = /(?:^|[\s;&|("'])(?:npx|node|ts-node)\s+[\w./@-]/u;
+
+function nodeCommands(name: string, text: string): Array<string> {
+  return text
+    .split("\n")
+    .flatMap((line, index) =>
+      NODE_COMMAND.test(line.replace(/(?:^|\s)#.*$/u, ""))
+        ? [
+            `${name}:${String(index + 1)} starts Node. Use bun, or bun x for a package's command.`,
+          ]
+        : [],
+    );
+}
+
 function repoFiles(): Array<string> {
   const proc = Bun.spawnSync(
     ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -79,6 +115,60 @@ function readFirstLine(name: string): string {
     fs.closeSync(fd);
   }
 }
+
+// The built .mjs files of the skills may name Node, because the people who install them may not have Bun.
+describe("no new shell scripts, and no Node in our own commands", () => {
+  test("every live shell script is on the list", () => {
+    expect(newShell(repoFiles(), readFirstLine)).toEqual([]);
+  });
+
+  test("the list names only scripts that still exist", () => {
+    const files = new Set(repoFiles());
+    expect([...SHELL_SCRIPTS].filter((name) => !files.has(name))).toEqual([]);
+  });
+
+  test("package scripts and workflows start nothing with Node", () => {
+    const callers = repoFiles().filter(
+      (name) =>
+        /^(?:packages\/[^/]+\/)?package\.json$/u.test(name) ||
+        /^\.github\/workflows\/[^/]+\.ya?ml$/u.test(name),
+    );
+    expect(callers).toContain("package.json");
+    expect(callers.some((name) => name.startsWith(".github/"))).toBe(true);
+    expect(
+      callers.flatMap((name) =>
+        nodeCommands(name, fs.readFileSync(path.join(REPO_ROOT, name), "utf8")),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a new shell script is named with the fix", () => {
+    const heads: Record<string, string> = {
+      "scripts/sync.sh": "#!/bin/sh",
+      "scripts/sync": "#!/usr/bin/env bash",
+      ".githooks/pre-push": "#!/bin/sh",
+      "scripts/tool.ts": "#!/usr/bin/env bun",
+      "skills/imagegen/scripts/imagegen_codex.sh": "#!/usr/bin/env bash",
+      "docs/example.sh": "#!/bin/bash",
+    };
+    expect(newShell(Object.keys(heads), (name) => heads[name] ?? "")).toEqual([
+      `scripts/sync.sh is a new shell script. ${SHELL_FIX}`,
+      `scripts/sync is a new shell script. ${SHELL_FIX}`,
+    ]);
+  });
+
+  test.each([
+    ['    "build": "npx vite build",', 1],
+    ['    "build": "node scripts/build.mjs",', 1],
+    ["      - run: cd web && npx playwright install", 1],
+    ['    "build": "bun x vite build",', 0],
+    ["      node-version: 24", 0],
+    ["      # npx vite build was slower", 0],
+    ["      - run: ls node_modules/.bin", 0],
+  ])("Node commands in %s: %i", (line, count) => {
+    expect(nodeCommands("package.json", line)).toHaveLength(count);
+  });
+});
 
 describe("no live Python", () => {
   test("no file outside archive/, setup/snapshots/ and docs/ is Python", () => {
