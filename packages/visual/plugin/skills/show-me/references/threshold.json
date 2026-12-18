@@ -1,0 +1,22 @@
+{
+  "model": {
+    "_tag": "Threshold",
+    "question": "Which response misses the deadline?",
+    "direction": "atMost",
+    "limit": 320,
+    "unit": "ms",
+    "cases": [
+      {
+        "label": "Prices",
+        "value": 320
+      },
+      {
+        "label": "Image",
+        "value": 400
+      }
+    ],
+    "source": "Illustrative page load. Both times start at navigation.",
+    "date": "18 December 2026",
+    "limits": "The deadline includes a response that arrives exactly on time. Drawing the page takes additional time."
+  }
+}

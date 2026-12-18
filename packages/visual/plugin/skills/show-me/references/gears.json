@@ -1,0 +1,9 @@
+{
+  "model": {
+    "_tag": "Gears",
+    "driverTeeth": 20,
+    "drivenTeeth": 40,
+    "inputRpm": 120,
+    "inputTorqueNm": 2
+  }
+}

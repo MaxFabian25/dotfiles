@@ -9,9 +9,11 @@ Thin owned skill pack for Codex, Claude Code, and Antigravity backed by the stan
 
 ## Runtime dependency
 
-HTML visuals and PR workbenches require the `effect-visual` CLI on `PATH` (installed from `MaxFabian25/effect-visual` with Bun `1.4.5`). Run `effect-visual schema` to print the supported `VisualDocument` JSON blocks. The illustrated examples need a version that lists `Figure`.
+HTML visuals and PR workbenches require the `effect-visual` CLI on `PATH` (installed from `MaxFabian25/effect-visual` with Bun `1.4.5`). Run `effect-visual schema` to check the available models and blocks. The examples below need a version that lists `Braking`, `Threshold`, and `Figure`.
 
 ## Try an explanation
+
+Ask “How much does a little extra speed matter?” Show Me can [compare two runs](plugin/skills/show-me/references/braking.json) at the spot where one car stops. Change the faster start from 90 km/h to 81 km/h and recompile. The speed at that spot falls from about 65 km/h to 45 km/h. See [how to choose and check a comparison](plugin/skills/show-me/references/comparisons.md).
 
 Choose one of [six illustrated examples](plugin/skills/show-me/references/figures.md). Follow the [authoring guide](plugin/skills/show-me/references/html-kit.md) to compile it for T3 and as an offline file. For example, [completing the square](plugin/skills/show-me/references/derivation.json) shows exactly where the extra nine square units go.
 

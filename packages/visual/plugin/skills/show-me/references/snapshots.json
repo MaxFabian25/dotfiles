@@ -19,12 +19,13 @@
           "caption": "The car is travelling at 72 km/h. Dividing by 3.6 gives 20 metres per second.",
           "drawing": {
             "alt": "The front of the moving car is at the zero mark.",
+            "scale": { "left": 42, "right": 290, "min": 0, "max": 40, "unit": "m" },
             "paths": [
               { "d": "M12 69H308 M42 68V75 M104 68V75 M166 68V75 M228 68V75 M290 68V75", "stroke": "muted", "width": 1 },
-              { "d": "M42 47v-5l-3 -3 -5 -1 -6 -6h-9l-5 7 -3 1v7z", "stroke": "ink", "fill": "tint" },
+              { "d": "M42 47v-5l-3 -3 -5 -1 -6 -6h-9l-5 7 -3 1v7z", "stroke": "ink", "fill": "tint", "measure": { "name": "Front bumper", "unit": "m", "right": 0 } },
               { "d": "M17 38l3 -4h7l4 4z M23 34v4", "stroke": "ink", "width": 1, "fill": "paper" },
               { "d": "M15 47a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M32 47a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", "stroke": "ink", "fill": "ink" },
-              { "d": "M42 49V63", "stroke": "muted", "dash": true, "width": 1 },
+              { "d": "M42 49V63", "stroke": "muted", "dash": true, "width": 1, "measure": { "name": "Position line", "unit": "m", "right": 0 } },
               { "d": "M51 42h46m-6 -5l6 5 -6 5", "stroke": "accent", "width": 2 }
             ],
             "labels": [
@@ -43,13 +44,14 @@
           "equation": "20 m/s × 1 s = 20 m",
           "drawing": {
             "alt": "The front reaches 20 metres at the same speed. The first 20 metres mark the reaction distance.",
+            "scale": { "left": 42, "right": 290, "min": 0, "max": 40, "unit": "m" },
             "paths": [
               { "d": "M12 69H308 M42 68V75 M104 68V75 M166 68V75 M228 68V75 M290 68V75", "stroke": "muted", "width": 1 },
-              { "d": "M42 64H166", "stroke": "ink", "width": 4 },
-              { "d": "M166 47v-5l-3 -3 -5 -1 -6 -6h-9l-5 7 -3 1v7z", "stroke": "ink", "fill": "tint" },
+              { "d": "M42 64H166", "stroke": "ink", "width": 4, "measure": { "name": "Reaction", "unit": "m", "left": 0, "right": 20 } },
+              { "d": "M166 47v-5l-3 -3 -5 -1 -6 -6h-9l-5 7 -3 1v7z", "stroke": "ink", "fill": "tint", "measure": { "name": "Front bumper", "unit": "m", "right": 20 } },
               { "d": "M141 38l3 -4h7l4 4z M147 34v4", "stroke": "ink", "width": 1, "fill": "paper" },
               { "d": "M139 47a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M156 47a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", "stroke": "ink", "fill": "ink" },
-              { "d": "M166 49V63", "stroke": "muted", "dash": true, "width": 1 },
+              { "d": "M166 49V63", "stroke": "muted", "dash": true, "width": 1, "measure": { "name": "Position line", "unit": "m", "right": 20 } },
               { "d": "M175 42h46m-6 -5l6 5 -6 5", "stroke": "accent", "width": 2 }
             ],
             "labels": [
@@ -68,14 +70,15 @@
           "equation": "20 m + 20 m = 40 m",
           "drawing": {
             "alt": "The front stops at 40 metres. The second 20 metres mark the braking distance.",
+            "scale": { "left": 42, "right": 290, "min": 0, "max": 40, "unit": "m" },
             "paths": [
               { "d": "M12 69H308 M42 68V75 M104 68V75 M166 68V75 M228 68V75 M290 68V75", "stroke": "muted", "width": 1 },
-              { "d": "M42 64H166", "stroke": "ink", "width": 4 },
-              { "d": "M166 64H290", "stroke": "accent", "width": 4 },
-              { "d": "M290 47v-5l-3 -3 -5 -1 -6 -6h-9l-5 7 -3 1v7z", "stroke": "ink", "fill": "tint" },
+              { "d": "M42 64H166", "stroke": "ink", "width": 4, "measure": { "name": "Reaction", "unit": "m", "left": 0, "right": 20 } },
+              { "d": "M166 64H290", "stroke": "accent", "width": 4, "measure": { "name": "Braking", "unit": "m", "left": 20, "right": 40 } },
+              { "d": "M290 47v-5l-3 -3 -5 -1 -6 -6h-9l-5 7 -3 1v7z", "stroke": "ink", "fill": "tint", "measure": { "name": "Front bumper", "unit": "m", "right": 40 } },
               { "d": "M265 38l3 -4h7l4 4z M271 34v4", "stroke": "ink", "width": 1, "fill": "paper" },
               { "d": "M263 47a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M280 47a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", "stroke": "ink", "fill": "ink" },
-              { "d": "M290 49V63", "stroke": "muted", "dash": true, "width": 1 },
+              { "d": "M290 49V63", "stroke": "muted", "dash": true, "width": 1, "measure": { "name": "Position line", "unit": "m", "right": 40 } },
               { "d": "M299 27V55M295 27V55", "stroke": "accent", "width": 2 }
             ],
             "labels": [
