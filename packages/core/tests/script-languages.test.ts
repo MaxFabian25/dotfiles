@@ -73,44 +73,48 @@ function newShell(
     .map((name) => `${name} is a new shell script. ${SHELL_FIX}`);
 }
 
-/** The texts that a workflow hands to a shell. */
-function runSteps(value: unknown): Array<string> {
-  if (Array.isArray(value)) return value.flatMap(runSteps);
+const LABELS: ReadonlySet<string> = new Set([
+  "name",
+  "run-name",
+  "description",
+  "keywords",
+]);
+
+/**
+ * Every text in a parsed file but its labels, because inputs, variables and matrix values reach a shell too.
+ * A value of just "node" is a setting, such as a test environment.
+ */
+function textsOf(value: unknown): Array<string> {
+  if (typeof value === "string") return value === "node" ? [] : [value];
+  if (Array.isArray(value)) return value.flatMap(textsOf);
   if (typeof value !== "object" || value === null) return [];
   return Object.entries(value).flatMap(([key, child]) =>
-    key === "run" && typeof child === "string" ? [child] : runSteps(child),
-  );
-}
-
-/** The texts that a package file hands to a shell. */
-function packageScripts(value: unknown): Array<string> {
-  if (typeof value !== "object" || value === null || !("scripts" in value)) {
-    return [];
-  }
-  return Object.values(value.scripts ?? {}).filter(
-    (script) => typeof script === "string",
+    LABELS.has(key) && (typeof child === "string" || Array.isArray(child))
+      ? []
+      : textsOf(child),
   );
 }
 
 const NODE_WORD =
-  /(?:^|[\s;&|(`"'])(?:[^\s"']*\bbin\/)?(?:npx|node|ts-node)(?=[\s<]|$)/u;
-// These name Node without starting it.
+  /(?:^|[\s;&|(`"'])(?:[^\s"']*\bbin\/)?(?:npx|node|ts-node)(?=[\s<;&|)`"']|$)/u;
+// These name Node without starting it: an option's value, a lookup, an install, a comparison and a GraphQL field.
 const NODE_NAMED =
-  /(?:--(?:target|platform)|command -v|which)\s+(?:npx|node|ts-node)\b/gu;
+  /(?:--(?:target|platform|conditions|project|runtime|env|moduleResolution)[\s=]+|\b(?:command -v|which|install)\s+(?:-\S+\s+)*|\s(?:==?|!=)\s+)["']?(?:npx|node|ts-node)\b["']?|\bnode\s*\{(?=\s|$)/gu;
+// A quoted text comes first, so that a # inside it starts no comment.
+const COMMENT = /("(?:\\.|[^"\\])*"|'[^']*')|(?:^|\s)(?:#|\/\/).*$/gu;
+
+const NODE_FIX =
+  "Use bun, or bun x for a package's command. If the line only names Node, add its form to NODE_NAMED.";
 
 function nodeCommands(name: string, text: string): Array<string> {
-  const shell = name.endsWith(".json")
-    ? packageScripts(JSON.parse(text))
-    : runSteps(Bun.YAML.parse(text));
-  return shell
+  return textsOf(
+    name.endsWith(".json") ? JSON.parse(text) : Bun.YAML.parse(text),
+  )
     .flatMap((script) => script.split("\n"))
     .filter((line) =>
-      NODE_WORD.test(line.replace(/(?:^|\s)#.*$/u, "").replace(NODE_NAMED, "")),
+      NODE_WORD.test(line.replace(COMMENT, "$1").replace(NODE_NAMED, "")),
     )
-    .map(
-      (line) =>
-        `${name} starts Node: ${line.trim()}\nUse bun, or bun x for a package's command.`,
-    );
+    .map((line) => `${name} starts Node: ${line.trim()}\n${NODE_FIX}`);
 }
 
 function repoFiles(): Array<string> {
@@ -207,7 +211,15 @@ describe("no new shell scripts, and no Node in our own commands", () => {
     "node <<'EOF'\nconsole.log(1)\nEOF",
     "npx \\\n  vite build",
     "cat scripts/build.mjs | node",
+    "cat scripts/build.mjs | node; echo done",
     "/usr/bin/node scripts/build.mjs",
+    '"node" scripts/build.mjs',
+    "sudo npx playwright install-deps",
+    'if node "$GUARD" check; then',
+    'version="$(node -p 1)"',
+    "bash -c 'npx vite build'",
+    "echo 'step # 2' && node scripts/build.mjs",
+    "command -v node && node scripts/build.mjs --target node",
   ])("a command that starts Node is named: %j", (command) => {
     const line = command.split("\n")[0] ?? "";
     for (const errors of [inPackage(command), inWorkflow(command)]) {
@@ -220,19 +232,69 @@ describe("no new shell scripts, and no Node in our own commands", () => {
   test.each([
     "bun x vite build",
     "bun build --target node src/index.ts",
+    "bun build --target=node src/index.ts",
+    "bun test --conditions node",
     "ls node_modules/.bin",
     "cd packages/node && bun test",
     "# npx vite build was slower",
     "bun test # node is not needed",
+    "const ending = read(); // node is not needed",
     "command -v node >/dev/null",
+    "brew install node",
+    '[ "$RUNTIME" = node ] && bun test',
+    "repository { issues { edges { node { id } } } }",
   ])("a command that starts no Node passes: %j", (command) => {
     expect(inPackage(command)).toEqual([]);
     expect(inWorkflow(command)).toEqual([]);
   });
 
-  test("only the text that goes to a shell counts", () => {
+  test.each<[string, (command: string) => object]>([
+    [
+      "a shared workflow's input",
+      (command) => ({ jobs: { test: { with: { "test-command": command } } } }),
+    ],
+    [
+      "an action's input",
+      (command) => ({
+        jobs: { test: { steps: [{ with: { publish: command } }] } },
+      }),
+    ],
+    [
+      "an input's default",
+      (command) => ({
+        on: { workflow_call: { inputs: { test: { default: command } } } },
+      }),
+    ],
+    [
+      "a matrix value",
+      (command) => ({
+        jobs: { test: { strategy: { matrix: { include: [{ command }] } } } },
+      }),
+    ],
+    [
+      "a variable",
+      (command) => ({ jobs: { test: { env: { BUILD: command } } } }),
+    ],
+    [
+      "a step's shell",
+      (command) => ({ defaults: { run: { shell: `${command} {0}` } } }),
+    ],
+    [
+      "a package file's tool settings",
+      (command) => ({ wireit: { build: { command } } }),
+    ],
+  ])("a Node command is named in %s", (_, place) => {
+    const errors = (command: string) =>
+      nodeCommands("ci.yml", JSON.stringify(place(command)));
+    expect(errors("npx tsx")).toHaveLength(1);
+    expect(errors("bun test && node scripts/build.mjs")).toHaveLength(1);
+    expect(errors("bun test && bun run build")).toEqual([]);
+  });
+
+  test("labels, comments and settings don't count", () => {
     const workflow = [
       "# npx vite build was slower",
+      "name: Test on node 24",
       "jobs:",
       "  test:",
       "    steps:",
@@ -247,13 +309,18 @@ describe("no new shell scripts, and no Node in our own commands", () => {
     ];
     for (const end of ["\n", "\r\n"]) {
       expect(nodeCommands("ci.yml", workflow.join(end))).toEqual([
-        'ci.yml starts Node: node "$RUNNER_TEMP/build.mjs"\nUse bun, or bun x for a package\'s command.',
+        `ci.yml starts Node: node "$RUNNER_TEMP/build.mjs"\n${NODE_FIX}`,
       ]);
     }
     expect(
       nodeCommands(
         "package.json",
-        JSON.stringify({ description: "Runs on node too", engines: {} }),
+        JSON.stringify({
+          description: "Runs on node too",
+          keywords: ["node security"],
+          engines: { node: ">=22" },
+          jest: { testEnvironment: "node" },
+        }),
       ),
     ).toEqual([]);
   });
