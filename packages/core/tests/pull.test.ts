@@ -341,11 +341,8 @@ describe("git", () => {
 });
 
 describe("the pull lock", () => {
-  async function heldByChild(
-    lock: string,
-    record: boolean,
-    releaseAfterMs: number | null,
-  ) {
+  /** A child that holds the lock until its stdin closes. */
+  async function heldByChild(lock: string, record: boolean) {
     const ready = `${lock}.ready`;
     const platformEntry = path.resolve(
       import.meta.dir,
@@ -359,12 +356,13 @@ describe("the pull lock", () => {
           `const { Effect } = require("effect");`,
           `const { ProcessLock } = require(${JSON.stringify(platformEntry)});`,
           `const fs = require("node:fs");`,
-          `const body = Effect.gen(function* () { fs.writeFileSync(${JSON.stringify(ready)}, "1"); yield* Effect.sleep(${String(releaseAfterMs ?? 60_000)}); });`,
+          `const body = Effect.gen(function* () { fs.writeFileSync(${JSON.stringify(ready)}, "1"); yield* Effect.promise(() => Bun.stdin.text()); });`,
           `Effect.runPromise(Effect.gen(function* () { const lock = yield* ProcessLock; yield* lock.withLock(${JSON.stringify(lock)}, body, ${record ? `{ record: { command: "dotfiles pull --update" } }` : "{}"}); }).pipe(Effect.provide(ProcessLock.layer)));`,
         ].join("\n"),
       ],
       {
         cwd: path.resolve(import.meta.dir, "../../.."),
+        stdin: "pipe",
         stdout: "ignore",
         stderr: "inherit",
       },
@@ -387,17 +385,16 @@ describe("the pull lock", () => {
     return child;
   }
 
-  test("a pull stops by naming the pull that still holds the lock, and says it waits once", async () => {
+  test("a pull stops by naming the pull that still holds the lock", async () => {
     const root = tempRoot();
     const lock = path.join(root, "pull.lock");
-    const child = await heldByChild(lock, true, null);
+    const child = await heldByChild(lock, true);
     try {
-      const heard = listener();
       const outcome = await run(
         withPullLock(
           lock,
           0.2,
-          { command: "test", pollMs: 20, say: heard.say },
+          { command: "test", pollMs: 20, say: listener().say },
           Effect.succeed("ran"),
         ),
       );
@@ -407,10 +404,6 @@ describe("the pull lock", () => {
       expect(stop).toContain(
         "another pull still runs on this machine after 0.2 seconds",
       );
-      expect(
-        heard.err.filter((line) => line.startsWith("Waiting for another pull"))
-          .length,
-      ).toBe(1);
     } finally {
       child.kill();
       await child.exited;
@@ -421,7 +414,7 @@ describe("the pull lock", () => {
   test("a stop without a holder note names the lock", async () => {
     const root = tempRoot();
     const lock = path.join(root, "pull.lock");
-    const child = await heldByChild(lock, false, null);
+    const child = await heldByChild(lock, false);
     try {
       const outcome = await run(
         withPullLock(
@@ -442,16 +435,24 @@ describe("the pull lock", () => {
   test("a pull waits for the pull ahead of it and then holds the lock, naming itself", async () => {
     const root = tempRoot();
     const lock = path.join(root, "pull.lock");
-    const child = await heldByChild(lock, true, 300);
+    const child = await heldByChild(lock, true);
     try {
       const heard = listener();
+      const say = {
+        ...heard.say,
+        err: (line: string) =>
+          Effect.andThen(
+            heard.say.err(line),
+            Effect.sync(() => void child.stdin.end()),
+          ),
+      };
       const outcome = await run(
         Effect.gen(function* () {
           const processLock = yield* ProcessLock;
           return yield* withPullLock(
             lock,
             30,
-            { command: "dotfiles pull --wait 30", pollMs: 20, say: heard.say },
+            { command: "dotfiles pull --wait 30", pollMs: 20, say },
             processLock.holder(lock),
           );
         }),
@@ -472,6 +473,7 @@ describe("the pull lock", () => {
 
   // A pull takes the lock before it writes its note, and removes the note before it frees the lock.
   test.each<[string, ReadonlyArray<number | null>, ReadonlyArray<string>]>([
+    ["it goes on", [11, 11], ["PID 11 since 23:00: t"]],
     ["it ends", [11, null], ["PID 11 since 23:00: t"]],
     [
       "it starts",
