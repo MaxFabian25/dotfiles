@@ -1,6 +1,6 @@
 {
   "name": "visual",
-  "version": "0.5.0+dotfiles.20261217",
+  "version": "0.6.0+dotfiles.20261218",
   "description": "Owned visual comprehension and pull-request workbench skills powered by the MaxFabian25/effect-visual Effect 4 and @effect/ui CLI.",
   "author": {
     "name": "MaxFabian25",
@@ -25,8 +25,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Visual",
-    "shortDescription": "Explain decisions, systems, data and pull requests with interactive visuals",
-    "longDescription": "Compare plans, inspect linked charts, follow an object through a system or explore a simulation. Compile one specification with effect-visual for an inline explanation or a self-contained HTML file. Walk through code changes interactively and write visual pull request descriptions.",
+    "shortDescription": "Read illustrated explanations and explore pull requests",
+    "longDescription": "Follow a process from start to finish, see inside a mechanism or work through a calculation. Compare plans on the same scale and try a different assumption. Compile one specification with effect-visual for an inline explanation or a printable, self-contained HTML file. Walk through code changes interactively and write visual pull request descriptions.",
     "developerName": "MaxFabian25",
     "websiteURL": "https://github.com/MaxFabian25/effect-visual",
     "category": "Productivity",

@@ -26,7 +26,7 @@
     {
       "_tag": "Chart",
       "title": "Nine days passed between the last two readings",
-      "subtitle": "Inspect 2 December to see the missing report. A dot at zero means that the depot measured zero.",
+      "subtitle": "West has a gap on 2 December because the depot filed no report. The dot on 11 December records a measured zero.",
       "ariaLabel": "On-time rates by reporting date",
       "chartType": "line",
       "xScale": "time",

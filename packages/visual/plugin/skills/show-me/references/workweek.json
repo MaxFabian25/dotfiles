@@ -10,7 +10,7 @@
     {
       "_tag": "Playground",
       "title": "Try a plan or move hours yourself",
-      "subtitle": "Start by moving two hours from Tuesday to Monday and one from Thursday to Wednesday. Then raise the daily minimum.",
+      "subtitle": "At 4 h, Balance weekdays covers all five days with 4, 4, 4, 4 and 6 h. At 5 h, Protect four days gives 5, 5, 2, 5 and 5 h. Wednesday needs 3 more hours.",
       "controls": [
         {
           "_tag": "Select",

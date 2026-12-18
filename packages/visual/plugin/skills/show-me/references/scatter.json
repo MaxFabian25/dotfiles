@@ -10,7 +10,7 @@
     {
       "_tag": "Scatter",
       "title": "Batch size and throughput",
-      "subtitle": "Select a dot to inspect the median and the full range of the ten runs.",
+      "subtitle": "Eight jobs per batch: median 110 jobs/s, range 94–122. Sixteen jobs: median 105 jobs/s, range 82–116.",
       "ariaLabel": "Median throughput at five batch sizes with the minimum and maximum of each set of ten runs",
       "xLabel": "Jobs per batch",
       "yLabel": "Median jobs per second",

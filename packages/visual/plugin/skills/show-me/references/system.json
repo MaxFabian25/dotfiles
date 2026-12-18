@@ -1,0 +1,66 @@
+{
+  "title": "Why does one lamp stay lit?",
+  "context": {
+    "source": "Illustrative parallel circuit using OpenStax College Physics 2e, §21.1",
+    "date": "18 December 2026",
+    "conclusion": "The lamps have separate paths through the circuit. A break inside lamp B leaves a complete loop through lamp A.",
+    "limits": "The battery holds a constant voltage. The wires have negligible resistance, and both lamps use metal filaments."
+  },
+  "blocks": [
+    {
+      "_tag": "Figure",
+      "title": "A break in a parallel circuit",
+      "layout": "sequence",
+      "height": 218,
+      "frames": [
+        {
+          "label": "Trace the working loop",
+          "caption": "Both lamps connect to the same two battery terminals. The arrows trace conventional current from the positive terminal through A and back to the negative terminal. That path never enters B.",
+          "drawing": {
+            "alt": "A battery feeds two parallel branches. Arrows mark a complete circuit through glowing lamp A. A dashed circle marks a gap in the wire inside dark lamp B.",
+            "paths": [
+              { "d": "M78 38 H200 V148 H235 V114 M259 114 V181 H137", "stroke": "muted", "width": 2 },
+              { "d": "M30 96 V38 H78 V148 H113 V114 M137 114 V181 H30 V123", "stroke": "accent", "width": 2.5 },
+              { "d": "M12 96 H48 M21 105 H39 M12 114 H48 M21 123 H39", "width": 2.5 },
+              { "d": "M74 38 A4 4 0 1 0 82 38 A4 4 0 1 0 74 38 Z M133 181 A4 4 0 1 0 141 181 A4 4 0 1 0 133 181 Z", "fill": "ink" },
+              { "d": "M48 33 L55 38 L48 43 M73 109 L78 116 L83 109 M132 157 L137 164 L142 157 M89 176 L82 181 L89 186", "stroke": "accent", "width": 2.5 },
+              { "d": "M108 122 V116 C108 106 94 103 94 83 A31 31 0 0 1 156 83 C156 103 142 106 142 116 V122 Z", "fill": "tint" },
+              { "d": "M230 122 V116 C230 106 216 103 216 83 A31 31 0 0 1 278 83 C278 103 264 106 264 116 V122 Z", "fill": "paper" },
+              { "d": "M113 126 V106 L108 84 L114 79 L120 89 L126 79 L132 89 L138 79 L142 84 L137 106 V126", "stroke": "accent", "width": 2.5 },
+              { "d": "M235 126 V106 L230 84 L236 79 L242 89 M252 82 L257 89 L264 84 L259 106 V126", "stroke": "muted", "width": 2 },
+              { "d": "M90 69 L84 65 M99 55 L94 49 M125 47 V43 M151 55 L156 49 M160 69 L169 66 M163 86 H173 M158 102 L167 107 M90 99 L85 102", "stroke": "accent", "width": 2 },
+              { "d": "M224 84 A23 23 0 1 0 270 84 A23 23 0 1 0 224 84 Z", "stroke": "warn", "dash": true }
+            ],
+            "labels": [
+              { "x": 125, "y": 19, "text": "A is lit", "anchor": "middle" },
+              { "x": 247, "y": 19, "text": "B is dark", "anchor": "middle" },
+              { "x": 45, "y": 88, "text": "+" },
+              { "x": 45, "y": 139, "text": "−" },
+              { "x": 7, "y": 208, "text": "Battery" }
+            ]
+          }
+        },
+        {
+          "label": "Inside lamp B",
+          "caption": "Current normally heats a thin coil of wire, the filament, until it glows. Here the coil has snapped. The gap stops current in B. If the lamps shared a single path in series, the same gap would put both lamps out.",
+          "drawing": {
+            "alt": "Magnified view of the circled filament. Two coiled ends stop short of each other, leaving a gap between the wires that lead back to the battery.",
+            "paths": [
+              { "d": "M13 120 C13 69 44 31 96 14 M224 14 C276 31 307 69 307 120", "stroke": "muted", "width": 1 },
+              { "d": "M62 181 L47 105 L58 94 H68 M252 94 H262 L273 105 L258 181", "stroke": "muted", "width": 5 },
+              { "d": "M68 94 C62 64 84 64 78 94 C72 124 94 124 88 94 C82 64 104 64 98 94 C92 124 114 124 108 94 C102 64 124 64 118 94 C112 124 134 124 128 94 L134 86 L144 105", "width": 2.5 },
+              { "d": "M176 84 L185 102 L192 94 C186 64 208 64 202 94 C196 124 218 124 212 94 C206 64 228 64 222 94 C216 124 238 124 232 94 C226 64 248 64 242 94 C236 124 258 124 252 94", "width": 2.5 },
+              { "d": "M140 105 A4 4 0 1 0 148 105 A4 4 0 1 0 140 105 Z M172 84 A4 4 0 1 0 180 84 A4 4 0 1 0 172 84 Z", "stroke": "warn", "fill": "warn" },
+              { "d": "M160 35 V59 M144 66 V59 H176 V66", "stroke": "warn" }
+            ],
+            "labels": [
+              { "x": 160, "y": 25, "text": "Gap", "anchor": "middle" },
+              { "x": 62, "y": 206, "text": "To +", "anchor": "middle" },
+              { "x": 258, "y": 206, "text": "To −", "anchor": "middle" }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

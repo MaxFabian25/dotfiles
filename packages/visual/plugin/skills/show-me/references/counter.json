@@ -10,6 +10,7 @@
     {
       "_tag": "Playground",
       "title": "Retry the change",
+      "subtitle": "Reusing the recorded ID gives 7 either way. With a new ID or no record, retrying gives 7 after a lost request and 9 after a lost reply.",
       "controls": [
         {
           "_tag": "Select",

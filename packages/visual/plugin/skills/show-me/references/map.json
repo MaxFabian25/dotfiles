@@ -10,7 +10,7 @@
     {
       "_tag": "Map",
       "title": "Three stops on two islands",
-      "subtitle": "Select a stop to find out which supplies it needs.",
+      "subtitle": "The ferry crossing comes after the warehouse pickup and before the school delivery.",
       "ariaLabel": "Two islands with the clinic in the northwest, the warehouse in the southwest and the school to the east.",
       "places": [
         {

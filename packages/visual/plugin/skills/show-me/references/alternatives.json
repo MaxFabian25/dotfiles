@@ -1,0 +1,72 @@
+{
+  "title": "Which requests have to finish sooner?",
+  "context": {
+    "source": "Illustrative page load. The page itself finishes at 60 ms.",
+    "date": "18 December 2026",
+    "conclusion": "For a 320 ms deadline, only the image needs to speed up. At 300 ms, both the image and the prices arrive late.",
+    "limits": "Start times stay fixed. Both requests must finish by the deadline. The example excludes time spent drawing the page."
+  },
+  "blocks": [
+    {
+      "_tag": "Figure",
+      "title": "Two deadlines on the same timeline",
+      "subtitle": "Time runs from 0 to 400 milliseconds after navigation. The hatching shows the part of each request that runs past the deadline.",
+      "layout": "parallel",
+      "height": 190,
+      "frames": [
+        {
+          "label": "Deadline: 320 ms",
+          "equation": "Image −80 ms · Prices 0 ms",
+          "caption": "The prices arrive exactly on time. Saving 80 ms on the image brings its finish from 400 to 320 ms.",
+          "drawing": {
+            "alt": "The prices arrive exactly at the 320 ms deadline. Only the image has a hatched overrun, from 320 to 400 ms.",
+            "paths": [
+              { "d": "M62 64H244v14H62Z M118 122H244v14H118Z", "stroke": "ink", "fill": "ink" },
+              { "d": "M244 122H300v14H244Z", "stroke": "accent", "fill": "tint" },
+              { "d": "M245 134l5 -10 M252 134l5 -10 M259 134l5 -10 M266 134l5 -10 M273 134l5 -10 M280 134l5 -10 M287 134l5 -10 M294 134l5 -10", "stroke": "accent", "width": 1 },
+              { "d": "M244 28V152", "stroke": "accent", "dash": true, "width": 2 },
+              { "d": "M20 154H300 M20 154v5 M90 154v5 M160 154v5 M230 154v5 M300 154v5", "stroke": "muted", "width": 1 }
+            ],
+            "labels": [
+              { "x": 244, "y": 18, "text": "320 ms", "anchor": "middle" },
+              { "x": 20, "y": 54, "text": "Prices · 60 to 320 ms", "anchor": "start" },
+              { "x": 20, "y": 112, "text": "Image · 140 to 400 ms", "anchor": "start" },
+              { "x": 20, "y": 178, "text": "0", "anchor": "middle" },
+              { "x": 90, "y": 178, "text": "100", "anchor": "middle" },
+              { "x": 160, "y": 178, "text": "200", "anchor": "middle" },
+              { "x": 230, "y": 178, "text": "300", "anchor": "middle" },
+              { "x": 300, "y": 178, "text": "400", "anchor": "middle" }
+            ]
+          }
+        },
+        {
+          "label": "Deadline: 300 ms",
+          "equation": "Image −100 ms · Prices −20 ms",
+          "caption": "The image needs 100 ms less. With that change alone, prices would still finish 20 ms late.",
+          "drawing": {
+            "alt": "At the 300 ms deadline, the prices bar extends 20 ms beyond the line and the image bar extends 100 ms beyond it.",
+            "paths": [
+              { "d": "M62 64H230v14H62Z M118 122H230v14H118Z", "stroke": "ink", "fill": "ink" },
+              { "d": "M230 64H244v14H230Z", "stroke": "accent", "fill": "tint" },
+              { "d": "M231 76l5 -10 M238 76l5 -10", "stroke": "accent", "width": 1 },
+              { "d": "M230 122H300v14H230Z", "stroke": "accent", "fill": "tint" },
+              { "d": "M231 134l5 -10 M238 134l5 -10 M245 134l5 -10 M252 134l5 -10 M259 134l5 -10 M266 134l5 -10 M273 134l5 -10 M280 134l5 -10 M287 134l5 -10 M294 134l5 -10", "stroke": "accent", "width": 1 },
+              { "d": "M230 28V152", "stroke": "accent", "dash": true, "width": 2 },
+              { "d": "M20 154H300 M20 154v5 M90 154v5 M160 154v5 M230 154v5 M300 154v5", "stroke": "muted", "width": 1 }
+            ],
+            "labels": [
+              { "x": 230, "y": 18, "text": "300 ms", "anchor": "middle" },
+              { "x": 20, "y": 54, "text": "Prices · 60 to 320 ms", "anchor": "start" },
+              { "x": 20, "y": 112, "text": "Image · 140 to 400 ms", "anchor": "start" },
+              { "x": 20, "y": 178, "text": "0", "anchor": "middle" },
+              { "x": 90, "y": 178, "text": "100", "anchor": "middle" },
+              { "x": 160, "y": 178, "text": "200", "anchor": "middle" },
+              { "x": 230, "y": 178, "text": "300", "anchor": "middle" },
+              { "x": 300, "y": 178, "text": "400", "anchor": "middle" }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

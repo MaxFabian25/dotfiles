@@ -1,0 +1,53 @@
+{
+  "title": "How can a 25 N push lift a 100 N load?",
+  "context": {
+    "source": "Worked example using Pascal’s principle, OpenStax College Physics 2e, §11.5",
+    "date": "18 December 2026",
+    "conclusion": "The lift trades distance for force. A 4 cm push on the small piston raises the 100 N load by 1 cm.",
+    "limits": "The pistons move at steady speed. The model ignores friction, leaks, oil compression and the weight of the oil and pistons."
+  },
+  "blocks": [
+    {
+      "_tag": "Figure",
+      "title": "A hydraulic lift in cross section",
+      "layout": "sequence",
+      "height": 280,
+      "frames": [
+        {
+          "label": "One stroke",
+          "caption": "The dashed lines mark where both pistons started. The larger piston has twice the diameter and four times the face area.",
+          "drawing": {
+            "alt": "A 25 N push moves a 2 cm² piston down 4 cm. Oil flows through a sealed passage to an 8 cm² piston, which moves up 1 cm with a force of 100 N.",
+            "paths": [
+              { "d": "M48 224 H88 V241 H180 V99 H260 V259 H48 Z", "stroke": "none", "fill": "tint" },
+              { "d": "M40 80 H48 V259 H260 V80 H268 V267 H40 Z M88 80 H96 V233 H172 V80 H180 V241 H88 Z", "fill": "paper" },
+              { "d": "M40 95 L48 87 M40 119 L48 111 M40 143 L48 135 M40 167 L48 159 M40 191 L48 183 M40 215 L48 207 M40 239 L48 231 M40 263 L48 255 M64 267 L72 259 M88 267 L96 259 M112 267 L120 259 M136 267 L144 259 M160 267 L168 259 M184 267 L192 259 M208 267 L216 259 M232 267 L240 259 M256 267 L268 255 M260 239 L268 231 M260 215 L268 207 M260 191 L268 183 M260 167 L268 159 M260 143 L268 135 M260 119 L268 111 M260 95 L268 87", "stroke": "muted", "width": 1 },
+              { "d": "M88 95 L96 87 M88 119 L96 111 M88 143 L96 135 M88 167 L96 159 M88 191 L96 183 M88 215 L96 207 M88 239 L96 231 M112 241 L120 233 M136 241 L144 233 M160 241 L168 233 M172 229 L180 221 M172 205 L180 197 M172 181 L180 173 M172 157 L180 149 M172 133 L180 125 M172 109 L180 101 M172 85 L177 80", "stroke": "muted", "width": 1 },
+              { "d": "M62 74 H74 V210 H62 Z M211 64 H229 V85 H211 Z M44 66 H92 V74 H44 Z M175 56 H265 V64 H175 Z", "fill": "paper" },
+              { "d": "M66 79 V205 M216 68 V81", "stroke": "muted", "width": 1 },
+              { "d": "M48 210 H88 V224 H48 Z M180 85 H260 V99 H180 Z", "fill": "ink" },
+              { "d": "M49 216 H87 M181 91 H259", "stroke": "paper", "width": 2 },
+              { "d": "M68 29 V57 M61 50 L68 57 L75 50 M220 48 V24 M213 31 L220 24 L227 31", "stroke": "accent", "width": 3 },
+              { "d": "M10 124 H30 M10 224 H30 M272 99 H294 M272 124 H294", "stroke": "muted", "width": 1 },
+              { "d": "M48 124 H88 M180 124 H260", "stroke": "muted", "dash": true },
+              { "d": "M20 124 V158 M20 190 V224 M16 219 L20 224 L24 219 M283 124 V99 M279 104 L283 99 L287 104" },
+              { "d": "M88 250 H112 M106 245 L112 250 L106 255 M160 250 H184 M178 245 L184 250 L178 255 M220 233 V194 M214 201 L220 194 L226 201", "stroke": "accent", "width": 2 },
+              { "d": "M88 217 H119 M149 92 H180", "stroke": "muted" }
+            ],
+            "labels": [
+              { "x": 68, "y": 17, "text": "25 N", "anchor": "middle" },
+              { "x": 220, "y": 17, "text": "100 N", "anchor": "middle" },
+              { "x": 20, "y": 179, "text": "4 cm", "anchor": "middle" },
+              { "x": 294, "y": 88, "text": "1 cm", "anchor": "middle" }
+            ],
+            "notes": [
+              { "x": 130, "y": 217, "label": "Small piston.", "text": "A 25 N push on 2 cm² adds 12.5 N of force per square centimetre." },
+              { "x": 220, "y": 158, "label": "Oil.", "text": "The oil carries that pressure increase to the other piston. The stroke displaces 2 × 4 = 8 cm³ of oil." },
+              { "x": 138, "y": 92, "label": "Large piston.", "text": "The force on 8 cm² is 12.5 × 8 = 100\u00a0N. Spread over that area, 8 cm³ of oil lifts the piston 1\u00a0cm." }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
