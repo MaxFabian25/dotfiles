@@ -700,7 +700,8 @@ export const withPullLock = <A, E, R>(
             message: `another pull still runs on this machine after ${String(patienceSeconds)} seconds (${who}); pull again once it has ended`,
           });
         }
-        if (who !== shown) {
+        // A pull that ends removes its note just before it frees the lock, so a note that went missing is no news.
+        if (who !== shown && (holder !== null || shown === null)) {
           yield* options.say.err(`Waiting for another pull: ${who}`);
           shown = who;
         }
