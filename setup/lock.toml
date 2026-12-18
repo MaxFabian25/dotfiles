@@ -50,9 +50,9 @@ codex = { version = "0.4.8+dotfiles.20261215.explicit.cff11d1c23c2d7e3", tree = 
 claude = { version = "0.4.8+codex-aligned.d07b222970b5", tree = "sha256:58b6747b116ec1ba0029be687482681af9eb840a085ef6712c5581ae3f7f408f" }
 
 [pstack]
-intent = "sha256:a1022519286c531c35dced96939733ba0a86e42b915a7f6b7dbef54938c6442c"
-codex = { version = "0.15.51+upstream.ecaecf2a4bcd.codex3.explicit.9e5cc464d71a96d3", tree = "sha256:cf467ddcf55c612d0b258d13f3687e4e574733c1123ccc4b3c41e31b99dde4a8" }
-claude = { version = "0.15.51+codex-aligned.0737b5bb67ce", tree = "sha256:6840aa560802d456f5135a52cf1c283a977b247e0410f6e3e9ff62ce64371395" }
+intent = "sha256:b027c9dbff9eb9e45e7bd912aa4663a9be95d6876cc3c550df62a65912b87c92"
+codex = { version = "0.15.51+upstream.ecaecf2a4bcd.codex3.explicit.7c19877d0dc59c90", tree = "sha256:5059635589426155b01cd3f71f01921f2729810d73f4575b82b855e6eb74be76" }
+claude = { version = "0.15.51+codex-aligned.a22f51bcb5ee", tree = "sha256:a08a1a3ae1a4678c6acd2046380674804583416f614af62727341519c415c09c" }
 roles = { "comment-sicko.toml" = "sha256:48e7d91b0420f7b04a8ea378a4bd01cc2233d6ca5b6569e444fed27490fabf0a", "poteto-agent.toml" = "sha256:7693b7e8153d0e9f33b9b81a4491a0211d98cdf316b36af09eb861a4cd0a5688" }
 
 [visual]
