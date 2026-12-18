@@ -27,6 +27,7 @@ import {
   planProjection,
   portableProjectionId,
   readFields,
+  replaceOnce,
   toPosixPath,
 } from "../src/index.ts";
 import type { LooseSkill, Package, Setup } from "../src/index.ts";
@@ -379,6 +380,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       ["pstack", "reframe", "on"],
       ["pstack", "reflect", "on"],
       ["pstack", "sharpen", "on"],
+      ["pstack", "teach", "on"],
       ["mattpocock-skills", "retro", "on"],
       ["pstack", "ketchup-video", "explicit"],
       ["pstack", "no-prose", "explicit"],
@@ -405,11 +407,36 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       "setup-pstack",
       "statechart",
       "swarm",
-      "teach",
     ]) {
       expect(pstack?.modes[name], name).toBe("explicit");
       expect(pstack?.claude?.modes[name], name).toBe("on");
     }
+  });
+
+  test("Teach scopes ordinary requests before the original named lesson", async () => {
+    const setup = await Effect.runPromise(
+      loadSetup({
+        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+        privateRoot: null,
+      }),
+    );
+    let text = "# Teach\n\nOriginal lesson.";
+    for (const rule of setup.packages["pstack"]?.codex?.replace ?? []) {
+      if (rule.path === "skills/teach/SKILL.md" && !rule.windowsOnly) {
+        text = replaceOnce(text, rule.find, rule.replace, rule.path);
+      }
+    }
+    const [ordinary, named] = text.split("\n\n## Named lesson\n\n");
+    expect(ordinary).toContain("names this skill, follow the original lesson");
+    expect(ordinary).toContain("one-sentence answer, respond directly");
+    expect(ordinary).toContain("how for a walkthrough, why for a rationale");
+    expect(ordinary).toContain("show-me for a diagram alone");
+    expect(ordinary).toContain(
+      "open how and why and do both checks in this session",
+    );
+    expect(ordinary).toContain("does not request additional agents");
+    expect(ordinary).toEndWith("Stop here.");
+    expect(named).toBe("Original lesson.");
   });
 
   test("Impeccable launch instructions keep the selected role in T3 and standalone sessions", async () => {

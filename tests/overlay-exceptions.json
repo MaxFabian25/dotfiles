@@ -60,6 +60,9 @@
     },
     "pstack:codex:replace:skills/poteto-help/SKILL.md#d5242042b07b36b0": {
       "reason": "The setup introduction says ordinary requests can load only setup-pstack. Both managed apps allow other workflows and use the local maintain-dotfiles guide to find their selection policy."
+    },
+    "pstack:codex:replace:skills/teach/SKILL.md#2686c21aa4441ecb": {
+      "reason": "Ordinary lessons use How and Why in the current session and route diagrams to the separately installed show-me skill. Naming Teach still runs its original lesson."
     }
   }
 }
