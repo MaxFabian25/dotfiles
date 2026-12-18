@@ -77,7 +77,11 @@ url = "https://github.com/cursor/plugins/tree/main/pstack"
 [skills]
 off = ["technical-writing"]
 on = [
+  "architect",
+  "benchmark-checklist",
+  "blast-radius",
   "correct",
+  "how",
   "in-your-own-words",
   "ketchup",
   "poteto-help",
@@ -104,23 +108,22 @@ on = [
   "principle-test-behavior-not-implementation",
   "principle-type-system-discipline",
   "recall",
-  "reframe",
   "reflect",
+  "reframe",
   "sharpen",
+  "show-me-your-work",
   "tdd",
   "typescript-best-practices",
+  "unslop",
+  "why",
 ]
 explicit = [
-  "architect",
   "arena",
   "automate-me",
-  "benchmark-checklist",
-  "blast-radius",
   "bro",
   "create-formal-verification-skill",
   "create-verification-skill",
   "figure-it-out",
-  "how",
   "interrogate",
   "ketchup-video",
   "maintain-formal-verification-skill",
@@ -132,18 +135,15 @@ explicit = [
   "principle-never-block-on-the-human",
   "principle-prove-it-works",
   "setup-pstack",
-  "show-me-your-work",
   "statechart",
   "swarm",
   "teach",
-  "unslop",
-  "why",
 ]
 tool_notes = "exempt"
 
 [codex]
 install = [{ via = "personal", enabled = true }]
-adaptation = { repository = "https://github.com/MaxFabian25/pstack-harness-adaptations.git", base = "49c350cecc6e857c9db450b699fb0d355b8a75de", adapted = "ad5610174b939473c40c557a26235b3f80bc3d1e", harness = "skills/poteto-mode/references/harnesses.md" }
+adaptation = { repository = "https://github.com/MaxFabian25/pstack-harness-adaptations.git", base = "49c350cecc6e857c9db450b699fb0d355b8a75de", adapted = "88c6f9ad74cdcff75b65f6a659ed5695f9e99e1f", harness = "skills/poteto-mode/references/harnesses.md" }
 
 # Text changes that name a skill outside pstack sit here, because other users of the adaptation lack those skills:
 # two of the three ideas the user chose from Matt Pocock's skills on 2026-11-15 (hard bugs built to the owned
@@ -175,6 +175,21 @@ replace = '''Write short declarative sentences with no long dash and no colon as
 path = 'skills/poteto-help/SKILL.md'
 find = '''| Write docs, an RFC, a README, a PR description, or a commit message to a standard | [`/technical-writing`](../technical-writing/SKILL.md) |'''
 replace = '''| Write docs, an RFC, a README, a PR description, or a commit message to a standard | `prose` and [`/unslop`](../unslop/SKILL.md) |'''
+
+[[codex.replace]]
+path = 'skills/poteto-help/SKILL.md'
+find = '''Installing changes nothing until the user invokes a skill. Only `/setup-pstack` loads from the user's words.'''
+replace = '''Which skills can load from an ordinary request depends on the active app. Check the managed package with `maintain-dotfiles` before advising on setup.'''
+
+[[codex.replace]]
+path = 'skills/poteto-help/SKILL.md'
+find = '''But most workflow skills, including `/poteto-mode`, `/how`, and `/teach`, spawn subagents'''
+replace = '''A routine `/how` walkthrough runs in the current session. Workflows such as `/poteto-mode` and `/teach` can spawn subagents'''
+
+[[codex.replace]]
+path = 'skills/poteto-help/SKILL.md'
+find = '''Only `/setup-pstack` loads from the user's words. The others load when the user types them or when `/poteto-mode` runs them, and it doesn't run every skill.'''
+replace = '''Check the active app's skill list and the selection rules with `maintain-dotfiles`. Name an available skill directly for a specific workflow. In Codex, `/setup-pstack` needs a direct request.'''
 
 [[codex.replace]]
 path = 'skills/unslop/SKILL.md'
@@ -338,26 +353,19 @@ install = [{ via = "codex-aligned", enabled = true }]
 
 [claude.skills]
 on = [
-  "architect",
   "arena",
   "automate-me",
-  "benchmark-checklist",
-  "blast-radius",
   "bro",
   "create-formal-verification-skill",
   "create-verification-skill",
   "figure-it-out",
-  "how",
   "interrogate",
   "maintain-formal-verification-skill",
   "maintain-verification-skill",
   "make-bot-ui",
   "no-comments",
   "setup-pstack",
-  "show-me-your-work",
   "statechart",
   "swarm",
   "teach",
-  "unslop",
-  "why",
 ]

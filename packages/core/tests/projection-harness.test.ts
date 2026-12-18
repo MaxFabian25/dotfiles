@@ -363,6 +363,13 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       }),
     );
     for (const [pack, name, mode] of [
+      ["pstack", "architect", "on"],
+      ["pstack", "benchmark-checklist", "on"],
+      ["pstack", "blast-radius", "on"],
+      ["pstack", "how", "on"],
+      ["pstack", "show-me-your-work", "on"],
+      ["pstack", "unslop", "on"],
+      ["pstack", "why", "on"],
       ["pstack", "correct", "on"],
       ["pstack", "in-your-own-words", "on"],
       ["pstack", "ketchup", "on"],
@@ -381,6 +388,27 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       const pkg = setup.packages[pack];
       expect(pkg?.modes[name], name).toBe(mode);
       expect(pkg?.claude?.modes[name] ?? pkg?.modes[name], name).toBe(mode);
+    }
+    const pstack = setup.packages["pstack"];
+    for (const name of [
+      "arena",
+      "automate-me",
+      "bro",
+      "create-formal-verification-skill",
+      "create-verification-skill",
+      "figure-it-out",
+      "interrogate",
+      "maintain-formal-verification-skill",
+      "maintain-verification-skill",
+      "make-bot-ui",
+      "no-comments",
+      "setup-pstack",
+      "statechart",
+      "swarm",
+      "teach",
+    ]) {
+      expect(pstack?.modes[name], name).toBe("explicit");
+      expect(pstack?.claude?.modes[name], name).toBe("on");
     }
   });
 
