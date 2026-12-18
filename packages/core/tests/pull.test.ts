@@ -470,6 +470,59 @@ describe("the pull lock", () => {
     }
   });
 
+  // A pull takes the lock before it writes its note, and removes the note before it frees the lock.
+  test.each<[string, ReadonlyArray<number | null>, ReadonlyArray<string>]>([
+    ["it ends", [11, null], ["PID 11 since 23:00: t"]],
+    [
+      "it starts",
+      [null, 11],
+      ["the run that holds pull.lock", "PID 11 since 23:00: t"],
+    ],
+    [
+      "another follows",
+      [11, null, 22],
+      ["PID 11 since 23:00: t", "PID 22 since 23:00: t"],
+    ],
+  ])(
+    "a waiting pull says who holds the lock, and a missing note adds no line once it has: %s",
+    async (_, holders, said) => {
+      const heard = listener();
+      const polls = [...holders];
+      const lock = ProcessLock.of({
+        withLock: <A, E, R>(lockPath: string, body: Effect.Effect<A, E, R>) =>
+          Effect.suspend((): Effect.Effect<A, E | LockHeldError, R> =>
+            polls.length === 0
+              ? body
+              : Effect.fail(new LockHeldError({ lockPath, message: "held" })),
+          ),
+        holder: () =>
+          Effect.sync(() => {
+            const pid = polls.shift() ?? null;
+            return pid === null
+              ? null
+              : {
+                  pid,
+                  procStart: processStart(),
+                  command: "t",
+                  since: "2026-12-18T23:00:00+01:00",
+                };
+          }),
+        lockFree: () => Effect.succeed(false),
+      });
+      await Effect.runPromise(
+        withPullLock(
+          "pull.lock",
+          30,
+          { command: "t", pollMs: 1, say: heard.say },
+          Effect.void,
+        ).pipe(Effect.provideService(ProcessLock, lock)),
+      );
+      expect(heard.err).toEqual(
+        said.map((who) => `Waiting for another pull: ${who}`),
+      );
+    },
+  );
+
   test("a lock a step inside the pull finds held fails that step, and the pull neither waits nor runs again", async () => {
     const root = tempRoot();
     const heard = listener();
