@@ -98,8 +98,9 @@ function textsOf(value: unknown): Array<string> {
 const NODE_WORD =
   /(?:^|[\s;&|(`"'])(?:[^\s"']*\bbin\/)?(?:npx|node|ts-node)(?=[\s<;&|)`"']|$)/u;
 // These name Node without starting it: an option's value, a lookup, an install, a comparison and a GraphQL field.
+// PowerShell's `$name = node` is no comparison. It starts Node.
 const NODE_NAMED =
-  /(?:--(?:target|platform|conditions|project|runtime|env|moduleResolution)[\s=]+|\b(?:command -v|which|install)\s+(?:-\S+\s+)*|\s(?:==?|!=)\s+)["']?(?:npx|node|ts-node)\b["']?|\bnode\s*\{(?=\s|$)/gu;
+  /(?:--(?:target|platform|conditions|project|runtime|env|moduleResolution)[\s=]+|\b(?:command -v|which|install)\s+(?:-[^\s;&|]+\s+)*|\s(?:==|!=|(?<!(?:^|[;{])\s*\$[\w:]+\s+)=)\s+)["']?(?:npx|node|ts-node)\b["']?|\bnode\s*\{(?=\s|$)/gu;
 // A quoted text comes first, so that a # inside it starts no comment.
 const COMMENT = /("(?:\\.|[^"\\])*"|'[^']*')|(?:^|\s)(?:#|\/\/).*$/gu;
 
@@ -220,6 +221,9 @@ describe("no new shell scripts, and no Node in our own commands", () => {
     "bash -c 'npx vite build'",
     "echo 'step # 2' && node scripts/build.mjs",
     "command -v node && node scripts/build.mjs --target node",
+    "bun install --frozen-lockfile; node scripts/build.mjs",
+    "$version = node -p 1",
+    "if ($ready) { $env:OUT = npx tsx }",
   ])("a command that starts Node is named: %j", (command) => {
     const line = command.split("\n")[0] ?? "";
     for (const errors of [inPackage(command), inWorkflow(command)]) {
@@ -241,7 +245,9 @@ describe("no new shell scripts, and no Node in our own commands", () => {
     "const ending = read(); // node is not needed",
     "command -v node >/dev/null",
     "brew install node",
+    "brew install --quiet node",
     '[ "$RUNTIME" = node ] && bun test',
+    "[ $RUNTIME = node ] && bun test",
     "repository { issues { edges { node { id } } } }",
   ])("a command that starts no Node passes: %j", (command) => {
     expect(inPackage(command)).toEqual([]);
