@@ -73,17 +73,43 @@ function newShell(
     .map((name) => `${name} is a new shell script. ${SHELL_FIX}`);
 }
 
-const NODE_COMMAND = /(?:^|[\s;&|("'])(?:npx|node|ts-node)\s+[\w./@-]/u;
+/** The texts that a workflow hands to a shell. */
+function runSteps(value: unknown): Array<string> {
+  if (Array.isArray(value)) return value.flatMap(runSteps);
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([key, child]) =>
+    key === "run" && typeof child === "string" ? [child] : runSteps(child),
+  );
+}
+
+/** The texts that a package file hands to a shell. */
+function packageScripts(value: unknown): Array<string> {
+  if (typeof value !== "object" || value === null || !("scripts" in value)) {
+    return [];
+  }
+  return Object.values(value.scripts ?? {}).filter(
+    (script) => typeof script === "string",
+  );
+}
+
+const NODE_WORD =
+  /(?:^|[\s;&|(`"'])(?:[^\s"']*\bbin\/)?(?:npx|node|ts-node)(?=[\s<]|$)/u;
+// These name Node without starting it.
+const NODE_NAMED =
+  /(?:--(?:target|platform)|command -v|which)\s+(?:npx|node|ts-node)\b/gu;
 
 function nodeCommands(name: string, text: string): Array<string> {
-  return text
-    .split("\n")
-    .flatMap((line, index) =>
-      NODE_COMMAND.test(line.replace(/(?:^|\s)#.*$/u, ""))
-        ? [
-            `${name}:${String(index + 1)} starts Node. Use bun, or bun x for a package's command.`,
-          ]
-        : [],
+  const shell = name.endsWith(".json")
+    ? packageScripts(JSON.parse(text))
+    : runSteps(Bun.YAML.parse(text));
+  return shell
+    .flatMap((script) => script.split("\n"))
+    .filter((line) =>
+      NODE_WORD.test(line.replace(/(?:^|\s)#.*$/u, "").replace(NODE_NAMED, "")),
+    )
+    .map(
+      (line) =>
+        `${name} starts Node: ${line.trim()}\nUse bun, or bun x for a package's command.`,
     );
 }
 
@@ -157,16 +183,79 @@ describe("no new shell scripts, and no Node in our own commands", () => {
     ]);
   });
 
+  const inPackage = (command: string) =>
+    nodeCommands(
+      "package.json",
+      JSON.stringify({ scripts: { build: command } }),
+    );
+  const inWorkflow = (command: string) =>
+    nodeCommands(
+      ".github/workflows/tests.yml",
+      JSON.stringify({ jobs: { test: { steps: [{ run: command }] } } }),
+    );
+
   test.each([
-    ['    "build": "npx vite build",', 1],
-    ['    "build": "node scripts/build.mjs",', 1],
-    ["      - run: cd web && npx playwright install", 1],
-    ['    "build": "bun x vite build",', 0],
-    ["      node-version: 24", 0],
-    ["      # npx vite build was slower", 0],
-    ["      - run: ls node_modules/.bin", 0],
-  ])("Node commands in %s: %i", (line, count) => {
-    expect(nodeCommands("package.json", line)).toHaveLength(count);
+    "npx vite build",
+    "node scripts/build.mjs",
+    "ts-node scripts/build.ts",
+    "cd web && npx playwright install",
+    "CI=1 timeout 30 node scripts/build.mjs",
+    'node "$RUNNER_TEMP/build.mjs"',
+    "node 'scripts/build.mjs'",
+    "node $SCRIPT",
+    "npx ${{ matrix.tool }} install",
+    "node <<'EOF'\nconsole.log(1)\nEOF",
+    "npx \\\n  vite build",
+    "cat scripts/build.mjs | node",
+    "/usr/bin/node scripts/build.mjs",
+  ])("a command that starts Node is named: %j", (command) => {
+    const line = command.split("\n")[0] ?? "";
+    for (const errors of [inPackage(command), inWorkflow(command)]) {
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(`starts Node: ${line}`);
+      expect(errors[0]).toContain("Use bun");
+    }
+  });
+
+  test.each([
+    "bun x vite build",
+    "bun build --target node src/index.ts",
+    "ls node_modules/.bin",
+    "cd packages/node && bun test",
+    "# npx vite build was slower",
+    "bun test # node is not needed",
+    "command -v node >/dev/null",
+  ])("a command that starts no Node passes: %j", (command) => {
+    expect(inPackage(command)).toEqual([]);
+    expect(inWorkflow(command)).toEqual([]);
+  });
+
+  test("only the text that goes to a shell counts", () => {
+    const workflow = [
+      "# npx vite build was slower",
+      "jobs:",
+      "  test:",
+      "    steps:",
+      "      - name: Install node modules",
+      "        uses: actions/setup-node@v6",
+      "        with:",
+      "          node-version: 24",
+      "      - name: Build",
+      "        run: |",
+      "          bun install",
+      '          node "$RUNNER_TEMP/build.mjs"',
+    ];
+    for (const end of ["\n", "\r\n"]) {
+      expect(nodeCommands("ci.yml", workflow.join(end))).toEqual([
+        'ci.yml starts Node: node "$RUNNER_TEMP/build.mjs"\nUse bun, or bun x for a package\'s command.',
+      ]);
+    }
+    expect(
+      nodeCommands(
+        "package.json",
+        JSON.stringify({ description: "Runs on node too", engines: {} }),
+      ),
+    ).toEqual([]);
   });
 });
 
