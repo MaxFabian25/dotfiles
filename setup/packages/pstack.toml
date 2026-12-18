@@ -113,6 +113,7 @@ on = [
   "sharpen",
   "show-me-your-work",
   "tdd",
+  "teach",
   "typescript-best-practices",
   "unslop",
   "why",
@@ -137,7 +138,6 @@ explicit = [
   "setup-pstack",
   "statechart",
   "swarm",
-  "teach",
 ]
 tool_notes = "exempt"
 
@@ -190,6 +190,19 @@ replace = '''A routine `/how` walkthrough runs in the current session. Workflows
 path = 'skills/poteto-help/SKILL.md'
 find = '''Only `/setup-pstack` loads from the user's words. The others load when the user types them or when `/poteto-mode` runs them, and it doesn't run every skill.'''
 replace = '''Check the active app's skill list and the selection rules with `maintain-dotfiles`. Name an available skill directly for a specific workflow. In Codex, `/setup-pstack` needs a direct request.'''
+
+[[codex.replace]]
+path = 'skills/teach/SKILL.md'
+find = '''# Teach'''
+replace = '''# Teach
+
+When the user names this skill, follow the original lesson below. For an ordinary request, use the following shorter path instead.
+
+Use a lesson when someone wants to understand both the behavior of a system and the decisions behind it in depth. For a definition or a one-sentence answer, respond directly. Use how for a walkthrough, why for a rationale and show-me for a diagram alone. Respect the requested length and format.
+
+For a lesson, open how and why and do both checks in this session. Trace one real example through the implementation and compare it with the decision record. State the reason its authors gave and flag any gaps. Show one limit of what the code guarantees. Use show-me for a compact visual when it helps or is requested. Keep one coherent explanation. A lesson by itself does not request additional agents or generated images. Stop here.
+
+## Named lesson'''
 
 [[codex.replace]]
 path = 'skills/unslop/SKILL.md'
@@ -367,5 +380,4 @@ on = [
   "setup-pstack",
   "statechart",
   "swarm",
-  "teach",
 ]
