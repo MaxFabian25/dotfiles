@@ -2,7 +2,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { LockHeldError, ProcessLock, processStart } from "@dotfiles/platform";
-import { Effect, Layer, Result, Schema } from "effect";
+import { Effect, Fiber, Layer, Result, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import {
   AgentBunError,
   clean,
@@ -524,6 +525,38 @@ describe("the pull lock", () => {
       );
     },
   );
+
+  test("a pull waits as long as it was told, and no longer", async () => {
+    const lock = ProcessLock.of({
+      withLock: (lockPath) =>
+        Effect.fail(new LockHeldError({ lockPath, message: "held" })),
+      holder: () => Effect.succeed(null),
+      lockFree: () => Effect.succeed(false),
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const pull = yield* Effect.forkChild(
+          Effect.result(
+            withPullLock(
+              "pull.lock",
+              30,
+              { command: "t", say: listener().say },
+              Effect.void,
+            ),
+          ),
+        );
+        yield* TestClock.adjust(29_000);
+        expect(pull.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(3_000);
+        expect(pull.pollUnsafe()).toBeDefined();
+        expect(failure(yield* Fiber.join(pull))).toContain("after 30 seconds");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(Layer.succeed(ProcessLock, lock), TestClock.layer()),
+        ),
+      ),
+    );
+  });
 
   test("a lock a step inside the pull finds held fails that step, and the pull neither waits nor runs again", async () => {
     const root = tempRoot();

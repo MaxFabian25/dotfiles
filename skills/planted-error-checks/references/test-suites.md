@@ -30,10 +30,11 @@ faults go, and each test is a check.
   with `agent-job start NAME -- bun --no-env-file --config=/dev/null scripts/plant.mjs SOURCE TEST PLANTS_JSON ...` and
   wait with `agent-job wait NAME --timeout SECONDS` in background mode, because a restart of the agent
   app cancels a plant run outside `agent-job` or `omarchy-run start`. With no arguments or with
-  `--help`, `bun --no-env-file --config=/dev/null scripts/plant.mjs` prints its usage, the plant file's format and its outcomes. `--config=/dev/null` keeps Bun from
-  running a `bunfig.toml` preload from the current folder; on Windows, write `--config=NUL`, because
-  Bun there refuses `/dev/null`. TEST may be a Python file, a Bun test
-  file (`*.test.ts`) or a script of its own. It runs each plant without a sandbox of its own.
+  `--help`, `bun --no-env-file --config=/dev/null scripts/plant.mjs` prints its usage, the plant
+  file's format and its outcomes. `--config=/dev/null` keeps Bun from running a `bunfig.toml` preload
+  from the current folder; on Windows, write `--config=NUL`, because Bun there refuses `/dev/null`.
+  TEST may be a Python file, a Bun test file (`*.test.ts`) or a script of its own. It runs each plant
+  without a sandbox of its own.
 
 ## Prove that the checker saw the file
 
