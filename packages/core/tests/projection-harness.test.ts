@@ -355,7 +355,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     expect(longId).toBe(portableProjectionId(longInput, "Test"));
   });
 
-  test("learning skills allow natural requests while manual workflows stay manual", async () => {
+  test("distinct PStack requests work across hosts while protected workflows stay manual", async () => {
     const setup = await Effect.runPromise(
       loadSetup({
         publicRoot: path.resolve(import.meta.dir, "../../../setup"),
@@ -364,9 +364,18 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     );
     for (const [pack, name, mode] of [
       ["pstack", "correct", "on"],
+      ["pstack", "in-your-own-words", "on"],
+      ["pstack", "ketchup", "on"],
+      ["pstack", "poteto-help", "on"],
+      ["pstack", "poteto-mode", "on"],
+      ["pstack", "recall", "on"],
+      ["pstack", "reframe", "on"],
       ["pstack", "reflect", "on"],
+      ["pstack", "sharpen", "on"],
       ["mattpocock-skills", "retro", "on"],
       ["pstack", "ketchup-video", "explicit"],
+      ["pstack", "no-prose", "explicit"],
+      ["pstack", "technical-writing", "off"],
       ["mattpocock-skills", "software-factory", "explicit"],
     ] as const) {
       const pkg = setup.packages[pack];
