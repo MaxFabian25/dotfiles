@@ -10,12 +10,11 @@ To measure a CLI workflow change, run `bun --no-env-file --config=/dev/null <ski
 
 ## A saved flow stops on a sign-in error
 
-When `agent-browser flow run` stops with `auth_expired`, `session_required`, `credential_not_sendable` or `request_signed`, or its replay cannot find an element, look at the page before you sign in again. Any of these can happen when no browser with the right profile was open. `agent-browser session list` cannot show that, because the failed run itself starts the session that it lists.
+When `agent-browser flow run` stops with `auth_expired`, `session_required`, `credential_not_sendable` or `request_signed`, or its replay cannot find an element or runs out of time, the flow may have run in a session that is not signed in, while the task is signed in elsewhere. Without `--session`, for example, it runs in the session `default`.
 
-1. Leave the session the flow ran in as it is, because it may hold a sign-in to another site. Open the site in the session that already has the task's profile open, or in a new session with that profile if none has. If the task uses no profile, stay in the flow's session.
-2. Sign in only if the page shows the account signed out.
-3. If the flow only reads, rerun it once in that session. If it writes, check on the page whether the change went through, and make it there if it did not.
-4. If the rerun stops on any of these errors again, do the task on the page. The account may lack access, or the flow cannot send what the site needs.
+1. Open the site where this task is signed in to it: in the session it signed in with, or in a new one with its profile or saved state. Sign in only if the page shows the account signed out there too. Leave other sessions as they are, because they may hold a sign-in to another site.
+2. If the flow only reads, rerun it once in that session. If it writes, check on the page whether the change went through, and make it there if it did not.
+3. If the rerun stops as well, do the task on the page. The account may lack access, or the flow cannot send what the site needs.
 
 ## Daemon version mismatch
 
