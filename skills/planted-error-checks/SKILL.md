@@ -66,7 +66,7 @@ case, report the gap and adjust the generator or add a separate fixed example.
   number of workers and the machine from that total.
 - Run copies in parallel where the tools and the machine's load allow it, and one at a time for a
   tool that holds one instance, such as desktop PowerPoint. On a machine that other sessions or CI
-  runners share, cap the number of workers and run them at low priority, such as under
+  runners share, cap the workers and run them at low priority, such as under
   `nice -n 10`, or move a run of many plants to another machine, with the `offload-to-omarchy`
   skill when it is installed.
 - While you iterate, rerun only the plants your edits touch, by name: those whose plant, check,
@@ -80,7 +80,7 @@ case, report the gap and adjust the generator or add a separate fixed example.
   background jobs, so start every `plant.mjs` run, and any other run longer than a few minutes, as a
   job that outlives the app. Where `agent-job` is installed, use `agent-job start NAME -- COMMAND`
   and wait with `agent-job wait NAME --timeout SECONDS` in background mode. Where `omarchy-run` is
-  installed, `omarchy-run start` does the same on a machine that has room for it. Elsewhere, use
+  installed, `omarchy-run start` does the same on a machine that has room. Elsewhere, use
   `tmux`, `systemd-run --user` or a terminal window that stays open. `nohup` doesn't protect a
   `plant.mjs` run.
 - For a new check, first plant its error with the check absent and see it pass, then add the check
