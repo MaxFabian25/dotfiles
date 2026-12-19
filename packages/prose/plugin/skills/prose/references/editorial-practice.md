@@ -47,10 +47,11 @@ can carry the limit, and check first that the piece does not already state it.
 
 ## Bounded substantive edits
 
-Before a substantive chapter or section rewrite (more than a typo or single-sentence fix), agree a
-brief edit contract in conversation covering the section's role in the argument, its core claim
-(which must not broaden), the sources in scope, forbidden claims or scope leaks, and explicit
-*may change* versus *must not change* boundaries (never altering quoted spans).
+Before a substantive chapter or section rewrite (more than a typo or single-sentence fix), state
+its limits in your plan, then edit without a further question. The limits are the section's role in
+the argument, its core claim (which must not broaden), the sources in scope, forbidden claims or
+scope leaks, and explicit *may change* versus *must not change* boundaries (never altering quoted
+spans).
 
 After the edit, check and report what changed, whether the core claim broadened or weakened
 (quoting before and after if it did), and whether anything forbidden entered the text. A rewrite
@@ -60,11 +61,11 @@ paragraph that pairs an over-strong claim with a vague concession, put the suppo
 first, calibrate the claim to what that evidence supports, and replace the vague concession with
 one concrete boundary stating its reason. Keep limitations that define the level of evidence or
 method validity, and never recast an unverified weakness as a deliberate design trade-off unless
-the source already establishes it as one. After three failed revision attempts on the same
-contract, stop patching: diagnose whether the failure stems from an underspecified request, wrong
+the source already establishes it as one. After three failed revision attempts within the same
+limits, stop patching: diagnose whether the failure stems from an underspecified request, wrong
 scope requiring structural reorganisation, an evidence gap, or a drifted spine, and offer to
-rewrite the contract, widen scope deliberately, or drop the change rather than writing a fourth
-patch under the old contract.
+reset the limits, widen scope deliberately, or drop the change rather than writing a fourth patch
+within the old limits.
 
 ## Voice samples
 
