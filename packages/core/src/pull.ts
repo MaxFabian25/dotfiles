@@ -62,11 +62,15 @@ const CLIENT_RECORD_REFRESH_SCRIPT = path.join(
 );
 const CLIENT_RECORD_REFRESH_TIMEOUT_SECONDS = 30;
 const INSTALLED_CHECK_SCRIPT = path.join("scripts", "check-installed.ts");
-/** The script starts no check after 240 seconds, and its slowest check gives up within 190. */
-const INSTALLED_CHECK_TIMEOUT_SECONDS = 480;
 /** Seconds a pull waits for another pull on this machine, whether a person, an agent or the schedule started it. A
  * release's own pull passes 0, because finish has waited. */
 export const LOCK_WAIT_SECONDS = 300;
+/** On SIGTERM the script closes its browser, which can take about 16 seconds, and deletes its folder. */
+const INSTALLED_CHECK_GRACE_SECONDS = 20;
+/** The script ends by itself within 240 seconds. This limit leaves room for its grace and runTree's 5 seconds after it,
+ * so that the check never holds the pull's lock for as long as another pull waits. */
+const INSTALLED_CHECK_TIMEOUT_SECONDS =
+  LOCK_WAIT_SECONDS - INSTALLED_CHECK_GRACE_SECONDS - 20;
 const LOCK_POLL_MS = 2000;
 const MAIN = "refs/remotes/origin/main";
 const LEFTOVER_AGE_MS = 86_400_000;
@@ -1310,6 +1314,7 @@ const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
     stdout: "pipe",
     stderr: "pipe",
     stopWithCaller: true,
+    graceSeconds: INSTALLED_CHECK_GRACE_SECONDS,
   }).pipe(
     Effect.catchTags({
       TreeTimeoutError: () =>

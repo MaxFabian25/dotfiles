@@ -1967,6 +1967,63 @@ describe("pull", () => {
         expect(fs.existsSync(p.receipt)).toBe(true);
       }
     });
+
+    test.skipIf(process.platform === "win32")(
+      "a check that the pull stops, at its limit or with itself, can first close what it started",
+      async () => {
+        const p = pair();
+        const started = path.join(p.root, "started");
+        const closed = path.join(p.root, "closed");
+        commit(
+          p.private,
+          SCRIPT,
+          [
+            'import * as fs from "node:fs";',
+            `process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(${JSON.stringify(closed)}, ""); process.exit(143); }, 300));`,
+            `fs.writeFileSync(${JSON.stringify(started)}, "");`,
+            "await Bun.sleep(120_000);",
+          ].join("\n"),
+        );
+        // A check that starts slower than the limit gets a longer one.
+        for (const limit of [2, 10, 30]) {
+          const ending = await runPull(p, {
+            apply: true,
+            installedCheckTimeoutSeconds: limit,
+          });
+          expect(ending.steps.at(-1)?.detail).toBe(
+            `timed out after ${String(limit)} seconds`,
+          );
+          if (fs.existsSync(started)) break;
+        }
+        expect(fs.existsSync(closed)).toBe(true);
+
+        fs.rmSync(started);
+        fs.rmSync(closed);
+        const child = Bun.spawn(
+          [
+            bun,
+            "-e",
+            [
+              `const { runPull } = await import(${JSON.stringify(path.join(import.meta.dir, "pull-fixtures.ts"))});`,
+              `await runPull(${JSON.stringify(p)}, { apply: true });`,
+            ].join("\n"),
+          ],
+          { stdout: "ignore", stderr: "ignore" },
+        );
+        try {
+          const deadline = Date.now() + 30_000;
+          while (!fs.existsSync(started) && Date.now() < deadline) {
+            await Bun.sleep(20);
+          }
+          expect(fs.existsSync(started)).toBe(true);
+          child.kill("SIGTERM");
+          expect(await child.exited).not.toBe(0);
+          expect(fs.existsSync(closed)).toBe(true);
+        } finally {
+          child.kill("SIGKILL");
+        }
+      },
+    );
   });
 
   test("failed home-files or mcp-servers withholds last-applied.json", async () => {
