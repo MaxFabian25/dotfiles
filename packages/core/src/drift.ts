@@ -224,6 +224,19 @@ export function detectCurrentDevice(options?: {
   };
 }
 
+/** The device without the apps that the profile leaves out, so nothing reads or changes them. */
+export function deviceForProfile(
+  device: DeviceInfo,
+  profile: HostProfile,
+): DeviceInfo {
+  return {
+    ...device,
+    hosts: device.hosts.filter(({ host }) =>
+      profileIncludesHarness(profile, host),
+    ),
+  };
+}
+
 const LOCKED_SURFACES = new Set<Surface>([
   "tree",
   "agent",

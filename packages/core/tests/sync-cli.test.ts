@@ -36,7 +36,7 @@ function device() {
   const home = path.join(dir, "home");
   fs.mkdirSync(home);
   const command = (
-    name: "sync" | "lock",
+    name: "sync" | "lock" | "drift",
     args: ReadonlyArray<string>,
     extra: Readonly<Record<string, string>> = {},
   ): Run => {
@@ -188,6 +188,39 @@ echo '{"installed":[],"available":[]}'
     expect(again.stderr).not.toContain("Edited copy moved aside");
     expect(fs.readFileSync(saved, "utf8")).toBe("My skill.\n");
     expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a profile that lists no apps neither runs nor changes the ones it finds",
+  () => {
+    const d = device();
+    write(
+      path.join(d.publicRoot, "profiles", "server.toml"),
+      `platform = "${process.platform === "darwin" ? "macos" : "linux"}"\ncapabilities = []\nharnesses = []\n`,
+    );
+    const ran = path.join(d.home, "ran");
+    const fake = write(
+      path.join(d.home, "host"),
+      `#!/bin/sh
+touch '${ran}'
+echo '{"installed":[],"available":[]}'
+`,
+    );
+    fs.chmodSync(fake, 0o700);
+    const hosts = { CODEX_CLI: fake, CLAUDE_CLI: fake };
+    const server = ["--profile", "server"];
+    for (const run of [
+      d.run(["--apply", ...server], hosts),
+      d.command("drift", server, hosts),
+    ]) {
+      expect(run.stdout).toContain("In step. No differences.");
+      expect(run.code).toBe(0);
+    }
+    expect(fs.existsSync(ran)).toBe(false);
+    expect(fs.existsSync(path.join(d.home, ".codex"))).toBe(false);
+    expect(fs.existsSync(path.join(d.home, ".claude"))).toBe(false);
   },
   CHILD_RUNS,
 );

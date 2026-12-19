@@ -29,6 +29,7 @@ import {
   PackageBuilder,
   SourceCache,
   detectCurrentDevice,
+  deviceForProfile,
   diffExitCode,
   diffSetup,
   diffToJson,
@@ -231,15 +232,15 @@ const runDrift = Effect.fn("runDrift")(function* (
     const setup = yield* loadSetup(roots);
     const engineDir = path.dirname(path.resolve(roots.publicRoot));
     const deviceRoots = DeviceRoots.current({ engine: engineDir, env });
-    const device = detectCurrentDevice({ roots: deviceRoots, env });
+    const detected = detectCurrentDevice({ roots: deviceRoots, env });
     const profile = yield* Effect.try({
       try: () =>
         resolveHostProfile({
           profiles: setup.profiles,
-          expectedUnmanaged: setup.expectedUnmanaged[device.deviceList],
-          accountHomes: setup.accountHomes[device.deviceList],
-          platform: device.platform,
-          wsl: device.wsl,
+          expectedUnmanaged: setup.expectedUnmanaged[detected.deviceList],
+          accountHomes: setup.accountHomes[detected.deviceList],
+          platform: detected.platform,
+          wsl: detected.wsl,
           home: deviceRoots.home,
           cliProfile: profileArg,
           env,
@@ -249,6 +250,7 @@ const runDrift = Effect.fn("runDrift")(function* (
           ? error
           : new HostProfileError({ message: errorMessage(error) }),
     });
+    const device = deviceForProfile(detected, profile);
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
     const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");
@@ -374,15 +376,15 @@ const runSync = Effect.fn("runSync")(function* (
         message: `this device installs from the checkout at ${installed}, whose plugin builds this engine at ${engineDir} cannot see; run bun packages/cli/src/index.ts sync or bun packages/cli/src/index.ts pull from that checkout`,
       });
     }
-    const device = detectCurrentDevice({ roots: deviceRoots, env });
+    const detected = detectCurrentDevice({ roots: deviceRoots, env });
     const profile = yield* Effect.try({
       try: () =>
         resolveHostProfile({
           profiles: setup.profiles,
-          expectedUnmanaged: setup.expectedUnmanaged[device.deviceList],
-          accountHomes: setup.accountHomes[device.deviceList],
-          platform: device.platform,
-          wsl: device.wsl,
+          expectedUnmanaged: setup.expectedUnmanaged[detected.deviceList],
+          accountHomes: setup.accountHomes[detected.deviceList],
+          platform: detected.platform,
+          wsl: detected.wsl,
           home: deviceRoots.home,
           cliProfile: profileArg,
           env,
@@ -392,6 +394,7 @@ const runSync = Effect.fn("runSync")(function* (
           ? error
           : new HostProfileError({ message: errorMessage(error) }),
     });
+    const device = deviceForProfile(detected, profile);
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
     const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");

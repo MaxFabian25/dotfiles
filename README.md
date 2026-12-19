@@ -36,29 +36,30 @@ You can use this repository without a private checkout. Choose one of two profil
   nothing until they are installed.
 
 Run the steps in order, in one terminal. They are written for Debian and Ubuntu, and were tested on an empty
-Debian 13 x86_64 container. Commands that start with `sudo` need an administrator. The others don't. On macOS,
-which was not tested, use `public-default`, get Git from `xcode-select --install`, install Google Chrome from its
-website, and skip the `apt-get` commands and the Chrome download.
+Debian 13 x86_64 container. Commands that start with `sudo` need an administrator. The others don't. If you are
+root and the machine has no `sudo`, leave that word out.
+
+On macOS, which was not tested, use `public-default`, get Git from `xcode-select --install`, install Google
+Chrome from its website, and skip the `apt-get` commands and the Chrome download.
 
 ### 1. Install the requirements
 
-Both profiles need Git, curl, unzip (for Bun's installer), `libatomic1` (for Node), Bun and mise:
+Both profiles need Git, curl, unzip (for Bun's installer), `libatomic1` (for Node), Bun and mise. The Bun command
+installs the version that `package.json` pins:
 
 ```sh
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl git unzip libatomic1
 git clone https://github.com/MaxFabian25/dotfiles.git
 cd dotfiles
-# Bun, in the version that package.json pins
 curl -fsSL https://bun.sh/install | bash -s "bun-v$(sed -n 's/.*"bun@\(.*\)".*/\1/p' package.json)"
 curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
 ```
 
-`public-default` also needs Google Chrome, Claude Code and Codex:
+Only `public-default` also needs Google Chrome, Claude Code and Codex. For `headless-linux`, skip this block:
 
 ```sh
-# Only for `public-default`
 curl -fsSLo /tmp/google-chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb"
 sudo apt-get install -y /tmp/google-chrome.deb
 curl -fsSL https://claude.ai/install.sh | bash
@@ -67,16 +68,16 @@ curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh
 
 ### 2. Save your profile
 
-Run the block for the profile you chose:
+Run one of these two blocks. For `headless-linux`:
 
 ```sh
-# Only for `headless-linux`
 mkdir -p ~/.config/dotfiles
 printf 'profile = "headless-linux"\n' > ~/.config/dotfiles/host.toml
 ```
 
+For `public-default`:
+
 ```sh
-# Only for `public-default`
 mkdir -p ~/.config/dotfiles
 printf 'profile = "public-default"\n' > ~/.config/dotfiles/host.toml
 ```
@@ -99,7 +100,6 @@ command of each hook and trust the hooks. Until you do, later syncs and pulls st
 ends with exit code 0:
 
 ```sh
-# Only for `public-default`
 bun packages/cli/src/index.ts sync --public-only --apply
 ```
 
