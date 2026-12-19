@@ -8,7 +8,13 @@ disable-model-invocation: false
 
 Give the reader the whole explanation on the first read. **If they printed the entire page, could they still learn everything you set out to teach?** Ordinary scrolling is fine. Put the answer, the evidence and each step of the reasoning on the page before any optional experiment.
 
-Start with the question the reader should be able to answer. Find the smallest example that rules out a plausible wrong answer. A timeout can mean that a request went missing or that the change succeeded and the reply went missing. Show the value at the service in both cases.
+## Find the picture
+
+Take responsibility for choosing the example and the view. Start with the reader’s question. Use their evidence when available. For a general question, pick a small, clearly labelled example yourself. Show it before asking about a preference that would change the explanation.
+
+Ask what else could plausibly have happened. If that distinction explains the answer, [show both cases](references/comparisons.md) at the same place, instant, or state. Expose what changed and why. For “How much does speed matter?”, put both front bumpers on the line where one car stops. Label the other car’s speed **there**. For “Did my request go through?”, show the same timeout beside two different saved values.
+
+Keep a single cutaway when the question is where a part fits. Keep a sequence when order explains the result. If you use an analogy, show which parts correspond and where the analogy breaks down.
 
 ## Choose a form
 
@@ -23,9 +29,9 @@ When a design needs work, find the matching question in [Design sources](referen
 
 ## Make an HTML explanation
 
-1. Read the [spec guide and working examples](references/html-kit.md). Write one strict `VisualDocument` JSON spec for `effect-visual`. Distinguish observations, estimates and hypothetical changes. Use real labels and data or identify a fictional example.
+1. Read the [spec guide](references/html-kit.md). Give `effect-visual` one JSON input. Use a [model](references/comparisons.md) when its assumptions fit. Otherwise write a `VisualDocument`. Derive positions, numbers, units, equations, labels, and accessible descriptions from the same facts. Distinguish observations, estimates, and hypothetical changes.
 2. Aim for an illustrated textbook page. Draw the actual parts and connections. Set labels next to the features they explain. Use Geist text, Geist Mono quantities, alignment, space and fine rules. Reserve outlines for controls, focus and meaningful boundaries.
-3. Run `effect-visual compile --input spec.json --mode t3 --output inline.html --check`. For a saved file, compile the same input with `--mode standalone` and a different output path. Include the question, conclusion, source, date and limits in the document so it makes sense away from chat.
+3. Run `effect-visual compile --input spec.json --mode t3 --output inline.html --check`. For a saved file, compile the same input with `--mode standalone` and a different output path. Include the question, conclusion, source, date, and limits. Verify the claim against an original record or a separate calculation. Change one input and check that the picture and the words follow.
 4. Run `effect-visual check --browser` on the outputs when `agent-browser` is available. Read each requested format at 390 and 728 px without clicking, hovering, changing tabs or playing anything. Check the printed page for lost labels, split illustrations and missing steps. If controls add value, try a case that could disprove the claim with both keyboard and pointer. Check the changed evidence against the source, then verify reset and focus. Correct failures and check again.
 5. In T3 Code, use `html_preview` on the inline file, then `html_render` with its measured `contentHeight` (up to 2000 px). If preview times out twice, inspect with local Chromium at both widths. Outside T3, use a browser to view the standalone file. Link the file directly when requested. Keep it self-contained and private unless the user asks to share it.
 
