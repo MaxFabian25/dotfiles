@@ -1,8 +1,8 @@
 # Scoring and reporting planted-error runs
 
-Read this once a planted-error run finishes, before quoting any score or closing a MISSED, CRASHED, TIMED OUT or "aimed check did not fire" result.
+Read this once a planted-error run finishes, before quoting any score or closing a MISSED, CRASHED, TIMED OUT, OUT OF MEMORY or "aimed check did not fire" result.
 
-Report CAUGHT, CRASHED, MISSED, TIMED OUT, NOT APPLIED, NO CHANGE and "aimed check did not fire"
+Report CAUGHT, CRASHED, MISSED, TIMED OUT, OUT OF MEMORY, NOT APPLIED, NO CHANGE and "aimed check did not fire"
 separately, and the clean copies' result. The score is caught out of the plants that applied and changed the
 output. Fix or remove each NOT APPLIED and NO CHANGE plant before you quote a score.
 
@@ -18,12 +18,14 @@ aimed check runs, report it as "aimed check did not fire", outside the caught co
 plant in a copy without the check or guard that caught it. The plant is CAUGHT when the aimed check
 then fails, and MISSED when it passes, so close it as the MISSED paragraph below says. A crash, a
 CRASHED plant included, leaves nothing to remove, so it stays "aimed check did not fire". Never edit
-a plant or a record so that the tally reads N of N. Count a TIMED OUT plant from `plant.mjs` as not caught, and close it as
-the MISSED paragraph says, such as with a test that fails within a time limit.
+a plant or a record so that the tally reads N of N. Count a TIMED OUT or OUT OF
+MEMORY plant from `plant.mjs` as not caught, and close it as the MISSED paragraph says, such as with
+a test that fails within a time limit.
 
 A fault chosen at random names no check, so count it as caught when any test fails, and say beside
-its score how its tool counted a crash or a time-out, because `mutation_report.mjs` counts both as
-caught.
+its score how its tool counted a crash or a time-out, because some, such as the
+`mutation_report.mjs` beside the `mutate_js.mjs` that [test-suites.md](test-suites.md) names, count
+both as caught.
 
 Name who chose the plants beside every score. A score on plants the author chose shows only that
 the tests can fail, so quote it beside the score of a random or reviewer-chosen sample, or label it

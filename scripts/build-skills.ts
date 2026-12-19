@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
 // Bundles the skill scripts under packages/skills/src into the skill folders under skills/, so that an installed
 // skill runs each one as `bun scripts/NAME.mjs` with no node_modules beside it. Each skill gets one shared chunk
-// under scripts/lib/. With --check it builds into a temporary folder and exits 1 when a committed bundle differs.
+// under scripts/lib/, and scripts/THIRD_PARTY_LICENSES.txt holds the licence of every package inside its bundles. With
+// --check it builds into a temporary folder and exits 1 when a committed file differs.
 // Naming skills, as in `bun scripts/build-skills.ts imagegen`, builds or checks only those.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Schema } from "effect";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const BANNER =
@@ -33,7 +35,109 @@ export const SKILLS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "powerpoint-com-wsl": ["scripts/powerpoint.ts"],
 };
 
-// The files a build writes into a skill folder: every entry's .mjs and every chunk under scripts/lib/.
+const LICENSES = path.join("scripts", "THIRD_PARTY_LICENSES.txt");
+
+// Licence texts that a version of a bundled package leaves out of its licence file, from its repository or source files.
+const KEPT_LICENSES: Readonly<Record<string, string>> = {
+  "pako@1.0.11": "pako-1.0.11-zlib.txt",
+  "saxes@5.0.1": "saxes-5.0.1.txt",
+};
+
+const MIT = "Permission is hereby granted, free of charge";
+
+// The licences that allow passing on a package inside a bundle, each with words that its text has to hold.
+const ALLOWED_LICENSES: Readonly<Record<string, ReadonlyArray<string>>> = {
+  MIT: [MIT],
+  ISC: ["Permission to use, copy, modify, and"],
+  "BSD-3-Clause": ["Redistribution and use in source and binary forms"],
+  "Apache-2.0": ["Apache License"],
+  "BlueOak-1.0.0": ["Blue Oak Model License"],
+  "(MIT OR GPL-3.0-or-later)": [MIT],
+  "(MIT AND Zlib)": [MIT, "This software is provided 'as-is'"],
+};
+
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- a package.json holds many fields that this build doesn't read
+const readManifest = Schema.decodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({ version: Schema.String, license: Schema.String }),
+  ),
+  { onExcessProperty: "ignore" },
+);
+
+// A package's licence: its licence files and the copy kept in this repository, or the licence section of its README.
+const textOf = (repoRoot: string, name: string, dir: string) => {
+  const read = (file: string) =>
+    fs
+      .readFileSync(path.resolve(dir, file), "utf8")
+      .replaceAll("\r\n", "\n")
+      .trim();
+  const files = fs.readdirSync(dir).sort();
+  const shipped = files.filter((file) =>
+    /^(?:licen[cs]e|copying|notice)/i.test(file),
+  );
+  const texts = shipped.map(read);
+  const kept = KEPT_LICENSES[name];
+  if (kept !== undefined) {
+    texts.push(read(path.resolve(repoRoot, "packages/skills/licenses", kept)));
+  }
+  if (texts.length > 0) return texts.join("\n\n");
+  const section = files
+    .filter((file) => /^readme/i.test(file))
+    .map((file) => /^#+ *licen[cs]e\b[\s\S]*/im.exec(read(file))?.[0])
+    .find((text) => text?.includes("Permission is hereby granted"));
+  return section ?? "";
+};
+
+// The name, version and licence of the package in a folder, with the text of the licence.
+export const licenseOf = (repoRoot: string, name: string, dir: string) => {
+  const { version, license } = readManifest(
+    fs.readFileSync(path.join(dir, "package.json"), "utf8"),
+  );
+  const required = ALLOWED_LICENSES[license];
+  if (required === undefined) {
+    throw new Error(
+      `${name} has the licence ${license}. Check that it allows bundling before you add it to ALLOWED_LICENSES.`,
+    );
+  }
+  const text = textOf(repoRoot, `${name}@${version}`, dir);
+  const words = text.replace(/\s+/g, " ");
+  if (!required.every((part) => words.includes(part))) {
+    throw new Error(
+      `${name}@${version} ships no text of its licence ${license}. Add its repository's to packages/skills/licenses and to KEPT_LICENSES.`,
+    );
+  }
+  return { text, title: `${name} ${version} (${license})` };
+};
+
+// The text of THIRD_PARTY_LICENSES.txt for the files that went into a skill's bundles. Packages with the same text
+// share one entry.
+const thirdPartyLicenses = (
+  repoRoot: string,
+  inputs: ReadonlyArray<string>,
+) => {
+  const dirs = new Map<string, string>();
+  for (const input of inputs) {
+    const found = /^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(
+      path.resolve(input).split(path.sep).join("/"),
+    );
+    if (found?.[1] !== undefined && found[2] !== undefined)
+      dirs.set(found[1], found[2]);
+  }
+  const byText = new Map<string, Array<string>>();
+  for (const [dir, name] of dirs) {
+    const { text, title } = licenseOf(repoRoot, name, dir);
+    byText.set(text, [...(byText.get(text) ?? []), title]);
+  }
+  const entries = [...byText].map(
+    ([text, names]) => `${names.sort().join("\n")}\n\n${text}\n`,
+  );
+  return [
+    "The scripts in this folder contain code from these packages. Where a package offers a choice of licences, it is\nused here under the MIT licence.\n",
+    ...entries.sort(),
+  ].join(`\n${"=".repeat(80)}\n\n`);
+};
+
+// The files a build writes into a skill folder: every entry's .mjs, every chunk under scripts/lib/ and the licences.
 const generated = (skillDir: string, entries: ReadonlyArray<string>) => {
   const lib = path.join(skillDir, "scripts", "lib");
   const chunks = fs.existsSync(lib)
@@ -45,6 +149,7 @@ const generated = (skillDir: string, entries: ReadonlyArray<string>) => {
   return [
     ...entries.map((entry) => entry.replace(/\.ts$/, ".mjs")),
     ...chunks,
+    LICENSES,
   ].sort();
 };
 
@@ -66,6 +171,7 @@ const buildSkill = async (skill: string, outdir: string, repoRoot = ROOT) => {
     // unzipper@0.12.5 (via exceljs) lazily requires @aws-sdk/client-s3 in its S3 helper, which excel-com-wsl never calls.
     external: ["@aws-sdk/client-s3"],
     banner: BANNER,
+    metafile: true,
     naming: {
       entry: "[dir]/[name].mjs",
       chunk: "scripts/lib/[name]-[hash].mjs",
@@ -74,6 +180,10 @@ const buildSkill = async (skill: string, outdir: string, repoRoot = ROOT) => {
   if (!result.success) {
     throw new AggregateError(result.logs, `bundling ${skill} failed`);
   }
+  fs.writeFileSync(
+    path.join(outdir, LICENSES),
+    thirdPartyLicenses(repoRoot, Object.keys(result.metafile?.inputs ?? {})),
+  );
 };
 
 const CHUNK_NAME_PATTERN = /^([A-Za-z0-9_]+)-[a-z0-9]{8}\.mjs$/u;
@@ -153,6 +263,11 @@ function canonicalizeBundleDir(
   return { entries: entryContents, chunks, chunkCanonicalToFile };
 }
 
+const sameFile = (a: string, b: string) =>
+  fs.existsSync(a) &&
+  fs.existsSync(b) &&
+  fs.readFileSync(a).equals(fs.readFileSync(b));
+
 /** Check committed skill bundles under repoRoot without writing; returns stale relative paths. */
 export const checkSkillBundles = async (
   repoRoot = ROOT,
@@ -173,6 +288,14 @@ export const checkSkillBundles = async (
     try {
       await buildSkill(skill, scratch, repoRoot);
       if (normalizeChunkHashes) {
+        if (
+          !sameFile(
+            path.join(scratch, LICENSES),
+            path.join(committed, LICENSES),
+          )
+        ) {
+          stale.push(path.join("skills", skill, LICENSES));
+        }
         const fresh = canonicalizeBundleDir(scratch, entries);
         const kept = canonicalizeBundleDir(committed, entries);
         for (const entry of entries) {
@@ -201,13 +324,7 @@ export const checkSkillBundles = async (
         const fresh = generated(scratch, entries);
         const kept = generated(committed, entries);
         for (const file of new Set([...fresh, ...kept])) {
-          const a = path.join(scratch, file);
-          const b = path.join(committed, file);
-          if (
-            !fs.existsSync(a) ||
-            !fs.existsSync(b) ||
-            !fs.readFileSync(a).equals(fs.readFileSync(b))
-          ) {
+          if (!sameFile(path.join(scratch, file), path.join(committed, file))) {
             stale.push(path.join("skills", skill, file));
           }
         }

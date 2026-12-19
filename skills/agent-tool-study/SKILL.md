@@ -7,7 +7,7 @@ description: Comparative studies of AI agents, chat apps, or agent tools (browse
 
 A study runs each setup on the same job many times and compares its time, cost and passes. Readers take three things on trust: that every setup did the same work, that a failure belongs to the tool and not to the harness, and that each sentence holds for the data behind it. Step 2 checks that the study can show a difference at all, and each later step protects one of them.
 
-Load the `benchmark-checklist` skill before you design the pilot or choose run settings, and answer its questions for this comparison.
+Load the `benchmark-checklist` skill, where it is installed, before you design the pilot or choose run settings, and answer its questions for this comparison. Elsewhere, answer these: what limits each side, does every side run the way its users run it, did any run fail, does the result repeat over at least five alternating runs a side, and did the work happen inside the timed part?
 
 ## 1. Find the original inputs
 
@@ -15,7 +15,7 @@ In a follow-up study, the earlier study's job prompt, harness, pass checks, resu
 
 - the published post's repository, for its data and derivation module;
 - every reachable machine, with `ls -d` on each candidate folder;
-- past agent sessions, whose Claude Code project folder names encode the folders they ran in (the `agent-logs` skill finds them without a key), and their transcripts, which hold the scripts they wrote;
+- past agent sessions, whose Claude Code project folder names encode the folders they ran in (the `agent-logs` skill, where it is installed, lists even the encrypted ones without their key), and their transcripts, which hold the scripts they wrote;
 - the repository's Git history, deleted files included.
 
 This step is done when you have a path for each input. If one is truly gone, tell the user what a rebuilt version would differ in, and get their answer before any run.
@@ -56,7 +56,7 @@ Make the runner copy the brief, the inputs and its own scripts into the run fold
 
 Interleave the setups, one run of each in turn, so drift and warm caches favour none. A harness fault found partway through voids every run the faulty code scored: rerun those runs, keep the voided ones out of the comparison, and say so in the method.
 
-Keep signed-in setups, such as browser profiles, desktop apps and test accounts, signed in and ready until the user accepts the findings, because a review often needs a rerun and a fresh sign-in costs the user time or risks a lockout. Record each one and its cleanup step in the task's obligation tracker.
+Keep signed-in setups, such as browser profiles, desktop apps and test accounts, signed in and ready until the user accepts the findings, because a review often needs a rerun and a fresh sign-in costs the user time or risks a lockout. Record each one and its cleanup step wherever the user tracks what is still owed.
 
 A re-run of one setup can't be interleaved with runs that already finished, so it is a before-and-after on a later date. Rebuild its inputs from that setup's archived run and compare them byte for byte, because the current harness can hold fixes made later for other setups. Hold the app, model and harness versions to the original run records, and tell the user before counting if one has moved. Replacing a published number is a method change under step 6, so state the date gap. Credit no drop to a cause the re-run can't isolate, such as one line of a file it removed whole.
 
@@ -91,7 +91,7 @@ Before the user sees a post, thread or reply about the study as ready, a reviewe
 3. Does it use a number, unit or detail that a reader who hasn't read the write-up can't picture?
 4. Can it be read without the earlier study or thread?
 
-Give the reviewer the user's earlier cuts as fixed rules, from the task's decisions file.
+Give the reviewer the user's earlier cuts as fixed rules, from the task's decisions file or the conversation.
 
 Before publishing, run the repository's publishing gates, such as the passes a site's verify doc lists, on the final draft.
 

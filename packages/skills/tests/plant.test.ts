@@ -11,6 +11,7 @@ import {
   Machine,
   main,
 } from "../src/planted-error-checks/scripts/plant.ts";
+import { groupMemory } from "../src/planted-error-checks/scripts/memory.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
 const SCRIPT = path.join(
@@ -77,6 +78,14 @@ afterEach(() => {
   fs.rmSync(base, { recursive: true, force: true });
 });
 
+const isThere = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
 const writePlants = (plants: unknown) => {
   const file = path.join(base, "plants.json");
   fs.rmSync(file, { force: true });
@@ -137,7 +146,11 @@ const plant = (
 const plantWith = async (
   plants: unknown,
   machine: Partial<Machine["Service"]>,
-  options: { test?: string; source?: string } = {},
+  options: {
+    test?: string;
+    source?: string;
+    flags?: ReadonlyArray<string>;
+  } = {},
 ) => {
   const file = writePlants(plants);
   const stdio = recordingStdio();
@@ -146,13 +159,17 @@ const plantWith = async (
     Machine.of({
       loadAverage: () => Option.some(0.5),
       cpuCount: () => Option.some(4),
+      groupMemory: groupMemory(),
       limitSeconds: 1800,
+      floorSeconds: 120,
+      floorBytes: 2e9,
       environment: { ...process.env },
       ...machine,
     }),
   );
   const status = await Effect.runPromise(
     main([
+      ...(options.flags ?? []),
       path.join(root, "code", options.source ?? "value.ts"),
       path.join(root, "code", options.test ?? "value.test.ts"),
       file,
@@ -737,12 +754,337 @@ describe("plant with Bun tests", () => {
     expect([run.status, run.lines.slice(1)]).toEqual([
       1,
       [
-        "TIMED OUT hangs: the test ran past 3 s, which shows no test of it",
+        "TIMED OUT hangs: the run took more than 3 s and named no failed test, so it doesn't count as caught",
         "CAUGHT triples: doubles failed",
         "1 of 2 plants caught",
       ],
     ]);
   });
+
+  test("an endless loop is stopped after a limit taken from the unchanged copy, long before 30 minutes", async () => {
+    const run = await plantWith(
+      [["loops", "n * 2;\n", "n * 2;\nfor (;;) {}\n"]],
+      { floorSeconds: 2 },
+    );
+    const [, loops = "", score] = run.lines;
+    const seconds =
+      /^TIMED OUT loops: the run took more than (\d+) s and /.exec(loops);
+    expect([run.status, score]).toEqual([1, "0 of 1 plants caught"]);
+    expect(Number(seconds?.[1])).toBeGreaterThanOrEqual(2);
+    expect(Number(seconds?.[1])).toBeLessThan(120);
+  });
+
+  test("a log line of the code is no failed test when the limit stops the run", async () => {
+    fs.writeFileSync(
+      path.join(root, "code/check.ts"),
+      'import { double } from "./value.ts";\nconsole.log(double(3) === 6 ? "PASS  doubles" : "FAIL  doubles");\n',
+    );
+    const run = await plantWith(
+      [
+        [
+          "retries for ever",
+          "n * 2;\n",
+          'n * 2;\nconsole.log("ERROR: failed, retrying");\nfor (;;) {}\n',
+        ],
+      ],
+      { limitSeconds: 2 },
+      { test: "check.ts" },
+    );
+    expect([run.status, run.lines.slice(1)]).toEqual([
+      1,
+      [
+        "TIMED OUT retries for ever: the run took more than 2 s and named no failed test, so it doesn't count as caught",
+        "0 of 1 plants caught",
+      ],
+    ]);
+  });
+
+  test("a stopped run isn't caught by a name that the unchanged copy printed too", async () => {
+    fs.writeFileSync(
+      path.join(root, "code/value.test.ts"),
+      'import { expect, test } from "bun:test";\nimport { double } from "./value.ts";\n' +
+        'test("retries", () => {\n  console.log("(fail) retry 1 of 3");\n});\n' +
+        'test("answers", () => new Promise<void>((done) => { if (double(3) === 6) done(); }), 60_000);\n',
+    );
+    const run = await plantWith([["triples", "n * 2", "n * 3"]], {
+      limitSeconds: 3,
+    });
+    expect([run.status, run.lines.slice(1)]).toEqual([
+      1,
+      [
+        "TIMED OUT triples: the run took more than 3 s and named no failed test, so it doesn't count as caught",
+        "0 of 1 plants caught",
+      ],
+    ]);
+  });
+
+  test("no log line makes a stopped unittest file count as caught", async () => {
+    const retry = (line: string) => [
+      `logs ${line}`,
+      "return number * 2",
+      `print("${line}", flush=True)\n    while True: pass`,
+    ];
+    const lines = ["ERROR: request", "FAIL: request", "FAIL  request"];
+    const run = await plantWith(
+      lines.map(retry),
+      { limitSeconds: 3 },
+      { source: "value.py", test: "test_value.py" },
+    );
+    expect([run.status, run.lines.slice(1)]).toEqual([
+      1,
+      [
+        ...lines.map(
+          (line) =>
+            `TIMED OUT logs ${line}: the run took more than 3 s, so it doesn't count as caught`,
+        ),
+        "0 of 3 plants caught",
+      ],
+    ]);
+  }, 60_000);
+
+  test("a linter that was stopped never counts as caught", async () => {
+    fs.writeFileSync(
+      path.join(root, "code/lint.ts"),
+      `const source = await Bun.file("value.ts").text();
+      if (source.includes("debugger")) { console.log("FAIL  no-debugger  value.ts"); process.exit(1); }
+      if (source.includes("n * 3")) { console.log("FAIL  no-triples  value.ts"); for (;;) Bun.sleepSync(100); }`,
+    );
+    const run = await plantWith(
+      [["no-debugger", "n * 2;", "n * 2; debugger;"], TS_TRIPLED],
+      { limitSeconds: 3 },
+      { test: "lint.ts", flags: ["--lint-control=no-debugger"] },
+    );
+    expect([run.status, run.lines.slice(-2)]).toEqual([
+      1,
+      [
+        "TIMED OUT triples: the run took more than 3 s, so it doesn't count as caught",
+        "0 of 1 plants caught",
+      ],
+    ]);
+    // A linter has nothing to say about a clean file.
+    expect(run.lines.join("\n")).not.toContain("printed nothing");
+  }, 60_000);
+
+  unix(
+    "a script that is stopped while it copies the project leaves nothing behind",
+    async () => {
+      const tmp = path.join(base, "tmp");
+      fs.mkdirSync(tmp);
+      for (let n = 0; n < 2_000; n++)
+        fs.writeFileSync(path.join(root, `code/file-${String(n)}.txt`), "");
+      const script = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          SCRIPT,
+          path.join(root, "code/value.ts"),
+          path.join(root, "code/value.test.ts"),
+          writePlants([TS_TRIPLED]),
+        ],
+        {
+          env: { ...process.env, TMPDIR: tmp },
+          stdout: "ignore",
+          stderr: "ignore",
+        },
+      );
+      while (fs.readdirSync(tmp).length === 0) await Bun.sleep(1);
+      script.kill("SIGINT");
+      expect(await script.exited).toBe(130);
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    },
+    60_000,
+  );
+
+  unix(
+    "a stopped script ends the test it runs and leaves no copies behind",
+    async () => {
+      const tmp = path.join(base, "tmp");
+      const started = path.join(base, "started");
+      fs.mkdirSync(tmp);
+      const loops = [
+        "loops",
+        "n * 2;\n",
+        `n * 2;\nconst child = Bun.spawn(["sleep", "300"]);\nrequire("node:fs").writeFileSync(${JSON.stringify(started)}, \`\${process.pid} \${child.pid}.\`);\nfor (;;) Bun.sleepSync(100);\n`,
+      ];
+      for (const [signal, status] of [
+        ["SIGINT", 130],
+        ["SIGHUP", 129],
+        ["SIGTERM", 143],
+      ] as const) {
+        const script = Bun.spawn(
+          [
+            process.execPath,
+            "--no-env-file",
+            SCRIPT,
+            path.join(root, "code/value.ts"),
+            path.join(root, "code/value.test.ts"),
+            writePlants([loops]),
+          ],
+          {
+            env: { ...process.env, TMPDIR: tmp },
+            stdout: "ignore",
+            stderr: "ignore",
+          },
+        );
+        let pids = "";
+        while (!pids.endsWith(".")) {
+          await Bun.sleep(20);
+          pids = fs.existsSync(started) ? fs.readFileSync(started, "utf8") : "";
+        }
+        fs.rmSync(started);
+        // People press Ctrl-C more than once.
+        script.kill(signal);
+        await Bun.sleep(1);
+        script.kill(signal);
+        expect(await script.exited).toBe(status);
+        expect(fs.readdirSync(tmp)).toEqual([]);
+        // A process that was killed can take a moment to go on a busy machine.
+        for (const pid of pids.slice(0, -1).split(" ")) {
+          for (let waited = 0; isThere(Number(pid)) && waited < 100; waited++)
+            await Bun.sleep(100);
+          expect(isThere(Number(pid))).toBe(false);
+        }
+      }
+    },
+  );
+
+  const PATH_LINE =
+    "import os, sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\nfrom value import double\n\n";
+  const TEST_FUNCTION = "def test_double():\n    assert double(3) == 6\n\n";
+  const REPORTS =
+    "bad = 0\nfor t in [test_double]:\n    try:\n        t(); print('PASS  ' + t.__name__)\n" +
+    "    except AssertionError:\n        bad = 1; print('FAIL  ' + t.__name__)\nsys.exit(bad)\n";
+  const UNITTEST_CLASS =
+    "import unittest\nclass Value(unittest.TestCase):\n    def test_double(self):\n        self.assertEqual(double(3), 6)\n\n";
+
+  const SILENT = "test_value.py printed nothing for the unchanged copy.";
+
+  test("a Python file whose tests never run misses the plant, with a warning that says why", () => {
+    for (const text of [
+      TEST_FUNCTION,
+      "import pytest_mock_stand_in as pytest\n" + TEST_FUNCTION,
+      "from unittest import mock\n" + TEST_FUNCTION,
+      "if True:\n    def test_double():\n        assert double(3) == 6\n",
+      "class TestDouble:\n    def test_it(self):\n        assert double(3) == 6\n",
+      "def check_double():\n    assert double(3) == 6\n",
+      UNITTEST_CLASS,
+    ]) {
+      fs.writeFileSync(path.join(root, "code/pytest_mock_stand_in.py"), "");
+      fs.writeFileSync(path.join(root, "code/test_value.py"), PATH_LINE + text);
+      const run = plant([TRIPLED]);
+      expect([text, run.status, run.lines.at(-1)]).toEqual([
+        text,
+        1,
+        "0 of 1 plants caught",
+      ]);
+      expect(run.error).toContain(SILENT);
+    }
+  }, 60_000);
+
+  test("a script that prints only what fails is used, whatever its functions are called", () => {
+    const fails = "print('FAIL  doubles')\n";
+    const quiet = `def test_double():\n    if double(3) != 6:\n        ${fails}        sys.exit(1)\n\n`;
+    for (const text of [
+      `${quiet}test_double()\n`,
+      `FIXTURE = '''\ndef test_x():\n    pass\n'''\nif double(3) != 6:\n    ${fails}    sys.exit(1)\n`,
+      `${quiet}if __name__ == "__main__":\n    for name, run in list(globals().items()):\n        if name.startswith("test_"):\n            run()\n`,
+      `def testbed():\n    return double(3)\n\nif testbed() != 6:\n    ${fails}    sys.exit(1)\n`,
+      `import io\n${UNITTEST_CLASS}tests = unittest.defaultTestLoader.loadTestsFromTestCase(Value)\nif not unittest.TextTestRunner(stream=io.StringIO()).run(tests).wasSuccessful():\n    ${fails}    sys.exit(1)\n`,
+    ]) {
+      fs.writeFileSync(path.join(root, "code/test_value.py"), PATH_LINE + text);
+      const run = plant([TRIPLED]);
+      expect([text, run.status, run.lines.at(-1)], run.error).toEqual([
+        text,
+        0,
+        "1 of 1 plants caught",
+      ]);
+      expect(run.error).toContain(SILENT);
+    }
+  }, 60_000);
+
+  test("a stopped Python script of its own making is caught by the failure it printed", async () => {
+    fs.writeFileSync(
+      path.join(root, "code/test_value.py"),
+      `${PATH_LINE}if double(3) != 6:\n    print('FAIL  doubles', flush=True)\n    while True: pass\n`,
+    );
+    const run = await plantWith(
+      [TRIPLED],
+      { limitSeconds: 3 },
+      { source: "value.py", test: "test_value.py" },
+    );
+    expect([run.status, run.lines.slice(-2)]).toEqual([
+      0,
+      [
+        "CAUGHT triples: doubles failed, and the run was stopped because it took more than 3 s",
+        "1 of 1 plants caught",
+      ],
+    ]);
+  }, 60_000);
+
+  test("a Python script that runs its own tests is used, whatever its functions are called", () => {
+    for (const text of [
+      TEST_FUNCTION + REPORTS,
+      `${TEST_FUNCTION}if __name__ == "__main__":\n    ${REPORTS.trimEnd().replaceAll("\n", "\n    ")}\n`,
+      "class TestCase:\n    name = 'doubles'\n\n" +
+        "passed = double(3) == 6\nprint(('PASS  ' if passed else 'FAIL  ') + TestCase.name)\nsys.exit(not passed)\n",
+      `${TEST_FUNCTION}${UNITTEST_CLASS}unittest.main()\n`,
+    ]) {
+      fs.writeFileSync(path.join(root, "code/test_value.py"), PATH_LINE + text);
+      const run = plant([TRIPLED]);
+      expect([text, run.status, run.lines.at(-1)], run.error).toEqual([
+        text,
+        0,
+        "1 of 1 plants caught",
+      ]);
+    }
+  }, 60_000);
+
+  test("a plant that fails a test before the limit stops its run is caught", async () => {
+    fs.writeFileSync(
+      path.join(root, "code/value.test.ts"),
+      'import { expect, test } from "bun:test";\nimport { double } from "./value.ts";\n' +
+        'test("doubles", () => {\n  expect(double(3)).toBe(6);\n});\n' +
+        'test("answers", () => new Promise<void>((done) => { if (double(3) === 6) done(); }), 60_000);\n',
+    );
+    const run = await plantWith([TS_TRIPLED], { limitSeconds: 3 });
+    expect([run.status, run.lines.slice(1)]).toEqual([
+      0,
+      [
+        "CAUGHT triples: doubles failed, and the run was stopped because it took more than 3 s",
+        "1 of 1 plants caught",
+      ],
+    ]);
+  });
+
+  const allocates =
+    "const held: Array<Uint8Array> = [];\n" +
+    "while (held.length < 30) held.push(new Uint8Array(50_000_000).fill(1));\n" +
+    "Bun.sleepSync(40_000);\n";
+  for (const [where, code] of [
+    ["the test", allocates],
+    [
+      "a program that the test starts",
+      `Bun.spawnSync([process.execPath, "-e", ${JSON.stringify(allocates)}]);\n`,
+    ],
+  ] as const) {
+    unix(
+      `a plant that fills the memory through ${where} is stopped and the next plant still runs`,
+      async () => {
+        const run = await plantWith(
+          [["fills", "n * 2;\n", `n * 2;\n${code}`], TS_TRIPLED],
+          { floorBytes: 1e9 },
+        );
+        expect([run.status, run.lines.slice(1)]).toEqual([
+          1,
+          [
+            "OUT OF MEMORY fills: the run held more than 1.0 GB of memory and named no failed test, so it doesn't count as caught",
+            "CAUGHT triples: doubles failed",
+            "1 of 2 plants caught",
+          ],
+        ]);
+      },
+    );
+  }
 
   test("before the first plant the unchanged run's wall and CPU time are scaled to every plant", async () => {
     const slow = TS_TEST.replace(

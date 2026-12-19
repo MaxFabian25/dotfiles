@@ -15,8 +15,10 @@ faults go, and each test is a check.
 - Run the clean copy in that sandbox first and leave the tests that fail there out of every score,
   because the sandbox made them fail. Add one copy with a crash planted, which proves the harness
   sees a failure.
-- `maintenance/ci-census/mutate_js.mjs` in the private dotfiles repository does this for an app
-  whose tests run on `node --test`; the `README.md` beside it lists its follow-up and report scripts.
+- A mutation tester for the language, such as StrykerJS for JavaScript, makes faults of this kind.
+  Where the private dotfiles repository is checked out, its `maintenance/ci-census/mutate_js.mjs`
+  does it in this sandbox for an app whose tests run on `node --test`; the `README.md` beside it
+  lists its follow-up and report scripts.
 - Build the list of faults you choose yourself from the diff, with one plant for each of these:
   each branch the change adds; each failure of each call that leaves the process, such as a
   subprocess, the network or a file another program writes; each point where the code can be
@@ -26,14 +28,15 @@ faults go, and each test is a check.
   sensitive value leaked to output.
 - Map claimed behaviors to faults. Vary spelling and normalization, break set construction, test
   both directions separately, and remove cleanup. Name claims left untested.
-- For the faults you choose yourself, run `scripts/plant.mjs` from this skill's folder. Start the run
-  with `agent-job start NAME -- bun --no-env-file --config=/dev/null scripts/plant.mjs SOURCE TEST PLANTS_JSON ...` and
-  wait with `agent-job wait NAME --timeout SECONDS` in background mode, because a restart of the agent
-  app cancels a plant run outside `agent-job` or `omarchy-run start`. With no arguments or with
+- For the faults you choose yourself, run `scripts/plant.mjs` from this skill's folder, as
+  `bun --no-env-file --config=/dev/null scripts/plant.mjs SOURCE TEST PLANTS_JSON ...`. Start it as a
+  job that outlives the agent app, as the skill's "Run" section says, because a restart of the app
+  cancels any other run. With no arguments or with
   `--help`, `bun --no-env-file --config=/dev/null scripts/plant.mjs` prints its usage, the plant
   file's format and its outcomes. `--config=/dev/null` keeps Bun from running a `bunfig.toml` preload
   from the current folder; on Windows, write `--config=NUL`, because Bun there refuses `/dev/null`.
-  TEST may be a Python file, a Bun test file (`*.test.ts`) or a script of its own. It runs each plant
+  TEST may be a Python file that uses unittest, a Bun test file (`*.test.ts`) or a script of its own
+  that prints `FAIL`, two spaces and the check's name. It doesn't run pytest. It runs each plant
   without a sandbox of its own.
 
 ## Prove that the checker saw the file

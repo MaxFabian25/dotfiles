@@ -7,7 +7,8 @@ description: Render, measure, export, and inspect `.pptx` decks in Windows deskt
 
 LibreOffice substitutes fonts and moves line breaks, so a deck in any font it lacks fits differently
 there than in PowerPoint. Desktop PowerPoint on the Windows host is the true render. Drive it over
-COM from WSL with Windows PowerShell.
+COM from WSL with Windows PowerShell. This needs WSL, desktop PowerPoint on its Windows host, and Bun
+in WSL.
 
 ## Measure and export
 
@@ -25,10 +26,11 @@ and column widths; links, layout, and section. It stops with exit 3 when PowerPo
 running, because the user may be working in it, and `--allow-running` measures in that instance
 without closing it.
 
-Before a job, take the `windows-desktop` claim that the `work-across-tailscale-machines` skill asks
-for, with a note that says what the job leaves free, so that another thread does not wait on it to
-use the screen: `--note 'powerpoint-com-wsl: a windowless PowerPoint over COM; the foreground and
-the clipboard stay free unless a slide show runs, which takes the screen'`.
+Run one job at a time. Where the `work-across-tailscale-machines` skill is installed, take the
+`windows-desktop` claim it asks for before a job, with a note that says what the job leaves free, so
+that another thread does not wait on it to use the screen: `--note 'powerpoint-com-wsl: a windowless
+PowerPoint over COM; the foreground and the clipboard stay free unless a slide show runs, which takes
+the screen'`.
 
 ## Rules for your own scripts
 

@@ -63,13 +63,12 @@ case, report the gap and adjust the generator or add a separate fixed example.
 - Before a run of more than a handful of plants, read the estimate that `plant.mjs` prints once the
   unchanged copy passes, its wall and CPU time multiplied by the number of plants, and the load
   warning it prints at start. With another tool, time one plant yourself and multiply. Choose the
-  number of workers and the machine from that total, and, for another tool, whether to start the
-  run with `agent-job`.
+  number of workers and the machine from that total.
 - Run copies in parallel where the tools and the machine's load allow it, and one at a time for a
   tool that holds one instance, such as desktop PowerPoint. On a machine that other sessions or CI
   runners share, cap the number of workers and run them at low priority, such as under
-  `nice -n 10`, or move a run of many plants to the Omarchy laptop with the `offload-to-omarchy`
-  skill.
+  `nice -n 10`, or move a run of many plants to another machine, with the `offload-to-omarchy`
+  skill when it is installed.
 - While you iterate, rerun only the plants your edits touch, by name: those whose plant, check,
   page or planted source lines changed. To run only the tests of each plant's behaviour, give each
   group of plants that share a behaviour its own `plant.mjs` call with `-- -k NAME`, because the
@@ -78,10 +77,12 @@ case, report the gap and adjust the generator or add a separate fixed example.
   are in, and no open question, probe or answer you wait for can change the files.
 - Write the results to a folder that survives a restart, such as the project's verification folder.
   On WSL, `/tmp` is emptied at every boot. A restart of the agent app also cancels the shell tool's
-  background jobs, so start every `plant.mjs` run, and any other run longer than a few minutes, with
-  `agent-job start NAME -- COMMAND` and wait with `agent-job wait NAME --timeout SECONDS` in
-  background mode, as `~/dotfiles-private/config/agent-rules/waiting.md` says, or run it on the
-  laptop with `omarchy-run start`.
+  background jobs, so start every `plant.mjs` run, and any other run longer than a few minutes, as a
+  job that outlives the app. Where `agent-job` is installed, use `agent-job start NAME -- COMMAND`
+  and wait with `agent-job wait NAME --timeout SECONDS` in background mode. Where `omarchy-run` is
+  installed, `omarchy-run start` does the same on a machine that has room for it. Elsewhere, use
+  `tmux`, `systemd-run --user` or a terminal window that stays open. `nohup` doesn't protect a
+  `plant.mjs` run.
 - For a new check, first plant its error with the check absent and see it pass, then add the check
   and see it fail. A check you never saw fail may be unable to.
 - When you brief a builder or subagent to prove its tests or checks, give it this skill's
@@ -89,11 +90,11 @@ case, report the gap and adjust the generator or add a separate fixed example.
 
 ## Test suites
 
-When planting faults into a code repository's test suite (random mutations, sandboxed runs with `bwrap`, `mutate_js.mjs`, diff-derived fault lists, or running `scripts/plant.mjs`), read [references/test-suites.md](references/test-suites.md).
+When planting faults into a code repository's test suite (random mutations, sandboxed runs with `bwrap`, diff-derived fault lists, or running `scripts/plant.mjs`), read [references/test-suites.md](references/test-suites.md).
 
 ## Report
 
-Once the plant run finishes and before quoting any score or closing a MISSED, CRASHED, TIMED OUT or "aimed check did not fire" result, read [references/reporting.md](references/reporting.md).
+Once the plant run finishes and before quoting any score or closing a MISSED, CRASHED, TIMED OUT, OUT OF MEMORY or "aimed check did not fire" result, read [references/reporting.md](references/reporting.md).
 
 The work is complete when every plant applied and changed the output, every clean copy passed,
 every plant is caught, closed as [references/reporting.md](references/reporting.md) says or a crash reported as "aimed check did
