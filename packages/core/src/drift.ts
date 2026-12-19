@@ -986,7 +986,8 @@ function shortHome(p: string | null): string {
 
 function fixHint(kind: DifferenceKind, roots: DiffResult["roots"]): string {
   if (kind === "approval") {
-    return roots.private === null ? PUBLIC_APPROVE_HINT : APPROVE_HINT;
+    const standalone = roots.public !== null && roots.private === null;
+    return standalone ? PUBLIC_APPROVE_HINT : APPROVE_HINT;
   }
   if (kind === "local-edit") return KEEP_HINT;
   if (kind === "incomplete") return REREAD_HINT;
