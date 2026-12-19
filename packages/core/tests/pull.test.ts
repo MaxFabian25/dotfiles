@@ -1832,6 +1832,200 @@ describe("pull", () => {
     expect(fs.existsSync(pFail.receipt)).toBe(false);
   });
 
+  describe("the check of the installed tools", () => {
+    const SCRIPT = "scripts/check-installed.ts";
+    const findings = (value: unknown) =>
+      `console.log(${JSON.stringify(JSON.stringify(value))});\n`;
+    const stepsOf = (ending: Ending) => ending.steps.map(({ step }) => step);
+
+    test("it gets the release as the last step of an applying pull, once the receipt is written", async () => {
+      for (const platform of ["linux", "darwin"] as const) {
+        const p = pair();
+        const seen = path.join(p.root, "seen.json");
+        commit(
+          p.private,
+          SCRIPT,
+          [
+            'import * as fs from "node:fs";',
+            `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), home: process.env.HOME, receipt: JSON.parse(fs.readFileSync(${JSON.stringify(p.receipt)}, "utf8")) }));`,
+            findings({ summary: "2 of 2 work, in 0.1 s", broken: [] }),
+          ].join("\n"),
+        );
+        const heard = listener();
+        const ending = await runPull(p, { apply: true, platform, heard });
+        const release = {
+          public: gitIn(p.public, "rev-parse", "HEAD"),
+          private: gitIn(p.private, "rev-parse", "HEAD"),
+        };
+        expect(ending).toMatchObject({ exitCode: 0, status: "in-step" });
+        expect(ending.steps.at(-1)).toEqual({
+          step: "installed-tools",
+          outcome: "done",
+          detail: "2 of 2 work, in 0.1 s",
+        });
+        expect(heard.out).toContain(
+          "Installed tools checked: 2 of 2 work, in 0.1 s",
+        );
+        expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toMatchObject({
+          args: ["--release", release.public, release.private],
+          home: p.home,
+          receipt: release,
+        });
+      }
+    });
+
+    test("it does not run in a preview, on Windows, or when the installation is incomplete", async () => {
+      const p = pair();
+      const ran = path.join(p.root, "ran");
+      commit(
+        p.private,
+        SCRIPT,
+        `await Bun.write(${JSON.stringify(ran)}, "");\n`,
+      );
+      const endings = [
+        await runPull(p, { apply: false }),
+        await runPull(p, { apply: true, platform: "win32" }),
+        await runPull(p, { apply: true, sync: fakeSync(1).layer }),
+        await runPull(p, { apply: true, sync: fakeSync(2).layer }),
+      ];
+      commit(p.private, "scripts/reconcile-hooks.ts", "process.exit(1);\n");
+      endings.push(await runPull(p, { apply: true }));
+      for (const ending of endings) {
+        expect(stepsOf(ending)).not.toContain("installed-tools");
+      }
+      expect(fs.existsSync(ran)).toBe(false);
+    });
+
+    test("a broken tool fails the pull and is named in its report, and the release stays installed", async () => {
+      const p = pair();
+      const broken = [
+        "browser: `agent-browser batch`: exit 127: not found",
+        "codex: `codex exec`: no answer after 60 s",
+      ];
+      commit(
+        p.private,
+        SCRIPT,
+        findings({ summary: "1 of 3 work, in 9.0 s", broken }),
+      );
+      const heard = listener();
+      const runId = runIdOf("broken-tool");
+      const ending = await runPull(p, { runId, apply: true, heard });
+      expect(ending).toMatchObject({
+        exitCode: 1,
+        status: "changes-remain",
+        stop: null,
+      });
+      expect(fs.existsSync(p.receipt)).toBe(true);
+      expect(
+        heard.err.filter((line) => line.startsWith("Installed tool broken: ")),
+      ).toEqual(broken.map((line) => `Installed tool broken: ${line}`));
+      expect(readPullRun(p, runId)).toMatchObject({
+        status: "changes_remain",
+        exitCode: 1,
+        configApplied: true,
+        toolsInstalled: true,
+        summary: broken.join("; "),
+        attention: broken.map((detail) => ({
+          step: "installed-tools",
+          kind: "failed",
+          detail,
+        })),
+      });
+    });
+
+    test("a check that crashes, prints no findings or takes too long blames no tool", async () => {
+      const p = pair();
+      const cases = [
+        {
+          script: 'console.error("no such module"); process.exit(1);\n',
+          why: "no such module",
+        },
+        { script: 'console.log("hello");\n', why: "exited 0 without findings" },
+        {
+          script: "await Bun.sleep(30_000);\n",
+          why: "timed out after 1 seconds",
+        },
+      ];
+      for (const { script, why } of cases) {
+        commit(p.private, SCRIPT, script);
+        const heard = listener();
+        const ending = await runPull(p, {
+          apply: true,
+          heard,
+          ...(why.startsWith("timed")
+            ? { installedCheckTimeoutSeconds: 1 }
+            : {}),
+        });
+        expect(ending.exitCode).toBe(1);
+        expect(ending.steps.at(-1)).toEqual({
+          step: "installed-tools",
+          outcome: "failed",
+          detail: why,
+        });
+        expect(heard.err).toContain(`Installed tools not checked: ${why}`);
+        expect(heard.err.join("\n")).not.toContain("Installed tool broken");
+        expect(fs.existsSync(p.receipt)).toBe(true);
+      }
+    });
+
+    test.skipIf(process.platform === "win32")(
+      "a check that the pull stops, at its limit or with itself, can first close what it started",
+      async () => {
+        const p = pair();
+        const started = path.join(p.root, "started");
+        const closed = path.join(p.root, "closed");
+        commit(
+          p.private,
+          SCRIPT,
+          [
+            'import * as fs from "node:fs";',
+            `process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(${JSON.stringify(closed)}, ""); process.exit(143); }, 300));`,
+            `fs.writeFileSync(${JSON.stringify(started)}, "");`,
+            "await Bun.sleep(120_000);",
+          ].join("\n"),
+        );
+        // A check that starts slower than the limit gets a longer one.
+        for (const limit of [2, 10, 30]) {
+          const ending = await runPull(p, {
+            apply: true,
+            installedCheckTimeoutSeconds: limit,
+          });
+          expect(ending.steps.at(-1)?.detail).toBe(
+            `timed out after ${String(limit)} seconds`,
+          );
+          if (fs.existsSync(started)) break;
+        }
+        expect(fs.existsSync(closed)).toBe(true);
+
+        fs.rmSync(started);
+        fs.rmSync(closed);
+        const child = Bun.spawn(
+          [
+            bun,
+            "-e",
+            [
+              `const { runPull } = await import(${JSON.stringify(path.join(import.meta.dir, "pull-fixtures.ts"))});`,
+              `await runPull(${JSON.stringify(p)}, { apply: true });`,
+            ].join("\n"),
+          ],
+          { stdout: "ignore", stderr: "ignore" },
+        );
+        try {
+          const deadline = Date.now() + 30_000;
+          while (!fs.existsSync(started) && Date.now() < deadline) {
+            await Bun.sleep(20);
+          }
+          expect(fs.existsSync(started)).toBe(true);
+          child.kill("SIGTERM");
+          expect(await child.exited).not.toBe(0);
+          expect(fs.existsSync(closed)).toBe(true);
+        } finally {
+          child.kill("SIGKILL");
+        }
+      },
+    );
+  });
+
   test("failed home-files or mcp-servers withholds last-applied.json", async () => {
     const pHome = pair();
     fs.mkdirSync(pHome.state, { recursive: true });

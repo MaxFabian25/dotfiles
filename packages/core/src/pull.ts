@@ -61,9 +61,16 @@ const CLIENT_RECORD_REFRESH_SCRIPT = path.join(
   "refresh-client-record.ts",
 );
 const CLIENT_RECORD_REFRESH_TIMEOUT_SECONDS = 30;
+const INSTALLED_CHECK_SCRIPT = path.join("scripts", "check-installed.ts");
 /** Seconds a pull waits for another pull on this machine, whether a person, an agent or the schedule started it. A
  * release's own pull passes 0, because finish has waited. */
 export const LOCK_WAIT_SECONDS = 300;
+/** On SIGTERM the script closes its browser, which can take about 16 seconds, and deletes its folder. */
+const INSTALLED_CHECK_GRACE_SECONDS = 20;
+/** The script ends by itself within 240 seconds. This limit leaves room for its grace and runTree's 5 seconds after it,
+ * so that the check never holds the pull's lock for as long as another pull waits. */
+const INSTALLED_CHECK_TIMEOUT_SECONDS =
+  LOCK_WAIT_SECONDS - INSTALLED_CHECK_GRACE_SECONDS - 20;
 const LOCK_POLL_MS = 2000;
 const MAIN = "refs/remotes/origin/main";
 const LEFTOVER_AGE_MS = 86_400_000;
@@ -749,6 +756,7 @@ export interface PullOptions {
   readonly mcpLockPauseMs?: number | undefined;
   readonly hooksReconcileTimeoutSeconds?: number | undefined;
   readonly clientRecordRefreshTimeoutSeconds?: number | undefined;
+  readonly installedCheckTimeoutSeconds?: number | undefined;
   readonly agentBunInstall?:
     ((targetDir: string) => Effect.Effect<void, AgentBunError>) | undefined;
   readonly agentBunInstallCommand?: ReadonlyArray<string> | undefined;
@@ -1262,6 +1270,95 @@ const refreshClientRecord = Effect.fn("refreshClientRecord")(function* (
   } as const;
 });
 
+const InstalledCheckOutput = Schema.Struct({
+  summary: Schema.String,
+  broken: Schema.Array(Schema.String),
+});
+const decodeInstalledCheckOutput = Schema.decodeUnknownResult(
+  Schema.fromJsonString(InstalledCheckOutput),
+  { onExcessProperty: "error" },
+);
+
+/** Run the private checkout's check of the tools this pull installed. The script gets the release, so that it can skip
+ * one it has passed, and prints its findings as JSON. Any other ending says nothing about a tool. */
+const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
+  options: PullOptions,
+  release: { readonly public: string; readonly private: string | null },
+) {
+  const privateRoot = options.privateRoot;
+  if (
+    privateRoot === null ||
+    release.private === null ||
+    options.platform === "win32"
+  ) {
+    return null;
+  }
+  const script = path.join(privateRoot, INSTALLED_CHECK_SCRIPT);
+  if (!isFile(script)) {
+    return null;
+  }
+  const timeoutSeconds =
+    options.installedCheckTimeoutSeconds ?? INSTALLED_CHECK_TIMEOUT_SECONDS;
+  const result = yield* runTree({
+    cmd: [
+      process.execPath,
+      "--no-env-file",
+      script,
+      "--release",
+      release.public,
+      release.private,
+    ],
+    cwd: privateRoot,
+    env: { ...options.env, HOME: options.home },
+    timeoutSeconds,
+    stdout: "pipe",
+    stderr: "pipe",
+    stopWithCaller: true,
+    graceSeconds: INSTALLED_CHECK_GRACE_SECONDS,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        Effect.succeed(`timed out after ${String(timeoutSeconds)} seconds`),
+      TreeSpawnError: (error) =>
+        Effect.succeed(`did not start: ${error.message}`),
+    }),
+  );
+  let unchecked: string;
+  if (typeof result === "string") {
+    unchecked = result;
+  } else {
+    const found = decodeInstalledCheckOutput(text(result.stdout));
+    if (result.exitCode === 0 && Result.isSuccess(found)) {
+      const { summary, broken } = found.success;
+      yield* options.say.out(`Installed tools checked: ${summary}`);
+      for (const line of broken) {
+        yield* options.say.err(`Installed tool broken: ${line}`);
+      }
+      if (broken.length > 0) {
+        yield* options.say.err(
+          "Dotfiles pull: the release is installed, but the tools above fail a real command; the next pull checks them again",
+        );
+      }
+      return {
+        outcome: broken.length > 0 ? "failed" : "done",
+        detail: [summary, ...broken].join("; "),
+        left: broken.length > 0,
+        attention: broken,
+      } as const;
+    }
+    unchecked =
+      text(result.stderr) ||
+      `exited ${String(result.exitCode)} without findings`;
+  }
+  yield* options.say.err(`Installed tools not checked: ${unchecked}`);
+  return {
+    outcome: "failed",
+    detail: unchecked,
+    left: true,
+    attention: [`not checked: ${unchecked}`],
+  } as const;
+});
+
 function platformOfNode(platform: NodeJS.Platform): Platform {
   if (platform === "win32") {
     return "windows";
@@ -1356,8 +1453,9 @@ function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
  * (on --apply when the private checkout defines scripts/deliver-agent.ts), the home files, agent-bun (when the
  * private checkout is present and ~/.config/agent-bun/{package.json,bun.lock} exists), POSIX hook reconciliation
  * (on --apply when the private checkout defines scripts/reconcile-hooks.ts) and MCP servers after a sync that nothing
- * blocked, and after an applied sync the tools, optional client install record refresh, the release receipt and the
- * sweep of old plugin builds. Never fails: a stop is an ending with status 3 that names its reason. */
+ * blocked, and after an applied sync the tools, optional client install record refresh, the release receipt, the
+ * sweep of old plugin builds and the check of the installed tools (when the private checkout defines
+ * scripts/check-installed.ts). Never fails: a stop is an ending with status 3 that names its reason. */
 export const pull = (options: PullOptions) =>
   Effect.gen(function* () {
     const steps: Array<StepRecord> = [];
@@ -1723,6 +1821,19 @@ export const pull = (options: PullOptions) =>
               "done",
               `${String(swept.removed.length)} removed`,
             );
+            // After the receipt, because a broken tool does not undo the installation.
+            const tools = yield* checkInstalledTools(options, release);
+            if (tools !== null) {
+              record("installed-tools", tools.outcome, tools.detail);
+              for (const detail of tools.attention) {
+                attention.push({
+                  step: "installed-tools",
+                  kind: tools.outcome,
+                  detail,
+                });
+              }
+              left = tools.left || left;
+            }
           }
           // 1 from an applying pull says that a managed file/server still differs or a post-sync step failed.
           const exit: Status = status === 0 && left ? 1 : status;
