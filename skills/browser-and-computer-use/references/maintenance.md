@@ -10,10 +10,14 @@ To measure a CLI workflow change, run `bun --no-env-file --config=/dev/null <ski
 
 ## A saved flow stops on a 401 or 403
 
-Read the error that `agent-browser flow run` reports before you sign in again:
+For `credential_not_sendable` or `request_signed`, do the task on the page: the flow cannot send what the site needs, and signing in again does not help.
 
-- **`session_required`**, in releases after 0.45.1, means that no signed-in session was there to answer. Open the site in this task's own session or profile, then rerun.
-- **`auth_expired`** means that the session's sign-in ended. Through 0.45.1 it covers both cases, so check `agent-browser session list` first.
+For `auth_expired` or `session_required`, look at the page before you sign in again. Through 0.45.1, `auth_expired` covers a run with no browser open, a signed-out account and an account without access. Later releases report the first as `session_required`. `agent-browser session list` cannot tell them apart, because the failed run itself starts the session that it lists.
+
+1. If this task had not opened the site before the run, close the task's session, because the run may have opened a signed-out browser of its own.
+2. Open the site in this task's own session, with the profile it uses, and see whether the account is signed in.
+3. If it is signed out, sign in.
+4. Rerun the flow once. If it stops the same way while the page shows the account signed in, the account probably lacks access, so continue on the page.
 
 Rerun only a flow that reads. After a flow that writes, check on the page whether the change went through.
 
