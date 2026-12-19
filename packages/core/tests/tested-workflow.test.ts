@@ -1,0 +1,95 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { Schema } from "effect";
+import { commit, ENV, gitIn, repository, tempRoot } from "./pull-fixtures.ts";
+
+setDefaultTimeout(60_000);
+
+const WORKFLOW = path.resolve(
+  import.meta.dir,
+  "../../../.github/workflows/tested.yml",
+);
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- The test needs one command out of the workflow.
+const decodeWorkflow = Schema.decodeUnknownSync(
+  Schema.Struct({
+    jobs: Schema.Struct({
+      move: Schema.Struct({
+        steps: Schema.Tuple([Schema.Struct({ run: Schema.String })]),
+      }),
+    }),
+  }),
+  { onExcessProperty: "ignore" },
+);
+
+/** A gh that answers the two calls from a local repository, with GitHub's rules: a move without force has to be a
+ * fast-forward, and compare names where the second commit stands from the first. */
+const GH = `
+const args = process.argv.slice(2);
+const git = (...a) => Bun.spawnSync(["git", "-C", process.env.ORIGIN, ...a]);
+const at = (ref) => git("rev-parse", "--verify", "--quiet", ref + "^{commit}").stdout.toString().trim();
+const holds = (a, b) => git("merge-base", "--is-ancestor", a, b).exitCode === 0;
+const refuse = (why) => { console.error("gh: " + why); process.exit(1); };
+if (process.env.DOWN) refuse("Service Unavailable (HTTP 503)");
+const tested = at("refs/heads/tested");
+const value = (name) => args.find((arg) => arg.startsWith(name + "="))?.slice(name.length + 1);
+const compare = /^repos\\/owner\\/name\\/compare\\/(\\w+)\\.\\.\\.tested$/.exec(args[1] ?? "");
+if (args[0] === "api" && args[1] === "-X" && args[2] === "PATCH" && args[3] === "repos/owner/name/git/refs/heads/tested") {
+  if (tested === "") refuse("Reference does not exist (HTTP 422)");
+  const sha = value("sha") ?? "";
+  if (value("force") !== "true" && !holds(tested, sha)) refuse("Update is not a fast forward (HTTP 422)");
+  git("update-ref", "refs/heads/tested", sha);
+} else if (args[0] === "api" && compare) {
+  if (tested === "") refuse("Not Found (HTTP 404)");
+  const base = compare[1];
+  console.log(base === tested ? "identical" : holds(base, tested) ? "ahead" : holds(tested, base) ? "behind" : "diverged");
+} else refuse("unexpected call: " + args.join(" "));
+`;
+
+test.skipIf(process.platform === "win32")(
+  "the workflow moves tested forward, accepts a late run and fails when the branch can't hold the commit",
+  () => {
+    const root = tempRoot();
+    try {
+      const origin = repository(root, "origin");
+      const first = commit(origin, "content", "first");
+      const second = commit(origin, "content", "second");
+      const third = commit(origin, "content", "third");
+      gitIn(origin, "switch", "-q", "-c", "rewritten", first);
+      const elsewhere = commit(origin, "content", "elsewhere");
+      fs.writeFileSync(path.join(root, "gh.ts"), GH);
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, "gh"),
+        `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${path.join(root, "gh.ts")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      const { run } = decodeWorkflow(
+        Bun.YAML.parse(fs.readFileSync(WORKFLOW, "utf8")),
+      ).jobs.move.steps[0];
+      const move = (sha: string, env: Record<string, string> = {}) =>
+        Bun.spawnSync(["bash", "-e", "-c", run], {
+          env: {
+            ...ENV,
+            PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+            GITHUB_REPOSITORY: "owner/name",
+            ORIGIN: origin,
+            SHA: sha,
+            ...env,
+          },
+        }).exitCode === 0;
+      const tested = () => gitIn(origin, "rev-parse", "refs/heads/tested");
+
+      expect(move(first)).toBe(false);
+      gitIn(origin, "update-ref", "refs/heads/tested", first);
+      expect([move(third), tested()]).toEqual([true, third]);
+      expect([move(third), tested()]).toEqual([true, third]);
+      expect([move(second), tested()]).toEqual([true, third]);
+      expect([move(elsewhere), tested()]).toEqual([false, third]);
+      expect(move(third, { DOWN: "1" })).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
