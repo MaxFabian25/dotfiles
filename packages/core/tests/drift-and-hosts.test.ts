@@ -138,11 +138,14 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
   });
 
   test("a hook approval row names the private steps only where a private checkout is read", () => {
-    const row = (privateRoot: string | null) =>
+    const row = (
+      privateRoot: string | null,
+      publicRoot: string | null = "/engine/setup",
+    ) =>
       renderDiff({
         platform: "linux",
         deviceList: "linux",
-        roots: { public: "/engine/setup", private: privateRoot },
+        roots: { public: publicRoot, private: privateRoot },
         hosts: {},
         entries: { public: 1, private: 0 },
         compared: {},
@@ -164,9 +167,11 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
       });
     expect(row(null)).toContain("start codex, enter /hooks");
     expect(row(null)).not.toContain("dotfiles-private");
-    expect(row("/private/setup")).toContain(
-      "dotfiles-private's skills/release-dotfiles/references/pulls.md",
-    );
+    const pointer =
+      "dotfiles-private's skills/release-dotfiles/references/pulls.md";
+    expect(row("/private/setup")).toContain(pointer);
+    // The private repository's test of this pointer names neither checkout.
+    expect(row(null, null)).toContain(pointer);
   });
 
   test("projectCodex, projectClaude, and diffSetup classify missing, extra, expected-unmanaged, and notes", () =>
