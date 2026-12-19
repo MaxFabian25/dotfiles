@@ -52,6 +52,7 @@ sudo apt-get update
 sudo apt-get install -y ca-certificates curl git unzip libatomic1
 git clone https://github.com/MaxFabian25/dotfiles.git
 cd dotfiles
+git reset --hard origin/tested  # the newest commit whose tests passed
 curl -fsSL https://bun.sh/install | bash -s "bun-v$(sed -n 's/.*"bun@\(.*\)".*/\1/p' package.json)"
 curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
@@ -313,11 +314,25 @@ bun packages/cli/src/index.ts lock --public setup --private ../dotfiles-private/
 bun packages/cli/src/index.ts sync --candidate --public setup --private ../dotfiles-private/setup
 ```
 
-A device fetches the private history, then the public one, and fast-forwards each checkout's `main` to
-`origin/main`. A change's public half is merged first, so a pull never installs a private commit without
-the public commit it needs, though it can install a public commit before the private commit that goes with
-it. Dirty checkouts, a checkout on another branch and non-fast-forward changes stop the pull. The private `release.toml` named the public commit to install until 15 November 2026, and
-nothing reads it now.
+A device installs the newest commit on `main` whose full test run passed there. In each repository CI moves the
+`tested` branch to that commit, only ever forward. A pull fetches the private history, then the public one,
+and fast-forwards each checkout's `main` to `origin/tested`. It says how many newer commits `main` holds back, and
+a checkout that is already newer stays where it is. Dirty checkouts, a checkout on another branch, commits that
+`origin/main` lacks and a missing `tested` branch stop the pull. The private `release.toml` named the public commit
+to install until 15 November 2026, and nothing reads it now.
+
+Private CI tests with the public `tested` branch. So a pull never installs a private commit without the public
+commit it needs, though it can install a public commit before the private commit that goes with it. A public change
+that removes something waits until the private `tested` branch no longer uses it.
+[A model](packages/core/tests/tested-release.test.ts) walks the orders of a few merges, test runs and pulls.
+
+To install a commit that `tested` does not hold yet, rerun its failed job. In an emergency, move the branch to a commit
+on `main` by hand, in the public repository first when a change has both halves. Git refuses to move it back. The same
+command creates the branch in a new copy of a repository:
+
+```sh
+git fetch origin && git push origin COMMIT:refs/heads/tested
+```
 
 A pull trusts what GitHub holds on `main`, a merged pull request included, and checks no signature.
 Whoever can write to either repository on GitHub can therefore change what every device installs. The

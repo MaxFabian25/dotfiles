@@ -66,6 +66,8 @@ const CLIENT_RECORD_REFRESH_TIMEOUT_SECONDS = 30;
 export const LOCK_WAIT_SECONDS = 300;
 const LOCK_POLL_MS = 2000;
 const MAIN = "refs/remotes/origin/main";
+/** The newest commit on main that passed the full test run there. CI moves this branch, only ever forward. */
+const TESTED = "refs/remotes/origin/tested";
 const LEFTOVER_AGE_MS = 86_400_000;
 const LOOK = "its own output above, if any, says why";
 
@@ -433,9 +435,50 @@ function checkouts(
   return privateRoot === null ? [root] : [root, privateRoot];
 }
 
-/** Fast-forward both checkouts to origin/main. The private checkout is fetched first: a change's public half is merged
- * before its private half, so the public main fetched afterwards holds what the private main fetched before it needs.
- * Each checkout must be clean and on main, and what is installed is origin/main itself, not the branch's upstream. */
+/** Whether descendant holds ancestor. Any exit but 0 says it does not; a run that ran out of time or did not start says
+ * nothing of the commits, so it stops with its own words, as subprocess.run's TimeoutExpired and OSError do in
+ * pull.py. */
+const isAncestor = Effect.fn("isAncestor")(function* (
+  tree: string,
+  ancestor: string,
+  descendant: string,
+  options: GitOptions,
+) {
+  const command = [
+    ...(options.git ?? GIT_BASE_ARGS),
+    "-C",
+    tree,
+    "merge-base",
+    "--is-ancestor",
+    ancestor,
+    descendant,
+  ];
+  const limit = options.timeoutSeconds ?? ANCESTRY_TIMEOUT_SECONDS;
+  const ancestry = yield* runTree({
+    cmd: command,
+    env: options.env,
+    timeoutSeconds: limit,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        new PullError({
+          message: `Command '[${command.map(quoteCommandArg).join(", ")}]' timed out after ${String(limit)} seconds`,
+        }),
+      TreeSpawnError: (error) =>
+        new PullError({
+          message: `${path.basename(tree)}: git merge-base failed: ${error.message}`,
+        }),
+    }),
+  );
+  return ancestry.exitCode === 0;
+});
+
+/** Fast-forward both checkouts to origin/tested, and return a line for each thing a reader might wonder about: commits
+ * that main holds back, and a checkout that is already newer. Such a checkout stays where it is.
+ *
+ * The private checkout is fetched first. Private CI tests with the public tested branch, so the public tested fetched
+ * afterwards holds the public commit that the private one passed with. Each checkout must be clean and on main, and
+ * origin/main must hold what is installed, whatever branch main tracks. */
 export const update = Effect.fn("update")(function* (
   root: string,
   privateRoot: string | null,
@@ -467,42 +510,45 @@ export const update = Effect.fn("update")(function* (
     yield* (options.fetch ?? fetchOrigin)(tree, options);
   }
   const selected = new Map<string, string>();
+  const notes: Array<string> = [];
   for (const tree of roots) {
-    selected.set(tree, yield* git(tree, ["rev-parse", MAIN], options));
-  }
-  for (const tree of roots) {
-    // Any exit but 0 says HEAD is not behind the release; a run that ran out of time or did not start says nothing of
-    // the commits, so it stops with its own words, as subprocess.run's TimeoutExpired and OSError do in pull.py.
-    const command = [
-      ...(options.git ?? GIT_BASE_ARGS),
-      "-C",
+    const name = path.basename(tree);
+    const head = heads.get(tree) ?? "";
+    const tested = yield* git(
       tree,
-      "merge-base",
-      "--is-ancestor",
-      heads.get(tree) ?? "",
-      selected.get(tree) ?? "",
-    ];
-    const limit = options.timeoutSeconds ?? ANCESTRY_TIMEOUT_SECONDS;
-    const ancestry = yield* runTree({
-      cmd: command,
-      env: options.env,
-      timeoutSeconds: limit,
-    }).pipe(
-      Effect.catchTags({
-        TreeTimeoutError: () =>
-          new PullError({
-            message: `Command '[${command.map(quoteCommandArg).join(", ")}]' timed out after ${String(limit)} seconds`,
-          }),
-        TreeSpawnError: (error) =>
-          new PullError({
-            message: `${path.basename(tree)}: git merge-base failed: ${error.message}`,
-          }),
-      }),
+      ["for-each-ref", "--format=%(objectname)", TESTED],
+      options,
     );
-    if (ancestry.exitCode !== 0) {
+    if (tested === "") {
+      return yield* new PullError({
+        message: `${tree}: origin has no tested branch, which marks the release to install; run \`git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main; pull left all checkouts untouched`,
+      });
+    }
+    if (!(yield* isAncestor(tree, tested, MAIN, options))) {
+      return yield* new PullError({
+        message: `${tree}: origin/tested is not a commit on origin/main; no checkout was advanced`,
+      });
+    }
+    const ahead = !(yield* isAncestor(tree, head, tested, options));
+    if (ahead && !(yield* isAncestor(tree, head, MAIN, options))) {
       return yield* new PullError({
         message: `${tree}: selected release would discard local commits; no checkout was advanced`,
       });
+    }
+    const release = ahead ? head : tested;
+    selected.set(tree, release);
+    if (ahead) {
+      notes.push(
+        `${name}: already at ${release.slice(0, 7)}, newer than the tested ${tested.slice(0, 7)}; it stays there`,
+      );
+    }
+    const held = Number(
+      yield* git(tree, ["rev-list", "--count", `${release}..${MAIN}`], options),
+    );
+    if (held > 0) {
+      notes.push(
+        `${name}: ${held === 1 ? "1 newer commit on main is" : `${String(held)} newer commits on main are`} held back until the tests pass there; this pull installs ${release.slice(0, 7)}`,
+      );
     }
   }
   for (const tree of roots) {
@@ -519,6 +565,7 @@ export const update = Effect.fn("update")(function* (
     }
     yield* git(tree, ["merge", "--ff-only", selected.get(tree) ?? ""], options);
   }
+  return notes;
 });
 
 export const clean = Effect.fn("clean")(function* (
@@ -1421,8 +1468,19 @@ export const pull = (options: PullOptions) =>
         Effect.gen(function* () {
           record("lock", "done");
           if (options.update) {
-            yield* update(options.root, options.privateRoot, gitOptions);
-            record("update", "done");
+            const notes = yield* update(
+              options.root,
+              options.privateRoot,
+              gitOptions,
+            );
+            for (const note of notes) {
+              yield* options.say.out(note);
+            }
+            record(
+              "update",
+              "done",
+              notes.length > 0 ? notes.join("; ") : undefined,
+            );
           }
           yield* clean(options.root, options.privateRoot, gitOptions);
           record("clean", "done");
