@@ -137,6 +137,38 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
     expect(upstreamVersion(folder)).toBe("1.2.3");
   });
 
+  test("a hook approval row names the private steps only where a private checkout is read", () => {
+    const row = (privateRoot: string | null) =>
+      renderDiff({
+        platform: "linux",
+        deviceList: "linux",
+        roots: { public: "/engine/setup", private: privateRoot },
+        hosts: {},
+        entries: { public: 1, private: 0 },
+        compared: {},
+        trees: 0,
+        differences: [
+          {
+            kind: "approval",
+            key: { host: "codex", surface: "hook", subject: "alpha@personal" },
+            expected: FactValue.Approved({ hooks: 3 }),
+            observed: null,
+            entry: { name: "alpha", visibility: "public" },
+            follows: null,
+            host: "codex",
+            detail: "",
+            cause: null,
+          },
+        ],
+        notes: [],
+      });
+    expect(row(null)).toContain("start codex, enter /hooks");
+    expect(row(null)).not.toContain("dotfiles-private");
+    expect(row("/private/setup")).toContain(
+      "dotfiles-private's skills/release-dotfiles/references/pulls.md",
+    );
+  });
+
   test("projectCodex, projectClaude, and diffSetup classify missing, extra, expected-unmanaged, and notes", () =>
     Effect.runPromise(
       withTempDir("dotfiles-drift-", (dir) =>

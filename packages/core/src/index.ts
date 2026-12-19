@@ -207,6 +207,7 @@ export {
 } from "./description-toml.ts";
 export {
   detectCurrentDevice,
+  deviceForProfile,
   diffExitCode,
   diffSetup,
   diffToJson,

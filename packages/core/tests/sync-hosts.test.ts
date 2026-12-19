@@ -26,6 +26,7 @@ import {
   PackageBuilder,
   Pin,
   changedPackages,
+  computeIntent,
   factKeyId,
   planExitCode,
 } from "../src/index.ts";
@@ -1214,6 +1215,88 @@ describe("the engine catalogs", () => {
       ],
     ]);
   });
+
+  test.each(["codex", "claude"] as const)(
+    "a device with only %s installs a plugin both apps use, and nothing for the other app",
+    async (host) => {
+      const f = fixture();
+      const kit = f.setup.packages["kit"];
+      const locked = f.setup.lock["kit"];
+      const stand = f.device.hosts[0];
+      if (kit === undefined || locked === undefined || stand === undefined) {
+        throw new Error("fixture kit");
+      }
+      const both: Package = {
+        ...kit,
+        claude: {
+          installs: [
+            Install.AlignedInstall({
+              enabled: true,
+              agents: null,
+              keepCurrent: false,
+            }),
+          ],
+          modes: {},
+          windowsReplace: [],
+          replace: [],
+        },
+      };
+      f.setup = { ...f.setup, packages: { kit: both }, loose: {}, rules: null };
+      const builder = new PackageBuilder(f.setup, f.roots, f.roots.engine);
+      const aligned = builder.claude(both, builder.codex(both), false)[
+        "kit@codex-aligned"
+      ];
+      if (aligned === undefined) {
+        throw new Error("no aligned build");
+      }
+      f.setup = {
+        ...f.setup,
+        lock: {
+          kit: {
+            ...locked,
+            intent: computeIntent(both, {}),
+            trees: {
+              ...locked.trees,
+              claude: { version: aligned.version, digest: aligned.digest },
+            },
+          },
+        },
+      };
+      await runSteps(
+        operation(
+          f,
+          hostPlan([
+            difference(
+              {
+                host,
+                surface: "plugin",
+                subject:
+                  host === "codex" ? "kit@personal" : "kit@codex-aligned",
+              },
+              null,
+              "kit",
+            ),
+          ]),
+          { ...f.device, hosts: [{ host, cli: stand.cli }] },
+        ),
+      );
+      const catalogs = {
+        codex: path.join(f.roots.agentsHome, "plugins", "marketplace.json"),
+        claude: path.join(
+          f.roots.claudeHome,
+          "marketplaces",
+          "codex-aligned",
+          ".claude-plugin",
+          "marketplace.json",
+        ),
+      };
+      expect(JSON.parse(read(catalogs[host]))).toMatchObject({
+        plugins: [{ name: "kit" }],
+      });
+      const other = host === "codex" ? f.roots.claudeHome : f.roots.agentsHome;
+      expect(fs.existsSync(other)).toBe(false);
+    },
+  );
 
   test("the personal catalog names the staged copy of the release Codex installs from", async () => {
     const f = fixture();

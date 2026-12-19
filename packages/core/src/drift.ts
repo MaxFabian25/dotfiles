@@ -81,6 +81,8 @@ export function verdictOf(kind: DifferenceKind): Verdict {
 
 const APPROVE_HINT =
   ' · verify the installed hooks against the exact merged release before trusting them, as dotfiles-private\'s skills/release-dotfiles/references/pulls.md says under "Trusted Codex hooks"';
+const PUBLIC_APPROVE_HINT =
+  " · Codex runs these hooks only after you trust them: start codex, enter /hooks, read the command of each hook, trust the hooks, then run this command again";
 const KEEP_HINT =
   " · an applying pull backs up edits to recorded files, plugin folders and loose skills; preserve unrecorded content and reconcile only the managed part of a shared file before retrying";
 const REREAD_HINT = " · fix the read this names, then pull again";
@@ -219,6 +221,19 @@ export function detectCurrentDevice(options?: {
     hosts,
     absent,
     wsl,
+  };
+}
+
+/** The device without the apps that the profile leaves out, so nothing reads or changes them. */
+export function deviceForProfile(
+  device: DeviceInfo,
+  profile: HostProfile,
+): DeviceInfo {
+  return {
+    ...device,
+    hosts: device.hosts.filter(({ host }) =>
+      profileIncludesHarness(profile, host),
+    ),
   };
 }
 
@@ -969,8 +984,10 @@ function shortHome(p: string | null): string {
   return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
 }
 
-function fixHint(kind: DifferenceKind): string {
-  if (kind === "approval") return APPROVE_HINT;
+function fixHint(kind: DifferenceKind, roots: DiffResult["roots"]): string {
+  if (kind === "approval") {
+    return roots.private === null ? PUBLIC_APPROVE_HINT : APPROVE_HINT;
+  }
   if (kind === "local-edit") return KEEP_HINT;
   if (kind === "incomplete") return REREAD_HINT;
   return "";
@@ -1033,11 +1050,11 @@ export function renderDiff(
       if (d.key === null) {
         let what: string;
         if (d.kind === "host-absent" && d.host !== null) {
-          what = `${d.host}  host is not installed here · if its CLI is installed, set ${d.host.toUpperCase()}_CLI to its path; otherwise ask the user whether this machine should have it`;
+          what = `${d.host}  was not found on this machine, and this setup needs it · install it and run this command again, or set ${d.host.toUpperCase()}_CLI to its path if it is installed elsewhere · agents: ask the user before installing it`;
         } else if (d.kind === "stale-lock") {
           what = d.detail;
         } else {
-          what = `${d.host ?? ""}  ${d.detail}${fixHint(d.kind)}`;
+          what = `${d.host ?? ""}  ${d.detail}${fixHint(d.kind, diff.roots)}`;
         }
         lines.push(`  ${label.padEnd(30)} ${d.kind.padEnd(11)} ${what}`);
         continue;
@@ -1070,7 +1087,7 @@ export function renderDiff(
           change += ` · ${d.detail}`;
         }
       }
-      change += fixHint(d.kind);
+      change += fixHint(d.kind, diff.roots);
       lines.push(
         `  ${label.padEnd(30)} ${d.key.host.padEnd(6)} ${d.key.surface.padEnd(11)} ${d.key.subject}  ${d.kind}  ${change}`,
       );

@@ -36,7 +36,7 @@ function device() {
   const home = path.join(dir, "home");
   fs.mkdirSync(home);
   const command = (
-    name: "sync" | "lock",
+    name: "sync" | "lock" | "drift",
     args: ReadonlyArray<string>,
     extra: Readonly<Record<string, string>> = {},
   ): Run => {
@@ -85,8 +85,8 @@ function device() {
 
 const ATTENTION = [
   "attention",
-  "  -                              host-absent claude  host is not installed here · if its CLI is installed, set CLAUDE_CLI to its path; otherwise ask the user whether this machine should have it",
-  "  -                              host-absent codex  host is not installed here · if its CLI is installed, set CODEX_CLI to its path; otherwise ask the user whether this machine should have it",
+  "  -                              host-absent claude  was not found on this machine, and this setup needs it · install it and run this command again, or set CLAUDE_CLI to its path if it is installed elsewhere · agents: ask the user before installing it",
+  "  -                              host-absent codex  was not found on this machine, and this setup needs it · install it and run this command again, or set CODEX_CLI to its path if it is installed elsewhere · agents: ask the user before installing it",
 ];
 const SUMMARY =
   "Managed changes: 0; blocking issues: 2; unmanaged differences left untouched: 0.";
@@ -188,6 +188,39 @@ echo '{"installed":[],"available":[]}'
     expect(again.stderr).not.toContain("Edited copy moved aside");
     expect(fs.readFileSync(saved, "utf8")).toBe("My skill.\n");
     expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a profile that lists no apps neither runs nor changes the ones it finds",
+  () => {
+    const d = device();
+    write(
+      path.join(d.publicRoot, "profiles", "server.toml"),
+      `platform = "${process.platform === "darwin" ? "macos" : "linux"}"\ncapabilities = []\nharnesses = []\n`,
+    );
+    const ran = path.join(d.home, "ran");
+    const fake = write(
+      path.join(d.home, "host"),
+      `#!/bin/sh
+touch '${ran}'
+echo '{"installed":[],"available":[]}'
+`,
+    );
+    fs.chmodSync(fake, 0o700);
+    const hosts = { CODEX_CLI: fake, CLAUDE_CLI: fake };
+    const server = ["--profile", "server"];
+    for (const run of [
+      d.run(["--apply", ...server], hosts),
+      d.command("drift", server, hosts),
+    ]) {
+      expect(run.stdout).toContain("In step. No differences.");
+      expect(run.code).toBe(0);
+    }
+    expect(fs.existsSync(ran)).toBe(false);
+    expect(fs.existsSync(path.join(d.home, ".codex"))).toBe(false);
+    expect(fs.existsSync(path.join(d.home, ".claude"))).toBe(false);
   },
   CHILD_RUNS,
 );

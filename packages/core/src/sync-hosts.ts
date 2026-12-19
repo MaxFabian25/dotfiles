@@ -1100,10 +1100,12 @@ export class HostApply extends HostSteps {
   }
 
   // Each engine catalog gets the entries of the packages built in this run. One that differs from what
-  // the description wants is rewritten to list exactly its managed plugins.
+  // the description wants is rewritten to list exactly its managed plugins. A package is built for both
+  // apps, so an app this device doesn't have gets no catalog.
   private catalogSteps(prepared: Prepared): void {
+    const hosts = new Set(this.device.hosts.map(({ host }) => host));
     const entries: Array<Record<string, unknown>> = [];
-    for (const name of Object.keys(prepared.built)) {
+    for (const name of hosts.has("codex") ? Object.keys(prepared.built) : []) {
       const pkg = this.setup.packages[name];
       const install = pkg?.codex?.installs.find(
         (item) => Install.$is("EngineInstall")(item) && isInstallManaged(item),
@@ -1147,7 +1149,9 @@ export class HostApply extends HostSteps {
     const listed = new Map<string, Array<Record<string, unknown>>>(
       directories.map(([name]) => [name, []]),
     );
-    for (const [identity, built] of Object.entries(prepared.claude)) {
+    for (const [identity, built] of hosts.has("claude")
+      ? Object.entries(prepared.claude)
+      : []) {
       const cut = identity.indexOf("@");
       const name = identity.slice(0, cut);
       const marketplace = identity.slice(cut + 1);
