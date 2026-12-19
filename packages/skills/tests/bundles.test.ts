@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { withTempDir } from "@dotfiles/platform/testing";
 import { licenseOf } from "../../../scripts/build-skills.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
@@ -36,23 +36,22 @@ test("refresh --check verifies both skill bundles and owned locks without writin
   expect(done.exitCode).toBe(0);
 }, 120_000);
 
-test("a package goes into a bundle only with an allowed licence and the text of that licence", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "licence-test-"));
-  const mit = "Permission is hereby granted, free\nof charge, to any person";
-  const read = (
-    name: string,
-    version: string,
-    license: string,
-    text: string,
-  ) => {
-    fs.writeFileSync(
-      path.join(dir, "package.json"),
-      JSON.stringify({ name, version, license }),
-    );
-    fs.writeFileSync(path.join(dir, "LICENSE"), text);
-    return licenseOf(REPO, name, dir);
-  };
-  try {
+test("a package goes into a bundle only with an allowed licence and the text of that licence", () =>
+  withTempDir("licence-test-", (dir) => {
+    const mit = "Permission is hereby granted, free\nof charge, to any person";
+    const read = (
+      name: string,
+      version: string,
+      license: string,
+      text: string,
+    ) => {
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name, version, license }),
+      );
+      fs.writeFileSync(path.join(dir, "LICENSE"), text);
+      return licenseOf(REPO, name, dir);
+    };
     expect(read("a", "1.0.0", "MIT", mit)).toEqual({
       text: mit,
       title: "a 1.0.0 (MIT)",
@@ -78,7 +77,4 @@ test("a package goes into a bundle only with an allowed licence and the text of 
       expect(() => read(name, version, license, text)).toThrow(
         `${name}@${version} ships no text of its licence ${license}`,
       );
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
+  }));
