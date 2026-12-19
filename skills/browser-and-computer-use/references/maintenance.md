@@ -12,8 +12,8 @@ To measure a CLI workflow change, run `bun --no-env-file --config=/dev/null <ski
 
 When `agent-browser flow run` stops with `auth_expired`, `session_required`, `credential_not_sendable` or `request_signed`, or its replay cannot find an element or runs out of time, the flow may have run in a session that is not signed in, while the task is signed in elsewhere. Without `--session`, for example, it runs in the session `default`.
 
-1. Open the site where this task is signed in to it: in the session it signed in with, or in a new one with its profile or saved state. Sign in only if the page shows the account signed out there too. Leave other sessions as they are, because they may hold a sign-in to another site.
-2. If the flow only reads, rerun it once in that session. If it writes, check on the page whether the change went through, and make it there if it did not.
+1. Open the site where this task is signed in to it: in the session it signed in with or that has its profile open, or else in a new one with its profile or saved state. Sign in only if the page shows the account signed out there too. Leave other sessions as they are, because they may hold a sign-in to another site.
+2. If the flow only reads, rerun it once in that session. If it writes, check on the page whether the change went through, and make it there if it did not. After a time-out, wait and reload first, because a slow site can still apply it.
 3. If the rerun stops as well, do the task on the page. The account may lack access, or the flow cannot send what the site needs.
 
 ## Daemon version mismatch
