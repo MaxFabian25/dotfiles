@@ -117,8 +117,10 @@ const thirdPartyLicenses = (
 ) => {
   const dirs = new Map<string, string>();
   for (const input of inputs) {
+    // On Windows, Bun names a file on another drive than the current folder's as ../../D:/repo/file.
+    const file = input.replace(/^.*[\\/](?=[A-Za-z]:[\\/])/, "");
     const found = /^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(
-      path.resolve(input).split(path.sep).join("/"),
+      path.resolve(file).split(path.sep).join("/"),
     );
     if (found?.[1] !== undefined && found[2] !== undefined)
       dirs.set(found[1], found[2]);
