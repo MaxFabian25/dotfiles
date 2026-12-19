@@ -85,8 +85,8 @@ function device() {
 
 const ATTENTION = [
   "attention",
-  "  -                              host-absent claude  host is not installed here · if its CLI is installed, set CLAUDE_CLI to its path; otherwise ask the user whether this machine should have it",
-  "  -                              host-absent codex  host is not installed here · if its CLI is installed, set CODEX_CLI to its path; otherwise ask the user whether this machine should have it",
+  "  -                              host-absent claude  was not found on this machine, and this setup needs it · install it and run this command again, or set CLAUDE_CLI to its path if it is installed elsewhere · agents: ask the user before installing it",
+  "  -                              host-absent codex  was not found on this machine, and this setup needs it · install it and run this command again, or set CODEX_CLI to its path if it is installed elsewhere · agents: ask the user before installing it",
 ];
 const SUMMARY =
   "Managed changes: 0; blocking issues: 2; unmanaged differences left untouched: 0.";

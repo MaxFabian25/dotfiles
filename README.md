@@ -26,34 +26,120 @@ Runtime caches, acceptance receipts, and backups stay on each device.
 
 ## Standalone quickstart (public-only)
 
-You can use this repository without a private checkout. Pass `--public-only` (or set
-`DOTFILES_PUBLIC_ONLY=1`) to suppress sibling `../dotfiles-private` auto-discovery, and select a
-host profile from `setup/profiles/` (`public-default` for a desktop with Chrome, Codex, and Claude
-Code; `headless-linux` for a headless Linux x86_64/ARM64 VM or container with no browser or agent
-CLIs required):
+You can use this repository without a private checkout. Choose one of two profiles:
+
+- **`headless-linux`** is for a Linux server, VM or container. It writes settings for mise, npm and Bun,
+  and has mise install every tool in `config/mise/config.toml`, about 7 GB in all. The tools include the Codex
+  and OpenCode programs, but this profile gives no agent app any skills, plugins, rules, hooks or agents.
+- **`public-default`** is for a desktop. It installs the same tools, adds plugins and skills to Claude Code and
+  Codex, and points agent-browser at Google Chrome, about 8 GB in all. It needs all three apps and changes
+  nothing until they are installed.
+
+Run the steps in order, in one terminal. They are written for Debian and Ubuntu, and were tested on an empty
+Debian 13 x86_64 container. Commands that start with `sudo` need an administrator. The others don't. On macOS,
+which was not tested, use `public-default`, get Git from `xcode-select --install`, install Google Chrome from its
+website, and skip the `apt-get` commands and the Chrome download.
+
+### 1. Install the requirements
+
+Both profiles need Git, curl, unzip (for Bun's installer), `libatomic1` (for Node), Bun and mise:
 
 ```sh
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git unzip libatomic1
 git clone https://github.com/MaxFabian25/dotfiles.git
 cd dotfiles
-bun install --frozen-lockfile
-
-# Optional: persist your host profile locally instead of passing --profile each time
-mkdir -p ~/.config/dotfiles
-printf 'profile = "headless-linux"\n' > ~/.config/dotfiles/host.toml
-
-# Preview and apply public-only sync
-bun packages/cli/src/index.ts sync --public-only --profile headless-linux --check
-bun packages/cli/src/index.ts sync --public-only --profile headless-linux --apply
-
-# Pull updates and reconcile on demand
-bun packages/cli/src/index.ts pull --public-only --profile headless-linux --update --apply
-
-# Optional: install a half-hourly local pull schedule (requires systemd user services on Linux)
-bun packages/cli/src/index.ts schedule --public-only --profile headless-linux --install
+# Bun, in the version that package.json pins
+curl -fsSL https://bun.sh/install | bash -s "bun-v$(sed -n 's/.*"bun@\(.*\)".*/\1/p' package.json)"
+curl -fsSL https://mise.run | sh
+export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
 ```
 
-Profile selection follows `--profile <id>` > `DOTFILES_PROFILE` > `~/.config/dotfiles/host.toml` >
-OS-inferred defaults. When no explicit profile is set, existing macOS, WSL, Linux, and Windows
+`public-default` also needs Google Chrome, Claude Code and Codex:
+
+```sh
+# Only for `public-default`
+curl -fsSLo /tmp/google-chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb"
+sudo apt-get install -y /tmp/google-chrome.deb
+curl -fsSL https://claude.ai/install.sh | bash
+curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh
+```
+
+### 2. Save your profile
+
+Run the block for the profile you chose:
+
+```sh
+# Only for `headless-linux`
+mkdir -p ~/.config/dotfiles
+printf 'profile = "headless-linux"\n' > ~/.config/dotfiles/host.toml
+```
+
+```sh
+# Only for `public-default`
+mkdir -p ~/.config/dotfiles
+printf 'profile = "public-default"\n' > ~/.config/dotfiles/host.toml
+```
+
+### 3. Preview and install
+
+`--check` only lists the changes. On a new machine it exits 1, because there is something to install.
+
+```sh
+bun install --frozen-lockfile
+bun packages/cli/src/index.ts sync --public-only --check
+bun packages/cli/src/index.ts sync --public-only --apply
+```
+
+With `headless-linux`, the install ends with `In step. No differences.` and exit code 0.
+
+With `public-default`, the first install exits 2, because Codex runs a plugin's hooks only after you trust them.
+Run `codex`, sign in, and choose **Review hooks** when it says `Hooks need review` (or enter `/hooks`). Read the
+command of each hook and trust the hooks. Until you do, later syncs and pulls stop here. Then install again, which
+ends with exit code 0:
+
+```sh
+# Only for `public-default`
+bun packages/cli/src/index.ts sync --public-only --apply
+```
+
+To use the tools in new terminals, activate mise. For zsh, use `activate zsh` and `~/.zshrc`:
+
+```sh
+echo 'eval "$($HOME/.local/bin/mise activate bash)"' >> ~/.bashrc
+```
+
+### 4. Update later
+
+```sh
+bun packages/cli/src/index.ts pull --public-only --update --apply
+```
+
+To run that pull every half hour, install a schedule. On Linux it needs systemd user services, which most
+containers lack:
+
+```sh
+bun packages/cli/src/index.ts schedule --public-only --install
+```
+
+### Exit codes
+
+`sync` and `pull` use the same codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Everything is in step |
+| 1 | Changes remain. This is normal for a `--check` before an install |
+| 2 | Something needs you, such as a hook approval or a missing Codex or Claude Code, or an option is wrong |
+| 3 | The command stopped, or couldn't read something it needs, such as Google Chrome's path. An `--apply` that is blocked before it changes anything also exits 3 |
+
+Each row under `attention` in the output says what to do.
+
+### Profiles and the private checkout
+
+`--public-only` (or `DOTFILES_PUBLIC_ONLY=1`) stops the commands from looking for a private checkout at
+`../dotfiles-private`. Profile selection follows `--profile <id>` > `DOTFILES_PROFILE` >
+`~/.config/dotfiles/host.toml` > OS-inferred defaults. When no explicit profile is set, existing macOS, WSL, Linux, and Windows
 setups keep their backward-compatible defaults.
 
 ## Inspect a device
@@ -67,9 +153,8 @@ bun install --frozen-lockfile
 bun packages/cli/src/index.ts sync --public ./setup --private ../dotfiles-private/setup --check
 ```
 
-The default is check-only. Exit codes distinguish no drift, managed changes, attention, and incomplete
-reads. When you edit a file the sync installed and recorded, such as the rules or
-`~/.config/pstack/models.md`, an apply saves and verifies a copy. It prints
+The default is check-only, with the [exit codes](#exit-codes) listed above. When you edit a file the sync
+installed and recorded, such as the rules or `~/.config/pstack/models.md`, an apply saves and verifies a copy. It prints
 `Hand edit backed up before the release replaces it:` with the backup path and installs the release.
 For edited plugin and loose skill folders recorded at the same path,
 an apply checks for other blockers under the sync lock, then moves each edited folder to
