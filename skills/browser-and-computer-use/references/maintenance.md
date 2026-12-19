@@ -8,6 +8,15 @@ Tool versions live in `config/mise/config.toml`; host-specific integrations stay
 
 To measure a CLI workflow change, run `bun --no-env-file --config=/dev/null <skill-dir>/benchmarks/benchmark.mjs --output <new-scratch-directory>`. On native Windows, use `--config=NUL`. The [probe](../benchmarks/benchmark.mjs) uses a synthetic local form, five interleaved trials per workflow, exact saved-state checks, and owned-session teardown. Its results cover that local flow and CLI bytes only. Keep the CLI's default waits; tune a slower task from its own evidence.
 
+## A saved flow stops on a 401 or 403
+
+Read the error that `agent-browser flow run` reports before you sign in again:
+
+- **`session_required`**, in releases after 0.45.1, means that no signed-in session was there to answer. Open the site in this task's own session or profile, then rerun.
+- **`auth_expired`** means that the session's sign-in ended. Through 0.45.1 it covers both cases, so check `agent-browser session list` first.
+
+Rerun only a flow that reads. After a flow that writes, check on the page whether the change went through.
+
 ## Daemon version mismatch
 
 - "Daemon version mismatch detected, restarting" means two agent-browser versions drove one session. The restart closes its pages and drops every sign-in kept only for that browser session, such as a login held in a session cookie, with no error on the page. An agent shell started before an upgrade keeps the old CLI first on its `PATH`, so before signing in again, compare `agent-browser --version` across each launcher the task uses, such as the shell, PowerShell and Python's `shutil.which`, and call one binary by its path, such as the mise shim.
