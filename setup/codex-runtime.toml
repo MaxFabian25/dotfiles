@@ -3,10 +3,10 @@
 # ~/.cache/codex-runtimes/codex-primary-runtime and registers its catalog with Codex.
 # `bun packages/cli/src/index.ts codex-runtime review --write` writes this file from LATEST.json and the archive. Do not edit it by hand.
 public = true
-version = "26.1216.11921"
-url = "https://persistent.oaistatic.com/codex-primary-runtime/26.1216.11921/codex-primary-runtime-linux-x64-26.1216.11921.tar.xz"
-archive = "sha256:4fb9cd25e517249ddb1bda1294d18eb96d38d7f7bb7b6ba652e641ac10eface0"
-archive_bytes = 350105232
-tree = "sha256:9c38327befb1fb363780e4d77f80b60ec17b71c9c73322e3f5328abc5a988a4a"
-tree_bytes = 1455366954
+version = "26.1218.11356"
+url = "https://persistent.oaistatic.com/codex-primary-runtime/26.1218.11356/codex-primary-runtime-linux-x64-26.1218.11356.tar.xz"
+archive = "sha256:e54b60e450185caa0fd52fd0c171a6383ddf41fa9f8f2fc5337dced8336d9d51"
+archive_bytes = 350206556
+tree = "sha256:19f05199e1f2aa4245200252404112372bb40c1695aaa735b034a3444ddc6b4e"
+tree_bytes = 1455492464
 plugins = ["documents", "pdf", "presentations", "spreadsheets", "template-creator"]
