@@ -26,7 +26,7 @@ Use Vercel Labs' `agent-browser` from the shell for browser automation, verifica
 - After inspecting the page, run known multi-step actions in one `batch --bail` call from a scratch JSON file of argument arrays (`[["fill", "#email", "a@example.test"], ["click", "#save"], ["wait", "--text", "Saved"], ["get", "text", "#status"]]`), passed on stdin (`agent-browser --session <name> batch --bail < steps.json`, or in PowerShell `Get-Content -Raw steps.json | agent-browser --session <name> batch --bail`). End with the expected wait and state check, and keep a snapshot checkpoint whenever the next action depends on page state.
 - In apps with single-key shortcuts (such as mail), target a named element inside `batch --bail` instead of page-level `keyboard type` or `press`, which hit whatever has focus after a failed click.
 - On Windows, pass multiline JavaScript via `eval --stdin` because the mise and npm launchers reject or truncate newline arguments.
-- Change the `agent-browser` version only through the dotfiles mise pin; if it prints "Daemon version mismatch detected, restarting" or `flow run` stops on a 401 or 403, read [references/maintenance.md](references/maintenance.md) before signing in again.
+- Change the `agent-browser` version only through the dotfiles mise pin; if it prints "Daemon version mismatch detected, restarting" or `flow run` stops on a sign-in error, read [references/maintenance.md](references/maintenance.md) before signing in again.
 
 ### Profiles and sign-in
 

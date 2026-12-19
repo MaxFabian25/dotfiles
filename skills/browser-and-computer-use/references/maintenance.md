@@ -8,18 +8,14 @@ Tool versions live in `config/mise/config.toml`; host-specific integrations stay
 
 To measure a CLI workflow change, run `bun --no-env-file --config=/dev/null <skill-dir>/benchmarks/benchmark.mjs --output <new-scratch-directory>`. On native Windows, use `--config=NUL`. The [probe](../benchmarks/benchmark.mjs) uses a synthetic local form, five interleaved trials per workflow, exact saved-state checks, and owned-session teardown. Its results cover that local flow and CLI bytes only. Keep the CLI's default waits; tune a slower task from its own evidence.
 
-## A saved flow stops on a 401 or 403
+## A saved flow stops on a sign-in error
 
-For `credential_not_sendable` or `request_signed`, do the task on the page: the flow cannot send what the site needs, and signing in again does not help.
+When `agent-browser flow run` stops with `auth_expired`, `session_required`, `credential_not_sendable` or `request_signed`, or its replay cannot find an element, look at the page before you sign in again. Any of these can happen when no browser with the right profile was open. `agent-browser session list` cannot show that, because the failed run itself starts the session that it lists.
 
-For `auth_expired` or `session_required`, look at the page before you sign in again. Through 0.45.1, `auth_expired` covers a run with no browser open, a signed-out account and an account without access. Later releases report the first as `session_required`. `agent-browser session list` cannot tell them apart, because the failed run itself starts the session that it lists.
-
-1. If this task had not opened the site before the run, close the task's session, because the run may have opened a signed-out browser of its own.
-2. Open the site in this task's own session, with the profile it uses, and see whether the account is signed in.
-3. If it is signed out, sign in.
-4. Rerun the flow once. If it stops the same way while the page shows the account signed in, the account probably lacks access, so continue on the page.
-
-Rerun only a flow that reads. After a flow that writes, check on the page whether the change went through.
+1. If this task had opened no page in this session before the run, close the session, because the run may have opened a signed-out browser of its own. Otherwise keep it, because it may hold a sign-in to another site.
+2. Open the site in this session, with the profile the task uses, and see whether the account is signed in. If it is signed out, sign in.
+3. If the flow only reads, rerun it once. If it writes, check on the page whether the change went through instead.
+4. If the rerun stops the same way while the page shows the account signed in, do the task on the page. The account may lack access, or the flow cannot send what the site needs.
 
 ## Daemon version mismatch
 
