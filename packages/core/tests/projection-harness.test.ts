@@ -420,13 +420,19 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         privateRoot: null,
       }),
     );
-    let text = "# Teach\n\nOriginal lesson.";
+    const upstream =
+      "Explain a body of work plainly so a person actually understands it. Runs the `how` and `why` skills and weaves what they find into one clear explanation. Use for 'teach me this', 'help me really understand X', 'explain this change or subsystem to me'.";
+    let text = `description: "${upstream}"\n\n# Teach\n\nOriginal lesson.`;
     for (const rule of setup.packages["pstack"]?.codex?.replace ?? []) {
       if (rule.path === "skills/teach/SKILL.md" && !rule.windowsOnly) {
         text = replaceOnce(text, rule.find, rule.replace, rule.path);
       }
     }
     const [ordinary, named] = text.split("\n\n## Named lesson\n\n");
+    const description = ordinary?.split("\n", 1)[0];
+    expect(description).toContain("asks both how something works and why");
+    expect(description).toContain("Load it before reading the code");
+    expect(description).toContain("Skip for a definition");
     expect(ordinary).toContain("names this skill, follow the original lesson");
     expect(ordinary).toContain("one-sentence answer, respond directly");
     expect(ordinary).toContain("how for a walkthrough, why for a rationale");

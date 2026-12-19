@@ -191,6 +191,12 @@ path = 'skills/poteto-help/SKILL.md'
 find = '''Only `/setup-pstack` loads from the user's words. The others load when the user types them or when `/poteto-mode` runs them, and it doesn't run every skill.'''
 replace = '''Check the active app's skill list and the selection rules with `maintain-dotfiles`. Name an available skill directly for a specific workflow. In Codex, `/setup-pstack` needs a direct request.'''
 
+# The user chose automatic teach on 2026-12-18. With upstream's description, Claude Code answered lessons without it.
+[[codex.replace]]
+path = 'skills/teach/SKILL.md'
+find = '''description: "Explain a body of work plainly so a person actually understands it. Runs the `how` and `why` skills and weaves what they find into one clear explanation. Use for 'teach me this', 'help me really understand X', 'explain this change or subsystem to me'."'''
+replace = '''description: "Explain a body of work plainly with the `how` and `why` skills. Use whenever the user says 'teach me', 'help me really understand X' or 'explain this change or subsystem to me', or asks both how something works and why. Load it before reading the code, even if you could answer directly. Skip for a definition or a one-sentence answer."'''
+
 [[codex.replace]]
 path = 'skills/teach/SKILL.md'
 find = '''# Teach'''

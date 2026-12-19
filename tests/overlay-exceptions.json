@@ -63,6 +63,9 @@
     },
     "pstack:codex:replace:skills/teach/SKILL.md#2686c21aa4441ecb": {
       "reason": "Ordinary lessons use How and Why in the current session and route diagrams to the separately installed show-me skill. Naming Teach still runs its original lesson."
+    },
+    "pstack:codex:replace:skills/teach/SKILL.md#4ae98c1b60ae376b": {
+      "reason": "A skill's description cannot carry an additive note. With upstream's text, Claude Code answered lessons without Teach on two of three machines, and the user chose automatic Teach."
     }
   }
 }
