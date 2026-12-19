@@ -134,7 +134,67 @@ describe("update", () => {
     expect(p.head(p.public)).toBe(merged["public"] ?? "");
   });
 
-  test("a pull installs origin/main whatever branch main tracks", async () => {
+  test("a checkout takes the tested commit, stays when it is newer, and names what main holds back", async () => {
+    const p = pair();
+    const commits = [
+      p.initial,
+      commit(p.publicOrigin, "content", "second"),
+      commit(p.publicOrigin, "content", "third"),
+    ];
+    const short = commits.map((sha) => sha.slice(0, 7));
+    gitIn(p.public, "pull", "-q", "--ff-only");
+    const held = (count: string, at: number) =>
+      `public: ${count} held back until the tests pass there; this pull installs ${short[at] ?? ""}`;
+    const one = "1 newer commit on main is";
+    const two = "2 newer commits on main are";
+    const newer = (head: number, tested: number) =>
+      `public: already at ${short[head] ?? ""}, newer than the tested ${short[tested] ?? ""}; it stays there`;
+    for (const [head, tested, installed, notes] of [
+      [0, 0, 0, [held(two, 0)]],
+      [0, 1, 1, [held(one, 1)]],
+      [0, 2, 2, []],
+      [1, 0, 1, [newer(1, 0), held(one, 1)]],
+      [1, 1, 1, [held(one, 1)]],
+      [1, 2, 2, []],
+      [2, 0, 2, [newer(2, 0)]],
+      [2, 1, 2, [newer(2, 1)]],
+      [2, 2, 2, []],
+    ] as const) {
+      gitIn(p.public, "reset", "-q", "--hard", commits[head] ?? "");
+      p.setTested(p.publicOrigin, commits[tested] ?? "");
+      expect(await run(update(p.public, p.private, { env: ENV }))).toEqual(
+        Result.succeed([...notes]),
+      );
+      expect(p.head(p.public)).toBe(commits[installed] ?? "");
+    }
+  });
+
+  test("an origin without a tested branch, or with one outside main, moves no checkout", async () => {
+    const p = pair();
+    const privateHead = p.head(p.private);
+    commit(p.privateOrigin, "note", "next");
+    p.setTested(p.publicOrigin, null);
+    const missing = failure(
+      await run(update(p.public, p.private, { env: ENV })),
+    );
+    expect(missing).toContain(`${p.public}: origin has no tested branch`);
+    expect(missing).toContain("git push origin COMMIT:refs/heads/tested");
+    expect(missing).not.toContain("\n");
+
+    gitIn(p.publicOrigin, "switch", "-q", "-c", "unmerged");
+    const unmerged = commit(p.publicOrigin, "content", "never merged");
+    gitIn(p.publicOrigin, "switch", "-q", "main");
+    p.setTested(p.publicOrigin, unmerged);
+    expect(failure(await run(update(p.public, p.private, { env: ENV })))).toBe(
+      `${p.public}: origin/tested is not a commit on origin/main; no checkout was advanced`,
+    );
+    expect([p.head(p.public), p.head(p.private)]).toEqual([
+      p.initial,
+      privateHead,
+    ]);
+  });
+
+  test("a pull installs origin/tested whatever branch main tracks", async () => {
     const p = pair();
     gitIn(p.publicOrigin, "switch", "-q", "-c", "unmerged");
     commit(p.publicOrigin, "content", "a pull request nobody merged");
@@ -159,6 +219,12 @@ describe("update", () => {
     const local = commit(p.public, "content", "an unreviewed local commit");
     const outcome = await run(update(p.public, p.private, { env: ENV }));
     expect(failure(outcome)).toBe(
+      `${p.public}: selected release would discard local commits; no checkout was advanced`,
+    );
+    expect(p.head(p.public)).toBe(local);
+    // The same once main has moved on, so that neither commit holds the other.
+    commit(p.publicOrigin, "content", "second");
+    expect(failure(await run(update(p.public, p.private, { env: ENV })))).toBe(
       `${p.public}: selected release would discard local commits; no checkout was advanced`,
     );
     expect(p.head(p.public)).toBe(local);
@@ -681,6 +747,25 @@ describe("pull", () => {
     expect(stamps.some((at) => /\.\d{3}(?!000)\d{3}\+00:00$/u.test(at))).toBe(
       true,
     );
+  });
+
+  test("a pull says what main holds back, and its receipt names the commit it installed", async () => {
+    const p = pair();
+    p.setTested(p.publicOrigin, p.initial);
+    commit(p.publicOrigin, "content", "its tests still run");
+    const heard = listener();
+    const ending = await runPull(p, { update: true, apply: true, heard });
+    const note = `public: 1 newer commit on main is held back until the tests pass there; this pull installs ${p.initial.slice(0, 7)}`;
+    expect(heard.out).toContain(note);
+    expect(ending.exitCode).toBe(0);
+    expect(ending.steps).toContainEqual({
+      step: "update",
+      outcome: "done",
+      detail: note,
+    });
+    expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+      public: p.initial,
+    });
   });
 
   test("a release whose private commit alone moved is recorded with that commit", async () => {

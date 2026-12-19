@@ -80,7 +80,8 @@ export function clone(root: string, source: string, name: string): string {
   return folder;
 }
 
-/** The public and private pair a pull installs from, each a clone of an origin with one commit. */
+/** The public and private pair a pull installs from, each a clone of an origin with one commit. Every commit on main
+ * counts as tested at once, until a test calls setTested. */
 export class Pair {
   readonly root = tempRoot();
   readonly publicOrigin = repository(this.root, "public-origin");
@@ -97,6 +98,24 @@ export class Pair {
   readonly state = path.join(this.home, ".local", "state", "dotfiles");
   readonly receipt = path.join(this.state, "last-applied.json");
   readonly runs = path.join(this.state, "pull-runs");
+
+  constructor() {
+    for (const origin of [this.publicOrigin, this.privateOrigin]) {
+      gitIn(origin, "symbolic-ref", "refs/heads/tested", "refs/heads/main");
+    }
+  }
+
+  /** Point an origin's tested branch at one commit, or remove it. */
+  setTested(origin: string, at: string | null): void {
+    gitIn(
+      origin,
+      "update-ref",
+      "--no-deref",
+      ...(at === null
+        ? ["-d", "refs/heads/tested"]
+        : ["refs/heads/tested", at]),
+    );
+  }
 
   head(tree: string): string {
     return gitIn(tree, "rev-parse", "HEAD");
