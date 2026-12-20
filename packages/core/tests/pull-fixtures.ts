@@ -74,6 +74,8 @@ export function commit(root: string, name: string, text: string): string {
 }
 
 function markReleased(root: string): void {
+  const origin = gitIn(root, "remote", "get-url", "origin");
+  gitIn(origin, "pull", "-q", "--ff-only", root, "HEAD");
   gitIn(root, "update-ref", "refs/remotes/origin/main", "HEAD");
   gitIn(root, "update-ref", "refs/remotes/origin/tested", "HEAD");
 }

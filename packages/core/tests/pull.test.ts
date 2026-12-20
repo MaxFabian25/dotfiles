@@ -105,7 +105,7 @@ describe("update", () => {
     );
   });
 
-  test("a change merged between the two fetches never gives the old public half with the new private one", async () => {
+  test("when both releases change between fetches, a retry installs the matching pair", async () => {
     const p = pair();
     const merged: Record<string, string> = {};
     const fetch: typeof fetchOrigin = (root, options) =>
@@ -127,12 +127,43 @@ describe("update", () => {
           }),
         ),
       );
-    await run(update(p.public, p.private, { env: ENV, fetch }));
-    expect([p.head(p.public), p.head(p.private)]).not.toEqual([
+    expect(
+      failure(await run(update(p.public, p.private, { env: ENV, fetch }))),
+    ).toContain("--update");
+    expect([p.head(p.public), p.head(p.private)]).toEqual([
       p.initial,
+      p.privateInitial,
+    ]);
+    await run(update(p.public, p.private, { env: ENV }));
+    expect([p.head(p.public), p.head(p.private)]).toEqual([
+      merged["public"],
       merged["private"],
     ]);
-    expect(p.head(p.public)).toBe(merged["public"] ?? "");
+  });
+
+  test("a public removal during the second fetch leaves both checkouts on the working pair", async () => {
+    const p = pair();
+    p.setTested(p.privateOrigin, p.privateInitial);
+    const independent = commit(p.privateOrigin, "note", "standalone");
+    const fetch: typeof fetchOrigin = (root, options) =>
+      Effect.gen(function* () {
+        if (root === p.public) {
+          p.setTested(p.privateOrigin, independent);
+          gitIn(p.publicOrigin, "rm", "-q", "content");
+          gitIn(p.publicOrigin, "commit", "-qm", "drop old public helper");
+        }
+        return yield* fetchOrigin(root, options);
+      });
+    expect(
+      failure(await run(update(p.public, p.private, { env: ENV, fetch }))),
+    ).toContain("--update");
+    expect(fs.readFileSync(path.join(p.public, "content"), "utf8")).toBe(
+      "first",
+    );
+    expect(p.head(p.private)).toBe(p.privateInitial);
+    expect((await runPull(p, { apply: true, update: true })).exitCode).toBe(0);
+    expect(p.head(p.private)).toBe(independent);
+    expect(fs.existsSync(path.join(p.public, "content"))).toBe(false);
   });
 
   test("a checkout takes the tested commit, stops when it is newer, and names what main holds back", async () => {
@@ -164,7 +195,13 @@ describe("update", () => {
       const outcome = await run(update(p.public, p.private, { env: ENV }));
       if (notes === null)
         expect(failure(outcome)).toContain("ahead of origin/tested");
-      else expect(outcome).toEqual(Result.succeed([...notes]));
+      else
+        expect(outcome).toEqual(
+          Result.succeed({
+            notes: [...notes],
+            selected: { public: commits[tested], private: p.privateInitial },
+          }),
+        );
       expect(p.head(p.public)).toBe(commits[installed] ?? "");
     }
   });
@@ -288,11 +325,11 @@ describe("update", () => {
   test("an ancestry check that runs out of time stops with the command and its limit, not as local commits", async () => {
     const p = pair();
     commit(p.publicOrigin, "content", "second");
-    // git as the engine runs it, except that merge-base hangs.
+    // Only the public checkout's ancestry check hangs.
     const hangingMergeBase = fakeGit(
       [
         `const args = process.argv.slice(process.argv.indexOf("-C"));`,
-        `if (args.includes("merge-base")) { setTimeout(() => {}, 60000); }`,
+        `if (args[1] === ${JSON.stringify(p.public)} && args.includes("merge-base")) { setTimeout(() => {}, 60000); }`,
         `else { const run = Bun.spawnSync(["git", ...args], { stdout: "inherit", stderr: "inherit" }); process.exit(run.exitCode); }`,
       ].join("\n"),
     );
@@ -804,6 +841,51 @@ describe("pull", () => {
       });
     }
   }
+
+  test("applying two cached releases from different times preserves the working install", async () => {
+    const p = pair();
+    expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+    const receipt = fs.readFileSync(p.receipt);
+    const helper = commit(p.publicOrigin, "helper", "new helper");
+    const consumer = commit(p.privateOrigin, "command", "uses helper");
+    gitIn(p.private, "pull", "-q", "--ff-only");
+    const sync = fakeSync(0);
+    const stopped = await runPull(p, { apply: true, sync: sync.layer });
+    expect(stopped.exitCode).toBe(3);
+    expect(stopped.stop).toContain("--update");
+    expect(sync.requests).toHaveLength(0);
+    expect(p.head(p.public)).toBe(p.initial);
+    expect(fs.readFileSync(p.receipt)).toEqual(receipt);
+    expect((await runPull(p, { apply: true, update: true })).exitCode).toBe(0);
+    expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+      public: helper,
+      private: consumer,
+    });
+  });
+
+  test("a failed live release lookup stops before sync and reports Git's reason", async () => {
+    const p = pair();
+    const sync = fakeSync(0);
+    const git = fakeGit(
+      [
+        'const args = process.argv.slice(process.argv.indexOf("-C"));',
+        'if (args.includes("ls-remote")) { console.error("release endpoint unavailable"); process.exit(71); }',
+        'process.exit(Bun.spawnSync(["git", ...args], { stdout: "inherit", stderr: "inherit" }).exitCode);',
+      ].join("\n"),
+    );
+    const stopped = await runPull(p, { apply: true, git, sync: sync.layer });
+    expect(stopped.stop).toContain("release endpoint unavailable");
+    expect(stopped.exitCode).toBe(3);
+    expect(sync.requests).toHaveLength(0);
+    expect(fs.existsSync(p.receipt)).toBe(false);
+    for (const tree of [p.public, p.private]) {
+      gitIn(tree, "switch", "-q", "-c", "topic");
+      const local = await runPull(p, { apply: true, git, sync: sync.layer });
+      expect(local.stop).toContain(`${tree}: is on topic`);
+      expect(sync.requests).toHaveLength(0);
+      gitIn(tree, "switch", "-q", "main");
+    }
+  });
 
   test("a pull says what main holds back, and its receipt names the commit it installed", async () => {
     const p = pair();

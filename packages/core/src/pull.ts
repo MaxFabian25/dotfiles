@@ -520,7 +520,7 @@ const testedCommit = Effect.fnUntraced(function* (
   return tested;
 });
 
-const mainHead = Effect.fnUntraced(function* (
+const requireMain = Effect.fnUntraced(function* (
   tree: string,
   options: GitOptions,
 ) {
@@ -530,14 +530,64 @@ const mainHead = Effect.fnUntraced(function* (
       message: `${tree}: is on ${branch === "" ? "no branch" : branch}, and a pull installs main; run \`git switch main\` there before retrying`,
     });
   }
+});
+
+const mainHead = Effect.fnUntraced(function* (
+  tree: string,
+  options: GitOptions,
+) {
+  yield* requireMain(tree, options);
   return yield* git(tree, ["rev-parse", "HEAD"], options);
 });
 
-/** Fast-forward both checkouts to origin/tested and say what main holds back.
- *
- * The private checkout is fetched first. Private CI tests with the public tested branch, so the public tested fetched
- * afterwards holds the public commit that the private one passed with. Each checkout must be clean and on main, and
- * origin/main must hold what is installed, whatever branch main tracks. */
+interface ReleaseCommits {
+  readonly public: string;
+  readonly private: string | null;
+}
+
+const confirmTested = Effect.fnUntraced(function* (
+  tree: string,
+  commit: string,
+  options: GitOptions,
+) {
+  const ref = "refs/heads/tested";
+  const live = yield* git(
+    tree,
+    ["ls-remote", "--refs", "origin", ref],
+    options,
+  );
+  if (live !== `${commit}\t${ref}`) {
+    return yield* new PullError({
+      message: `${tree}: origin/tested changed or is missing. Run pull with --update to get both releases together.`,
+    });
+  }
+});
+
+// Both tested branches move only forward. Seeing the same private release on either side of the
+// public read proves that the two releases stood together, even if a test run finished between reads.
+const releases = Effect.fnUntraced(function* (
+  root: string,
+  privateRoot: string | null,
+  options: GitOptions,
+  fetch: typeof fetchOrigin | null,
+) {
+  const read = Effect.fnUntraced(function* (tree: string) {
+    if (fetch !== null) yield* fetch(tree, options);
+    const commit = yield* testedCommit(tree, options);
+    if (fetch === null && privateRoot !== null) {
+      yield* confirmTested(tree, commit, options);
+    }
+    return commit;
+  });
+  const privateCommit = privateRoot === null ? null : yield* read(privateRoot);
+  const publicCommit = yield* read(root);
+  if (privateRoot !== null && privateCommit !== null) {
+    yield* confirmTested(privateRoot, privateCommit, options);
+  }
+  return { public: publicCommit, private: privateCommit };
+});
+
+/** Fast-forward both checkouts to the same release pair and say what main holds back. */
 export const update = Effect.fn("update")(function* (
   root: string,
   privateRoot: string | null,
@@ -559,15 +609,20 @@ export const update = Effect.fn("update")(function* (
     }
     heads.set(tree, yield* mainHead(tree, options));
   }
-  for (const tree of [...roots].reverse()) {
-    yield* (options.fetch ?? fetchOrigin)(tree, options);
+  const selected = yield* releases(
+    root,
+    privateRoot,
+    options,
+    options.fetch ?? fetchOrigin,
+  );
+  const targets: Array<readonly [string, string]> = [[root, selected.public]];
+  if (privateRoot !== null && selected.private !== null) {
+    targets.push([privateRoot, selected.private]);
   }
-  const selected = new Map<string, string>();
   const notes: Array<string> = [];
-  for (const tree of roots) {
+  for (const [tree, release] of targets) {
     const name = path.basename(tree);
     const head = heads.get(tree) ?? "";
-    const release = yield* testedCommit(tree, options);
     if (!(yield* isAncestor(tree, head, release, options))) {
       if (yield* isAncestor(tree, head, MAIN, options)) {
         return yield* new PullError({
@@ -578,7 +633,6 @@ export const update = Effect.fn("update")(function* (
         message: `${tree}: selected release would discard local commits; no checkout was advanced`,
       });
     }
-    selected.set(tree, release);
     const held = Number(
       yield* git(tree, ["rev-list", "--count", `${release}..${MAIN}`], options),
     );
@@ -588,7 +642,7 @@ export const update = Effect.fn("update")(function* (
       );
     }
   }
-  for (const tree of roots) {
+  for (const [tree, release] of targets) {
     const head = yield* mainHead(tree, options);
     const dirty = yield* git(
       tree,
@@ -600,9 +654,9 @@ export const update = Effect.fn("update")(function* (
         message: `${tree}: changed during pull; no device files changed`,
       });
     }
-    yield* git(tree, ["merge", "--ff-only", selected.get(tree) ?? ""], options);
+    yield* git(tree, ["merge", "--ff-only", release], options);
   }
-  return notes;
+  return { notes, selected };
 });
 
 export const clean = Effect.fn("clean")(function* (
@@ -1447,7 +1501,7 @@ function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
 // A developer's git pull or edit can change the original checkouts while the device lock is held.
 const releaseSources = Effect.fn("releaseSources")(function* (
   options: PullOptions,
-  release: { readonly public: string; readonly private: string | null },
+  release: ReleaseCommits,
   state: string,
   gitOptions: GitOptions,
 ) {
@@ -1586,12 +1640,15 @@ export const pull = (options: PullOptions) =>
         },
         Effect.gen(function* () {
           record("lock", "done");
+          let selected: ReleaseCommits | undefined;
           if (options.update) {
-            const notes = yield* update(
+            const updated = yield* update(
               options.root,
               options.privateRoot,
               gitOptions,
             );
+            selected = updated.selected;
+            const { notes } = updated;
             for (const note of notes) {
               yield* options.say.out(note);
             }
@@ -1605,7 +1662,7 @@ export const pull = (options: PullOptions) =>
           record("clean", "done");
           const release =
             options.apply || running !== undefined
-              ? yield* releaseCommits(options, gitOptions)
+              ? yield* releaseCommits(options, gitOptions, selected)
               : null;
           if (running !== undefined && release !== null) {
             running = { ...running, ...release };
@@ -2009,31 +2066,43 @@ export const pull = (options: PullOptions) =>
 const releaseCommits = Effect.fnUntraced(function* (
   options: PullOptions,
   gitOptions: GitOptions,
+  selected: ReleaseCommits | undefined,
 ) {
-  const revision = Effect.fnUntraced(function* (tree: string) {
-    if (!options.apply) {
-      return yield* git(tree, ["rev-parse", "HEAD"], gitOptions);
-    }
-    const head = yield* mainHead(tree, gitOptions);
-    if (head !== (yield* testedCommit(tree, gitOptions))) {
+  if (!options.apply) {
+    const head = (tree: string) => git(tree, ["rev-parse", "HEAD"], gitOptions);
+    return {
+      public: yield* head(options.root),
+      private:
+        options.privateRoot === null ? null : yield* head(options.privateRoot),
+    };
+  }
+  if (selected === undefined && options.privateRoot !== null) {
+    // Diagnose a local branch before contacting either remote, even when offline.
+    yield* requireMain(options.root, gitOptions);
+    yield* requireMain(options.privateRoot, gitOptions);
+  }
+  const release =
+    selected ??
+    (yield* releases(options.root, options.privateRoot, gitOptions, null));
+  const requireHead = Effect.fnUntraced(function* (
+    tree: string,
+    commit: string | null,
+  ) {
+    if ((yield* mainHead(tree, gitOptions)) !== commit) {
       return yield* new PullError({
         message: `${tree}: HEAD must match origin/tested to install. Run pull with --update after the full run on main passes.`,
       });
     }
-    return head;
   });
-  return {
-    public: yield* revision(options.root),
-    private:
-      options.privateRoot === null
-        ? null
-        : yield* revision(options.privateRoot),
-  };
+  yield* requireHead(options.root, release.public);
+  if (options.privateRoot !== null)
+    yield* requireHead(options.privateRoot, release.private);
+  return release;
 });
 
 const writeAppliedReceipt = Effect.fn("writeAppliedReceipt")(function* (
   state: string,
-  commits: { readonly public: string; readonly private: string | null },
+  commits: ReleaseCommits,
 ) {
   const receipt = path.join(state, "last-applied.json");
   const before = yield* contents(receipt);

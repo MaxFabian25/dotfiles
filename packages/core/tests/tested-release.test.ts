@@ -14,7 +14,7 @@ type Pair = Readonly<Record<Side, number>>;
 interface Design {
   /** The public branch that private CI tests with. */
   readonly privateCiReads: "tested" | "main";
-  readonly fetchedFirst: Side;
+  readonly confirmPrivate: boolean;
   readonly lateRun: "refused" | "moves tested back";
   readonly failedRun: "leaves tested" | "moves tested";
   /** The private branch that must have stopped using what a public change removes before that change merges. */
@@ -23,7 +23,7 @@ interface Design {
 
 const DESIGN: Design = {
   privateCiReads: "tested",
-  fetchedFirst: "private",
+  confirmPrivate: true,
   lateRun: "refused",
   failedRun: "leaves tested",
   removalWaitsFor: "tested",
@@ -46,8 +46,10 @@ interface State {
   readonly main: Readonly<Record<Side, ReadonlyArray<Commit>>>;
   readonly tested: Pair;
   readonly device: Pair;
-  /** Between a pull's two fetches: what the first one saw, and how many public commits were merged by then. */
-  readonly pull: { readonly seen: number; readonly merged: number } | null;
+  readonly pull: {
+    readonly private: number;
+    readonly public: number | null;
+  } | null;
 }
 
 const SIDES = ["public", "private"] as const;
@@ -118,34 +120,35 @@ function* steps(
       });
       // A failure, a cancelled run and a time limit look the same from here.
       yield [`fail ${name}`, ended({}, design.failedRun === "moves tested")];
-      // A private run passes only with a public commit that fits. A public run takes minutes and the second fetch
-      // seconds, so a public commit merged after the first fetch can't pass before the second.
       if (
-        side === "private"
-          ? fits(plan, { public: commit.running, private: at })
-          : pull === null || at < pull.merged
+        side === "public" ||
+        fits(plan, { public: commit.running, private: at })
       ) {
         yield [`pass ${name}`, ended({ passed: true }, true)];
       }
     }
   }
 
-  const first = design.fetchedFirst;
   if (pull === null) {
     yield [
-      `fetch ${first}`,
-      { ...state, pull: { seen: tested[first], merged: main.public.length } },
+      "read private",
+      { ...state, pull: { private: tested.private, public: null } },
+    ];
+  } else if (pull.public === null) {
+    yield [
+      "read public",
+      { ...state, pull: { ...pull, public: tested.public } },
     ];
   } else {
-    const second = first === "public" ? "private" : "public";
-    const fetched = { ...tested, [first]: pull.seen };
+    const fetched = { public: pull.public, private: pull.private };
     const ahead = SIDES.some((side) => device[side] > fetched[side]);
+    const changed = design.confirmPrivate && tested.private !== pull.private;
     yield [
-      `fetch ${second} and ${ahead ? "stop" : "install"}`,
+      ahead || changed ? "stop" : "install",
       {
         ...state,
         pull: null,
-        device: ahead ? device : fetched,
+        device: ahead || changed ? device : fetched,
       },
     ];
   }
@@ -222,7 +225,7 @@ function* cases(): Generator<readonly [Plan, Pair]> {
 }
 
 describe("the installed pair", () => {
-  test("is the newest tested one and fits, in every order of merges, runs and pulls", () => {
+  test("fits even when a release finishes between any two reads", () => {
     let states = 0;
     let walked = 0;
     for (const [plan, start] of cases()) {
@@ -240,7 +243,7 @@ describe("the installed pair", () => {
 
   test.each([
     [{ privateCiReads: "main" }, "the installed pair does not fit"],
-    [{ fetchedFirst: "public" }, "the installed pair does not fit"],
+    [{ confirmPrivate: false }, "the installed pair does not fit"],
     [{ removalWaitsFor: "main" }, "the installed pair does not fit"],
     [{ lateRun: "moves tested back" }, "tested went back"],
     [{ failedRun: "moves tested" }, "tested is not the newest pass"],

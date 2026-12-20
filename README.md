@@ -350,9 +350,11 @@ keeps reading the files named by the receipt. Each copy uses the original checko
 directory so that installed dependencies remain available after the pull removes the copies. The hosts
 still find their plugin builds in the original public checkout.
 
-`pull --apply` requires each checkout to be clean, on `main`, and at its `origin/tested` commit on `origin/main`. Without
-`--update`, the command checks the local copies of those refs from the last fetch. If you have already pulled
-a newer commit by hand, wait for the full run to pass and use `pull --update --apply` again.
+`pull --apply` requires each checkout to be clean, on `main`, and at its `origin/tested` commit on `origin/main`.
+When installing both repositories, a pull checks the private release on the server before and after it reads
+the public release. The private commit must be the same both times. This also applies without `--update`,
+when the pull checks the two releases online but leaves the checkouts in place. If the releases have changed,
+run `pull --update --apply` to get the pair together.
 
 Private CI tests with the public `tested` branch. So a pull never installs a private commit without the public
 commit it needs, though it can install a public commit before the private commit that goes with it. A public change
