@@ -70,8 +70,10 @@ installs the version that `package.json` pins:
 ```sh
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl git unzip libatomic1
-git clone https://github.com/MaxFabian25/dotfiles.git
-cd dotfiles
+git clone --branch tested https://github.com/MaxFabian25/dotfiles.git &&
+  cd dotfiles &&
+  git branch -m main &&
+  git branch --set-upstream-to=origin/main
 curl -fsSL https://bun.sh/install | bash -s "bun-v$(sed -n 's/.*"bun@\(.*\)".*/\1/p' package.json)"
 curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
@@ -333,11 +335,39 @@ bun packages/cli/src/index.ts lock --public setup --private ../dotfiles-private/
 bun packages/cli/src/index.ts sync --candidate --public setup --private ../dotfiles-private/setup
 ```
 
-A device fetches the private history, then the public one, and fast-forwards each checkout's `main` to
-`origin/main`. A change's public half is merged first, so a pull never installs a private commit without
-the public commit it needs, though it can install a public commit before the private commit that goes with
-it. Dirty checkouts, a checkout on another branch and non-fast-forward changes stop the pull. The private `release.toml` named the public commit to install until 15 November 2026, and
-nothing reads it now.
+A device installs the newest commit on `main` whose full test run passed there. In each repository CI moves the
+`tested` branch to that commit, only ever forward. With `--update`, a pull fetches `main` and `tested` together,
+even in a single-branch clone. It fetches the private repository first and the public one second.
+It fast-forwards each checkout's `main` to `origin/tested` and says how many newer commits
+on `main` are waiting for tests. If either checkout is already ahead of `origin/tested`, the pull stops before
+moving either checkout. A dirty checkout, another branch, a local commit or a missing `tested` branch also
+stops the update.
+
+`pull` uses the private checkout you name with `--private`. If you omit that flag, it looks for the
+setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`.
+`--public-only` skips both. Once a pull has verified the commits, it checks out temporary copies of
+those revisions for the installation. If you edit a file or run `git pull` in the meantime, the installer
+keeps reading the files named by the receipt. Each copy uses the original checkout's `node_modules`
+directory so that installed dependencies remain available after the pull removes the copies. The hosts
+still find their plugin builds in the original public checkout.
+
+`pull --apply` requires each checkout to be clean, on `main`, and at its `origin/tested` commit on `origin/main`.
+When installing both repositories, a pull checks the private release on the server before and after it reads
+the public release. The private commit must be the same both times. This also applies without `--update`,
+when the pull checks the two releases online but leaves the checkouts in place. If the releases have changed,
+run `pull --update --apply` to get the pair together.
+
+Private CI tests with the public `tested` branch. So a pull never installs a private commit without the public
+commit it needs, though it can install a public commit before the private commit that goes with it. A public change
+that removes something waits until the private `tested` branch no longer uses it.
+[A model](packages/core/tests/tested-release.test.ts) walks the orders of a few merges, test runs and pulls.
+
+If the tests fail, fix the failure or rerun the job. If the branch is missing in a new repository, find the
+latest successful full run on `main` and use its exact commit in place of `COMMIT` to create the branch:
+
+```sh
+git fetch origin && git push origin COMMIT:refs/heads/tested
+```
 
 A pull trusts what GitHub holds on `main`, a merged pull request included, and checks no signature.
 Whoever can write to either repository on GitHub can therefore change what every device installs. The

@@ -309,7 +309,6 @@ const runRegistration = (registration: Registration) =>
 export interface ScheduleOptions {
   readonly root: string;
   readonly privateRoot: string | null;
-  readonly publicOnly?: boolean | undefined;
   readonly profile?: string | undefined;
   readonly install: boolean;
   readonly home: string;
@@ -373,11 +372,9 @@ export const schedule = (options: ScheduleOptions) =>
       const state = stateFolder(options.home);
       const sync = yield* SyncStep;
       const { status } = yield* sync.run({
+        installRoot: options.root,
         root: options.root,
         privateRoot: options.privateRoot,
-        ...(options.publicOnly || options.privateRoot === null
-          ? { publicOnly: true }
-          : {}),
         ...(options.profile !== undefined ? { profile: options.profile } : {}),
         state,
         apply: false,

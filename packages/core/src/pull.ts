@@ -66,6 +66,8 @@ const CLIENT_RECORD_REFRESH_TIMEOUT_SECONDS = 30;
 export const LOCK_WAIT_SECONDS = 300;
 const LOCK_POLL_MS = 2000;
 const MAIN = "refs/remotes/origin/main";
+/** The newest commit on main that passed the full test run there. CI moves this branch, only ever forward. */
+const TESTED = "refs/remotes/origin/tested";
 const LEFTOVER_AGE_MS = 86_400_000;
 const LOOK = "its own output above, if any, says why";
 
@@ -161,9 +163,10 @@ export interface Say {
 // pull runs the newly fast-forwarded release's engine.
 
 export interface SyncRequest {
+  /** The checkout that owns the device's plugin builds, even when root is a temporary release. */
+  readonly installRoot: string;
   readonly root: string;
   readonly privateRoot: string | null;
-  readonly publicOnly?: boolean | undefined;
   readonly profile?: string | undefined;
   readonly state: string;
   readonly apply: boolean;
@@ -269,10 +272,11 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
     "--public",
     path.join(request.root, "setup"),
     request.apply ? "--apply" : "--check",
+    ...(request.installRoot === request.root
+      ? []
+      : ["--install-root", request.installRoot]),
     ...(request.privateRoot === null
-      ? request.publicOnly
-        ? ["--public-only"]
-        : []
+      ? ["--public-only"]
       : ["--private", path.join(request.privateRoot, "setup")]),
     ...(request.profile !== undefined ? ["--profile", request.profile] : []),
     ...(request.notes ? ["--notes"] : []),
@@ -403,11 +407,12 @@ export const git = Effect.fn("git")(function* (
     });
   }
   return yield* Effect.try({
-    try: () =>
-      utf8(result.stdout)
-        .replaceAll("\r\n", "\n")
-        .replaceAll("\r", "\n")
-        .trim(),
+    try: () => {
+      const output = utf8(result.stdout);
+      return args.includes("-z")
+        ? output
+        : output.replaceAll("\r\n", "\n").replaceAll("\r", "\n").trim();
+    },
     catch: () =>
       new PullError({
         message: `${name}: git ${verb} output is not valid UTF-8`,
@@ -415,16 +420,40 @@ export const git = Effect.fn("git")(function* (
   });
 });
 
+const missingTested = (tree: string, detail = "") =>
+  new PullError({
+    message: `${tree}: origin has no tested branch, which marks the release to install; run \`git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main; pull left all checkouts untouched${detail}`,
+  });
+
 /** Fetch origin, a second time when the first try fails. Fetches in two worktrees of one repository that both find
  * origin/main moved collide on that ref, and the loser exits 1 with "cannot lock ref"; the ref then stands where the
  * winner put it, so the second try has nothing left to change. A fetch that ran out of time is not tried again. */
-export const fetchOrigin = (root: string, options: GitOptions) =>
-  git(root, ["fetch", "--prune", "origin"], options).pipe(
+export const fetchOrigin = (root: string, options: GitOptions) => {
+  // A single-branch fetch can succeed while leaving a cached origin/tested untouched.
+  const fetch = git(
+    root,
+    [
+      "fetch",
+      "--atomic",
+      "--refmap=",
+      "origin",
+      `+refs/heads/main:${MAIN}`,
+      `+refs/heads/tested:${TESTED}`,
+    ],
+    options,
+  );
+  return fetch.pipe(
     Effect.catchIf(
       (error) => !error.message.includes("did not finish within"),
-      () => git(root, ["fetch", "--prune", "origin"], options),
+      () => fetch,
+    ),
+    Effect.mapError((error) =>
+      error.message.includes("couldn't find remote ref refs/heads/tested")
+        ? missingTested(root, `. ${error.message}`)
+        : error,
     ),
   );
+};
 
 function checkouts(
   root: string,
@@ -433,9 +462,204 @@ function checkouts(
   return privateRoot === null ? [root] : [root, privateRoot];
 }
 
-/** Fast-forward both checkouts to origin/main. The private checkout is fetched first: a change's public half is merged
- * before its private half, so the public main fetched afterwards holds what the private main fetched before it needs.
- * Each checkout must be clean and on main, and what is installed is origin/main itself, not the branch's upstream. */
+/** Whether descendant holds ancestor. Any exit but 0 says it does not; a run that ran out of time or did not start says
+ * nothing of the commits, so it stops with its own words, as subprocess.run's TimeoutExpired and OSError do in
+ * pull.py. */
+const isAncestor = Effect.fn("isAncestor")(function* (
+  tree: string,
+  ancestor: string,
+  descendant: string,
+  options: GitOptions,
+) {
+  const command = [
+    ...(options.git ?? GIT_BASE_ARGS),
+    "-C",
+    tree,
+    "merge-base",
+    "--is-ancestor",
+    ancestor,
+    descendant,
+  ];
+  const limit = options.timeoutSeconds ?? ANCESTRY_TIMEOUT_SECONDS;
+  const ancestry = yield* runTree({
+    cmd: command,
+    env: options.env,
+    timeoutSeconds: limit,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        new PullError({
+          message: `Command '[${command.map(quoteCommandArg).join(", ")}]' timed out after ${String(limit)} seconds`,
+        }),
+      TreeSpawnError: (error) =>
+        new PullError({
+          message: `${path.basename(tree)}: git merge-base failed: ${error.message}`,
+        }),
+    }),
+  );
+  return ancestry.exitCode === 0;
+});
+
+const testedCommit = Effect.fnUntraced(function* (
+  tree: string,
+  options: GitOptions,
+) {
+  const ref = yield* git(
+    tree,
+    ["for-each-ref", "--format=%(refname) %(objectname)", TESTED],
+    options,
+  );
+  if (!ref.startsWith(`${TESTED} `)) {
+    return yield* missingTested(tree);
+  }
+  const tested = ref.slice(TESTED.length + 1);
+  if (!(yield* isAncestor(tree, tested, MAIN, options))) {
+    return yield* new PullError({
+      message: `${tree}: origin/tested is not a commit on origin/main; no checkout was advanced`,
+    });
+  }
+  return tested;
+});
+
+const requireMain = Effect.fnUntraced(function* (
+  tree: string,
+  options: GitOptions,
+) {
+  const branch = yield* git(tree, ["branch", "--show-current"], options);
+  if (branch !== "main") {
+    return yield* new PullError({
+      message: `${tree}: is on ${branch === "" ? "no branch" : branch}, and a pull installs main; run \`git switch main\` there before retrying`,
+    });
+  }
+});
+
+const mainHead = Effect.fnUntraced(function* (
+  tree: string,
+  options: GitOptions,
+) {
+  yield* requireMain(tree, options);
+  return yield* git(tree, ["rev-parse", "HEAD"], options);
+});
+
+interface ReleaseCommits {
+  readonly public: string;
+  readonly private: string | null;
+}
+
+const confirmTested = Effect.fnUntraced(function* (
+  tree: string,
+  commit: string,
+  options: GitOptions,
+) {
+  const ref = "refs/heads/tested";
+  const live = yield* git(
+    tree,
+    ["ls-remote", "--refs", "origin", ref],
+    options,
+  );
+  if (live !== `${commit}\t${ref}`) {
+    return yield* new PullError({
+      message: `${tree}: origin/tested changed or is missing. Run pull with --update to get both releases together.`,
+    });
+  }
+});
+
+// Both tested branches move only forward. Seeing the same private release on either side of the
+// public read proves that the two releases stood together, even if a test run finished between reads.
+const releases = Effect.fnUntraced(function* (
+  root: string,
+  privateRoot: string | null,
+  options: GitOptions,
+  fetch: typeof fetchOrigin | null,
+) {
+  const read = Effect.fnUntraced(function* (tree: string) {
+    if (fetch !== null) yield* fetch(tree, options);
+    const commit = yield* testedCommit(tree, options);
+    if (fetch === null && privateRoot !== null) {
+      yield* confirmTested(tree, commit, options);
+    }
+    return commit;
+  });
+  const privateCommit = privateRoot === null ? null : yield* read(privateRoot);
+  const publicCommit = yield* read(root);
+  if (privateRoot !== null && privateCommit !== null) {
+    yield* confirmTested(privateRoot, privateCommit, options);
+  }
+  return { public: publicCommit, private: privateCommit };
+});
+
+// Let each checkout's filesystem decide which spellings share a file.
+// Stop at the first blocking file or link, without following a link outside the checkout.
+function occupiedPath(tree: string, name: string) {
+  const ids: Array<string> = [];
+  let current = tree;
+  for (const component of name.split("/").filter(Boolean)) {
+    current = path.join(current, component);
+    const entry = fs.lstatSync(current, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (!entry) return [];
+    ids.push(`${String(entry.dev)}:${String(entry.ino)}`);
+    if (!entry.isDirectory()) break;
+  }
+  const last = ids.at(-1);
+  return last ? [{ name, ids, last }] : [];
+}
+
+const occupiedPaths = (tree: string, names: string) =>
+  Effect.try({
+    try: () => names.split("\0").flatMap((name) => occupiedPath(tree, name)),
+    catch: (cause) =>
+      new PullError({
+        message: `${tree}: could not check release paths: ${osErrorText(cause)}`,
+      }),
+  });
+
+const checkNewPaths = Effect.fnUntraced(function* (
+  tree: string,
+  head: string,
+  release: string,
+  options: GitOptions,
+) {
+  const added = yield* git(
+    tree,
+    [
+      "diff",
+      "--no-renames",
+      "--diff-filter=A",
+      "--name-only",
+      "-z",
+      head,
+      release,
+      "--",
+    ],
+    options,
+  );
+  const incoming = yield* occupiedPaths(tree, added);
+  if (incoming.length === 0) return;
+  // Include ignored files. Collapse untracked directories such as dependency caches.
+  const others = yield* git(
+    tree,
+    ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"],
+    options,
+  );
+  const local = yield* occupiedPaths(tree, others);
+  const untracked = new Set(local.map((file) => file.last));
+  const containsLocal = new Set(local.flatMap((file) => file.ids));
+  for (const file of incoming) {
+    if (
+      containsLocal.has(file.last) ||
+      file.ids.some((id) => untracked.has(id))
+    ) {
+      return yield* new PullError({
+        message: `${tree}: the release would overwrite local work at ${file.name}; move it aside and retry. No checkout was advanced`,
+      });
+    }
+  }
+});
+
+/** Fast-forward both checkouts to the same release pair and say what main holds back. */
 export const update = Effect.fn("update")(function* (
   root: string,
   privateRoot: string | null,
@@ -455,58 +679,43 @@ export const update = Effect.fn("update")(function* (
         message: `${tree}: local changes; pull left all checkouts untouched`,
       });
     }
-    const branch = yield* git(tree, ["branch", "--show-current"], options);
-    if (branch !== "main") {
-      return yield* new PullError({
-        message: `${tree}: is on ${branch === "" ? "no branch" : branch}, and a pull installs main; run \`git switch main\` there; pull left all checkouts untouched`,
-      });
-    }
-    heads.set(tree, yield* git(tree, ["rev-parse", "HEAD"], options));
+    heads.set(tree, yield* mainHead(tree, options));
   }
-  for (const tree of [...roots].reverse()) {
-    yield* (options.fetch ?? fetchOrigin)(tree, options);
+  const selected = yield* releases(
+    root,
+    privateRoot,
+    options,
+    options.fetch ?? fetchOrigin,
+  );
+  const targets: Array<readonly [string, string]> = [[root, selected.public]];
+  if (privateRoot !== null && selected.private !== null) {
+    targets.push([privateRoot, selected.private]);
   }
-  const selected = new Map<string, string>();
-  for (const tree of roots) {
-    selected.set(tree, yield* git(tree, ["rev-parse", MAIN], options));
-  }
-  for (const tree of roots) {
-    // Any exit but 0 says HEAD is not behind the release; a run that ran out of time or did not start says nothing of
-    // the commits, so it stops with its own words, as subprocess.run's TimeoutExpired and OSError do in pull.py.
-    const command = [
-      ...(options.git ?? GIT_BASE_ARGS),
-      "-C",
-      tree,
-      "merge-base",
-      "--is-ancestor",
-      heads.get(tree) ?? "",
-      selected.get(tree) ?? "",
-    ];
-    const limit = options.timeoutSeconds ?? ANCESTRY_TIMEOUT_SECONDS;
-    const ancestry = yield* runTree({
-      cmd: command,
-      env: options.env,
-      timeoutSeconds: limit,
-    }).pipe(
-      Effect.catchTags({
-        TreeTimeoutError: () =>
-          new PullError({
-            message: `Command '[${command.map(quoteCommandArg).join(", ")}]' timed out after ${String(limit)} seconds`,
-          }),
-        TreeSpawnError: (error) =>
-          new PullError({
-            message: `${path.basename(tree)}: git merge-base failed: ${error.message}`,
-          }),
-      }),
-    );
-    if (ancestry.exitCode !== 0) {
+  const notes: Array<string> = [];
+  for (const [tree, release] of targets) {
+    const name = path.basename(tree);
+    const head = heads.get(tree) ?? "";
+    if (!(yield* isAncestor(tree, head, release, options))) {
+      if (yield* isAncestor(tree, head, MAIN, options)) {
+        return yield* new PullError({
+          message: `${tree}: ${head.slice(0, 7)} is ahead of origin/tested (${release.slice(0, 7)}); wait for the full run on main. No checkout was advanced`,
+        });
+      }
       return yield* new PullError({
         message: `${tree}: selected release would discard local commits; no checkout was advanced`,
       });
     }
+    const held = Number(
+      yield* git(tree, ["rev-list", "--count", `${release}..${MAIN}`], options),
+    );
+    if (held > 0) {
+      notes.push(
+        `${name}: ${held === 1 ? "1 newer commit on main is" : `${String(held)} newer commits on main are`} held back until the tests pass there; this pull installs ${release.slice(0, 7)}`,
+      );
+    }
   }
-  for (const tree of roots) {
-    const head = yield* git(tree, ["rev-parse", "HEAD"], options);
+  const unchangedHead = Effect.fnUntraced(function* (tree: string) {
+    const head = yield* mainHead(tree, options);
     const dirty = yield* git(
       tree,
       ["status", "--porcelain", "--untracked-files=normal"],
@@ -517,8 +726,24 @@ export const update = Effect.fn("update")(function* (
         message: `${tree}: changed during pull; no device files changed`,
       });
     }
-    yield* git(tree, ["merge", "--ff-only", selected.get(tree) ?? ""], options);
+    return head;
+  });
+  for (const [tree, release] of targets) {
+    const head = yield* unchangedHead(tree);
+    if (head !== release) {
+      yield* checkNewPaths(tree, head, release, options);
+    }
   }
+  for (const [tree, release] of targets) {
+    if ((yield* unchangedHead(tree)) !== release) {
+      yield* git(
+        tree,
+        ["merge", "--ff-only", "--no-overwrite-ignore", release],
+        options,
+      );
+    }
+  }
+  return { notes, selected };
 });
 
 export const clean = Effect.fn("clean")(function* (
@@ -716,7 +941,6 @@ export const withPullLock = <A, E, R>(
 export interface PullOptions {
   readonly root: string;
   readonly privateRoot: string | null;
-  readonly publicOnly?: boolean | undefined;
   readonly profile?: string | undefined;
   readonly resolvedProfile?: HostProfile | undefined;
   readonly update: boolean;
@@ -821,7 +1045,8 @@ const defaultInstallDeps = (
 };
 
 const syncBunDeps = Effect.fn("syncBunDeps")(function* (
-  repoRoot: string,
+  source: string,
+  checkout: string,
   state: string,
   label: "public" | "private",
   options: PullOptions,
@@ -829,7 +1054,7 @@ const syncBunDeps = Effect.fn("syncBunDeps")(function* (
   if (!options.apply) {
     return null;
   }
-  const lockPath = path.join(repoRoot, "bun.lock");
+  const lockPath = path.join(source, "bun.lock");
   if (!isFile(lockPath)) {
     return null;
   }
@@ -852,9 +1077,9 @@ const syncBunDeps = Effect.fn("syncBunDeps")(function* (
     } as const;
   }
   const digest = digestResult.success;
-  const expectedStamp = `${digest} ${path.resolve(repoRoot)}`;
+  const expectedStamp = `${digest} ${path.resolve(checkout)}`;
   const stampPath = path.join(state, `bun-lock-${label}.sha256`);
-  const nodeModulesPath = path.join(repoRoot, "node_modules");
+  const nodeModulesPath = path.join(checkout, "node_modules");
   const recorded = yield* contents(stampPath).pipe(
     Effect.map((bytes) => (bytes === null ? null : utf8(bytes).trim())),
     Effect.orElseSucceed(() => null),
@@ -866,7 +1091,16 @@ const syncBunDeps = Effect.fn("syncBunDeps")(function* (
     options.installDeps ??
     ((root: string, _label: "public" | "private") =>
       defaultInstallDeps(root, options));
-  const installError = yield* installer(repoRoot, label).pipe(
+  const installError = yield* Effect.try({
+    try: () => {
+      if (!fs.existsSync(nodeModulesPath)) {
+        fs.rmSync(stampPath, { force: true });
+        fs.mkdirSync(nodeModulesPath);
+      }
+    },
+    catch: (error) => new PullError({ message: osErrorText(error) }),
+  }).pipe(
+    Effect.andThen(() => installer(source, label)),
     Effect.as(null),
     Effect.catch((error) => Effect.succeed(error.message || String(error))),
   );
@@ -1351,6 +1585,79 @@ function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
   } as const;
 }
 
+// A developer's git pull or edit can change the original checkouts while the device lock is held.
+const releaseSources = Effect.fn("releaseSources")(function* (
+  options: PullOptions,
+  release: ReleaseCommits,
+  state: string,
+  gitOptions: GitOptions,
+) {
+  const folder = yield* Effect.acquireRelease(
+    Effect.try({
+      try: () => fs.mkdtempSync(path.join(state, "release-")),
+      catch: (error) => new PullError({ message: osErrorText(error) }),
+    }),
+    (dir) =>
+      Effect.try({
+        try: () => fs.rmSync(dir, { recursive: true, force: true }),
+        catch: osErrorText,
+      }).pipe(
+        Effect.catch((message) =>
+          options.say.err(`Release files left in ${dir}: ${message}`),
+        ),
+      ),
+  );
+  const snapshot = Effect.fnUntraced(function* (
+    checkout: string,
+    commit: string,
+    name: string,
+  ) {
+    const root = path.join(folder, name);
+    yield* git(
+      checkout,
+      [
+        "clone",
+        "--local",
+        "--shared",
+        "--no-checkout",
+        "--quiet",
+        "--config",
+        `core.hooksPath=${path.join(folder, "no-hooks")}`,
+        "--",
+        ".",
+        root,
+      ],
+      gitOptions,
+    );
+    yield* git(
+      root,
+      ["checkout", "--quiet", "--detach", commit, "--"],
+      gitOptions,
+    );
+    const modules = path.resolve(checkout, "node_modules");
+    if (fs.existsSync(modules) || isFile(path.join(root, "bun.lock"))) {
+      yield* Effect.try({
+        try: () =>
+          fs.symlinkSync(modules, path.join(root, "node_modules"), "junction"),
+        catch: (error) => new PullError({ message: osErrorText(error) }),
+      });
+    }
+    return root;
+  });
+  return {
+    ...options,
+    root: yield* snapshot(options.root, release.public, "dotfiles"),
+    privateRoot:
+      options.privateRoot === null || release.private === null
+        ? null
+        : yield* snapshot(
+            options.privateRoot,
+            release.private,
+            "dotfiles-private",
+          ),
+  };
+});
+
 /** Pull reviewed dotfiles releases and reconcile this device, in pull.py's order: the lock, the update, the clean
  * check, the tools and optional client install record refresh before an applying sync, the sync, the agent bundle
  * (on --apply when the private checkout defines scripts/deliver-agent.ts), the home files, agent-bun (when the
@@ -1420,20 +1727,38 @@ export const pull = (options: PullOptions) =>
         },
         Effect.gen(function* () {
           record("lock", "done");
+          let selected: ReleaseCommits | undefined;
           if (options.update) {
-            yield* update(options.root, options.privateRoot, gitOptions);
-            record("update", "done");
+            const updated = yield* update(
+              options.root,
+              options.privateRoot,
+              gitOptions,
+            );
+            selected = updated.selected;
+            const { notes } = updated;
+            for (const note of notes) {
+              yield* options.say.out(note);
+            }
+            record(
+              "update",
+              "done",
+              notes.length > 0 ? notes.join("; ") : undefined,
+            );
           }
           yield* clean(options.root, options.privateRoot, gitOptions);
           record("clean", "done");
           const release =
             options.apply || running !== undefined
-              ? yield* releaseCommits(options, gitOptions)
+              ? yield* releaseCommits(options, gitOptions, selected)
               : null;
           if (running !== undefined && release !== null) {
             running = { ...running, ...release };
             yield* writePullRun(state, running, "replace");
           }
+          const sources =
+            options.apply && release !== null
+              ? yield* releaseSources(options, release, state, gitOptions)
+              : options;
           stage = "sync";
           failingStep = "sync";
           let left = false;
@@ -1457,6 +1782,7 @@ export const pull = (options: PullOptions) =>
             );
             // Sync public Bun dependencies before sync.run() executes the newly fast-forwarded CLI.
             const publicDeps = yield* syncBunDeps(
+              sources.root,
               options.root,
               state,
               "public",
@@ -1474,7 +1800,7 @@ export const pull = (options: PullOptions) =>
               publicDepsFailed = publicDeps.outcome === "failed";
               left = publicDeps.left || left;
             }
-            const clientRecordBefore = yield* refreshClientRecord(options);
+            const clientRecordBefore = yield* refreshClientRecord(sources);
             if (clientRecordBefore !== null) {
               record(
                 "client-record-before-sync",
@@ -1488,11 +1814,11 @@ export const pull = (options: PullOptions) =>
             (yield* Effect.try({
               try: () =>
                 loadHostProfileForRoots({
-                  publicSetupRoot: path.join(options.root, "setup"),
+                  publicSetupRoot: path.join(sources.root, "setup"),
                   privateSetupRoot:
-                    options.privateRoot === null
+                    sources.privateRoot === null
                       ? null
-                      : path.join(options.privateRoot, "setup"),
+                      : path.join(sources.privateRoot, "setup"),
                   platform: platformOfNode(options.platform),
                   wsl: options.platform === "linux" && isWslHost(),
                   home: options.home,
@@ -1508,9 +1834,9 @@ export const pull = (options: PullOptions) =>
           const sync = yield* SyncStep;
           // Windows gets an hour: there the first open of each of the sync's 15,400 files waits on Defender's scan.
           syncEnding = yield* sync.run({
-            root: options.root,
-            privateRoot: options.privateRoot,
-            ...(options.publicOnly ? { publicOnly: true } : {}),
+            installRoot: options.root,
+            root: sources.root,
+            privateRoot: sources.privateRoot,
             ...(options.profile !== undefined
               ? { profile: options.profile }
               : {}),
@@ -1529,8 +1855,9 @@ export const pull = (options: PullOptions) =>
           let hooksFailed = false;
           let mcpFailed = false;
           if (status === 0 || status === 1) {
-            if (options.privateRoot !== null) {
+            if (sources.privateRoot !== null && options.privateRoot !== null) {
               const privateDeps = yield* syncBunDeps(
+                sources.privateRoot,
                 options.privateRoot,
                 state,
                 "private",
@@ -1555,7 +1882,7 @@ export const pull = (options: PullOptions) =>
             }
             // Before home files so Windows hook registration sees the delivered agent bundle.
             if (!privateDepsFailed) {
-              const agent = yield* deliverAgent(options);
+              const agent = yield* deliverAgent(sources);
               if (agent !== null) {
                 record("agent-bundle", agent.outcome, agent.detail);
                 for (const detail of agent.attention) {
@@ -1570,7 +1897,7 @@ export const pull = (options: PullOptions) =>
               }
             }
             // Before the tools, so that a failed install holds back no home file.
-            const home = yield* deliverHome(options, state);
+            const home = yield* deliverHome(sources, state);
             if (home !== null) {
               record("home-files", home.outcome, home.detail);
               for (const detail of home.attention) {
@@ -1583,8 +1910,8 @@ export const pull = (options: PullOptions) =>
               homeFailed = home.outcome === "failed";
               left = home.left || left;
             }
-            if (!homeFailed && options.privateRoot !== null) {
-              const agentBun = yield* syncAgentBunStep(options);
+            if (!homeFailed && sources.privateRoot !== null) {
+              const agentBun = yield* syncAgentBunStep(sources);
               if (agentBun !== null) {
                 record("agent-bun", agentBun.outcome, agentBun.detail);
                 for (const detail of agentBun.attention) {
@@ -1599,7 +1926,7 @@ export const pull = (options: PullOptions) =>
               }
             }
             if (!privateDepsFailed && !agentFailed) {
-              const hooks = yield* reconcileHooks(options);
+              const hooks = yield* reconcileHooks(sources);
               if (hooks !== null) {
                 record("hooks-reconcile", hooks.outcome, hooks.detail);
                 for (const detail of hooks.attention) {
@@ -1615,7 +1942,7 @@ export const pull = (options: PullOptions) =>
             }
             // After the home files, which bring the wrapper it points the servers at.
             const servers = yield* pointMcpServers(
-              options,
+              sources,
               state,
               activeProfile,
             );
@@ -1639,7 +1966,7 @@ export const pull = (options: PullOptions) =>
             yield* install(options.home, state);
             record("tools-after-sync", "done");
             if (!privateDepsFailed) {
-              const clientRecordAfter = yield* refreshClientRecord(options);
+              const clientRecordAfter = yield* refreshClientRecord(sources);
               if (clientRecordAfter !== null) {
                 record(
                   "client-record-after-tools",
@@ -1737,7 +2064,7 @@ export const pull = (options: PullOptions) =>
             ending: endingOf("pull", exit, steps, null),
             status: RUN_STATUSES[exit],
           };
-        }),
+        }).pipe(Effect.scoped),
       );
     }).pipe(
       Effect.catch((error) =>
@@ -1826,19 +2153,43 @@ export const pull = (options: PullOptions) =>
 const releaseCommits = Effect.fnUntraced(function* (
   options: PullOptions,
   gitOptions: GitOptions,
+  selected: ReleaseCommits | undefined,
 ) {
-  return {
-    public: yield* git(options.root, ["rev-parse", "HEAD"], gitOptions),
-    private:
-      options.privateRoot === null
-        ? null
-        : yield* git(options.privateRoot, ["rev-parse", "HEAD"], gitOptions),
-  };
+  if (!options.apply) {
+    const head = (tree: string) => git(tree, ["rev-parse", "HEAD"], gitOptions);
+    return {
+      public: yield* head(options.root),
+      private:
+        options.privateRoot === null ? null : yield* head(options.privateRoot),
+    };
+  }
+  if (selected === undefined && options.privateRoot !== null) {
+    // Diagnose a local branch before contacting either remote, even when offline.
+    yield* requireMain(options.root, gitOptions);
+    yield* requireMain(options.privateRoot, gitOptions);
+  }
+  const release =
+    selected ??
+    (yield* releases(options.root, options.privateRoot, gitOptions, null));
+  const requireHead = Effect.fnUntraced(function* (
+    tree: string,
+    commit: string | null,
+  ) {
+    if ((yield* mainHead(tree, gitOptions)) !== commit) {
+      return yield* new PullError({
+        message: `${tree}: HEAD must match origin/tested to install. Run pull with --update after the full run on main passes.`,
+      });
+    }
+  });
+  yield* requireHead(options.root, release.public);
+  if (options.privateRoot !== null)
+    yield* requireHead(options.privateRoot, release.private);
+  return release;
 });
 
 const writeAppliedReceipt = Effect.fn("writeAppliedReceipt")(function* (
   state: string,
-  commits: { readonly public: string; readonly private: string | null },
+  commits: ReleaseCommits,
 ) {
   const receipt = path.join(state, "last-applied.json");
   const before = yield* contents(receipt);

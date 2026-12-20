@@ -16,13 +16,13 @@ import {
   reconcileMcpServers,
 } from "../src/index.ts";
 import {
-  commit,
+  commitRelease,
   dig,
   fakeSync,
   gitIn,
   listener,
   Pair,
-  removeCommitted,
+  releaseRemoval,
   runPull,
 } from "./pull-fixtures.ts";
 
@@ -103,7 +103,7 @@ class Servers {
   constructor() {
     pairs.push(this.pair);
     const wrapper = `${HOME_SOURCE}/.local/bin/cua-driver-defaults`;
-    commit(this.pair.private, wrapper, "#!/usr/bin/env python3\n");
+    commitRelease(this.pair.private, wrapper, "#!/usr/bin/env python3\n");
     fs.chmodSync(path.join(this.pair.private, wrapper), 0o755);
     gitIn(this.pair.private, "add", wrapper);
     gitIn(
@@ -121,7 +121,7 @@ class Servers {
   }
 
   toggle(wrapper: boolean): void {
-    commit(
+    commitRelease(
       this.pair.private,
       CUA_SWITCH_FOR_TESTS,
       `wrapper = ${String(wrapper)}\n`,
@@ -289,7 +289,7 @@ describe.skipIf(process.platform === "win32")(
       for (const status of [2, 3] as const) {
         expect((await s.pull({ status }))[0]).toBe(status);
       }
-      removeCommitted(s.pair.private, CUA_SWITCH_FOR_TESTS);
+      releaseRemoval(s.pair.private, CUA_SWITCH_FOR_TESTS);
       const [status, out] = await s.pull();
       expect(status).toBe(0);
       expect(out).not.toContain("MCP server");
@@ -495,7 +495,7 @@ describe.skipIf(process.platform === "win32")(
         "wrapper = true\nalso = 1\n",
         "wrapper = \n",
       ]) {
-        commit(s.pair.private, CUA_SWITCH_FOR_TESTS, text);
+        commitRelease(s.pair.private, CUA_SWITCH_FOR_TESTS, text);
         const [status, , err] = await s.pull();
         expect(status).toBe(1);
         expect(err).toStartWith("MCP servers not pointed: ");
