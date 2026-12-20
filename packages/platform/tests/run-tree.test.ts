@@ -239,6 +239,41 @@ describe("runTree", () => {
       }
     }, 60_000);
 
+    test("interrupting a caller already stopping on a signal lets cleanup finish", async () => {
+      const dir = makeTempDir("dotfiles-run-tree-");
+      const command = tidyingUp(
+        dir,
+        `trap - TERM; : > "${dir}/closing"; sleep 1 && : > "${dir}/tidied"; exit`,
+      );
+      const caller = [
+        `const { Effect, Fiber } = require("effect");`,
+        `const { runTree } = require(${JSON.stringify(path.resolve(import.meta.dirname, "../src/run-tree.ts"))});`,
+        `const run = runTree({ cmd: ${JSON.stringify(command)}, stopWithCaller: true, graceSeconds: 10 });`,
+        `const fiber = Effect.runFork(run);`,
+        `while (!require("node:fs").existsSync(${JSON.stringify(path.join(dir, "closing"))})) await Bun.sleep(5);`,
+        `await Effect.runPromise(Fiber.interrupt(fiber));`,
+        `process.exit(0);`,
+      ].join("\n");
+      const child = Bun.spawn([bun, "-e", caller], {
+        cwd: path.resolve(import.meta.dirname, "../../.."),
+        stdout: "ignore",
+        stderr: "inherit",
+        timeout: 35_000,
+        killSignal: "SIGKILL",
+      });
+      try {
+        await waitForStart(dir);
+        expect(fs.existsSync(path.join(dir, "started"))).toBe(true);
+        child.kill("SIGTERM");
+        expect(await child.exited).toBe(0);
+        expect(fs.existsSync(path.join(dir, "tidied"))).toBe(true);
+      } finally {
+        child.kill("SIGKILL");
+        await child.exited;
+        removeTempDir(dir);
+      }
+    }, 40_000);
+
     test("ends with a kill for a command that ignores the request", async () => {
       const dir = makeTempDir("dotfiles-run-tree-");
       try {
