@@ -767,7 +767,7 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
   );
 
   const listed = rawInventory !== null;
-  const inventory: ReadonlyArray<ClaudePluginRecord> = rawInventory ?? [];
+  const installed: ReadonlyArray<ClaudePluginRecord> = rawInventory ?? [];
   const recordsPath = path.join(
     roots.claudeHome,
     "plugins",
@@ -787,6 +787,29 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
     "known_marketplaces.json",
   );
   const marketplaces = readJsonWithUnread(marketplacesPath, ["marketplace"]);
+
+  const skillsDir = path.join(roots.claudeHome, "skills");
+  yield* observeLoose(
+    seen,
+    skillsDir,
+    (_childPath, name) => !name.startsWith(".") && name !== "synced",
+    treeOptions,
+  );
+  const inventory = installed.filter((plugin) => {
+    const [name, marketplace] = splitPluginId(plugin.id);
+    if (
+      marketplace !== "skills-dir" ||
+      plugin.scope !== "user" ||
+      Object.hasOwn(records, plugin.id)
+    ) {
+      return true;
+    }
+    const key = seen.key("loose_skill", `${roots.tokens(skillsDir)}/${name}`);
+    const folder = seen.details.get(factKeyId(key));
+    return (
+      folder?._tag !== "FolderDetail" || folder.path !== plugin.installPath
+    );
+  });
 
   const bundled = inventory.filter((p) => p.id.endsWith("@builtin"));
   if (bundled.length > 0) {
@@ -1232,13 +1255,6 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       }
     }
   }
-
-  yield* observeLoose(
-    seen,
-    path.join(roots.claudeHome, "skills"),
-    (_childPath, name) => !name.startsWith(".") && name !== "synced",
-    treeOptions,
-  );
 
   const rulesPath = path.join(roots.claudeHome, "CLAUDE.md");
   const rulesRes = readFileBytesSafe(rulesPath);

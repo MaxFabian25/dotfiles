@@ -20,11 +20,13 @@
           "caption": "The prices arrive exactly on time. Saving 80 ms on the image brings its finish from 400 to 320 ms.",
           "drawing": {
             "alt": "The prices arrive exactly at the 320 ms deadline. Only the image has a hatched overrun, from 320 to 400 ms.",
+            "scale": { "left": 20, "right": 300, "min": 0, "max": 400, "unit": "ms" },
             "paths": [
-              { "d": "M62 64H244v14H62Z M118 122H244v14H118Z", "stroke": "ink", "fill": "ink" },
-              { "d": "M244 122H300v14H244Z", "stroke": "accent", "fill": "tint" },
+              { "d": "M62 64H244v14H62Z", "stroke": "ink", "fill": "ink", "measure": { "name": "Prices", "unit": "ms", "left": 60, "right": 320 } },
+              { "d": "M118 122H244v14H118Z", "stroke": "ink", "fill": "ink", "measure": { "name": "Image", "unit": "ms", "left": 140, "right": 320 } },
+              { "d": "M244 122H300v14H244Z", "stroke": "accent", "fill": "tint", "measure": { "name": "Image overrun", "unit": "ms", "left": 320, "right": 400 } },
               { "d": "M245 134l5 -10 M252 134l5 -10 M259 134l5 -10 M266 134l5 -10 M273 134l5 -10 M280 134l5 -10 M287 134l5 -10 M294 134l5 -10", "stroke": "accent", "width": 1 },
-              { "d": "M244 28V152", "stroke": "accent", "dash": true, "width": 2 },
+              { "d": "M244 28V152", "stroke": "accent", "dash": true, "width": 2, "measure": { "name": "Deadline", "unit": "ms", "right": 320 } },
               { "d": "M20 154H300 M20 154v5 M90 154v5 M160 154v5 M230 154v5 M300 154v5", "stroke": "muted", "width": 1 }
             ],
             "labels": [
@@ -45,13 +47,15 @@
           "caption": "The image needs 100 ms less. With that change alone, prices would still finish 20 ms late.",
           "drawing": {
             "alt": "At the 300 ms deadline, the prices bar extends 20 ms beyond the line and the image bar extends 100 ms beyond it.",
+            "scale": { "left": 20, "right": 300, "min": 0, "max": 400, "unit": "ms" },
             "paths": [
-              { "d": "M62 64H230v14H62Z M118 122H230v14H118Z", "stroke": "ink", "fill": "ink" },
-              { "d": "M230 64H244v14H230Z", "stroke": "accent", "fill": "tint" },
+              { "d": "M62 64H230v14H62Z", "stroke": "ink", "fill": "ink", "measure": { "name": "Prices", "unit": "ms", "left": 60, "right": 300 } },
+              { "d": "M118 122H230v14H118Z", "stroke": "ink", "fill": "ink", "measure": { "name": "Image", "unit": "ms", "left": 140, "right": 300 } },
+              { "d": "M230 64H244v14H230Z", "stroke": "accent", "fill": "tint", "measure": { "name": "Prices overrun", "unit": "ms", "left": 300, "right": 320 } },
               { "d": "M231 76l5 -10 M238 76l5 -10", "stroke": "accent", "width": 1 },
-              { "d": "M230 122H300v14H230Z", "stroke": "accent", "fill": "tint" },
+              { "d": "M230 122H300v14H230Z", "stroke": "accent", "fill": "tint", "measure": { "name": "Image overrun", "unit": "ms", "left": 300, "right": 400 } },
               { "d": "M231 134l5 -10 M238 134l5 -10 M245 134l5 -10 M252 134l5 -10 M259 134l5 -10 M266 134l5 -10 M273 134l5 -10 M280 134l5 -10 M287 134l5 -10 M294 134l5 -10", "stroke": "accent", "width": 1 },
-              { "d": "M230 28V152", "stroke": "accent", "dash": true, "width": 2 },
+              { "d": "M230 28V152", "stroke": "accent", "dash": true, "width": 2, "measure": { "name": "Deadline", "unit": "ms", "right": 300 } },
               { "d": "M20 154H300 M20 154v5 M90 154v5 M160 154v5 M230 154v5 M300 154v5", "stroke": "muted", "width": 1 }
             ],
             "labels": [

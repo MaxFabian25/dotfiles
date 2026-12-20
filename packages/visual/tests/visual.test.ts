@@ -65,10 +65,24 @@ describe("VisualKitTests", () => {
     visit(path.join(root, "SKILL.md"));
     const references = path.join(root, "references");
     expect(files.has(path.join(references, "design-sources.md"))).toBe(true);
+    for (const [name, tag] of Object.entries({
+      braking: "Braking",
+      counter: "Timeout",
+      savings: "Savings",
+      lookup: "Lookup",
+      wing: "Wing",
+      gears: "Gears",
+      threshold: "Threshold",
+    })) {
+      const file = path.join(references, name + ".json");
+      expect(files.has(file)).toBe(true);
+      const source = asRecord(JSON.parse(fs.readFileSync(file, "utf8")));
+      expect(Object.keys(source)).toEqual(["model"]);
+      expect(asRecord(source["model"])["_tag"]).toBe(tag);
+    }
     for (const name of [
       ...figures,
       "workweek",
-      "counter",
       "receiver",
       "accuracy",
       "rates",
@@ -140,6 +154,67 @@ describe("VisualKitTests", () => {
       }
     },
   );
+
+  test("the deadlines and overruns follow the recorded response times", () => {
+    const references = path.join(PLUGIN_DIR, "skills", "show-me", "references");
+    const read = (name: string) =>
+      asRecord(
+        JSON.parse(
+          fs.readFileSync(path.join(references, name + ".json"), "utf8"),
+        ),
+      );
+    const first = (name: string) => {
+      const blocks = read(name)["blocks"];
+      if (!Array.isArray(blocks)) throw new Error("Missing blocks");
+      return asRecord(blocks[0]);
+    };
+    const requests = first("requests")["requests"];
+    if (!Array.isArray(requests)) throw new Error("Missing trace");
+    const times = new Map(
+      requests.map(asRecord).map((row) => [row["label"], Number(row["end"])]),
+    );
+    const frames = first("alternatives")["frames"];
+    if (!Array.isArray(frames)) throw new Error("Missing alternatives");
+    for (const [i, deadline] of [320, 300].entries()) {
+      const frame = asRecord(frames[i]);
+      const art = asRecord(frame["drawing"]);
+      const paths = art["paths"];
+      if (!Array.isArray(paths)) throw new Error("Missing bars");
+      const measures = paths
+        .map(asRecord)
+        .flatMap((p) => (p["measure"] ? [asRecord(p["measure"])] : []));
+      expect(frame["label"]).toBe("Deadline: " + deadline + " ms");
+      expect(measures).toContainEqual({
+        name: "Deadline",
+        unit: "ms",
+        right: deadline,
+      });
+      const changes = ["Image", "Prices"].map((name) => {
+        const end = times.get(name);
+        if (end === undefined) throw new Error("Missing response");
+        const late = end - deadline;
+        if (late > 0)
+          expect(measures).toContainEqual({
+            name: name + " overrun",
+            unit: "ms",
+            left: deadline,
+            right: end,
+          });
+        return name + " " + (late > 0 ? "−" + late : "0") + " ms";
+      });
+      expect(frame["equation"]).toBe(changes.join(" · "));
+    }
+    const model = asRecord(read("threshold")["model"]);
+    expect(model).toMatchObject({
+      direction: "atMost",
+      unit: "ms",
+      limit: 320,
+      cases: ["Prices", "Image"].map((label) => ({
+        label,
+        value: times.get(label),
+      })),
+    });
+  });
 
   test("the workweek ranks the plans under a shared minimum and shows the original hours", () => {
     const file = path.join(

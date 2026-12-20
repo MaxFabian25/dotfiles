@@ -1,6 +1,6 @@
 # Write one explanation for two destinations
 
-Choose the example closest to the reader's question. Each link opens a complete `VisualDocument` for the [Effect UI compiler](https://github.com/MaxFabian25/effect-visual). Use the same JSON for both outputs.
+Choose the example closest to the reader's question. The [Effect UI compiler](https://github.com/MaxFabian25/effect-visual) accepts a [model with just the inputs](comparisons.md) or a `VisualDocument` with a title and blocks. Use the same JSON for both outputs.
 
 For annotated parts, illustrated steps, time snapshots, paired alternatives, enlarged details or worked equations, start with [six illustrated examples](figures.md). Use `"_tag": "Figure"` to show the full explanation in order. The examples below show how to add optional investigation.
 
@@ -24,9 +24,9 @@ effect-visual check --browser inline.html report.html
 
 - **T3** is transparent. The compiler warns above 512,000 bytes. Keep the smallest example that still demonstrates the distinction.
 - **Standalone** gives the question more space and puts appearance settings at the end. Use `--style nova` (default), `vega` or `maia` for either destination. Each uses embedded Latin Geist and Geist Mono. Check fallback glyphs for other scripts.
-- **Validation.** Unknown fields fail strict decoding. Run `effect-visual schema` for the block overview. If it lacks a block you need, such as `Figure`, update the compiler before using that example.
+- **Validation.** Unknown fields fail strict decoding. Run `effect-visual schema` for the available models and blocks. If a name is missing, update the compiler before using the example. For a model, leave out `--title`. The static check regenerates the document from the embedded inputs and compares it with the saved result.
 - **Browser check.** With `agent-browser`, the checker samples the initial render in light and dark at 390 and 728 CSS pixels and tries a change on supported controls. It checks text size, contrast, accessible names, page overflow and chart evidence inside nested viewports. On a clipping or overlap diagnostic, shorten a label without losing its meaning, switch to horizontal bars or split the question. Keep visible text at least 12 px.
-- **First read.** Compare every figure with its source. The browser check flags hidden annotations, missing frames, empty drawing paths and overlapping labels. Check the geometry and claims yourself. Read the print preview to catch missing steps and awkward page breaks.
+- **First read.** Compare every figure with its source. The browser check flags hidden annotations, missing frames, empty paths, overlapping labels, and misplaced [measured edges](figures.md#measure-a-path). Verify unmeasured geometry and the claims yourself. Read the print preview to catch missing steps and awkward page breaks.
 - **Optional controls.** Try the keyboard and pointer yourself. Highlight a step or change an assumption. Compare the decisive values, units, labels, table and conclusion with the source in both outputs. Check the narrowest expected pane too. Reverse the change and check that the original values and focus still make sense.
 
 ## Give the page its own meaning

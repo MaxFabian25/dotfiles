@@ -1,0 +1,8 @@
+{
+  "model": {
+    "_tag": "Savings",
+    "yearly": 100,
+    "lump": 420,
+    "ratePercent": 10
+  }
+}
