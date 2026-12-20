@@ -1324,9 +1324,9 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         }
         const launcherDest = path.join(configDir, filename);
         expect(
-          plan.configurations.filter(
-            ConfigurationItem.$is("FileConfiguration"),
-          ),
+          plan.configurations
+            .filter(ConfigurationItem.$is("FileConfiguration"))
+            .map((file) => ({ ...file, data: new Uint8Array(file.data) })),
         ).toEqual([
           ConfigurationItem.FileConfiguration({
             name: "antigravity-hook-launcher",
