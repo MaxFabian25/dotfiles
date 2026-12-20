@@ -74,7 +74,8 @@ describe("dotfiles pull argument parsing", () => {
           SYNC_ENTRY,
           recordingBunSync(
             0,
-            `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)));`,
+            `const setup = process.argv[process.argv.indexOf("--private") + 1];
+             fs.writeFileSync(${JSON.stringify(seen)}, fs.readFileSync(setup + "/rules/example"));`,
           ),
         );
         gitIn(pair.public, "pull", "-q", "--ff-only");
@@ -100,10 +101,7 @@ describe("dotfiles pull argument parsing", () => {
         }
         pair.setTested(pair.privateOrigin, newer);
         expect(ending([...args, "--update"], pair.home, env).exitCode).toBe(0);
-        const flags = Schema.decodeUnknownSync(Schema.Array(Schema.String), {
-          onExcessProperty: "error",
-        })(JSON.parse(fs.readFileSync(seen, "utf8")));
-        expect(flags[flags.indexOf("--private") + 1]).toBe(setup);
+        expect(fs.readFileSync(seen, "utf8")).toBe("next");
         expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject(
           {
             private: newer,
@@ -127,13 +125,26 @@ describe("dotfiles pull argument parsing", () => {
       expect(refused.exitCode).toBe(2);
       expect(refused.stop).toContain("AGENT_SETUP_PRIVATE");
       expect(fs.existsSync(pair.receipt)).toBe(false);
-      commit(pair.publicOrigin, SYNC_ENTRY, recordingBunSync(0));
+      const seen = path.join(pair.root, "public-only.json");
+      commit(
+        pair.publicOrigin,
+        SYNC_ENTRY,
+        recordingBunSync(
+          0,
+          `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)));`,
+        ),
+      );
       const explicit = ending(
         [...args, "--update", "--public-only"],
         pair.home,
         env,
       );
       expect(explicit.exitCode).toBe(0);
+      const flags = Schema.decodeUnknownSync(Schema.Array(Schema.String), {
+        onExcessProperty: "error",
+      })(JSON.parse(fs.readFileSync(seen, "utf8")));
+      expect(flags).toContain("--public-only");
+      expect(flags).not.toContain("--private");
       expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject({
         private: null,
       });
@@ -319,12 +330,16 @@ describe("dotfiles pull end to end", () => {
     const pair = new Pair();
     try {
       const seen = path.join(pair.root, "sync-argv.json");
+      const inputs = path.join(pair.root, "sync-inputs.json");
       const nextCommit = commit(
         pair.publicOrigin,
         SYNC_ENTRY,
         recordingBunSync(
           0,
-          `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)), "utf8");`,
+          `import * as path from "node:path";
+           const read = (flag, name) => fs.readFileSync(path.join(process.argv[process.argv.indexOf(flag) + 1], "..", name), "utf8");
+           fs.writeFileSync(${JSON.stringify(inputs)}, JSON.stringify([read("--public", "content"), read("--private", "note")]));
+           fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)), "utf8");`,
         ),
       );
       const privateCommit = commit(
@@ -367,12 +382,10 @@ describe("dotfiles pull end to end", () => {
       })(JSON.parse(fs.readFileSync(seen, "utf8")));
       expect(args[0]).toBe("sync");
       expect(args).toContain("--apply");
-      expect(args[args.indexOf("--public") + 1]).toBe(
-        path.join(pair.public, "setup"),
-      );
-      expect(args[args.indexOf("--private") + 1]).toBe(
-        path.join(pair.private, "setup"),
-      );
+      expect(JSON.parse(fs.readFileSync(inputs, "utf8"))).toEqual([
+        "first",
+        "next private release",
+      ]);
       expect(pair.head(pair.public)).toBe(nextCommit);
       expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject({
         public: nextCommit,

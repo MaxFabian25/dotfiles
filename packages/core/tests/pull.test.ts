@@ -805,6 +805,115 @@ describe("pull", () => {
     });
   });
 
+  test("apply reads both releases even when another pull advances a checkout and an edit lands during sync", async () => {
+    const p = pair();
+    const seen = path.join(p.root, "installed");
+    const entry = "packages/cli/src/index.ts";
+    const rule = "setup/rules/example";
+    const tool = "config/agent-env/home/.local/bin/tool";
+    commit(p.privateOrigin, tool, "tested tool");
+    const approved = commit(p.privateOrigin, rule, "tested rule");
+    p.setTested(p.privateOrigin, approved);
+    const pending = commit(p.privateOrigin, rule, "pending rule");
+    const cli = commit(
+      p.publicOrigin,
+      entry,
+      recordingBunSync(
+        0,
+        [
+          'const setup = process.argv[process.argv.indexOf("--private") + 1];',
+          `fs.writeFileSync(${JSON.stringify(seen)}, fs.readFileSync(setup + "/rules/example"));`,
+          `fs.writeFileSync(${JSON.stringify(path.join(p.private, tool))}, "my edit");`,
+        ].join("\n"),
+      ),
+    );
+    let first = true;
+    const ending = await runPull(p, {
+      update: true,
+      apply: true,
+      sync: SyncStep.bun,
+      installTools: () =>
+        Effect.sync(() => {
+          if (first) {
+            first = false;
+            gitIn(p.private, "pull", "-q", "--ff-only");
+            fs.writeFileSync(
+              path.join(p.public, entry),
+              recordingBunSync(
+                0,
+                `fs.writeFileSync(${JSON.stringify(seen)}, "pending CLI");`,
+              ),
+            );
+          }
+        }),
+    });
+    expect(ending.exitCode).toBe(0);
+    expect(fs.readFileSync(seen, "utf8")).toBe("tested rule");
+    expect(fs.readFileSync(path.join(p.home, ".local/bin/tool"), "utf8")).toBe(
+      "tested tool",
+    );
+    expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+      public: cli,
+      private: approved,
+    });
+    expect(p.head(p.private)).toBe(pending);
+    expect(fs.readFileSync(path.join(p.private, tool), "utf8")).toBe("my edit");
+    expect(fs.readFileSync(path.join(p.public, entry), "utf8")).toContain(
+      "pending CLI",
+    );
+  });
+
+  test("the dependency installer reads the released lock and manifest after the checkout changes", async () => {
+    const p = pair();
+    const seen = path.join(p.root, "deps");
+    commitRelease(p.public, "bun.lock", "tested lock");
+    commitRelease(p.public, "package.json", '{"name":"tested"}');
+    const ending = await runPull(p, {
+      apply: true,
+      installTools: () =>
+        Effect.sync(() => {
+          fs.writeFileSync(path.join(p.public, "bun.lock"), "pending lock");
+          fs.writeFileSync(
+            path.join(p.public, "package.json"),
+            '{"name":"pending"}',
+          );
+        }),
+      installDepsCommand: [
+        bun,
+        "-e",
+        `await Bun.write(${JSON.stringify(seen)}, (await Bun.file("bun.lock").text()) + ":" + (await Bun.file("package.json").json()).name);`,
+      ],
+    });
+    expect(ending.exitCode).toBe(0);
+    expect(fs.readFileSync(seen, "utf8")).toBe("tested lock:tested");
+  });
+
+  test("a failed release checkout reports Git's reason and leaves no sources or receipt", async () => {
+    const p = pair();
+    const marker = path.join(p.root, "attempt");
+    const sync = fakeSync(0);
+    const ending = await runPull(p, {
+      apply: true,
+      sync: sync.layer,
+      git: fakeGit(
+        [
+          'const args = process.argv.slice(process.argv.indexOf("-C"));',
+          'if (args.includes("checkout")) {',
+          `  await Bun.write(${JSON.stringify(marker)}, args[1]);`,
+          '  console.error("cannot write release file"); process.exit(1);',
+          "}",
+          'const run = Bun.spawnSync(["git", ...args], { stdout: "inherit", stderr: "inherit" });',
+          "process.exit(run.exitCode);",
+        ].join("\n"),
+      ),
+    });
+    expect(ending.stop).toContain("cannot write release file");
+    expect(ending.exitCode).toBe(3);
+    expect(sync.requests).toEqual([]);
+    expect(fs.existsSync(p.receipt)).toBe(false);
+    expect(fs.existsSync(fs.readFileSync(marker, "utf8"))).toBe(false);
+  });
+
   test("a release whose private commit alone moved is recorded with that commit", async () => {
     const p = pair();
     expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(0);
@@ -1287,18 +1396,30 @@ describe("pull", () => {
       [true, false, "win32"],
     ] as const) {
       const sync = fakeSync(0);
-      await runPull(p, { apply, notes, platform, sync: sync.layer });
-      expect(sync.requests).toEqual([
-        {
-          root: p.public,
-          privateRoot: p.private,
-          state: p.state,
-          apply,
-          notes,
-          timeoutSeconds: platform === "win32" ? 3600 : 1200,
-          stdout: "inherit",
-        } satisfies SyncRequest,
-      ]);
+      const ending = await runPull(p, {
+        apply,
+        notes,
+        platform,
+        sync: sync.layer,
+      });
+      expect(ending.exitCode).toBe(0);
+      expect(sync.requests).toHaveLength(1);
+      const request = sync.requests[0];
+      if (!request?.privateRoot) throw new Error("expected a paired sync");
+      expect(request).toMatchObject({
+        state: p.state,
+        apply,
+        notes,
+        timeoutSeconds: platform === "win32" ? 3600 : 1200,
+        stdout: "inherit",
+      });
+      if (apply) {
+        expect(fs.existsSync(request.root)).toBe(false);
+        expect(fs.existsSync(request.privateRoot)).toBe(false);
+      } else {
+        expect(request.root).toBe(p.public);
+        expect(request.privateRoot).toBe(p.private);
+      }
     }
   });
 
@@ -2300,9 +2421,15 @@ describe("the Bun sync step", () => {
       [];
     const fakeInstallDeps = (repoRoot: string, label: "public" | "private") =>
       Effect.sync(() => {
-        installs.push({ root: repoRoot, label });
+        const destination = fs.realpathSync(
+          path.join(repoRoot, "node_modules"),
+        );
+        installs.push({ root: path.dirname(destination), label });
         fs.appendFileSync(orderFile, `bun-deps-${label}\n`, "utf8");
-        fs.mkdirSync(path.join(repoRoot, "node_modules"), { recursive: true });
+        fs.writeFileSync(
+          path.join(repoRoot, "node_modules", "installed"),
+          label,
+        );
       });
     const orderingSync = Layer.succeed(SyncStep, {
       run: () =>

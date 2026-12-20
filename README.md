@@ -343,7 +343,10 @@ stops the update.
 
 `pull` uses the private checkout you name with `--private`. If you omit that flag, it looks for the
 setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`.
-`--public-only` skips both. The check, installation, and receipt use the same checkouts.
+`--public-only` skips both. Once a pull has verified the commits, it checks out temporary copies of
+those revisions for the installation. If you edit a file or run `git pull` in the meantime, the installer
+keeps reading the files named by the receipt. Each copy uses the original checkout's `node_modules`
+directory so that installed dependencies remain available after the pull removes the copies.
 
 `pull --apply` requires each checkout to be clean, on `main`, and at its `origin/tested` commit on `origin/main`. Without
 `--update`, the command checks the local copies of those refs from the last fetch. If you have already pulled

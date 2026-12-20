@@ -877,7 +877,8 @@ const defaultInstallDeps = (
 };
 
 const syncBunDeps = Effect.fn("syncBunDeps")(function* (
-  repoRoot: string,
+  source: string,
+  checkout: string,
   state: string,
   label: "public" | "private",
   options: PullOptions,
@@ -885,7 +886,7 @@ const syncBunDeps = Effect.fn("syncBunDeps")(function* (
   if (!options.apply) {
     return null;
   }
-  const lockPath = path.join(repoRoot, "bun.lock");
+  const lockPath = path.join(source, "bun.lock");
   if (!isFile(lockPath)) {
     return null;
   }
@@ -908,9 +909,9 @@ const syncBunDeps = Effect.fn("syncBunDeps")(function* (
     } as const;
   }
   const digest = digestResult.success;
-  const expectedStamp = `${digest} ${path.resolve(repoRoot)}`;
+  const expectedStamp = `${digest} ${path.resolve(checkout)}`;
   const stampPath = path.join(state, `bun-lock-${label}.sha256`);
-  const nodeModulesPath = path.join(repoRoot, "node_modules");
+  const nodeModulesPath = path.join(checkout, "node_modules");
   const recorded = yield* contents(stampPath).pipe(
     Effect.map((bytes) => (bytes === null ? null : utf8(bytes).trim())),
     Effect.orElseSucceed(() => null),
@@ -922,7 +923,16 @@ const syncBunDeps = Effect.fn("syncBunDeps")(function* (
     options.installDeps ??
     ((root: string, _label: "public" | "private") =>
       defaultInstallDeps(root, options));
-  const installError = yield* installer(repoRoot, label).pipe(
+  const installError = yield* Effect.try({
+    try: () => {
+      if (!fs.existsSync(nodeModulesPath)) {
+        fs.rmSync(stampPath, { force: true });
+        fs.mkdirSync(nodeModulesPath);
+      }
+    },
+    catch: (error) => new PullError({ message: osErrorText(error) }),
+  }).pipe(
+    Effect.andThen(() => installer(source, label)),
     Effect.as(null),
     Effect.catch((error) => Effect.succeed(error.message || String(error))),
   );
@@ -1407,6 +1417,79 @@ function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
   } as const;
 }
 
+// A developer's git pull or edit can change the original checkouts while the device lock is held.
+const releaseSources = Effect.fn("releaseSources")(function* (
+  options: PullOptions,
+  release: { readonly public: string; readonly private: string | null },
+  state: string,
+  gitOptions: GitOptions,
+) {
+  const folder = yield* Effect.acquireRelease(
+    Effect.try({
+      try: () => fs.mkdtempSync(path.join(state, "release-")),
+      catch: (error) => new PullError({ message: osErrorText(error) }),
+    }),
+    (dir) =>
+      Effect.try({
+        try: () => fs.rmSync(dir, { recursive: true, force: true }),
+        catch: osErrorText,
+      }).pipe(
+        Effect.catch((message) =>
+          options.say.err(`Release files left in ${dir}: ${message}`),
+        ),
+      ),
+  );
+  const snapshot = Effect.fnUntraced(function* (
+    checkout: string,
+    commit: string,
+    name: string,
+  ) {
+    const root = path.join(folder, name);
+    yield* git(
+      checkout,
+      [
+        "clone",
+        "--local",
+        "--shared",
+        "--no-checkout",
+        "--quiet",
+        "--config",
+        `core.hooksPath=${path.join(folder, "no-hooks")}`,
+        "--",
+        ".",
+        root,
+      ],
+      gitOptions,
+    );
+    yield* git(
+      root,
+      ["checkout", "--quiet", "--detach", commit, "--"],
+      gitOptions,
+    );
+    const modules = path.resolve(checkout, "node_modules");
+    if (fs.existsSync(modules) || isFile(path.join(root, "bun.lock"))) {
+      yield* Effect.try({
+        try: () =>
+          fs.symlinkSync(modules, path.join(root, "node_modules"), "junction"),
+        catch: (error) => new PullError({ message: osErrorText(error) }),
+      });
+    }
+    return root;
+  });
+  return {
+    ...options,
+    root: yield* snapshot(options.root, release.public, "dotfiles"),
+    privateRoot:
+      options.privateRoot === null || release.private === null
+        ? null
+        : yield* snapshot(
+            options.privateRoot,
+            release.private,
+            "dotfiles-private",
+          ),
+  };
+});
+
 /** Pull reviewed dotfiles releases and reconcile this device, in pull.py's order: the lock, the update, the clean
  * check, the tools and optional client install record refresh before an applying sync, the sync, the agent bundle
  * (on --apply when the private checkout defines scripts/deliver-agent.ts), the home files, agent-bun (when the
@@ -1501,6 +1584,10 @@ export const pull = (options: PullOptions) =>
             running = { ...running, ...release };
             yield* writePullRun(state, running, "replace");
           }
+          const sources =
+            options.apply && release !== null
+              ? yield* releaseSources(options, release, state, gitOptions)
+              : options;
           stage = "sync";
           failingStep = "sync";
           let left = false;
@@ -1524,6 +1611,7 @@ export const pull = (options: PullOptions) =>
             );
             // Sync public Bun dependencies before sync.run() executes the newly fast-forwarded CLI.
             const publicDeps = yield* syncBunDeps(
+              sources.root,
               options.root,
               state,
               "public",
@@ -1541,7 +1629,7 @@ export const pull = (options: PullOptions) =>
               publicDepsFailed = publicDeps.outcome === "failed";
               left = publicDeps.left || left;
             }
-            const clientRecordBefore = yield* refreshClientRecord(options);
+            const clientRecordBefore = yield* refreshClientRecord(sources);
             if (clientRecordBefore !== null) {
               record(
                 "client-record-before-sync",
@@ -1555,11 +1643,11 @@ export const pull = (options: PullOptions) =>
             (yield* Effect.try({
               try: () =>
                 loadHostProfileForRoots({
-                  publicSetupRoot: path.join(options.root, "setup"),
+                  publicSetupRoot: path.join(sources.root, "setup"),
                   privateSetupRoot:
-                    options.privateRoot === null
+                    sources.privateRoot === null
                       ? null
-                      : path.join(options.privateRoot, "setup"),
+                      : path.join(sources.privateRoot, "setup"),
                   platform: platformOfNode(options.platform),
                   wsl: options.platform === "linux" && isWslHost(),
                   home: options.home,
@@ -1575,8 +1663,8 @@ export const pull = (options: PullOptions) =>
           const sync = yield* SyncStep;
           // Windows gets an hour: there the first open of each of the sync's 15,400 files waits on Defender's scan.
           syncEnding = yield* sync.run({
-            root: options.root,
-            privateRoot: options.privateRoot,
+            root: sources.root,
+            privateRoot: sources.privateRoot,
             ...(options.profile !== undefined
               ? { profile: options.profile }
               : {}),
@@ -1595,8 +1683,9 @@ export const pull = (options: PullOptions) =>
           let hooksFailed = false;
           let mcpFailed = false;
           if (status === 0 || status === 1) {
-            if (options.privateRoot !== null) {
+            if (sources.privateRoot !== null && options.privateRoot !== null) {
               const privateDeps = yield* syncBunDeps(
+                sources.privateRoot,
                 options.privateRoot,
                 state,
                 "private",
@@ -1621,7 +1710,7 @@ export const pull = (options: PullOptions) =>
             }
             // Before home files so Windows hook registration sees the delivered agent bundle.
             if (!privateDepsFailed) {
-              const agent = yield* deliverAgent(options);
+              const agent = yield* deliverAgent(sources);
               if (agent !== null) {
                 record("agent-bundle", agent.outcome, agent.detail);
                 for (const detail of agent.attention) {
@@ -1636,7 +1725,7 @@ export const pull = (options: PullOptions) =>
               }
             }
             // Before the tools, so that a failed install holds back no home file.
-            const home = yield* deliverHome(options, state);
+            const home = yield* deliverHome(sources, state);
             if (home !== null) {
               record("home-files", home.outcome, home.detail);
               for (const detail of home.attention) {
@@ -1649,8 +1738,8 @@ export const pull = (options: PullOptions) =>
               homeFailed = home.outcome === "failed";
               left = home.left || left;
             }
-            if (!homeFailed && options.privateRoot !== null) {
-              const agentBun = yield* syncAgentBunStep(options);
+            if (!homeFailed && sources.privateRoot !== null) {
+              const agentBun = yield* syncAgentBunStep(sources);
               if (agentBun !== null) {
                 record("agent-bun", agentBun.outcome, agentBun.detail);
                 for (const detail of agentBun.attention) {
@@ -1665,7 +1754,7 @@ export const pull = (options: PullOptions) =>
               }
             }
             if (!privateDepsFailed && !agentFailed) {
-              const hooks = yield* reconcileHooks(options);
+              const hooks = yield* reconcileHooks(sources);
               if (hooks !== null) {
                 record("hooks-reconcile", hooks.outcome, hooks.detail);
                 for (const detail of hooks.attention) {
@@ -1681,7 +1770,7 @@ export const pull = (options: PullOptions) =>
             }
             // After the home files, which bring the wrapper it points the servers at.
             const servers = yield* pointMcpServers(
-              options,
+              sources,
               state,
               activeProfile,
             );
@@ -1705,7 +1794,7 @@ export const pull = (options: PullOptions) =>
             yield* install(options.home, state);
             record("tools-after-sync", "done");
             if (!privateDepsFailed) {
-              const clientRecordAfter = yield* refreshClientRecord(options);
+              const clientRecordAfter = yield* refreshClientRecord(sources);
               if (clientRecordAfter !== null) {
                 record(
                   "client-record-after-tools",
@@ -1803,7 +1892,7 @@ export const pull = (options: PullOptions) =>
             ending: endingOf("pull", exit, steps, null),
             status: RUN_STATUSES[exit],
           };
-        }),
+        }).pipe(Effect.scoped),
       );
     }).pipe(
       Effect.catch((error) =>
