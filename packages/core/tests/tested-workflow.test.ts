@@ -10,17 +10,51 @@ const WORKFLOW = path.resolve(
   import.meta.dir,
   "../../../.github/workflows/tested.yml",
 );
-// oxlint-disable-next-line anti-slop/require-excess-property-error -- The test needs one command out of the workflow.
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- Read only the trigger and the job that writes tested.
 const decodeWorkflow = Schema.decodeUnknownSync(
   Schema.Struct({
+    on: Schema.Unknown,
     jobs: Schema.Struct({
       move: Schema.Struct({
-        steps: Schema.Tuple([Schema.Struct({ run: Schema.String })]),
+        if: Schema.String,
+        steps: Schema.Tuple([
+          Schema.Struct({
+            env: Schema.Struct({ SHA: Schema.String }),
+            run: Schema.String,
+          }),
+        ]),
       }),
     }),
   }),
   { onExcessProperty: "ignore" },
 );
+
+const workflow = decodeWorkflow(
+  Bun.YAML.parse(fs.readFileSync(WORKFLOW, "utf8")),
+);
+
+test("only a successful push run of the main test suite can supply the release commit", () => {
+  const tests: unknown = Bun.YAML.parse(
+    fs.readFileSync(path.join(path.dirname(WORKFLOW), "tests.yml"), "utf8"),
+  );
+  expect(tests).toMatchObject({
+    name: "tests",
+    on: { push: { branches: ["main"] } },
+  });
+  expect(workflow.on).toEqual({
+    workflow_run: {
+      workflows: ["tests"],
+      types: ["completed"],
+      branches: ["main"],
+    },
+  });
+  expect(workflow.jobs.move.if).toBe(
+    "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'",
+  );
+  expect(workflow.jobs.move.steps[0].env.SHA).toBe(
+    "${{ github.event.workflow_run.head_sha }}",
+  );
+});
 
 /** A gh that answers the two calls from a local repository, with GitHub's rules: a move without force has to be a
  * fast-forward, and compare names where the second commit stands from the first. */
@@ -65,9 +99,7 @@ test.skipIf(process.platform === "win32")(
         `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${path.join(root, "gh.ts")}' "$@"\n`,
         { mode: 0o755 },
       );
-      const { run } = decodeWorkflow(
-        Bun.YAML.parse(fs.readFileSync(WORKFLOW, "utf8")),
-      ).jobs.move.steps[0];
+      const { run } = workflow.jobs.move.steps[0];
       const move = (sha: string, env: Record<string, string> = {}) =>
         Bun.spawnSync(["bash", "-e", "-c", run], {
           env: {

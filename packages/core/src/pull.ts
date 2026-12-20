@@ -473,8 +473,30 @@ const isAncestor = Effect.fn("isAncestor")(function* (
   return ancestry.exitCode === 0;
 });
 
-/** Fast-forward both checkouts to origin/tested, and return a line for each thing a reader might wonder about: commits
- * that main holds back, and a checkout that is already newer. Such a checkout stays where it is.
+const testedCommit = Effect.fnUntraced(function* (
+  tree: string,
+  options: GitOptions,
+) {
+  const ref = yield* git(
+    tree,
+    ["for-each-ref", "--format=%(refname) %(objectname)", TESTED],
+    options,
+  );
+  if (!ref.startsWith(`${TESTED} `)) {
+    return yield* new PullError({
+      message: `${tree}: origin has no tested branch, which marks the release to install; run \`git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main; pull left all checkouts untouched`,
+    });
+  }
+  const tested = ref.slice(TESTED.length + 1);
+  if (!(yield* isAncestor(tree, tested, MAIN, options))) {
+    return yield* new PullError({
+      message: `${tree}: origin/tested is not a commit on origin/main; no checkout was advanced`,
+    });
+  }
+  return tested;
+});
+
+/** Fast-forward both checkouts to origin/tested and say what main holds back.
  *
  * The private checkout is fetched first. Private CI tests with the public tested branch, so the public tested fetched
  * afterwards holds the public commit that the private one passed with. Each checkout must be clean and on main, and
@@ -514,34 +536,18 @@ export const update = Effect.fn("update")(function* (
   for (const tree of roots) {
     const name = path.basename(tree);
     const head = heads.get(tree) ?? "";
-    const tested = yield* git(
-      tree,
-      ["for-each-ref", "--format=%(objectname)", TESTED],
-      options,
-    );
-    if (tested === "") {
-      return yield* new PullError({
-        message: `${tree}: origin has no tested branch, which marks the release to install; run \`git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main; pull left all checkouts untouched`,
-      });
-    }
-    if (!(yield* isAncestor(tree, tested, MAIN, options))) {
-      return yield* new PullError({
-        message: `${tree}: origin/tested is not a commit on origin/main; no checkout was advanced`,
-      });
-    }
-    const ahead = !(yield* isAncestor(tree, head, tested, options));
-    if (ahead && !(yield* isAncestor(tree, head, MAIN, options))) {
+    const release = yield* testedCommit(tree, options);
+    if (!(yield* isAncestor(tree, head, release, options))) {
+      if (yield* isAncestor(tree, head, MAIN, options)) {
+        return yield* new PullError({
+          message: `${tree}: ${head.slice(0, 7)} is ahead of origin/tested (${release.slice(0, 7)}); wait for the full run on main. No checkout was advanced`,
+        });
+      }
       return yield* new PullError({
         message: `${tree}: selected release would discard local commits; no checkout was advanced`,
       });
     }
-    const release = ahead ? head : tested;
     selected.set(tree, release);
-    if (ahead) {
-      notes.push(
-        `${name}: already at ${release.slice(0, 7)}, newer than the tested ${tested.slice(0, 7)}; it stays there`,
-      );
-    }
     const held = Number(
       yield* git(tree, ["rev-list", "--count", `${release}..${MAIN}`], options),
     );
@@ -1885,12 +1891,21 @@ const releaseCommits = Effect.fnUntraced(function* (
   options: PullOptions,
   gitOptions: GitOptions,
 ) {
+  const revision = Effect.fnUntraced(function* (tree: string) {
+    const head = yield* git(tree, ["rev-parse", "HEAD"], gitOptions);
+    if (options.apply && head !== (yield* testedCommit(tree, gitOptions))) {
+      return yield* new PullError({
+        message: `${tree}: HEAD must match origin/tested to install. Run pull with --update after the full run on main passes.`,
+      });
+    }
+    return head;
+  });
   return {
-    public: yield* git(options.root, ["rev-parse", "HEAD"], gitOptions),
+    public: yield* revision(options.root),
     private:
       options.privateRoot === null
         ? null
-        : yield* git(options.privateRoot, ["rev-parse", "HEAD"], gitOptions),
+        : yield* revision(options.privateRoot),
   };
 });
 

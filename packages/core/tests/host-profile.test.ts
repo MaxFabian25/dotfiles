@@ -35,7 +35,13 @@ import type {
   RuntimePin,
   Setup,
 } from "../src/index.ts";
-import { ENV, Pair, commit, fakeSync, listener } from "./pull-fixtures.ts";
+import {
+  ENV,
+  Pair,
+  commitRelease,
+  fakeSync,
+  listener,
+} from "./pull-fixtures.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const tempDirs: Array<string> = [];
@@ -740,7 +746,11 @@ describe("HostProfile gating across blockers", () => {
   test("pull skips cua-driver MCP server pointing when profile lacks cua capability", async () => {
     const p = new Pair();
     try {
-      commit(p.private, "config/cua-driver/mcp.toml", "wrapper = true\n");
+      commitRelease(
+        p.private,
+        "config/cua-driver/mcp.toml",
+        "wrapper = true\n",
+      );
       const sync = fakeSync(0);
       const heard = listener();
       const ending = await Effect.runPromise(

@@ -1362,7 +1362,7 @@ const PULL_FLAGS: ScriptFlags = {
     "  --public-only      suppress sibling private checkout auto-discovery",
     "  --profile PROFILE  select a host profile from setup/profiles/<id>.toml",
     "  --update           fetch and fast-forward clean checkouts to origin/tested",
-    "  --apply            apply the verified device plan",
+    "  --apply            install only if each checkout matches origin/tested (use --update to fetch it)",
     "  --notes            list each of sync's notes in full instead of counting them",
     "  --wait WAIT        seconds to wait for another pull on this machine before stopping",
     "  --json             write only the ending to stdout, as one JSON document",

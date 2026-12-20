@@ -20,7 +20,7 @@ jobs:
     steps:
       # Nothing is checked out, so no code from the repository runs with the write token. GitHub refuses a move that is
       # not a fast-forward, so a run that ends late can't take the branch back. It passes when tested already holds its
-      # commit. The README says how to move the branch by hand.
+      # commit. The README covers creating the branch in a new repository.
       - name: Move tested to the commit that passed
         env:
           GH_TOKEN: ${{ github.token }}

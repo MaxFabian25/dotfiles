@@ -335,20 +335,23 @@ bun packages/cli/src/index.ts sync --candidate --public setup --private ../dotfi
 ```
 
 A device installs the newest commit on `main` whose full test run passed there. In each repository CI moves the
-`tested` branch to that commit, only ever forward. A pull fetches the private history, then the public one,
-and fast-forwards each checkout's `main` to `origin/tested`. It says how many newer commits `main` holds back, and
-a checkout that is already newer stays where it is. Dirty checkouts, a checkout on another branch, commits that
-`origin/main` lacks and a missing `tested` branch stop the pull. The private `release.toml` named the public commit
-to install until 15 November 2026, and nothing reads it now.
+`tested` branch to that commit, only ever forward. With `--update`, a pull fetches the private history first and
+the public one second. It fast-forwards each checkout's `main` to `origin/tested` and says how many newer commits
+on `main` are waiting for tests. If either checkout is already ahead of `origin/tested`, the pull stops before
+moving either checkout. A dirty checkout, another branch, a local commit or a missing `tested` branch also
+stops the update.
+
+`pull --apply` requires each clean checkout to match its `origin/tested` commit on `origin/main`. Without
+`--update`, the command checks the local copies of those refs from the last fetch. If you have already pulled
+a newer commit by hand, wait for the full run to pass and use `pull --update --apply` again.
 
 Private CI tests with the public `tested` branch. So a pull never installs a private commit without the public
 commit it needs, though it can install a public commit before the private commit that goes with it. A public change
 that removes something waits until the private `tested` branch no longer uses it.
 [A model](packages/core/tests/tested-release.test.ts) walks the orders of a few merges, test runs and pulls.
 
-To install a commit that `tested` does not hold yet, rerun its failed job. In an emergency, move the branch to a commit
-on `main` by hand, in the public repository first when a change has both halves. Git refuses to move it back. The same
-command creates the branch in a new copy of a repository:
+If the tests fail, fix the failure or rerun the job. If the branch is missing in a new repository, find the
+latest successful full run on `main` and use its exact commit in place of `COMMIT` to create the branch:
 
 ```sh
 git fetch origin && git push origin COMMIT:refs/heads/tested

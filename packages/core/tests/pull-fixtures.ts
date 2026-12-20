@@ -73,6 +73,16 @@ export function commit(root: string, name: string, text: string): string {
   return gitIn(root, "rev-parse", "HEAD");
 }
 
+function markReleased(root: string): void {
+  gitIn(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  gitIn(root, "update-ref", "refs/remotes/origin/tested", "HEAD");
+}
+
+export function commitRelease(root: string, name: string, text: string): void {
+  commit(root, name, text);
+  markReleased(root);
+}
+
 export function clone(root: string, source: string, name: string): string {
   const folder = path.join(root, name);
   // A CRLF checkout would look locally edited on Windows.
@@ -92,8 +102,8 @@ export class Pair {
     "release.toml",
     `public_commit = "${this.initial}"\n`,
   );
-  readonly public = clone(this.root, this.publicOrigin, "public");
-  readonly private = clone(this.root, this.privateOrigin, "private");
+  readonly public: string;
+  readonly private: string;
   readonly home = path.join(this.root, "home");
   readonly state = path.join(this.home, ".local", "state", "dotfiles");
   readonly receipt = path.join(this.state, "last-applied.json");
@@ -103,6 +113,8 @@ export class Pair {
     for (const origin of [this.publicOrigin, this.privateOrigin]) {
       gitIn(origin, "symbolic-ref", "refs/heads/tested", "refs/heads/main");
     }
+    this.public = clone(this.root, this.publicOrigin, "public");
+    this.private = clone(this.root, this.privateOrigin, "private");
   }
 
   /** Point an origin's tested branch at one commit, or remove it. */
@@ -245,8 +257,7 @@ export function dig(value: unknown, ...keys: ReadonlyArray<string>): unknown {
   return at;
 }
 
-/** Commit the removal of a file from a checkout, so that a pull still finds the checkout clean. */
-export function removeCommitted(root: string, name: string): void {
+export function releaseRemoval(root: string, name: string): void {
   gitIn(root, "rm", "-q", name);
   gitIn(
     root,
@@ -258,4 +269,5 @@ export function removeCommitted(root: string, name: string): void {
     "-qm",
     "remove",
   );
+  markReleased(root);
 }

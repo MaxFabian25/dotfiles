@@ -22,7 +22,7 @@ import {
   WINDOWS_HOOKS_SOURCE,
 } from "../src/index.ts";
 import {
-  commit,
+  commitRelease,
   dig,
   listener,
   Pair,
@@ -681,7 +681,7 @@ describe("a pull delivers home files", () => {
   function withTool(): Pair {
     const p = new Pair();
     pairs.push(p);
-    commit(p.private, `${HOME_SOURCE}/.local/bin/tool`, "tool 1\n");
+    commitRelease(p.private, `${HOME_SOURCE}/.local/bin/tool`, "tool 1\n");
     return p;
   }
 
@@ -754,7 +754,7 @@ describe("a pull delivers home files", () => {
     await runPull(p, { apply: true });
     fs.rmSync(p.receipt);
     fs.writeFileSync(path.join(p.state, HOME_RECORD), "{");
-    commit(p.private, `${HOME_SOURCE}/.local/bin/tool`, "tool 2\n");
+    commitRelease(p.private, `${HOME_SOURCE}/.local/bin/tool`, "tool 2\n");
     let installs = 0;
     const heard = listener();
     const ending = await runPull(p, {

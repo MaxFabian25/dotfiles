@@ -5,7 +5,7 @@ setDefaultTimeout(60_000);
 
 // A model of the two repositories, their CI and one device, small enough to walk every order of merges, runs, reruns
 // and pulls. Each main is a line of commits numbered from 0, so one commit holds another when its number is at least as
-// high. pull.test.ts checks with real repositories that a pull takes the higher of its own commit and the tested one.
+// high. A pull stops before changing either checkout if one is ahead of the tested commit.
 
 type Side = "public" | "private";
 type Pair = Readonly<Record<Side, number>>;
@@ -138,16 +138,14 @@ function* steps(
     ];
   } else {
     const second = first === "public" ? "private" : "public";
-    const fetched = { [first]: pull.seen, [second]: tested[second] };
+    const fetched = { ...tested, [first]: pull.seen };
+    const ahead = SIDES.some((side) => device[side] > fetched[side]);
     yield [
-      `fetch ${second} and install`,
+      `fetch ${second} and ${ahead ? "stop" : "install"}`,
       {
         ...state,
         pull: null,
-        device: {
-          public: Math.max(device.public, fetched["public"] ?? 0),
-          private: Math.max(device.private, fetched["private"] ?? 0),
-        },
+        device: ahead ? device : fetched,
       },
     ];
   }

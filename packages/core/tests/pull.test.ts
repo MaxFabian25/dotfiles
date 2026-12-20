@@ -21,6 +21,7 @@ import type { SyncRequest } from "../src/index.ts";
 import { quoteCommandArg } from "../src/pull.ts";
 import {
   commit,
+  commitRelease,
   dig,
   ENV,
   fakeSync,
@@ -134,7 +135,7 @@ describe("update", () => {
     expect(p.head(p.public)).toBe(merged["public"] ?? "");
   });
 
-  test("a checkout takes the tested commit, stays when it is newer, and names what main holds back", async () => {
+  test("a checkout takes the tested commit, stops when it is newer, and names what main holds back", async () => {
     const p = pair();
     const commits = [
       p.initial,
@@ -147,24 +148,23 @@ describe("update", () => {
       `public: ${count} held back until the tests pass there; this pull installs ${short[at] ?? ""}`;
     const one = "1 newer commit on main is";
     const two = "2 newer commits on main are";
-    const newer = (head: number, tested: number) =>
-      `public: already at ${short[head] ?? ""}, newer than the tested ${short[tested] ?? ""}; it stays there`;
     for (const [head, tested, installed, notes] of [
       [0, 0, 0, [held(two, 0)]],
       [0, 1, 1, [held(one, 1)]],
       [0, 2, 2, []],
-      [1, 0, 1, [newer(1, 0), held(one, 1)]],
+      [1, 0, 1, null],
       [1, 1, 1, [held(one, 1)]],
       [1, 2, 2, []],
-      [2, 0, 2, [newer(2, 0)]],
-      [2, 1, 2, [newer(2, 1)]],
+      [2, 0, 2, null],
+      [2, 1, 2, null],
       [2, 2, 2, []],
     ] as const) {
       gitIn(p.public, "reset", "-q", "--hard", commits[head] ?? "");
       p.setTested(p.publicOrigin, commits[tested] ?? "");
-      expect(await run(update(p.public, p.private, { env: ENV }))).toEqual(
-        Result.succeed([...notes]),
-      );
+      const outcome = await run(update(p.public, p.private, { env: ENV }));
+      if (notes === null)
+        expect(failure(outcome)).toContain("ahead of origin/tested");
+      else expect(outcome).toEqual(Result.succeed([...notes]));
       expect(p.head(p.public)).toBe(commits[installed] ?? "");
     }
   });
@@ -749,6 +749,39 @@ describe("pull", () => {
     );
   });
 
+  for (const update of [true, false]) {
+    for (const side of ["public", "private"] as const) {
+      test(`an applying pull with update=${String(update)} stops before installing an untested ${side} checkout`, async () => {
+        const p = pair();
+        const origin = side === "public" ? p.publicOrigin : p.privateOrigin;
+        p.setTested(origin, p.head(p[side]));
+        const next = commit(origin, "pending", "not tested yet");
+        gitIn(p[side], "pull", "-q", "--ff-only");
+        const before = [p.head(p.public), p.head(p.private)];
+        const sync = fakeSync(0);
+        const ending = await runPull(p, {
+          update,
+          apply: true,
+          sync: sync.layer,
+        });
+        expect({
+          exit: ending.exitCode,
+          syncs: sync.requests.length,
+          receipt: fs.existsSync(p.receipt),
+        }).toEqual({ exit: 3, syncs: 0, receipt: false });
+        expect(ending.stop).toContain("origin/tested");
+        expect([p.head(p.public), p.head(p.private)]).toEqual(before);
+        p.setTested(origin, next);
+        expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(
+          0,
+        );
+        expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+          [side]: next,
+        });
+      });
+    }
+  }
+
   test("a pull says what main holds back, and its receipt names the commit it installed", async () => {
     const p = pair();
     p.setTested(p.publicOrigin, p.initial);
@@ -1103,7 +1136,11 @@ describe("pull", () => {
     "summarizes left home files instead of sync's zero-change line and keeps stage on sync",
     async () => {
       const p = pair();
-      commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
+      commitRelease(
+        p.private,
+        "config/agent-env/home/.local/bin/tool",
+        "tool 1\n",
+      );
       const target = path.join(p.home, ".local/bin/tool");
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, "local edit\n");
@@ -1188,14 +1225,22 @@ describe("pull", () => {
     fs.mkdirSync(path.join(p.private, "config/agent-env/home/.local/bin"), {
       recursive: true,
     });
-    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/tool",
+      "tool 1\n",
+    );
     let installs = 0;
     const counting = () => Effect.sync(() => void (installs += 1));
     expect(
       (await runPull(p, { apply: true, installTools: counting })).exitCode,
     ).toBe(0);
     const before = fs.readFileSync(p.receipt);
-    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 2\n");
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/tool",
+      "tool 2\n",
+    );
     for (const kind of ["stop", "crash"] as const) {
       const heard = listener();
       const ending = await runPull(p, {
@@ -1362,7 +1407,7 @@ describe("pull", () => {
       'console.log(JSON.stringify({ digest: "abcdef0123456789", extra: true }));',
       "",
     ].join("\n");
-    commit(p.private, "scripts/deliver-agent.ts", script);
+    commitRelease(p.private, "scripts/deliver-agent.ts", script);
     const delivered = path.join(p.home, ".local/lib/agent/current/agent.js");
 
     const checkEnding = await runPull(p, { apply: false });
@@ -1406,7 +1451,7 @@ describe("pull", () => {
 
   test("pull --apply delivers the agent bundle before Windows hook verification checks it", async () => {
     const p = pair();
-    commit(
+    commitRelease(
       p.private,
       "config/agent-env/windows-hooks.json",
       JSON.stringify({
@@ -1415,7 +1460,7 @@ describe("pull", () => {
         requiresAgentBundle: true,
       }),
     );
-    commit(
+    commitRelease(
       p.private,
       "scripts/deliver-agent.ts",
       [
@@ -1449,7 +1494,11 @@ describe("pull", () => {
 
   test("a pull on macOS delivers home files, and a check-only pull there only reports them", async () => {
     const p = pair();
-    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/tool",
+      "tool 1\n",
+    );
     const delivered = path.join(p.home, ".local/bin/tool");
 
     const check = await runPull(p, { apply: false, platform: "darwin" });
@@ -1491,8 +1540,12 @@ describe("pull", () => {
 
   test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {
     const p = pair();
-    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
-    commit(
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/tool",
+      "tool 1\n",
+    );
+    commitRelease(
       p.private,
       "scripts/deliver-agent.ts",
       [
@@ -1555,8 +1608,12 @@ describe("pull", () => {
   test("pull --apply runs scripts/reconcile-hooks.ts on POSIX after deliver-agent and home-files, and skips on --check, win32, or blocked sync", async () => {
     const p = pair();
     const orderFile = path.join(p.root, "order.log");
-    commit(p.private, "config/agent-env/home/.local/bin/tool", "tool 1\n");
-    commit(
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/tool",
+      "tool 1\n",
+    );
+    commitRelease(
       p.private,
       "scripts/deliver-agent.ts",
       [
@@ -1566,7 +1623,7 @@ describe("pull", () => {
         "",
       ].join("\n"),
     );
-    commit(
+    commitRelease(
       p.private,
       "scripts/reconcile-hooks.ts",
       [
@@ -1649,7 +1706,7 @@ describe("pull", () => {
 
     // Skips hooks-reconcile when deliver-agent.ts fails (avoids cascade failure).
     fs.rmSync(marker, { force: true });
-    commit(
+    commitRelease(
       p.private,
       "scripts/deliver-agent.ts",
       ['console.error("agent boom");', "process.exit(1);", ""].join("\n"),
@@ -1667,7 +1724,7 @@ describe("pull", () => {
 
   test("a failing or timing-out scripts/reconcile-hooks.ts records failed and withholds last-applied.json", async () => {
     const p = pair();
-    commit(
+    commitRelease(
       p.private,
       "scripts/reconcile-hooks.ts",
       ['console.error("reconcile-hooks boom");', "process.exit(1);", ""].join(
@@ -1694,7 +1751,7 @@ describe("pull", () => {
     );
     expect(fs.existsSync(p.receipt)).toBe(false);
 
-    commit(
+    commitRelease(
       p.private,
       "scripts/reconcile-hooks.ts",
       ["await Bun.sleep(30_000);", ""].join("\n"),
@@ -1721,7 +1778,7 @@ describe("pull", () => {
   test("pull --apply runs scripts/refresh-client-record.ts on POSIX before sync and after tools-after-sync, and skips on --check or win32", async () => {
     const p = pair();
     const orderFile = path.join(p.root, "client-record-order.log");
-    commit(
+    commitRelease(
       p.private,
       "scripts/refresh-client-record.ts",
       [
@@ -1835,7 +1892,7 @@ describe("pull", () => {
   test("client-record-before-sync failure still lets tools-after-sync recover, while client-record-after-tools failure or timeout withholds last-applied.json", async () => {
     const p = pair();
     const readyFile = path.join(p.root, "tool-ready");
-    commit(
+    commitRelease(
       p.private,
       "scripts/refresh-client-record.ts",
       [
@@ -1871,7 +1928,7 @@ describe("pull", () => {
     expect(fs.existsSync(p.receipt)).toBe(true);
 
     const pFail = pair();
-    commit(
+    commitRelease(
       pFail.private,
       "scripts/refresh-client-record.ts",
       ['console.error("missing codex");', "process.exit(1);", ""].join("\n"),
@@ -1896,7 +1953,7 @@ describe("pull", () => {
     );
     expect(fs.existsSync(pFail.receipt)).toBe(false);
 
-    commit(
+    commitRelease(
       pFail.private,
       "scripts/refresh-client-record.ts",
       ["await Bun.sleep(30_000);", ""].join("\n"),
@@ -1937,7 +1994,11 @@ describe("pull", () => {
     expect(fs.existsSync(pHome.receipt)).toBe(false);
 
     const pMcp = pair();
-    commit(pMcp.private, "config/cua-driver/mcp.toml", 'wrapper = "yes"\n');
+    commitRelease(
+      pMcp.private,
+      "config/cua-driver/mcp.toml",
+      'wrapper = "yes"\n',
+    );
     const heardMcp = listener();
     const mcpEnding = await runPull(pMcp, {
       apply: true,
@@ -1956,8 +2017,8 @@ describe("pull", () => {
 
   test("a pull on macOS points the cua-driver MCP server when configured", async () => {
     const p = pair();
-    commit(p.private, "config/cua-driver/mcp.toml", "wrapper = true\n");
-    commit(
+    commitRelease(p.private, "config/cua-driver/mcp.toml", "wrapper = true\n");
+    commitRelease(
       p.private,
       "config/agent-env/home/.local/bin/cua-driver-defaults",
       "#!/bin/sh\n",
@@ -2215,11 +2276,11 @@ describe("the Bun sync step", () => {
   test("pull --apply syncs public bun.lock before sync.run, private bun.lock before deliver-agent, skips when unchanged, and binds stamps to repoRoot", async () => {
     const p = pair();
     const orderFile = path.join(p.root, "order.log");
-    commit(p.public, ".gitignore", "node_modules/\n");
-    commit(p.private, ".gitignore", "node_modules/\n");
-    commit(p.public, "bun.lock", '{"lockfileVersion":1,"v":1}\n');
-    commit(p.private, "bun.lock", '{"lockfileVersion":1,"priv":1}\n');
-    commit(
+    commitRelease(p.public, ".gitignore", "node_modules/\n");
+    commitRelease(p.private, ".gitignore", "node_modules/\n");
+    commitRelease(p.public, "bun.lock", '{"lockfileVersion":1,"v":1}\n');
+    commitRelease(p.private, "bun.lock", '{"lockfileVersion":1,"priv":1}\n');
+    commitRelease(
       p.private,
       "scripts/deliver-agent.ts",
       [
@@ -2327,7 +2388,7 @@ describe("the Bun sync step", () => {
 
     // Changing private bun.lock triggers only private install
     installs.length = 0;
-    commit(p.private, "bun.lock", '{"lockfileVersion":1,"priv":2}\n');
+    commitRelease(p.private, "bun.lock", '{"lockfileVersion":1,"priv":2}\n');
     const thirdEnding = await runPull(p, {
       apply: true,
       installDeps: fakeInstallDeps,
@@ -2352,8 +2413,8 @@ describe("the Bun sync step", () => {
   test("a failing private Bun dependency sync skips deliver-agent and reconcile-hooks and withholds last-applied.json", async () => {
     const p = pair();
     const ranMarker = path.join(p.root, "ran.log");
-    commit(p.private, "bun.lock", '{"lockfileVersion":1,"priv":1}\n');
-    commit(
+    commitRelease(p.private, "bun.lock", '{"lockfileVersion":1,"priv":1}\n');
+    commitRelease(
       p.private,
       "scripts/deliver-agent.ts",
       [
@@ -2363,7 +2424,7 @@ describe("the Bun sync step", () => {
         "",
       ].join("\n"),
     );
-    commit(
+    commitRelease(
       p.private,
       "scripts/reconcile-hooks.ts",
       [
@@ -2407,8 +2468,12 @@ describe("the Bun sync step", () => {
   test("defaultInstallDeps propagates non-zero stderr, handles spawn failure, enforces timeout, and succeeds via subprocess", async () => {
     // 1. Non-zero exit with stderr propagation
     const pFail = pair();
-    commit(pFail.private, ".gitignore", "node_modules/\n");
-    commit(pFail.private, "bun.lock", '{"lockfileVersion":1,"case":"fail"}\n');
+    commitRelease(pFail.private, ".gitignore", "node_modules/\n");
+    commitRelease(
+      pFail.private,
+      "bun.lock",
+      '{"lockfileVersion":1,"case":"fail"}\n',
+    );
     const heardFail = listener();
     const failEnding = await runPull(pFail, {
       apply: true,
@@ -2432,8 +2497,8 @@ describe("the Bun sync step", () => {
 
     // 2. Spawn failure (nonexistent executable)
     const pSpawn = pair();
-    commit(pSpawn.private, ".gitignore", "node_modules/\n");
-    commit(
+    commitRelease(pSpawn.private, ".gitignore", "node_modules/\n");
+    commitRelease(
       pSpawn.private,
       "bun.lock",
       '{"lockfileVersion":1,"case":"spawn"}\n',
@@ -2456,8 +2521,8 @@ describe("the Bun sync step", () => {
 
     // 3. Timeout enforcement
     const pTimeout = pair();
-    commit(pTimeout.private, ".gitignore", "node_modules/\n");
-    commit(
+    commitRelease(pTimeout.private, ".gitignore", "node_modules/\n");
+    commitRelease(
       pTimeout.private,
       "bun.lock",
       '{"lockfileVersion":1,"case":"timeout"}\n',
@@ -2479,8 +2544,12 @@ describe("the Bun sync step", () => {
 
     // 4. Successful subprocess execution creates node_modules in cwd and writes stamp
     const pOk = pair();
-    commit(pOk.private, ".gitignore", "node_modules/\n");
-    commit(pOk.private, "bun.lock", '{"lockfileVersion":1,"case":"ok"}\n');
+    commitRelease(pOk.private, ".gitignore", "node_modules/\n");
+    commitRelease(
+      pOk.private,
+      "bun.lock",
+      '{"lockfileVersion":1,"case":"ok"}\n',
+    );
     const okEnding = await runPull(pOk, {
       apply: true,
       installDepsCommand: [
@@ -2508,12 +2577,12 @@ describe("the Bun sync step", () => {
 
     // 2. Delivered ~/.config/agent-bun: runs right after home-files, materializes shims, and is idempotent
     const p = pair();
-    commit(
+    commitRelease(
       p.private,
       "config/agent-env/home/.config/agent-bun/package.json",
       `${JSON.stringify({ name: "agent-bun", dependencies: { "fake-effect": "1.0.0" } }, null, 2)}\n`,
     );
-    commit(
+    commitRelease(
       p.private,
       "config/agent-env/home/.config/agent-bun/bun.lock",
       '{"lockfileVersion":1}\n',
@@ -2591,7 +2660,7 @@ describe("the Bun sync step", () => {
     });
 
     // Check mode reports pending changes when lockfile changes
-    commit(
+    commitRelease(
       p.private,
       "config/agent-env/home/.config/agent-bun/bun.lock",
       '{"lockfileVersion":1,"rev":2}\n',
@@ -2616,12 +2685,12 @@ describe("the Bun sync step", () => {
   test("pull withholds last-applied.json on agent-bun failure, and skips agent-bun on public-only or home-files failure", async () => {
     // 1. Failing agent-bun step returns exit 1, records failure/attention, and withholds last-applied.json
     const pFail = pair();
-    commit(
+    commitRelease(
       pFail.private,
       "config/agent-env/home/.config/agent-bun/package.json",
       `${JSON.stringify({ name: "agent-bun", dependencies: { "fake-effect": "1.0.0" } }, null, 2)}\n`,
     );
-    commit(
+    commitRelease(
       pFail.private,
       "config/agent-env/home/.config/agent-bun/bun.lock",
       '{"lockfileVersion":1}\n',
