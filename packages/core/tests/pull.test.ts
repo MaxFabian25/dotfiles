@@ -2302,7 +2302,7 @@ describe("pull", () => {
       for (const platform of ["linux", "darwin"] as const) {
         const p = pair();
         const seen = path.join(p.root, "seen.json");
-        commit(
+        commitRelease(
           p.private,
           SCRIPT,
           [
@@ -2337,7 +2337,7 @@ describe("pull", () => {
     test("it does not run in a preview, on Windows, or when the installation is incomplete", async () => {
       const p = pair();
       const ran = path.join(p.root, "ran");
-      commit(
+      commitRelease(
         p.private,
         SCRIPT,
         `await Bun.write(${JSON.stringify(ran)}, "");\n`,
@@ -2348,9 +2348,14 @@ describe("pull", () => {
         await runPull(p, { apply: true, sync: fakeSync(1).layer }),
         await runPull(p, { apply: true, sync: fakeSync(2).layer }),
       ];
-      commit(p.private, "scripts/reconcile-hooks.ts", "process.exit(1);\n");
+      commitRelease(
+        p.private,
+        "scripts/reconcile-hooks.ts",
+        "process.exit(1);\n",
+      );
       endings.push(await runPull(p, { apply: true }));
       for (const ending of endings) {
+        expect(stepsOf(ending)).toContain("sync");
         expect(stepsOf(ending)).not.toContain("installed-tools");
       }
       expect(fs.existsSync(ran)).toBe(false);
@@ -2362,7 +2367,7 @@ describe("pull", () => {
         "browser: `agent-browser batch`: exit 127: not found",
         "codex: `codex exec`: no answer after 60 s",
       ];
-      commit(
+      commitRelease(
         p.private,
         SCRIPT,
         findings({ summary: "1 of 3 work, in 9.0 s", broken }),
@@ -2407,7 +2412,7 @@ describe("pull", () => {
         },
       ];
       for (const { script, why } of cases) {
-        commit(p.private, SCRIPT, script);
+        commitRelease(p.private, SCRIPT, script);
         const heard = listener();
         const ending = await runPull(p, {
           apply: true,
@@ -2434,7 +2439,7 @@ describe("pull", () => {
         const p = pair();
         const started = path.join(p.root, "started");
         const closed = path.join(p.root, "closed");
-        commit(
+        commitRelease(
           p.private,
           SCRIPT,
           [
