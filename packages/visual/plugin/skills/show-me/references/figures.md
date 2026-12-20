@@ -1,6 +1,6 @@
 # Choose a figure
 
-Read the row that matches the question. Open its JSON example and adapt the drawing and explanation together. Each example is a complete input to the [compiler](html-kit.md#compile-and-inspect).
+When the reader wants to know why two outcomes differ, [find the revealing comparison](comparisons.md) first. For a custom drawing, open the JSON example closest to the question. Each example is a complete input to the [compiler](html-kit.md#compile-and-inspect).
 
 | Question | Drawing | What the reader should see |
 | --- | --- | --- |
@@ -20,6 +20,16 @@ Use a `Figure` when the shape, spatial relationship or transformation carries th
 - **Drawing.** Describe the takeaway in `alt`. Supply one or more `paths` in back-to-front order. Each `d` holds SVG path data, such as `M40 20H280V120H40Z` for a rectangle. Coordinates start at the top left. The drawing is 320 units wide and 80 to 400 units high. Keep the full stroke inside the drawing.
 - **Line and fill.** A path defaults to an `ink` stroke 1.5 units wide and `none` for fill. Use `stroke`, `fill`, `width` (0.5 to 12) and `dash: true` as needed. Paint names are `ink`, `muted`, `accent`, `ok`, `warn`, `paper`, `tint` and `none`. Use position, shape, a pattern or a label to carry the meaning in black and white.
 - **Labels.** Write short `labels` directly on the drawing. Each has `x`, `y` (the text baseline), `text` and an optional `anchor`: `start`, `middle` or `end`. For longer explanations, place `notes` with `x`, `y`, `label` and `text`. Each point gets a numbered marker and a matching visible note. Leave space for a circle of radius 10 and draw a leader line when the part is small.
+
+## Measure a path
+
+For a horizontal measurement, give the drawing a `scale` and each significant path a `measure`. In the [road snapshots](snapshots.json), the 0 m tick sits at x = 42 and the 40 m tick sits at x = 290:
+
+- Drawing: `"scale": { "left": 42, "right": 290, "min": 0, "max": 40, "unit": "m" }`.
+- Car body at the stop: `"measure": { "name": "Front bumper", "unit": "m", "right": 40 }`.
+- Braking strip: `"measure": { "name": "Braking", "unit": "m", "left": 20, "right": 40 }`.
+
+The browser reads the outer edges of each measured path, excluding stroke width. Give separate quantities their own paths. Use the scale’s unit and declare at least one edge. Check the scale itself against the tick marks. Here, a bumper at x = 228 would mean 30 m, so the browser check should fail even if the caption still says 40 m.
 
 ## Check the first read
 
