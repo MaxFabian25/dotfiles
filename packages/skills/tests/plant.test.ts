@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Layer, Option } from "effect";
@@ -13,12 +14,26 @@ import {
 } from "../src/planted-error-checks/scripts/plant.ts";
 import { groupMemory } from "../src/planted-error-checks/scripts/memory.ts";
 
-const REPO = path.resolve(import.meta.dirname, "../../..");
+const REPO = path.resolve(import.meta.dir, "../../..");
 const SCRIPT = path.join(
   REPO,
   "packages/skills/src/planted-error-checks/scripts/plant.ts",
 );
 const BUNDLE = path.join(REPO, "skills/planted-error-checks/scripts/plant.mjs");
+const resolveOxlintBin = () => {
+  const direct = path.join(REPO, "node_modules/oxlint/bin/oxlint");
+  if (fs.existsSync(direct)) {
+    return direct;
+  }
+  // Why: Bun isolated workspaces bundle oxlint under effect-config rather than hoisting it at repo root.
+  const realEffectConfig = fs.realpathSync(
+    path.join(REPO, "node_modules/effect-config/package.json"),
+  );
+  const oxlintPkg = createRequire(realEffectConfig).resolve(
+    "oxlint/package.json",
+  );
+  return path.join(path.dirname(oxlintPkg), "bin/oxlint");
+};
 const PYTHON = Bun.which(process.platform === "win32" ? "python" : "python3");
 const withPython = PYTHON === null ? test.skip : test;
 const unix = process.platform === "win32" ? test.skip : test;
@@ -279,11 +294,7 @@ describe("baseline coverage", () => {
       console.error(run.stderr.toString());
       process.exit(run.exitCode ?? 2);
     `);
-    const result = plant(
-      cases,
-      [...flag, "--", path.join(REPO, "node_modules/oxlint/bin/oxlint")],
-      lint,
-    );
+    const result = plant(cases, [...flag, "--", resolveOxlintBin()], lint);
     expect([result.status, result.lines], result.error).toEqual([
       1,
       ["MISSED triples", "0 of 1 plants caught"],
@@ -308,8 +319,8 @@ describe("baseline coverage", () => {
       const caught = status === 1 && target === "value.ts";
       expect(result.error).toContain("Verified lint control");
       expect(result.status).toBe(caught ? 0 : 1);
-      expect(result.lines[0]).toSatisfy((text: string) =>
-        text.startsWith(caught ? "CAUGHT triples" : "CRASHED triples"),
+      expect(result.lines[0]).toStartWith(
+        caught ? "CAUGHT triples" : "CRASHED triples",
       );
       expect(result.lines[1]).toBe(
         caught ? "1 of 1 plants caught" : "0 of 1 plants caught",

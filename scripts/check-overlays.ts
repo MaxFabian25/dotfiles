@@ -64,7 +64,7 @@ function gitRun(
     stderr: "pipe",
   });
   return {
-    exitCode: proc.exitCode,
+    exitCode: proc.exitCode ?? 1,
     stdout: new TextDecoder().decode(proc.stdout).trim(),
     stderr: new TextDecoder().decode(proc.stderr).trim(),
   };

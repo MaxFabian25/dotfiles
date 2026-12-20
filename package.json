@@ -23,9 +23,9 @@
     "refresh": "bun scripts/refresh.ts",
     "check:overlays": "bun scripts/check-overlays.ts",
     "verify:faults": "bun scripts/verify-faults.ts",
-    "test:paths": "bun run test --config vite.selected.config.ts --",
-    "test": "TEST_BUN_OPTIONS=\"$BUN_OPTIONS\" BUN_OPTIONS=\"$BUN_OPTIONS --no-env-file\" bun --no-env-file node_modules/vite-plus/bin/vp test run",
-    "check": "bun run typecheck && bun run lint",
+    "test:paths": "bun --no-env-file test --timeout 60000",
+    "test": "bun run test:paths packages/platform packages/core packages/cli packages/devtools packages/skills packages/visual/tests",
+    "check": "effect-tsgo oxlint --type-aware --type-check",
     "verify:static": "bun run check && bun run format:check && bun run doctor && bun run refresh -- --check --public-only && bun run check:overlays",
     "verify": "bun run verify:static && bun run test && bun run verify:faults"
   },
@@ -34,23 +34,13 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.77.1",
-    "@oxlint/plugins": "1.97.0",
-    "@types/bun": "1.4.5",
-    "effect-config": "github:MaxFabian25/effect-config#a7348c49627657a38f1021fe03eccf8566722ef7",
-    "exceljs": "4.4.0",
-    "oxlint": "1.97.0",
-    "oxlint-tsgolint": "7.0.2009",
-    "tinyglobby": "0.2.17",
-    "typescript": "7.0.2",
-    "vite-plus": "1.11.1"
+    "@effect/vitest": "4.2.1",
+    "@types/bun": "1.5.0",
+    "effect-config": "github:MaxFabian25/effect-config#942bcd40dfd8efa8300242b4b8bda2bcb65415e9",
+    "exceljs": "4.4.0"
   },
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "overrides": {
-    "unzipper": "0.12.5",
-    "@oxlint/plugins": "$@oxlint/plugins",
-    "oxlint": "$oxlint",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",
-    "vitest": "5.1.2"
+    "unzipper": "0.12.5"
   }
 }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -14,7 +14,7 @@ import {
 import type { Closing } from "../src/browser-and-computer-use/scripts/ab_session.ts";
 
 const SCRIPTS = path.resolve(
-  import.meta.dirname,
+  import.meta.dir,
   "../src/browser-and-computer-use/scripts",
 );
 const SCRIPT = path.join(SCRIPTS, "ab_session.ts");
@@ -310,8 +310,8 @@ describe("a session", () => {
       expect(session(environment, "attach", "--approve").stderr).toBe(
         "ab_session: attach --approve needs a NAME\n",
       );
-      expect(session(environment, "attach").stderr).toMatch(
-        /^Run agent-browser commands/u,
+      expect(session(environment, "attach").stderr).toStartWith(
+        "Run agent-browser commands",
       );
       expect(session(environment, "attach", "--approve", "x").stderr).toBe(
         `ab_session: no running Chrome found at ${root}/.config/google-chrome/SingletonLock; pass --approve=PID\n`,

@@ -1,9 +1,9 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
+const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const ROOTS = ["skills", "packages"] as const;
 const DESCRIPTION_LIMIT = 1024;
 const EXPLICIT_DESCRIPTION_LIMIT = 200;

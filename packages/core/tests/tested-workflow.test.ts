@@ -1,13 +1,13 @@
-import { expect, test, vi } from "vite-plus/test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Schema } from "effect";
 import { commit, ENV, gitIn, repository, tempRoot } from "./pull-fixtures.ts";
 
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+setDefaultTimeout(60_000);
 
 const WORKFLOW = path.resolve(
-  import.meta.dirname,
+  import.meta.dir,
   "../../../.github/workflows/tested.yml",
 );
 // oxlint-disable-next-line anti-slop/require-excess-property-error -- Read only the trigger and the job that writes tested.

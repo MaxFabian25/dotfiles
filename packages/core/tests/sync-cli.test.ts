@@ -2,7 +2,7 @@
 // line, the exit status, and the refusals that stop it before it plans. The expected text is what
 // sync.py --check printed for the same description and home (both compared byte for byte on
 // 2026-11-30); only the device line, which names the machine, is matched loosely.
-import { afterEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
@@ -10,7 +10,7 @@ import { dig } from "./pull-fixtures.ts";
 
 afterEach(cleanUp);
 
-const CLI = path.resolve(import.meta.dirname, "../../cli/src/index.ts");
+const CLI = path.resolve(import.meta.dir, "../../cli/src/index.ts");
 const GIT = Bun.which("git");
 
 interface Run {
@@ -95,7 +95,6 @@ const CHILD_RUNS = { timeout: 60_000 };
 
 test.skipIf(process.platform === "win32")(
   "sync --apply leaves edits while a host is absent, then installs and reports file and folder backups",
-  CHILD_RUNS,
   () => {
     const d = device();
     write(
@@ -190,11 +189,11 @@ echo '{"installed":[],"available":[]}'
     expect(fs.readFileSync(saved, "utf8")).toBe("My skill.\n");
     expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
   },
+  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
   "a profile that lists no apps neither runs nor changes the ones it finds",
-  CHILD_RUNS,
   () => {
     const d = device();
     write(
@@ -223,12 +222,12 @@ echo '{"installed":[],"available":[]}'
     expect(fs.existsSync(path.join(d.home, ".codex"))).toBe(false);
     expect(fs.existsSync(path.join(d.home, ".claude"))).toBe(false);
   },
+  CHILD_RUNS,
 );
 
 describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
   test(
     "prints the plan, the note count and the summary, and exits 2 for its blockers",
-    CHILD_RUNS,
     () => {
       const d = device();
       const out = d.run(["--check"]);
@@ -255,11 +254,11 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
         ],
       ]);
     },
+    CHILD_RUNS,
   );
 
   test(
     "with --notes lists the notes in full under their own heading",
-    CHILD_RUNS,
     () => {
       const d = device();
       const out = d.run(["--check", "--notes"]);
@@ -267,11 +266,11 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       expect(out.code).toBe(2);
       expect(lines.slice(-5)).toEqual(["", "notes", "  none", SUMMARY, ""]);
     },
+    CHILD_RUNS,
   );
 
   test(
     "reports the blocked plan and its attention rows in the sync ending",
-    CHILD_RUNS,
     () => {
       const d = device();
       const file = path.join(d.home, "ending.json");
@@ -292,11 +291,11 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       });
       expect(dig(ending, "stop")).toContain("Sync is blocked by");
     },
+    CHILD_RUNS,
   );
 
   test(
     "refuses a device that installs from another checkout, and plans on one that installs from this one",
-    CHILD_RUNS,
     () => {
       const d = device();
       const other = path.join(path.dirname(d.engine), "installed");
@@ -327,11 +326,11 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       );
       expect(d.run(["--check"]).code).toBe(2);
     },
+    CHILD_RUNS,
   );
 
   test(
     "stops before it plans when CODEX_HOME is a linked shadow profile (test_a_linked_shadow_agent_home_stops_the_sync_with_an_actionable_message)",
-    CHILD_RUNS,
     () => {
       const d = device();
       const real = write(path.join(d.home, "real", "config.toml"), "");
@@ -344,5 +343,6 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       expect(out.stderr).toContain("is a linked shadow profile");
       expect(out.stderr).toContain("env -u CODEX_HOME -u CLAUDE_CONFIG_DIR");
     },
+    CHILD_RUNS,
   );
 });

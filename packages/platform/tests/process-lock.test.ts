@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,7 +11,7 @@ import {
 } from "../src/index.ts";
 import { resolvePosixFlock } from "../src/process-lock.ts";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
+const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -77,7 +77,8 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
         `  const lock = yield* ProcessLock;`,
         `  yield* lock.withLock(${JSON.stringify(lockPath)}, Effect.gen(function* () {`,
         `    fs.writeFileSync(${JSON.stringify(readyPath)}, "locked", "utf8");`,
-        `    yield* Effect.never;`,
+        // Why: Bun 1.5+ exits with code 13 on an unsettled top-level await with no ref'd handle (such as Effect.never).
+        `    yield* Effect.sleep("1 hour");`,
         `  }));`,
         `}).pipe(Effect.provide(ProcessLock.layer));`,
         `await Effect.runPromise(program);`,

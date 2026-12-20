@@ -399,7 +399,7 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
       stdout: "inherit",
       stderr: "inherit",
     });
-    return done.exitCode;
+    return done.exitCode ?? 1;
   } finally {
     if (ownedTemp) {
       fs.rmSync(stageDir, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { CommandRunner } from "@dotfiles/platform";
@@ -7,7 +7,7 @@ import { Effect, Result } from "effect";
 import { computePrivateDisplayNames, scanLeaks } from "../src/leaks.ts";
 
 // The git runs take over Bun's 5 s default on Windows.
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+setDefaultTimeout(60_000);
 
 describe("scanLeaks", () => {
   test("detects working-tree, unpublished-commit, and PR message leaks without printing the secret", () =>

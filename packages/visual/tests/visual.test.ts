@@ -1,8 +1,8 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-const VISUAL_ROOT = path.resolve(import.meta.dirname, "..");
+const VISUAL_ROOT = path.resolve(import.meta.dir, "..");
 const PLUGIN_DIR = path.join(VISUAL_ROOT, "plugin");
 const figures = [
   "mechanism",
@@ -145,7 +145,7 @@ describe("VisualKitTests", () => {
       }
       for (const stage of stages) {
         const art = asRecord(stage["drawing"]);
-        expect(art["paths"]).toBeInstanceOf(Array);
+        expect(art["paths"]).toBeArray();
         expect(art["paths"]).not.toHaveLength(0);
         for (const field of [stage["label"], stage["caption"], art["alt"]]) {
           expect(field).toMatch(/\S/u);

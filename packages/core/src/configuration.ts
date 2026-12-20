@@ -445,12 +445,14 @@ export function desiredConfigurations(options: {
       if (
         !isPlainRecord(parsed) ||
         !isPlainRecord(parsed["tools"]) ||
-        Object.keys(parsed).some((k) => k !== "tools" && k !== "env") ||
+        Object.keys(parsed).some(
+          (k) => k !== "tools" && k !== "env" && k !== "settings",
+        ) ||
         Object.values(parsed).some((v) => !isPlainRecord(v))
       ) {
         throw new ConfigurationError({
           message:
-            "Public mise configuration must contain only a tools table and an optional env table",
+            "Public mise configuration must contain only a tools table and optional env and settings tables",
         });
       }
       const fields: Array<FieldEntry> = Object.entries(parsed["tools"]).map(
@@ -458,6 +460,9 @@ export function desiredConfigurations(options: {
       );
       if (isPlainRecord(parsed["env"])) {
         fields.push(...leafFields(parsed["env"], ["env"]));
+      }
+      if (isPlainRecord(parsed["settings"])) {
+        fields.push(...leafFields(parsed["settings"], ["settings"]));
       }
       result.push(
         ConfigurationItem.TomlConfiguration({

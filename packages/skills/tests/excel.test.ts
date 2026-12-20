@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -14,7 +14,7 @@ import { dumps, fromPlain, toPlain } from "../src/lib/py.ts";
 import { fakeWindows, WIN_TEMP } from "./office-fake-windows.ts";
 import type { Behaviour, Outcome } from "./office-fake-windows.ts";
 
-const REPO = path.resolve(import.meta.dirname, "../../..");
+const REPO = path.resolve(import.meta.dir, "../../..");
 const HERE = path.join(REPO, "skills/excel-com-wsl/scripts");
 const BUNDLE = path.join(HERE, "excel.mjs");
 const POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"];
@@ -247,9 +247,9 @@ describe("a job that Excel finished", () => {
       ],
       {
         script: (script, work) => {
-          expect(fs.readFileSync(path.join(work, "job.json"), "utf8")).toMatch(
-            /"calc_timeout_s": 7, "hold_s": 5\}$/u,
-          );
+          expect(
+            fs.readFileSync(path.join(work, "job.json"), "utf8"),
+          ).toEndWith('"calc_timeout_s": 7, "hold_s": 5}');
           return job({ "result.json": RESULT })(script, work);
         },
       },
@@ -491,10 +491,8 @@ describe("wrong arguments", () => {
   test("-h prints argparse's help and exits 0", async () => {
     const done = await excel(["--he"]);
     expect(done.status).toBe(0);
-    expect(done.out).toSatisfy((text: string) =>
-      text.startsWith(
-        `${USAGE}\nCheck a workbook in desktop Excel on Windows from WSL.\n`,
-      ),
+    expect(done.out).toStartWith(
+      `${USAGE}\nCheck a workbook in desktop Excel on Windows from WSL.\n`,
     );
     expect(done.out).toContain(
       "\n  --save SAVE           keep the copy Excel saved here\n",
@@ -597,7 +595,5 @@ test("the bundled excel.mjs exits 2 with argparse's usage for wrong arguments", 
     { stdout: "pipe", stderr: "pipe" },
   );
   expect(done.exitCode).toBe(2);
-  expect(done.stderr.toString()).toSatisfy((text: string) =>
-    text.startsWith(USAGE),
-  );
+  expect(done.stderr.toString()).toStartWith(USAGE);
 });

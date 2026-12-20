@@ -57,3 +57,7 @@ BASH_ENV = "{% if env.BASH_ENV is defined %}{{ env.BASH_ENV }}{% else %}{{ confi
 [env._.path]
 path = ['{% if tools["npm:npm"] %}{{ tools["npm:npm"].path }}/node_modules/.bin{% else %}{{ config_root }}/.config/mise/npm-not-installed{% endif %}']
 tools = true
+
+[settings]
+# Switch Bun automatically to each repository's package.json packageManager pin when present.
+idiomatic_version_file_enable_tools = ["bun"]

@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { removeTempDir } from "@dotfiles/platform/testing";
@@ -23,10 +30,8 @@ import {
   tempRoot,
 } from "./pull-fixtures.ts";
 
-vi.mock(import("node:fs"), async (load) => ({ ...(await load()) }));
-
 // Each case runs git and child processes, which take seconds on a Windows runner.
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+setDefaultTimeout(60_000);
 
 const WINDOWS = process.platform === "win32";
 // Windows counts every file executable.
@@ -145,9 +150,8 @@ describe("home files", () => {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       const folder = fs.realpathSync(path.dirname(target));
       const write = fs.writeFileSync;
-      const spy = vi
-        .spyOn(fs, "writeFileSync")
-        .mockImplementation((file, data, options) => {
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(
+        (file, data, options) => {
           if (
             path.dirname(String(file)) === folder &&
             path.basename(String(file)).startsWith(".sync-")
@@ -160,7 +164,8 @@ describe("home files", () => {
             write(target, "independent\n");
           }
           write(file, data, options);
-        });
+        },
+      );
       try {
         expect((await h.deliver()).left.map(([name]) => name)).toEqual([
           relative,
@@ -581,7 +586,7 @@ describe("home files", () => {
     expect(delivery.left.map(([relative]) => relative)).toEqual([
       ".config/tool/rc",
     ]);
-    expect(delivery.left[0]?.[1]).toMatch(/^could not be delivered: /u);
+    expect(delivery.left[0]?.[1]).toStartWith("could not be delivered: ");
     expect(h.installed()[".local/bin/tool"]).toEqual(["tool 1\n", true]);
   });
 
@@ -605,7 +610,7 @@ describe("home files", () => {
     const record = path.join(h.state, HOME_RECORD);
     fs.writeFileSync(record, '{"files": {}, "note": "by hand"}');
     expect((await h.deliver()).written).toHaveLength(2);
-    expect(fs.readFileSync(record, "utf8")).toMatch(/^\{\n  "files": \{/u);
+    expect(fs.readFileSync(record, "utf8")).toStartWith('{\n  "files": {');
     expect(fs.readFileSync(record, "utf8")).not.toContain("note");
     fs.writeFileSync(record, Buffer.from('{"files": {"\xff": []}}', "latin1"));
     h.release({ ".local/bin/tool": ["tool 2\n", true] });
@@ -758,10 +763,8 @@ describe("a pull delivers home files", () => {
       installTools: () => Effect.sync(() => void (installs += 1)),
     });
     expect(ending.exitCode).toBe(1);
-    expect(heard.err[0]).toSatisfy((text: string) =>
-      text.startsWith(
-        `Home files not delivered: ${path.join(p.state, HOME_RECORD)}: cannot read the record of delivered home files: `,
-      ),
+    expect(heard.err[0]).toStartWith(
+      `Home files not delivered: ${path.join(p.state, HOME_RECORD)}: cannot read the record of delivered home files: `,
     );
     expect(heard.err[0]).toContain(
       "Without that file a pull takes over each copy that matches the release",

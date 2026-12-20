@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "bun:test";
 import { Effect, Result } from "effect";
 import { hashDeviceDescriptor } from "../src/index.ts";
 

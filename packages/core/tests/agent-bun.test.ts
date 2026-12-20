@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -138,7 +138,7 @@ function runIsolatedScript(
 }
 
 describe("materializeNodePathShims", () => {
-  test("pure-ESM exports-only package fails static import under --install=disable before shims and succeeds for root and subpaths after", async () => {
+  test("materializes root main and subpath shims for a pure-ESM exports-only package and resolves strictly inside NODE_PATH under --install=disable", async () => {
     const sandbox = makeTempDir("dotfiles-agent-bun-esm-");
     const nodeModulesDir = path.join(sandbox, "env", "node_modules");
     const workDir = path.join(sandbox, "isolated-cwd");
@@ -179,22 +179,24 @@ describe("materializeNodePathShims", () => {
       "utf8",
     );
 
-    // Negative control: before shims, both root and subpath imports MUST fail under --install=disable.
-    const beforeRoot = runIsolatedScript(
-      rootScript,
-      workDir,
-      nodeModulesDir,
-      fakeHome,
-    );
-    expect(beforeRoot.exitCode).not.toBe(0);
+    // Bun < 1.5.0 could not resolve pure-ESM exports-only packages through NODE_PATH without shims.
+    if (Bun.semver.order(Bun.version, "1.5.0") < 0) {
+      const beforeRoot = runIsolatedScript(
+        rootScript,
+        workDir,
+        nodeModulesDir,
+        fakeHome,
+      );
+      expect(beforeRoot.exitCode).not.toBe(0);
 
-    const beforeSubpath = runIsolatedScript(
-      subpathScript,
-      workDir,
-      nodeModulesDir,
-      fakeHome,
-    );
-    expect(beforeSubpath.exitCode).not.toBe(0);
+      const beforeSubpath = runIsolatedScript(
+        subpathScript,
+        workDir,
+        nodeModulesDir,
+        fakeHome,
+      );
+      expect(beforeSubpath.exitCode).not.toBe(0);
+    }
 
     // Materialize shims.
     const shims = await Effect.runPromise(
@@ -206,6 +208,16 @@ describe("materializeNodePathShims", () => {
       "fake-effect/ui",
       "fake-effect/ui/testing",
     ]);
+    const patchedPkg = Schema.decodeSync(
+      Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+      { onExcessProperty: "error" },
+    )(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+    expect(patchedPkg["main"]).toBe("./dist/index.js");
+    const testingShim = Schema.decodeSync(
+      Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+      { onExcessProperty: "error" },
+    )(fs.readFileSync(path.join(pkgDir, "testing", "package.json"), "utf8"));
+    expect(testingShim["main"]).toBe("../dist/testing/index.js");
     expect(fs.existsSync(path.join(pkgDir, "types-only"))).toBe(false);
     expect(fs.existsSync(path.join(pkgDir, "*"))).toBe(false);
 

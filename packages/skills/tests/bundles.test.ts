@@ -1,10 +1,10 @@
-import { expect, test } from "vite-plus/test";
+import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { withTempDir } from "@dotfiles/platform/testing";
 import { licenseOf } from "../../../scripts/build-skills.ts";
 
-const REPO = path.resolve(import.meta.dirname, "../../..");
+const REPO = path.resolve(import.meta.dir, "../../..");
 
 // Every skill runs the bundle it ships, so a bundle that differs from its source would run code nobody reviewed.
 test("each committed skill bundle matches a fresh build of packages/skills/src", () => {

@@ -1,8 +1,8 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
+const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 
 export const PYTHON_KEPT_UNDER: ReadonlyArray<string> = [
   "archive/",

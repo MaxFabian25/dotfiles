@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,7 +17,7 @@ import {
 import type { BuiltTree, Package, Setup } from "../src/index.ts";
 
 // Each case builds git fixtures, which take 3-5 s on a Windows runner.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+setDefaultTimeout(30_000);
 
 function git(cwd: string, ...args: ReadonlyArray<string>): string {
   const result = Bun.spawnSync(["git", "-C", cwd, ...args], {

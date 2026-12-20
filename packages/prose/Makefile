@@ -20,14 +20,12 @@ lint: node_modules/.package-lock.json
 format:
 	cd ../.. && bun fmt
 
-vitest = TEST_BUN_OPTIONS="$$BUN_OPTIONS" BUN_OPTIONS="$$BUN_OPTIONS --no-env-file" bun --no-env-file ../../node_modules/vite-plus/bin/vp test run
-
 # Runs the shipped skill scripts on Bun and, when it is on PATH, on Node.
 test: node_modules/.package-lock.json
-	$(vitest) --dir ./tests
+	bun --no-env-file test ./tests
 
 validate: node_modules/.package-lock.json
 	bun scripts/validate-release.ts --source plugin --json
 
 eval-test:
-	$(vitest) --dir ./eval/tests
+	bun --no-env-file test ./eval/tests

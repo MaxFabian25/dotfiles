@@ -1,7 +1,7 @@
 // The rows planSync gathers from beyond the accepted installations, which the D3a reviews found no test
 // held: the Codex runtime's row and the account homes' mirrors. Then the aligned-build branch of the
 // check, which no other test reaches.
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
@@ -30,7 +30,7 @@ import {
 
 afterEach(cleanUp);
 // A plan or sync with the codex stand-in takes over Bun's 5 s default on a loaded Windows machine.
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+setDefaultTimeout(60_000);
 
 const ACCOUNT_HOMES = [".local/share/orca/codex-accounts/*/home"];
 
@@ -329,10 +329,8 @@ describe("an aligned build", () => {
     });
     const [row, ...more] = await a.check();
     expect(more).toEqual([]);
-    expect(row).toSatisfy((text: string) =>
-      text.startsWith(
-        `incomplete ${a.identity}: its receipt records an in-place plugin replacement`,
-      ),
+    expect(row).toStartWith(
+      `incomplete ${a.identity}: its receipt records an in-place plugin replacement`,
     );
   });
 });

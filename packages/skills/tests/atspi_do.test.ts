@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { recordingStdio } from "../src/lib/cli.ts";
 import { main } from "../src/browser-and-computer-use/scripts/atspi_do.ts";

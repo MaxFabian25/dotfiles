@@ -1,5 +1,5 @@
 {
-  "$schema": "./node_modules/@effect/tsgo/schema.json",
+  "$schema": "./node_modules/effect-config/dist/effect-tsgo/schema.json",
   "extends": "effect-config/tsconfig/base.json",
   "compilerOptions": {
     "types": ["bun"],
@@ -13,9 +13,6 @@
     }
   },
   "include": [
-    "vite.config.ts",
-    "vite.selected.config.ts",
-    "packages/prose/vite.config.ts",
     "packages/platform/src",
     "packages/platform/testing",
     "packages/platform/tests",
