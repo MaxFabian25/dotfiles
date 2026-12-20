@@ -1,6 +1,6 @@
 // The text a sync prints for an OSError and the line ends of the files it writes in text mode, as Python's
 // engine gives them on each platform.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { osErrorText, textModeLines } from "../src/portable.ts";
 
 const refused = (syscall: string) =>

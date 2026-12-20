@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Fiber, Result } from "effect";
@@ -85,7 +85,7 @@ describe("runTree", () => {
   test.skipIf(process.platform === "win32")(
     "a caller that is hung up on or killed stops the command with what it started, runs its finalizers and exits 128 plus the signal, unless it ignores the signal",
     async () => {
-      const entry = path.resolve(import.meta.dir, "../src/run-tree.ts");
+      const entry = path.resolve(import.meta.dirname, "../src/run-tree.ts");
       for (const [signal, code, nohup] of [
         ["SIGTERM", 143, false],
         ["SIGHUP", 129, false],
@@ -104,7 +104,7 @@ describe("runTree", () => {
         const child = Bun.spawn(
           [...(nohup ? ["nohup"] : []), bun, "-e", caller],
           {
-            cwd: path.resolve(import.meta.dir, "../../.."),
+            cwd: path.resolve(import.meta.dirname, "../../.."),
             stdout: "ignore",
             stderr: "ignore",
           },
@@ -203,12 +203,12 @@ describe("runTree", () => {
       const dir = makeTempDir("dotfiles-run-tree-");
       const caller = [
         `const { Effect, Runtime } = require("effect");`,
-        `const { runTree } = require(${JSON.stringify(path.resolve(import.meta.dir, "../src/run-tree.ts"))});`,
+        `const { runTree } = require(${JSON.stringify(path.resolve(import.meta.dirname, "../src/run-tree.ts"))});`,
         `const run = runTree({ cmd: ${JSON.stringify(tidyingUp(dir, `sleep 6; : > "${dir}/tidied"; exit 0`))}, stopWithCaller: true, graceSeconds: 20 });`,
         `Effect.runPromiseExit(run).then((exit) => Runtime.defaultTeardown(exit, (code) => process.exit(code)));`,
       ].join("\n");
       const child = Bun.spawn([bun, "-e", caller], {
-        cwd: path.resolve(import.meta.dir, "../../.."),
+        cwd: path.resolve(import.meta.dirname, "../../.."),
         stdout: "ignore",
         stderr: "ignore",
       });

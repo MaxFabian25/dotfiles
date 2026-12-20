@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -34,7 +34,7 @@ describe("dotfiles feeds CLI", () => {
   test("audits real public setup/feeds and rejects broken target paths", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const publicSetup = path.resolve(import.meta.dir, "../../../setup");
+        const publicSetup = path.resolve(import.meta.dirname, "../../../setup");
         expect(
           yield* runCli([
             "feeds",

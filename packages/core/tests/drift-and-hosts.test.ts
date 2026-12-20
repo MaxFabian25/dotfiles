@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test, vi } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -47,7 +47,7 @@ import type {
 import { findStrayApprovals } from "../src/codex-host.ts";
 
 // The leak scan's git runs take over Bun's 5 s default on Windows.
-setDefaultTimeout(60_000);
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const withTempDir = <A, E, R>(
   prefix: string,

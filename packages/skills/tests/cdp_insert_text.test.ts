@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -218,8 +218,8 @@ test("needs --url-prefix and --field", async () => {
     ),
   );
   expect(code).toBe(2);
-  expect(stdio.text("err")).toEndWith(
-    "cdp_insert_text.mjs: error: the following arguments are required: --url-prefix, --field\n",
+  expect(stdio.text("err")).toMatch(
+    /cdp_insert_text\.mjs: error: the following arguments are required: --url-prefix, --field\n$/u,
   );
 });
 
@@ -269,7 +269,7 @@ test("says why it could not connect", async () => {
   await closed.stop(true);
   const refused = await runAt(port);
   expect(refused.code).toBe(1);
-  expect(refused.err).toStartWith("cdp_insert_text: connect: ");
+  expect(refused.err).toMatch(/^cdp_insert_text: connect: /u);
   fs.rmSync(path.join(profile, "DevToolsActivePort"));
   const missing = await Effect.runPromise(
     main(

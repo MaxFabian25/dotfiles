@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -48,8 +48,8 @@ test("it runs on Linux only", async () => {
 test("a count that is no number exits 2 with argparse's lines", async () => {
   const done = await selftest(["--cycles", "two"], {});
   expect(done.status).toBe(2);
-  expect(done.err).toEndWith(
-    "attach_selftest.mjs: error: argument --cycles: invalid int value: 'two'\n",
+  expect(done.err).toMatch(
+    /attach_selftest\.mjs: error: argument --cycles: invalid int value: 'two'\n$/u,
   );
 });
 

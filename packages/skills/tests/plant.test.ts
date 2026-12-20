@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -13,7 +13,7 @@ import {
 } from "../src/planted-error-checks/scripts/plant.ts";
 import { groupMemory } from "../src/planted-error-checks/scripts/memory.ts";
 
-const REPO = path.resolve(import.meta.dir, "../../..");
+const REPO = path.resolve(import.meta.dirname, "../../..");
 const SCRIPT = path.join(
   REPO,
   "packages/skills/src/planted-error-checks/scripts/plant.ts",
@@ -308,8 +308,8 @@ describe("baseline coverage", () => {
       const caught = status === 1 && target === "value.ts";
       expect(result.error).toContain("Verified lint control");
       expect(result.status).toBe(caught ? 0 : 1);
-      expect(result.lines[0]).toStartWith(
-        caught ? "CAUGHT triples" : "CRASHED triples",
+      expect(result.lines[0]).toSatisfy((text: string) =>
+        text.startsWith(caught ? "CAUGHT triples" : "CRASHED triples"),
       );
       expect(result.lines[1]).toBe(
         caught ? "1 of 1 plants caught" : "0 of 1 plants caught",

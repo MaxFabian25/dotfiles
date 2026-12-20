@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
@@ -14,7 +14,7 @@ import {
 } from "../src/index.ts";
 import type { LooseSkill } from "../src/index.ts";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const PUBLIC_SETUP = path.join(REPO_ROOT, "setup");
 
 describe("RFC 8785 lock input", () => {

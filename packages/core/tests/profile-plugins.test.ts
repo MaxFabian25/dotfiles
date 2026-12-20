@@ -2,7 +2,7 @@
 // applies the plan and inspects again, placeCopies leaves what profile_plugins.apply leaves: the
 // accepted copy in place of the home's copies, and the copy receipt profile_plugins._save writes. The
 // applyMirrors tests at the end run the apply itself.
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test, vi } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -28,6 +28,8 @@ import type {
   Setup,
 } from "../src/index.ts";
 import { deniedText } from "./apply-fixtures.ts";
+
+vi.mock(import("node:fs"), async (load) => ({ ...(await load()) }));
 
 const VERSION = "2.0.0+explicit.abc";
 const ACCOUNT_HOMES = [".local/share/orca/codex-accounts/*/home"];
@@ -625,7 +627,7 @@ describe("inspectProfilePlugins", () => {
     }));
 
   test.each([true, false])(
-    "test_a_cache_shared_with_codex_home_is_skipped_and_other_links_are_local_edits: canonical=%p",
+    "test_a_cache_shared_with_codex_home_is_skipped_and_other_links_are_local_edits: canonical=%j",
     (canonical) =>
       withKit("off", async (kit) => {
         const elsewhere = path.join(kit.home, "other-cache");
@@ -730,13 +732,15 @@ function refusingRenames(refuse: (source: string, target: string) => boolean): {
   readonly restore: () => void;
 } {
   const refused: Array<string> = [];
-  const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
-    if (refuse(String(source), String(target))) {
-      refused.push(String(source));
-      throw accessDenied(String(source));
-    }
-    realRename(source, target);
-  });
+  const spy = vi
+    .spyOn(fs, "renameSync")
+    .mockImplementation((source, target) => {
+      if (refuse(String(source), String(target))) {
+        refused.push(String(source));
+        throw accessDenied(String(source));
+      }
+      realRename(source, target);
+    });
   return { refused, restore: () => spy.mockRestore() };
 }
 
@@ -948,14 +952,14 @@ describe("applyMirrors", () => {
       const old = kit.install("1.0.0");
       const before = image(old);
       const { mirrors } = await kit.inspect();
-      const spy = spyOn(fs, "renameSync").mockImplementation(
-        (source, target) => {
+      const spy = vi
+        .spyOn(fs, "renameSync")
+        .mockImplementation((source, target) => {
           if (path.basename(String(source)) === "staged") {
             throw new Error("stopped at the rename");
           }
           realRename(source, target);
-        },
-      );
+        });
       try {
         expect(() => applyTo(kit, mirrors)).toThrow("stopped at the rename");
       } finally {
@@ -1117,14 +1121,14 @@ describe("applyMirrors", () => {
       const { mirrors } = await kit.inspect();
       const saved = path.join(kit.home, SAVED, "1.0.0");
       const realRename = fs.renameSync;
-      const renameSpy = spyOn(fs, "renameSync").mockImplementation(
-        (from, to) => {
+      const renameSpy = vi
+        .spyOn(fs, "renameSync")
+        .mockImplementation((from, to) => {
           if (from === old && to === saved) {
             throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
           }
           return realRename(from, to);
-        },
-      );
+        });
       try {
         applyTo(kit, mirrors);
       } finally {
@@ -1144,16 +1148,17 @@ describe("applyMirrors", () => {
         const saved = path.join(kit.home, SAVED, "1.0.0");
         const realRename = fs.renameSync;
         const realCp = fs.cpSync;
-        const renameSpy = spyOn(fs, "renameSync").mockImplementation(
-          (from, to) => {
+        const renameSpy = vi
+          .spyOn(fs, "renameSync")
+          .mockImplementation((from, to) => {
             if (from === old && to === saved) {
               throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
             }
             return realRename(from, to);
-          },
-        );
-        const cpSpy = spyOn(fs, "cpSync").mockImplementation(
-          (from, to, opts) => {
+          });
+        const cpSpy = vi
+          .spyOn(fs, "cpSync")
+          .mockImplementation((from, to, opts) => {
             if (to === saved) {
               if (mode === "copy-error") {
                 throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
@@ -1163,8 +1168,7 @@ describe("applyMirrors", () => {
               return;
             }
             return realCp(from, to, opts);
-          },
-        );
+          });
         try {
           if (mode === "mismatch") {
             expect(() => applyTo(kit, mirrors)).toThrow(ConcurrentEditError);
@@ -1193,25 +1197,27 @@ describe("applyMirrors", () => {
       let threwOnWork = false;
       const realRename = fs.renameSync;
       const realRm = fs.rmSync;
-      const renameSpy = spyOn(fs, "renameSync").mockImplementation(
-        (from, to) => {
+      const renameSpy = vi
+        .spyOn(fs, "renameSync")
+        .mockImplementation((from, to) => {
           if (from === old && to === saved) {
             throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
           }
           return realRename(from, to);
-        },
-      );
-      const rmSpy = spyOn(fs, "rmSync").mockImplementation((target, opts) => {
-        const targetStr = String(target);
-        if (targetStr === saved) {
-          removedSaved = true;
-        }
-        if (path.basename(targetStr).startsWith(".move-1.0.0-")) {
-          threwOnWork = true;
-          throw Object.assign(new Error("EACCES: busy"), { code: "EACCES" });
-        }
-        return realRm(target, opts);
-      });
+        });
+      const rmSpy = vi
+        .spyOn(fs, "rmSync")
+        .mockImplementation((target, opts) => {
+          const targetStr = String(target);
+          if (targetStr === saved) {
+            removedSaved = true;
+          }
+          if (path.basename(targetStr).startsWith(".move-1.0.0-")) {
+            threwOnWork = true;
+            throw Object.assign(new Error("EACCES: busy"), { code: "EACCES" });
+          }
+          return realRm(target, opts);
+        });
       try {
         applyTo(kit, mirrors, { warnings });
       } finally {

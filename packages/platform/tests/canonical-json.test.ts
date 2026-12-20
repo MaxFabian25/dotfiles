@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { DateTime, Effect, Result } from "effect";
 import { encodeCanonicalJson } from "../src/index.ts";
 

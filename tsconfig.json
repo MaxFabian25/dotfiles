@@ -13,6 +13,9 @@
     }
   },
   "include": [
+    "vite.config.ts",
+    "vite.selected.config.ts",
+    "packages/prose/vite.config.ts",
     "packages/platform/src",
     "packages/platform/testing",
     "packages/platform/tests",

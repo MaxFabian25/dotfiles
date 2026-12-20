@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -20,7 +20,7 @@ import {
 import { recordingStdio } from "../src/lib/cli.ts";
 import { Processes } from "../src/lib/processes.ts";
 
-const REPO = path.resolve(import.meta.dir, "../../..");
+const REPO = path.resolve(import.meta.dirname, "../../..");
 const BUNDLE = path.join(
   REPO,
   "skills/excel-com-wsl/scripts/test_fixtures.mjs",
@@ -377,7 +377,9 @@ test("the bundled test_fixtures.mjs prints its usage for a missing evidence fold
       },
     );
     expect(done.exitCode).toBe(1);
-    expect(done.stderr.toString()).toStartWith(USAGE.trim());
+    expect(done.stderr.toString()).toSatisfy((text: string) =>
+      text.startsWith(USAGE.trim()),
+    );
     expect(fs.readdirSync(folder)).toEqual([]);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });

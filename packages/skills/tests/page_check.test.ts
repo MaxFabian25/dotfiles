@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -287,8 +287,8 @@ test("needs --out for --pdf and --shots", async () => {
   for (const flag of ["--pdf", "--shots"]) {
     const run = await check(CLEAN, [flag, "https://example.test"]);
     expect(run.code).toBe(2);
-    expect(run.err).toEndWith(
-      "page_check.mjs: error: --pdf and --shots need --out\n",
+    expect(run.err).toMatch(
+      /page_check\.mjs: error: --pdf and --shots need --out\n$/u,
     );
     expect(run.commands).toEqual([]);
   }
@@ -347,8 +347,10 @@ withPoppler(
     );
     expect(run.code).toBe(0);
     const sheet = path.join(out, "contact-sheet.png");
-    expect(run.out).toEndWith(
-      `PDF: ${path.join(out, "page.pdf")}, 2 pages, contact sheet ${sheet}\n`,
+    expect(run.out).toSatisfy((text: string) =>
+      text.endsWith(
+        `PDF: ${path.join(out, "page.pdf")}, 2 pages, contact sheet ${sheet}\n`,
+      ),
     );
     expect(fs.readdirSync(out).sort()).toEqual([
       "contact-sheet.png",

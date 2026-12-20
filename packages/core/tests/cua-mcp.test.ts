@@ -1,11 +1,4 @@
-import {
-  afterEach,
-  describe,
-  expect,
-  setDefaultTimeout,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -26,8 +19,10 @@ import {
   runPull,
 } from "./pull-fixtures.ts";
 
+vi.mock(import("node:fs"), async (load) => ({ ...(await load()) }));
+
 // Each case runs git and child processes, which take seconds on a Windows runner.
-setDefaultTimeout(60_000);
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 // The servers as the user registered them by hand: WSL's through the vendor installer's link, Omarchy's from its
 // package, each with the environment the private dotfiles' config/cua-driver/README.md gives it.
@@ -393,7 +388,7 @@ describe.skipIf(process.platform === "win32")(
       // SAFETY: takeBack passes every argument to readFileSync itself, so it returns what each overload returns.
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one typed arrow cannot implement readFileSync's overloads
       const hook = takeBack as typeof fs.readFileSync;
-      const spy = spyOn(fs, "readFileSync").mockImplementation(hook);
+      const spy = vi.spyOn(fs, "readFileSync").mockImplementation(hook);
       try {
         const [status, , err] = await s.pull();
         expect(takenBack).toBe(true);
@@ -498,7 +493,7 @@ describe.skipIf(process.platform === "win32")(
         commitRelease(s.pair.private, CUA_SWITCH_FOR_TESTS, text);
         const [status, , err] = await s.pull();
         expect(status).toBe(1);
-        expect(err).toStartWith("MCP servers not pointed: ");
+        expect(err).toMatch(/^MCP servers not pointed: /u);
         expect(fs.existsSync(s.pair.receipt)).toBe(false);
       }
       expect(s.files()).toEqual([...s.originals]);

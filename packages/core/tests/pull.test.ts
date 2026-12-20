@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { LockHeldError, ProcessLock, processStart } from "@dotfiles/platform";
@@ -35,7 +35,7 @@ import {
 } from "./pull-fixtures.ts";
 
 // Each case runs git and child processes, which take seconds on a Windows runner.
-setDefaultTimeout(60_000);
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const pairs: Array<Pair> = [];
 function pair(): Pair {
@@ -434,11 +434,13 @@ describe("update", () => {
     );
     const stop = failure(outcome);
     const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
-    expect(stop).toStartWith(`Command '[${repr(bun)}, '-e', `);
+    expect(stop).toSatisfy((text: string) =>
+      text.startsWith(`Command '[${repr(bun)}, '-e', `),
+    );
     expect(stop).toContain(
       `, '-C', ${repr(p.public)}, 'merge-base', '--is-ancestor', `,
     );
-    expect(stop).toEndWith("]' timed out after 5 seconds");
+    expect(stop).toMatch(/\]' timed out after 5 seconds$/u);
     expect(p.head(p.public)).toBe(p.initial);
   });
 
@@ -564,7 +566,7 @@ describe("the pull lock", () => {
   async function heldByChild(lock: string, record: boolean) {
     const ready = `${lock}.ready`;
     const platformEntry = path.resolve(
-      import.meta.dir,
+      import.meta.dirname,
       "../../platform/src/process-lock.ts",
     );
     const child = Bun.spawn(
@@ -580,7 +582,7 @@ describe("the pull lock", () => {
         ].join("\n"),
       ],
       {
-        cwd: path.resolve(import.meta.dir, "../../.."),
+        cwd: path.resolve(import.meta.dirname, "../../.."),
         stdin: "pipe",
         stdout: "ignore",
         stderr: "inherit",
@@ -1132,7 +1134,7 @@ describe("pull", () => {
       const config = path.join(p.home, ".config/mise/config.toml");
       fs.mkdirSync(path.dirname(config), { recursive: true });
       fs.writeFileSync(config, '[tools]\nnpm = "12.2.0"\n');
-      const fixtures = path.resolve(import.meta.dir, "pull-fixtures.ts");
+      const fixtures = path.resolve(import.meta.dirname, "pull-fixtures.ts");
       const child = Bun.spawnSync(
         [
           bun,
@@ -1144,7 +1146,7 @@ describe("pull", () => {
           ].join("\n"),
         ],
         {
-          cwd: path.resolve(import.meta.dir, "../../.."),
+          cwd: path.resolve(import.meta.dirname, "../../.."),
           env: { ...ENV, PATH: `${bin}${path.delimiter}${ENV["PATH"] ?? ""}` },
           stdout: "pipe",
           stderr: "pipe",
@@ -1558,7 +1560,7 @@ describe("pull", () => {
       });
       expect(ending.exitCode).toBe(3);
       expect(ending.status).toBe("stopped");
-      expect(heard.err.at(-1)).toStartWith("Dotfiles pull stopped: ");
+      expect(heard.err.at(-1)).toMatch(/^Dotfiles pull stopped: /u);
       if (kind === "crash") {
         expect(ending.stop).toContain("dotfiles pull crashed with");
         expect(ending.stop).toContain("'list' object has no attribute 'get'");
@@ -1851,7 +1853,9 @@ describe("pull", () => {
     );
     expect(notices).toHaveLength(1);
     const prefix = "Home file edited by hand, backed up: ~/.local/bin/tool to ";
-    expect(notices[0]?.detail).toStartWith(prefix);
+    expect(notices[0]?.detail).toSatisfy((text: string) =>
+      text.startsWith(prefix),
+    );
     const backup = notices[0]?.detail.slice(prefix.length) ?? "";
     expect(fs.readFileSync(backup, "utf8")).toBe("local edit\n");
   });
@@ -2513,7 +2517,7 @@ describe("pull", () => {
             bun,
             "-e",
             [
-              `const { runPull } = await import(${JSON.stringify(path.join(import.meta.dir, "pull-fixtures.ts"))});`,
+              `const { runPull } = await import(${JSON.stringify(path.join(import.meta.dirname, "pull-fixtures.ts"))});`,
               `await runPull(${JSON.stringify(p)}, { apply: true, runId: ${JSON.stringify(runId)} });`,
             ].join("\n"),
           ],
@@ -2691,14 +2695,14 @@ describe("the Bun sync step", () => {
       ],
     ] as const) {
       const stop = failure(await sync(root, text));
-      expect(stop).toStartWith(head);
-      expect(stop).toEndWith("; its own output above, if any, says why");
+      expect(stop).toSatisfy((text: string) => text.startsWith(head));
+      expect(stop).toMatch(/; its own output above, if any, says why$/u);
     }
     const unreadable =
       "dotfiles sync exited 0, and its record of how it ended cannot be read: ";
     for (const status of [true, "0", 4]) {
-      expect(failure(await sync(root, recordingBunSync(status)))).toStartWith(
-        unreadable,
+      expect(failure(await sync(root, recordingBunSync(status)))).toSatisfy(
+        (text: string) => text.startsWith(unreadable),
       );
     }
     for (const record of ["{", "null", "[0]"]) {
@@ -2712,7 +2716,7 @@ describe("the Bun sync step", () => {
             ),
           ),
         ),
-      ).toStartWith(unreadable);
+      ).toSatisfy((text: string) => text.startsWith(unreadable));
     }
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -2723,8 +2727,8 @@ describe("the Bun sync step", () => {
       const root = tempRoot();
       expect(
         failure(await sync(root, 'process.kill(process.pid, "SIGKILL");\n')),
-      ).toStartWith(
-        "dotfiles sync exited -9 without recording how it ended, as after a crash or a kill; ",
+      ).toMatch(
+        /^dotfiles sync exited -9 without recording how it ended, as after a crash or a kill; /u,
       );
       fs.rmSync(root, { recursive: true, force: true });
     },
@@ -2748,8 +2752,10 @@ describe("the Bun sync step", () => {
     ]
       .map(repr)
       .join(", ");
-    expect(stop).toStartWith(`Command '[${head}, `);
-    expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
+    expect(stop).toSatisfy((text: string) =>
+      text.startsWith(`Command '[${head}, `),
+    );
+    expect(stop).toMatch(/ending\.json'\]' timed out after 1 seconds$/u);
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -2802,8 +2808,8 @@ describe("the Bun sync step", () => {
     expect(
       ["--apply", "--notes", "--check"].map((flag) => args.includes(flag)),
     ).toEqual([true, true, false]);
-    expect(args[args.indexOf("--ending") + 1]).toStartWith(
-      path.join(root, "state", "sync-endings", "sync-"),
+    expect(args[args.indexOf("--ending") + 1]).toSatisfy((text: string) =>
+      text.startsWith(path.join(root, "state", "sync-endings", "sync-")),
     );
     await sync(root, recordingBunSync(0, keep));
     args = kept();

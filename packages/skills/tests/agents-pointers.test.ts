@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 
 // A line that tells agents to read a file, with the file as inline code or as a Markdown link.
 const READ_POINTER = /\bread\s+(?:`([^`\s]+)`|\[[^\]]*\]\(([^)\s]+)\))/giu;

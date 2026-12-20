@@ -3,6 +3,8 @@
 !/bun.lock
 !/bunfig.toml
 !/tsconfig.json
+!/vite.config.ts
+!/vite.selected.config.ts
 !/.oxfmtrc.json
 !/.oxlintrc.json
 !/.effect-docs.json
