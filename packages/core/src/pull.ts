@@ -163,6 +163,8 @@ export interface Say {
 // pull runs the newly fast-forwarded release's engine.
 
 export interface SyncRequest {
+  /** The checkout that owns the device's plugin builds, even when root is a temporary release. */
+  readonly installRoot: string;
   readonly root: string;
   readonly privateRoot: string | null;
   readonly profile?: string | undefined;
@@ -270,6 +272,9 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
     "--public",
     path.join(request.root, "setup"),
     request.apply ? "--apply" : "--check",
+    ...(request.installRoot === request.root
+      ? []
+      : ["--install-root", request.installRoot]),
     ...(request.privateRoot === null
       ? ["--public-only"]
       : ["--private", path.join(request.privateRoot, "setup")]),
@@ -414,16 +419,40 @@ export const git = Effect.fn("git")(function* (
   });
 });
 
+const missingTested = (tree: string, detail = "") =>
+  new PullError({
+    message: `${tree}: origin has no tested branch, which marks the release to install; run \`git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main; pull left all checkouts untouched${detail}`,
+  });
+
 /** Fetch origin, a second time when the first try fails. Fetches in two worktrees of one repository that both find
  * origin/main moved collide on that ref, and the loser exits 1 with "cannot lock ref"; the ref then stands where the
  * winner put it, so the second try has nothing left to change. A fetch that ran out of time is not tried again. */
-export const fetchOrigin = (root: string, options: GitOptions) =>
-  git(root, ["fetch", "--prune", "origin"], options).pipe(
+export const fetchOrigin = (root: string, options: GitOptions) => {
+  // A single-branch fetch can succeed while leaving a cached origin/tested untouched.
+  const fetch = git(
+    root,
+    [
+      "fetch",
+      "--atomic",
+      "--refmap=",
+      "origin",
+      `+refs/heads/main:${MAIN}`,
+      `+refs/heads/tested:${TESTED}`,
+    ],
+    options,
+  );
+  return fetch.pipe(
     Effect.catchIf(
       (error) => !error.message.includes("did not finish within"),
-      () => git(root, ["fetch", "--prune", "origin"], options),
+      () => fetch,
+    ),
+    Effect.mapError((error) =>
+      error.message.includes("couldn't find remote ref refs/heads/tested")
+        ? missingTested(root, `. ${error.message}`)
+        : error,
     ),
   );
+};
 
 function checkouts(
   root: string,
@@ -480,9 +509,7 @@ const testedCommit = Effect.fnUntraced(function* (
     options,
   );
   if (!ref.startsWith(`${TESTED} `)) {
-    return yield* new PullError({
-      message: `${tree}: origin has no tested branch, which marks the release to install; run \`git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main; pull left all checkouts untouched`,
-    });
+    return yield* missingTested(tree);
   }
   const tested = ref.slice(TESTED.length + 1);
   if (!(yield* isAncestor(tree, tested, MAIN, options))) {
@@ -1663,6 +1690,7 @@ export const pull = (options: PullOptions) =>
           const sync = yield* SyncStep;
           // Windows gets an hour: there the first open of each of the sync's 15,400 files waits on Defender's scan.
           syncEnding = yield* sync.run({
+            installRoot: options.root,
             root: sources.root,
             privateRoot: sources.privateRoot,
             ...(options.profile !== undefined

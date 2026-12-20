@@ -372,6 +372,7 @@ export const schedule = (options: ScheduleOptions) =>
       const state = stateFolder(options.home);
       const sync = yield* SyncStep;
       const { status } = yield* sync.run({
+        installRoot: options.root,
         root: options.root,
         privateRoot: options.privateRoot,
         ...(options.profile !== undefined ? { profile: options.profile } : {}),

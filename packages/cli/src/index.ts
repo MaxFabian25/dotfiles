@@ -292,6 +292,7 @@ const runDrift = Effect.fn("runDrift")(function* (
 const SYNC_VALUE_FLAGS = new Set([
   "--public",
   "--private",
+  "--install-root",
   "--ending",
   "--profile",
 ]);
@@ -343,6 +344,13 @@ const runSync = Effect.fn("runSync")(function* (
 
   const applying = booleans.has("--apply");
   const candidate = booleans.has("--candidate");
+  const installRoot = values.get("--install-root");
+  if (installRoot !== undefined && (!applying || ending === undefined)) {
+    yield* Console.error(
+      "Sync stopped: --install-root requires --apply and --ending",
+    );
+    return 2;
+  }
   const assessment: { plan?: Plan } = {};
   const backups: Array<string> = [];
   const runEffect = Effect.gen(function* () {
@@ -361,8 +369,11 @@ const runSync = Effect.fn("runSync")(function* (
           : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const setup = yield* loadSetup(roots);
-    // The engine is the checkout whose setup this sync reads, as for drift.
-    const engineDir = path.dirname(path.resolve(roots.publicRoot));
+    // Pull reads a temporary release but builds plugins where the hosts can keep using them.
+    const engineDir =
+      installRoot === undefined
+        ? path.dirname(path.resolve(roots.publicRoot))
+        : path.resolve(installRoot);
     const deviceRoots = DeviceRoots.current({ engine: engineDir, env });
     const installed = deviceRoots.installedEngine();
     // A candidate's engine is not the one Claude installs from, so its plan also lists the plugin builds

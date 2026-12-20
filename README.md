@@ -335,8 +335,9 @@ bun packages/cli/src/index.ts sync --candidate --public setup --private ../dotfi
 ```
 
 A device installs the newest commit on `main` whose full test run passed there. In each repository CI moves the
-`tested` branch to that commit, only ever forward. With `--update`, a pull fetches the private history first and
-the public one second. It fast-forwards each checkout's `main` to `origin/tested` and says how many newer commits
+`tested` branch to that commit, only ever forward. With `--update`, a pull fetches `main` and `tested` together,
+even in a single-branch clone. It fetches the private repository first and the public one second.
+It fast-forwards each checkout's `main` to `origin/tested` and says how many newer commits
 on `main` are waiting for tests. If either checkout is already ahead of `origin/tested`, the pull stops before
 moving either checkout. A dirty checkout, another branch, a local commit or a missing `tested` branch also
 stops the update.
@@ -346,7 +347,8 @@ setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-pri
 `--public-only` skips both. Once a pull has verified the commits, it checks out temporary copies of
 those revisions for the installation. If you edit a file or run `git pull` in the meantime, the installer
 keeps reading the files named by the receipt. Each copy uses the original checkout's `node_modules`
-directory so that installed dependencies remain available after the pull removes the copies.
+directory so that installed dependencies remain available after the pull removes the copies. The hosts
+still find their plugin builds in the original public checkout.
 
 `pull --apply` requires each checkout to be clean, on `main`, and at its `origin/tested` commit on `origin/main`. Without
 `--update`, the command checks the local copies of those refs from the last fetch. If you have already pulled

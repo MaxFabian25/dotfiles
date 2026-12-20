@@ -27,6 +27,19 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
     Effect.runPromise(
       Effect.gen(function* () {
         expect(yield* runCli(["pull", "--bogus"])).toBe(2);
+        expect(yield* runCli(["sync", "--apply", "--install-root", "/p"])).toBe(
+          2,
+        );
+        expect(
+          yield* runCli([
+            "sync",
+            "--check",
+            "--ending",
+            "/r",
+            "--install-root",
+            "/p",
+          ]),
+        ).toBe(2);
         for (const refused of ["nan", "-1", "inf", "Infinity"]) {
           expect(yield* runCli(["pull", "--wait", refused])).toBe(2);
         }
@@ -152,6 +165,91 @@ describe("dotfiles pull argument parsing", () => {
       pair.dispose();
     }
   });
+
+  test.skipIf(process.platform === "win32")(
+    "pull installs twice through the registered checkout and refuses a different one",
+    () => {
+      const pair = new Pair();
+      try {
+        commit(pair.publicOrigin, ".gitignore", "claude/\n");
+        commit(
+          pair.publicOrigin,
+          "setup/setup.toml",
+          "schema = 1\npublic = true\n",
+        );
+        commit(pair.privateOrigin, "setup/rules/AGENTS.md", "Released.\n");
+        commit(
+          pair.publicOrigin,
+          SYNC_ENTRY,
+          `const child = Bun.spawnSync([process.execPath, ${JSON.stringify(CLI)}, ...process.argv.slice(2)], {stdio: ["ignore", "inherit", "inherit"]});
+           process.exit(child.exitCode ?? 1);`,
+        );
+        const host = path.join(pair.home, "host");
+        fs.mkdirSync(path.join(pair.home, ".codex"), { recursive: true });
+        fs.writeFileSync(
+          host,
+          `#!/bin/sh\necho '{"installed":[],"available":[]}'\n`,
+          { mode: 0o700 },
+        );
+        fs.writeFileSync(
+          path.join(pair.home, ".codex", "config.toml"),
+          "[features]\nremote_plugin = false\n",
+        );
+        const registry = path.join(
+          pair.home,
+          ".claude",
+          "plugins",
+          "known_marketplaces.json",
+        );
+        fs.mkdirSync(path.dirname(registry), { recursive: true });
+        const register = (engine: string) => {
+          const folder = path.join(engine, "claude");
+          fs.writeFileSync(
+            registry,
+            JSON.stringify({
+              "personal-collections": {
+                source: { source: "directory", path: folder },
+                installLocation: folder,
+              },
+            }),
+          );
+        };
+        const install = (...args: string[]) =>
+          ending(
+            [
+              "--root",
+              pair.public,
+              "--private",
+              pair.private,
+              "--apply",
+              ...args,
+            ],
+            pair.home,
+            { CODEX_CLI: host, CLAUDE_CLI: host },
+          );
+        register(pair.public);
+        const first = install("--update", "--run-id", "registered");
+        expect(first.exitCode).toBe(0);
+        expect(readPullRun(pair, "registered")).toMatchObject({
+          configApplied: true,
+        });
+        const rules = path.join(pair.home, ".codex", "AGENTS.md");
+        expect(fs.readFileSync(rules, "utf8")).toBe("Released.\n");
+        expect(install().exitCode).toBe(0);
+        register(path.join(pair.root, "another"));
+        expect(install("--run-id", "other").exitCode).toBe(3);
+        const refused = readPullRun(pair, "other");
+        if (refused.status === "running") {
+          throw new Error("the pull exited without finishing its receipt");
+        }
+        expect(refused.summary).toContain(
+          "this device installs from the checkout",
+        );
+      } finally {
+        pair.dispose();
+      }
+    },
+  );
 
   test("a usage error exits 2 and is named one, and --help exits 0", () => {
     const pair = new Pair();

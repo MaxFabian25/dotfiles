@@ -194,6 +194,25 @@ describe("update", () => {
     ]);
   });
 
+  test("a restricted fetch refreshes both release refs, even with cached older commits", async () => {
+    const p = pair();
+    gitIn(p.public, "remote", "set-branches", "origin", "main");
+    gitIn(p.private, "remote", "set-branches", "origin", "tested");
+    const released = commit(p.publicOrigin, "content", "new public input");
+    const paired = commit(p.privateOrigin, "note", "uses the new public input");
+    expect(
+      Result.isSuccess(await run(update(p.public, p.private, { env: ENV }))),
+    ).toBe(true);
+    expect([p.head(p.public), p.head(p.private)]).toEqual([released, paired]);
+
+    p.setTested(p.publicOrigin, null);
+    commit(p.privateOrigin, "note", "another release");
+    expect(
+      failure(await run(update(p.public, p.private, { env: ENV }))),
+    ).toContain("tested");
+    expect([p.head(p.public), p.head(p.private)]).toEqual([released, paired]);
+  });
+
   test("a pull installs origin/tested whatever branch main tracks", async () => {
     const p = pair();
     gitIn(p.publicOrigin, "switch", "-q", "-c", "unmerged");
@@ -2200,6 +2219,7 @@ describe("the Bun sync step", () => {
         Effect.gen(function* () {
           const step = yield* SyncStep;
           return yield* step.run({
+            installRoot: root,
             root,
             privateRoot: null,
             state: path.join(root, "state"),
