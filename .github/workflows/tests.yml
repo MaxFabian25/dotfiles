@@ -1,13 +1,17 @@
-# Runs the test suite on every push, so a failure shows up when it is pushed instead of on a device.
 name: tests
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: tests-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
   # The Prose plugin's own suites on Bun, with the shipped skill scripts also run on the oldest and
@@ -44,9 +48,21 @@ jobs:
           cache: npm
           cache-dependency-path: packages/prose/package-lock.json
       - run: make setup
+      - &scope
+        name: Select tests for the pull request
+        id: scope
+        if: github.event_name == 'pull_request' && github.run_attempt == 1
+        working-directory: .
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bun --no-env-file scripts/test-scope.ts "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
       - if: matrix.leg == '3.14'
         run: make lint
-      - run: make test validate eval-test
+      - run: make validate
+      - if: steps.scope.outputs.prose != 'skip'
+        run: make test eval-test
 
   effect-verify:
     name: effect-verify (${{ matrix.os }})
@@ -65,7 +81,19 @@ jobs:
           bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
       - run: bun audit --audit-level=high
-      - run: bun run verify
+      - *scope
+      - run: bun run verify:static
+      - if: steps.scope.outputs.tests == ''
+        run: bun run test
+      - if: steps.scope.outputs.tests != ''
+        shell: bash
+        env:
+          TESTS: ${{ steps.scope.outputs.tests }}
+        run: |
+          read -r -a paths <<< "$TESTS"
+          bun run test:paths "${paths[@]}"
+      - if: steps.scope.outputs.faults != 'skip'
+        run: bun run verify:faults
       - name: Public-only headless-linux smoke check
         if: runner.os == 'Linux'
         run: |

@@ -11,20 +11,26 @@ permissions: {}
 
 jobs:
   move:
-    # The branch filter also matches a fork's branch named main, which can only start a pull_request run here.
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    if: github.event.workflow_run.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      # Nothing is checked out, so no code from the repository runs with the write token. GitHub refuses a move that is
-      # not a fast-forward, so a run that ends late can't take the branch back. It passes when tested already holds its
-      # commit. The README covers creating the branch in a new repository.
+      # Use only GitHub's event and API with the write token. A late result can only fast-forward tested.
       - name: Move tested to the commit that passed
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          RESULT: ${{ github.event.workflow_run.conclusion }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
+          set -o pipefail
+          case "$RESULT:$EVENT:$BRANCH" in
+            success:push:main|success:workflow_dispatch:main) ;;
+            *) exit 0 ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...main" --jq .status | grep -Ex 'ahead|identical'
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/tested" -f sha="$SHA" -F force=false --silent ||
             gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...tested" --jq .status | grep -Ex 'ahead|identical'

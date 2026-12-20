@@ -23,9 +23,11 @@
     "refresh": "bun scripts/refresh.ts",
     "check:overlays": "bun scripts/check-overlays.ts",
     "verify:faults": "bun scripts/verify-faults.ts",
-    "test": "bun --no-env-file test --timeout 60000 packages/platform packages/core packages/cli packages/devtools packages/skills packages/visual/tests",
+    "test:paths": "bun --no-env-file test --timeout 60000",
+    "test": "bun run test:paths packages/platform packages/core packages/cli packages/devtools packages/skills packages/visual/tests",
     "check": "bun run typecheck && bun run lint",
-    "verify": "bun run check && bun run format:check && bun run doctor && bun run refresh -- --check --public-only && bun run check:overlays && bun run test && bun run verify:faults"
+    "verify:static": "bun run check && bun run format:check && bun run doctor && bun run refresh -- --check --public-only && bun run check:overlays",
+    "verify": "bun run verify:static && bun run test && bun run verify:faults"
   },
   "dependencies": {
     "@effect/platform-bun": "4.2.1",
