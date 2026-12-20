@@ -1513,7 +1513,7 @@ const decodeInstalledCheckOutput = Schema.decodeUnknownResult(
   { onExcessProperty: "error" },
 );
 
-/** Run the private checkout's check of the tools this pull installed. The script gets the release, so that it can skip
+/** Run the private release's check of the tools this pull installed. The script gets the release, so that it can skip
  * one it has passed, and prints its findings as JSON. Any other ending says nothing about a tool. */
 const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
   options: PullOptions,
@@ -2149,7 +2149,8 @@ export const pull = (options: PullOptions) =>
               `${String(swept.removed.length)} removed`,
             );
             // After the receipt, because a broken tool does not undo the installation.
-            const tools = yield* checkInstalledTools(options, release);
+            failingStep = "installed-tools";
+            const tools = yield* checkInstalledTools(sources, release);
             if (tools !== null) {
               record("installed-tools", tools.outcome, tools.detail);
               for (const detail of tools.attention) {

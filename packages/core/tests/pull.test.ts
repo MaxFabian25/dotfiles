@@ -2298,6 +2298,49 @@ describe("pull", () => {
       `console.log(${JSON.stringify(JSON.stringify(value))});\n`;
     const stepsOf = (ending: Ending) => ending.steps.map(({ step }) => step);
 
+    test("the installed release decides which check runs even if the checkout moves during installation", async () => {
+      for (const hasCheck of [true, false]) {
+        const p = pair();
+        const approved = hasCheck
+          ? commit(
+              p.privateOrigin,
+              SCRIPT,
+              findings({ summary: "tested", broken: ["tool failed"] }),
+            )
+          : p.privateInitial;
+        p.setTested(p.privateOrigin, approved);
+        const pending = commit(
+          p.privateOrigin,
+          SCRIPT,
+          findings({ summary: "pending", broken: [] }),
+        );
+        const ending = await runPull(p, {
+          update: true,
+          apply: true,
+          installTools: () =>
+            Effect.sync(() => {
+              gitIn(p.private, "pull", "-q", "--ff-only");
+            }),
+        });
+        expect(p.head(p.private)).toBe(pending);
+        expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+          private: approved,
+        });
+        const check = ending.steps.find(
+          ({ step }) => step === "installed-tools",
+        );
+        if (hasCheck) {
+          expect(check).toMatchObject({
+            outcome: "failed",
+            detail: "tested; tool failed",
+          });
+        } else {
+          expect(check).toBeUndefined();
+        }
+        expect(ending.exitCode).toBe(hasCheck ? 1 : 0);
+      }
+    });
+
     test("it gets the release as the last step of an applying pull, once the receipt is written", async () => {
       for (const platform of ["linux", "darwin"] as const) {
         const p = pair();
@@ -2464,13 +2507,14 @@ describe("pull", () => {
 
         fs.rmSync(started);
         fs.rmSync(closed);
+        const runId = runIdOf("stop-installed-check");
         const child = Bun.spawn(
           [
             bun,
             "-e",
             [
               `const { runPull } = await import(${JSON.stringify(path.join(import.meta.dir, "pull-fixtures.ts"))});`,
-              `await runPull(${JSON.stringify(p)}, { apply: true });`,
+              `await runPull(${JSON.stringify(p)}, { apply: true, runId: ${JSON.stringify(runId)} });`,
             ].join("\n"),
           ],
           { stdout: "ignore", stderr: "ignore" },
@@ -2484,6 +2528,11 @@ describe("pull", () => {
           child.kill("SIGTERM");
           expect(await child.exited).not.toBe(0);
           expect(fs.existsSync(closed)).toBe(true);
+          expect(readPullRun(p, runId)).toMatchObject({
+            status: "stopped",
+            stage: "finalize",
+            attention: [{ step: "installed-tools" }],
+          });
         } finally {
           child.kill("SIGKILL");
         }
