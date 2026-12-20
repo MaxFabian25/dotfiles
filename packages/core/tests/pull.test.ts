@@ -2298,6 +2298,9 @@ describe("pull", () => {
 
   describe("the check of the installed tools", () => {
     const SCRIPT = "scripts/check-installed.ts";
+    const checkFile = (p: Pair) => path.join(p.state, "installed-check.json");
+    const readCheck = (p: Pair): unknown =>
+      JSON.parse(fs.readFileSync(checkFile(p), "utf8"));
     const findings = (value: unknown) =>
       `console.log(${JSON.stringify(JSON.stringify(value))});\n`;
     const stepsOf = (ending: Ending) => ending.steps.map(({ step }) => step);
@@ -2381,6 +2384,66 @@ describe("pull", () => {
       }
     });
 
+    test("a repeat clears the prior pass before starting the check, even if the script crashes", async () => {
+      const p = pair();
+      const crash = path.join(p.root, "crash");
+      const seen = path.join(p.root, "seen");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `if (fs.existsSync(${JSON.stringify(crash)})) {`,
+          `  fs.copyFileSync(${JSON.stringify(checkFile(p))}, ${JSON.stringify(seen)});`,
+          '  console.error("checker unavailable");',
+          "  process.exit(1);",
+          "}",
+          findings({ summary: "ok", broken: [] }),
+        ].join("\n"),
+      );
+      const installed = {
+        public: p.head(p.public),
+        private: p.head(p.private),
+      };
+      const healthy = { ...installed, broken: [], unclear: [] };
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      const prior = readCheck(p);
+      expect(prior).toEqual({ ...healthy, at: dig(prior, "at") });
+      const receipt = fs.readFileSync(p.receipt);
+      fs.writeFileSync(crash, "");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(1);
+      const incomplete = readCheck(p);
+      const started = dig(incomplete, "at");
+      expect(started).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u);
+      expect(incomplete).toEqual({
+        ...installed,
+        at: started,
+        status: "incomplete",
+      });
+      expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toEqual(incomplete);
+      expect(fs.readFileSync(p.receipt)).toEqual(receipt);
+      fs.rmSync(crash);
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      const recovered = readCheck(p);
+      const finished = dig(recovered, "at");
+      expect(finished).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u);
+      expect(recovered).toEqual({ ...healthy, at: finished });
+    });
+
+    test("a check whose result cannot be recorded stops the pull and names its file", async () => {
+      const p = pair();
+      commitRelease(p.private, SCRIPT, findings({ summary: "ok", broken: [] }));
+      fs.mkdirSync(checkFile(p), { recursive: true });
+      const runId = runIdOf("cannot-record-tools");
+      const ending = await runPull(p, { runId, apply: true });
+      expect(ending.exitCode).toBe(3);
+      expect(ending.stop).toContain(checkFile(p));
+      expect(readPullRun(p, runId)).toMatchObject({
+        stage: "finalize",
+        attention: [{ step: "installed-tools" }],
+      });
+    });
+
     test("it does not run in a preview, on Windows, or when the installation is incomplete", async () => {
       const p = pair();
       const ran = path.join(p.root, "ran");
@@ -2406,6 +2469,7 @@ describe("pull", () => {
         expect(stepsOf(ending)).not.toContain("installed-tools");
       }
       expect(fs.existsSync(ran)).toBe(false);
+      expect(fs.existsSync(checkFile(p))).toBe(false);
     });
 
     test("a broken tool fails the pull and is named in its report, and the release stays installed", async () => {
@@ -2414,10 +2478,11 @@ describe("pull", () => {
         "browser: `agent-browser batch`: exit 127: not found",
         "codex: `codex exec`: no answer after 60 s",
       ];
+      const unclear = ["viewer: too busy"];
       commitRelease(
         p.private,
         SCRIPT,
-        findings({ summary: "1 of 3 work, in 9.0 s", broken }),
+        findings({ summary: "1 of 4 work, in 9.0 s", broken, unclear }),
       );
       const heard = listener();
       const runId = runIdOf("broken-tool");
@@ -2431,6 +2496,7 @@ describe("pull", () => {
       expect(
         heard.err.filter((line) => line.startsWith("Installed tool broken: ")),
       ).toEqual(broken.map((line) => `Installed tool broken: ${line}`));
+      expect(readCheck(p)).toMatchObject({ broken, unclear });
       expect(readPullRun(p, runId)).toMatchObject({
         status: "changes_remain",
         exitCode: 1,
@@ -2453,6 +2519,10 @@ describe("pull", () => {
           why: "no such module",
         },
         { script: 'console.log("hello");\n', why: "exited 0 without findings" },
+        {
+          script: findings({ summary: "busy", broken: [], unclear: "viewer" }),
+          why: "exited 0 without findings",
+        },
         {
           script: "await Bun.sleep(30_000);\n",
           why: "timed out after 1 seconds",
@@ -2477,6 +2547,10 @@ describe("pull", () => {
         expect(heard.err).toContain(`Installed tools not checked: ${why}`);
         expect(heard.err.join("\n")).not.toContain("Installed tool broken");
         expect(fs.existsSync(p.receipt)).toBe(true);
+        expect(readCheck(p)).toMatchObject({
+          private: p.head(p.private),
+          status: "incomplete",
+        });
       }
     });
 
@@ -2532,6 +2606,7 @@ describe("pull", () => {
           child.kill("SIGTERM");
           expect(await child.exited).not.toBe(0);
           expect(fs.existsSync(closed)).toBe(true);
+          expect(readCheck(p)).toMatchObject({ status: "incomplete" });
           expect(readPullRun(p, runId)).toMatchObject({
             status: "stopped",
             stage: "finalize",

@@ -1,6 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ProcessLock, processStart, runTree } from "@dotfiles/platform";
+import {
+  ProcessLock,
+  processStart,
+  runTree,
+  writeAtomicFileSync,
+} from "@dotfiles/platform";
 import type { TreeOutput } from "@dotfiles/platform";
 import {
   Cause,
@@ -1507,18 +1512,14 @@ const refreshClientRecord = Effect.fn("refreshClientRecord")(function* (
 const InstalledCheckOutput = Schema.Struct({
   summary: Schema.String,
   broken: Schema.Array(Schema.String),
+  unclear: Schema.optional(Schema.Array(Schema.String)),
 });
 const decodeInstalledCheckOutput = Schema.decodeUnknownResult(
   Schema.fromJsonString(InstalledCheckOutput),
   { onExcessProperty: "error" },
 );
 
-/** Run the private release's check of the tools this pull installed. The script gets the release, so that it can skip
- * one it has passed, and prints its findings as JSON. Any other ending says nothing about a tool. */
-const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
-  options: PullOptions,
-  release: { readonly public: string; readonly private: string | null },
-) {
+function installedCheckFor(options: PullOptions, release: ReleaseCommits) {
   const privateRoot = options.privateRoot;
   if (
     privateRoot === null ||
@@ -1531,9 +1532,31 @@ const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
   if (!isFile(script)) {
     return null;
   }
-  const timeoutSeconds =
-    options.installedCheckTimeoutSeconds ?? INSTALLED_CHECK_TIMEOUT_SECONDS;
-  const result = yield* runTree({
+  const file = path.join(stateFolder(options.home), "installed-check.json");
+  const record = Effect.fnUntraced(function* (
+    findings: typeof InstalledCheckOutput.Type | null,
+  ) {
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const result =
+      findings === null
+        ? { status: "incomplete" }
+        : { broken: findings.broken, unclear: findings.unclear ?? [] };
+    yield* Effect.try({
+      try: () =>
+        writeAtomicFileSync(
+          file,
+          `${JSON.stringify({ ...release, at, ...result }, null, 2)}\n`,
+          {
+            mode: 0o600,
+            runRename: (publish) => whileHeld(publish),
+          },
+        ),
+      catch: (error) =>
+        new PullError({ message: `${file}: ${osErrorText(error)}` }),
+    });
+  });
+  return {
+    cwd: privateRoot,
     cmd: [
       process.execPath,
       "--no-env-file",
@@ -1542,7 +1565,19 @@ const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
       release.public,
       release.private,
     ],
-    cwd: privateRoot,
+    record,
+  };
+}
+
+const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
+  options: PullOptions,
+  check: NonNullable<ReturnType<typeof installedCheckFor>>,
+) {
+  const timeoutSeconds =
+    options.installedCheckTimeoutSeconds ?? INSTALLED_CHECK_TIMEOUT_SECONDS;
+  const result = yield* runTree({
+    cmd: check.cmd,
+    cwd: check.cwd,
     env: { ...options.env, HOME: options.home },
     timeoutSeconds,
     stdout: "pipe",
@@ -1563,6 +1598,7 @@ const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
   } else {
     const found = decodeInstalledCheckOutput(text(result.stdout));
     if (result.exitCode === 0 && Result.isSuccess(found)) {
+      yield* check.record(found.success);
       const { summary, broken } = found.success;
       yield* options.say.out(`Installed tools checked: ${summary}`);
       for (const line of broken) {
@@ -2119,6 +2155,13 @@ export const pull = (options: PullOptions) =>
             release !== null
           ) {
             stage = "finalize";
+            // A repeat keeps the original installation date. Retire its old pass
+            // before publishing the installation, even if the checker never starts.
+            const check = installedCheckFor(sources, release);
+            if (check !== null) {
+              failingStep = "installed-tools";
+              yield* check.record(null);
+            }
             failingStep = "receipt";
             yield* writeAppliedReceipt(state, release);
             record("receipt", "done");
@@ -2149,9 +2192,9 @@ export const pull = (options: PullOptions) =>
               `${String(swept.removed.length)} removed`,
             );
             // After the receipt, because a broken tool does not undo the installation.
-            failingStep = "installed-tools";
-            const tools = yield* checkInstalledTools(sources, release);
-            if (tools !== null) {
+            if (check !== null) {
+              failingStep = "installed-tools";
+              const tools = yield* checkInstalledTools(sources, check);
               record("installed-tools", tools.outcome, tools.detail);
               for (const detail of tools.attention) {
                 attention.push({
