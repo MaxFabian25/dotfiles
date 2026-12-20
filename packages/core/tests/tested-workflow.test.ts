@@ -19,7 +19,7 @@ const decodeWorkflow = Schema.decodeUnknownSync(
         if: Schema.String,
         steps: Schema.Tuple([
           Schema.Struct({
-            env: Schema.Struct({ SHA: Schema.String }),
+            env: Schema.Record(Schema.String, Schema.String),
             run: Schema.String,
           }),
         ]),
@@ -33,13 +33,13 @@ const workflow = decodeWorkflow(
   Bun.YAML.parse(fs.readFileSync(WORKFLOW, "utf8")),
 );
 
-test("only a successful push run of the main test suite can supply the release commit", () => {
+test("the release job receives the result and revision of the main test suite", () => {
   const tests: unknown = Bun.YAML.parse(
     fs.readFileSync(path.join(path.dirname(WORKFLOW), "tests.yml"), "utf8"),
   );
   expect(tests).toMatchObject({
     name: "tests",
-    on: { push: { branches: ["main"] } },
+    on: { push: { branches: ["main"] }, workflow_dispatch: null },
   });
   expect(workflow.on).toEqual({
     workflow_run: {
@@ -49,15 +49,16 @@ test("only a successful push run of the main test suite can supply the release c
     },
   });
   expect(workflow.jobs.move.if).toBe(
-    "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'",
+    "github.event.workflow_run.event != 'pull_request'",
   );
-  expect(workflow.jobs.move.steps[0].env.SHA).toBe(
-    "${{ github.event.workflow_run.head_sha }}",
-  );
+  expect(workflow.jobs.move.steps[0].env).toMatchObject({
+    SHA: "${{ github.event.workflow_run.head_sha }}",
+    RESULT: "${{ github.event.workflow_run.conclusion }}",
+    EVENT: "${{ github.event.workflow_run.event }}",
+    BRANCH: "${{ github.event.workflow_run.head_branch }}",
+  });
 });
 
-/** A gh that answers the two calls from a local repository, with GitHub's rules: a move without force has to be a
- * fast-forward, and compare names where the second commit stands from the first. */
 const GH = `
 const args = process.argv.slice(2);
 const git = (...a) => Bun.spawnSync(["git", "-C", process.env.ORIGIN, ...a]);
@@ -67,16 +68,17 @@ const refuse = (why) => { console.error("gh: " + why); process.exit(1); };
 if (process.env.DOWN) refuse("Service Unavailable (HTTP 503)");
 const tested = at("refs/heads/tested");
 const value = (name) => args.find((arg) => arg.startsWith(name + "="))?.slice(name.length + 1);
-const compare = /^repos\\/owner\\/name\\/compare\\/(\\w+)\\.\\.\\.tested$/.exec(args[1] ?? "");
+const compare = /^repos\\/owner\\/name\\/compare\\/(\\w+)\\.\\.\\.(tested|main)$/.exec(args[1] ?? "");
 if (args[0] === "api" && args[1] === "-X" && args[2] === "PATCH" && args[3] === "repos/owner/name/git/refs/heads/tested") {
   if (tested === "") refuse("Reference does not exist (HTTP 422)");
   const sha = value("sha") ?? "";
   if (value("force") !== "true" && !holds(tested, sha)) refuse("Update is not a fast forward (HTTP 422)");
   git("update-ref", "refs/heads/tested", sha);
 } else if (args[0] === "api" && compare) {
-  if (tested === "") refuse("Not Found (HTTP 404)");
+  const head = at("refs/heads/" + compare[2]);
+  if (head === "") refuse("Not Found (HTTP 404)");
   const base = compare[1];
-  console.log(base === tested ? "identical" : holds(base, tested) ? "ahead" : holds(tested, base) ? "behind" : "diverged");
+  console.log(base === head ? "identical" : holds(base, head) ? "ahead" : holds(head, base) ? "behind" : "diverged");
 } else refuse("unexpected call: " + args.join(" "));
 `;
 
@@ -108,6 +110,9 @@ test.skipIf(process.platform === "win32")(
             GITHUB_REPOSITORY: "owner/name",
             ORIGIN: origin,
             SHA: sha,
+            BRANCH: "main",
+            RESULT: "success",
+            EVENT: "push",
             ...env,
           },
         }).exitCode === 0;
@@ -115,6 +120,23 @@ test.skipIf(process.platform === "win32")(
 
       expect(move(first)).toBe(false);
       gitIn(origin, "update-ref", "refs/heads/tested", first);
+      for (const other of [
+        { RESULT: "failure" },
+        { RESULT: "cancelled" },
+        { EVENT: "pull_request" },
+        { EVENT: "workflow_dispatch", BRANCH: "Main" },
+        { EVENT: "workflow_dispatch", BRANCH: "topic" },
+      ]) {
+        expect([move(third, other), tested()]).toEqual([true, first]);
+      }
+      expect([
+        move(elsewhere, { EVENT: "workflow_dispatch" }),
+        tested(),
+      ]).toEqual([false, first]);
+      expect([move(second, { EVENT: "workflow_dispatch" }), tested()]).toEqual([
+        true,
+        second,
+      ]);
       expect([move(third), tested()]).toEqual([true, third]);
       expect([move(third), tested()]).toEqual([true, third]);
       expect([move(second), tested()]).toEqual([true, third]);

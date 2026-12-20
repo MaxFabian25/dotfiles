@@ -465,6 +465,13 @@ in a main checkout would stop every pull. Without `--write`, `review` runs on an
 
 ## Verify changes
 
+On the first run for a pull request, CI checks the whole tree for type, lint, formatting and setup errors.
+It uses the merge commit to select affected tests and their dependants. For example, a change to the Prose
+plugin also runs the tests that install it. A missing comparison or an unfamiliar path runs every suite.
+
+CI runs every suite on reruns, pushes to `main` and manual runs. Only a passing push or manual run on `main` can
+advance `tested`, the branch that devices install.
+
 Run type checking, linting, formatting checks, Effect Doctor, tests, and planted-fault checks:
 
 ```sh
