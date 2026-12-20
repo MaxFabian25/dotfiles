@@ -117,7 +117,8 @@ Add a `Makefile` target such as `make install-local` that builds release and ins
 
 When building in TypeScript, use Effect 4 on Bun and keep the CLI installable as a normal command:
 
-- `bun` as package manager, runtime, test runner (`bun test` with `bun:test`), and formatter (`bun fmt`)
+- `bun` as package manager, runtime, and formatter (`bun fmt`)
+- Vitest through Vite+ for tests (`vite-plus`, run as `bun --bun vp test run`), with `it.effect` from `@effect/vitest` for Effect code
 - `effect` (Effect 4) for typed services, error handling, and `Schema` (imported from `effect`) for external payload and config validation
 - native `fetch`, Effect's HTTP client, the official SDK, or the user's existing HTTP helper for API calls
 - `bun build` (or `bun build --compile`) to bundle or compile the CLI, plus a `package.json` `bin` entry when packaged

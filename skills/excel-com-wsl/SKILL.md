@@ -5,7 +5,7 @@ description: Open, recalculate, edit, and save `.xlsx` workbooks in Windows desk
 
 # Excel over COM from WSL
 
-Desktop Excel on Windows is the authority for workbook repair and calculation results (LibreOffice recalculation does not prove Excel opens a file cleanly or produces identical numbers). Drive it from WSL over COM through Windows PowerShell.
+Desktop Excel on Windows is the authority for workbook repair and calculation results (LibreOffice recalculation does not prove Excel opens a file cleanly or produces identical numbers). Drive it from WSL over COM through Windows PowerShell. This needs WSL, desktop Excel on its Windows host, and Bun in WSL.
 
 ## Check a workbook
 
@@ -52,7 +52,7 @@ The script copies the workbook and `scripts/excel-job.ps1` into a Windows temp j
 - **Timeouts and process cleanup:** `--job-timeout` (300 s) stops only this job's Excel and PowerShell; `--calc-timeout` (120 s) caps each calculation and busy wait. If PowerShell ends without a result, the script kills its Excel PID (waiting up to 60 s if Excel is still starting; [incidents](references/incidents.md)).
 - **Cached values:** `--save` keeps Excel's saved copy with populated formula caches (needed for `openpyxl` outputs delivered to readers that do not recalculate).
 - **Office logs:** Excel writes ~80 MiB of temp logs per crashed/stopped session ([incidents](references/incidents.md)); `scripts/office-logs.ps1` deletes only this job's session logs without failing the job. Read [references/office-logs.md](references/office-logs.md) if `office_logs` reports a `reason` or `left` files, before editing `office-logs.ps1`, or before starting Excel from a custom script.
-- **Serialization and claims:** run one Excel job at a time (Microsoft does not support unattended interactive COM). Before starting, take the `windows-desktop` claim per `work-across-tailscale-machines` with `--note 'excel-com-wsl: a hidden Excel over COM; the foreground and the clipboard stay free'`, and release it when done.
+- **Serialization and claims:** run one Excel job at a time (Microsoft does not support unattended interactive COM). Where the `work-across-tailscale-machines` skill is installed, take its `windows-desktop` claim before starting, with `--note 'excel-com-wsl: a hidden Excel over COM; the foreground and the clipboard stay free'`, and release it when done.
 
 ## Prove a change to the scripts
 
@@ -60,12 +60,12 @@ The script copies the workbook and `scripts/excel-job.ps1` into a Windows temp j
 bun --no-env-file --config=/dev/null scripts/test_fixtures.mjs EVIDENCE_DIR
 ```
 
-Builds its workbooks with the exceljs bundled into it, runs real-Excel regression fixtures, and prints PASS/FAIL per check. Read [references/testing.md](references/testing.md) before running it after any script edit. From a sandboxed agent, run the same cases through the file queue served outside the sandbox so the agent route itself is tested.
+Builds its workbooks with the exceljs bundled into it, runs real-Excel regression fixtures, and prints PASS/FAIL per check. Read [references/testing.md](references/testing.md) before running it after any script edit. When a sandboxed agent reaches Excel through a file queue served outside its sandbox, run the same cases through that queue too, so the agent route itself is tested.
 
 ## Rules for your own scripts
 
 Before writing or debugging custom PowerShell COM automation (process ownership, COM release order, busy-Excel message filter, `CorruptLoad`, `InvokeMember` typing, `CalculationState`, error codes, or UTF-8 JSON), read [references/own-scripts.md](references/own-scripts.md).
 
-**Done check:** results are saved outside the job folder, the job folder and session Office logs are gone, the `EXCEL` process count matches its pre-job baseline, and the `windows-desktop` claim is released.
+**Done check:** results are saved outside the job folder, the job folder and session Office logs are gone, the `EXCEL` process count matches its pre-job baseline, and any `windows-desktop` claim is released.
 
 Read [references/incidents.md](references/incidents.md) before changing or dropping a rule here.
