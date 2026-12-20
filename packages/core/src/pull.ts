@@ -407,11 +407,12 @@ export const git = Effect.fn("git")(function* (
     });
   }
   return yield* Effect.try({
-    try: () =>
-      utf8(result.stdout)
-        .replaceAll("\r\n", "\n")
-        .replaceAll("\r", "\n")
-        .trim(),
+    try: () => {
+      const output = utf8(result.stdout);
+      return args.includes("-z")
+        ? output
+        : output.replaceAll("\r\n", "\n").replaceAll("\r", "\n").trim();
+    },
     catch: () =>
       new PullError({
         message: `${name}: git ${verb} output is not valid UTF-8`,
@@ -587,6 +588,57 @@ const releases = Effect.fnUntraced(function* (
   return { public: publicCommit, private: privateCommit };
 });
 
+const checkNewPaths = Effect.fnUntraced(function* (
+  tree: string,
+  head: string,
+  release: string,
+  options: GitOptions,
+) {
+  const added = yield* git(
+    tree,
+    [
+      "diff",
+      "--no-renames",
+      "--diff-filter=A",
+      "--name-only",
+      "-z",
+      head,
+      release,
+      "--",
+    ],
+    options,
+  );
+  if (!added) return;
+  const files = new Set(added.split("\0").filter(Boolean));
+  const parents = new Set<string>();
+  const roots = new Set<string>();
+  for (const file of files) {
+    let name = file;
+    while (name.includes("/")) {
+      name = path.posix.dirname(name);
+      parents.add(name);
+    }
+    roots.add(name);
+  }
+  // Without --exclude-standard, Git lists ignored files too. Limit the walk to
+  // roots that gain a file so ordinary pulls can leave dependency caches alone.
+  const others = yield* git(
+    tree,
+    ["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...roots],
+    options,
+  );
+  for (const local of others.split("\0")) {
+    let name = local;
+    while (!files.has(name) && name.includes("/"))
+      name = path.posix.dirname(name);
+    if (files.has(name) || parents.has(local)) {
+      return yield* new PullError({
+        message: `${tree}: the release would overwrite ${local}; move it aside and retry. No checkout was advanced`,
+      });
+    }
+  }
+});
+
 /** Fast-forward both checkouts to the same release pair and say what main holds back. */
 export const update = Effect.fn("update")(function* (
   root: string,
@@ -642,7 +694,7 @@ export const update = Effect.fn("update")(function* (
       );
     }
   }
-  for (const [tree, release] of targets) {
+  const unchangedHead = Effect.fnUntraced(function* (tree: string) {
     const head = yield* mainHead(tree, options);
     const dirty = yield* git(
       tree,
@@ -654,7 +706,22 @@ export const update = Effect.fn("update")(function* (
         message: `${tree}: changed during pull; no device files changed`,
       });
     }
-    yield* git(tree, ["merge", "--ff-only", release], options);
+    return head;
+  });
+  for (const [tree, release] of targets) {
+    const head = yield* unchangedHead(tree);
+    if (head !== release) {
+      yield* checkNewPaths(tree, head, release, options);
+    }
+  }
+  for (const [tree, release] of targets) {
+    if ((yield* unchangedHead(tree)) !== release) {
+      yield* git(
+        tree,
+        ["merge", "--ff-only", "--no-overwrite-ignore", release],
+        options,
+      );
+    }
   }
   return { notes, selected };
 });

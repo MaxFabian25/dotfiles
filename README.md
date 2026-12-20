@@ -70,9 +70,10 @@ installs the version that `package.json` pins:
 ```sh
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl git unzip libatomic1
-git clone https://github.com/MaxFabian25/dotfiles.git
-cd dotfiles
-git reset --hard origin/tested  # the newest commit whose tests passed
+git clone --branch tested https://github.com/MaxFabian25/dotfiles.git &&
+  cd dotfiles &&
+  git branch -m main &&
+  git branch --set-upstream-to=origin/main
 curl -fsSL https://bun.sh/install | bash -s "bun-v$(sed -n 's/.*"bun@\(.*\)".*/\1/p' package.json)"
 curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"

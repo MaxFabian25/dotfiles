@@ -105,24 +105,97 @@ describe("update", () => {
     );
   });
 
+  test("an ignored file in the way of a release keeps both checkouts in place", async () => {
+    const p = pair();
+    const publicHead = commit(p.publicOrigin, "content", "second");
+    const privateHead = commit(
+      p.privateOrigin,
+      ".vscode/settings.json",
+      "released",
+    );
+    fs.appendFileSync(
+      path.join(p.private, ".git/info/exclude"),
+      "\n.vscode/\n",
+    );
+    const settings = path.join(p.private, ".vscode/settings.json");
+    const unrelated = path.join(p.private, ".vscode/tasks.json");
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, "draft");
+    fs.writeFileSync(unrelated, "local task");
+    expect(gitIn(p.private, "status", "--porcelain")).toBe("");
+    const outcome = await run(update(p.public, p.private, { env: ENV }));
+    expect(fs.readFileSync(settings, "utf8")).toBe("draft");
+    expect(failure(outcome)).toContain("settings.json");
+    expect([p.head(p.public), p.head(p.private)]).toEqual([
+      p.initial,
+      p.privateInitial,
+    ]);
+
+    fs.renameSync(settings, path.join(p.private, ".vscode/draft.json"));
+    expect(
+      Result.isSuccess(await run(update(p.public, p.private, { env: ENV }))),
+    ).toBe(true);
+    expect([p.head(p.public), p.head(p.private)]).toEqual([
+      publicHead,
+      privateHead,
+    ]);
+    expect(fs.readFileSync(settings, "utf8")).toBe("released");
+    expect(fs.readFileSync(unrelated, "utf8")).toBe("local task");
+  });
+
+  test("a release cannot replace an ignored file with a directory or a directory with a file", async () => {
+    for (const [local, incoming] of [
+      ["scratch", "scratch/settings"],
+      ["scratch/settings", "scratch"],
+    ] as const) {
+      const p = pair();
+      commit(p.publicOrigin, "content", "second");
+      commit(p.privateOrigin, incoming, "released");
+      fs.appendFileSync(
+        path.join(p.private, ".git/info/exclude"),
+        "\nscratch\n",
+      );
+      const draft = path.join(p.private, local);
+      fs.mkdirSync(path.dirname(draft), { recursive: true });
+      fs.writeFileSync(draft, "draft");
+      const outcome = await run(update(p.public, p.private, { env: ENV }));
+      expect(failure(outcome)).toContain("scratch");
+      expect(fs.readFileSync(draft, "utf8")).toBe("draft");
+      expect([p.head(p.public), p.head(p.private)]).toEqual([
+        p.initial,
+        p.privateInitial,
+      ]);
+    }
+  });
+
+  test("a private edit during fetch keeps both checkouts at the installed pair", async () => {
+    const p = pair();
+    commit(p.publicOrigin, "content", "second");
+    commit(p.privateOrigin, "note", "new private input");
+    const draft = path.join(p.private, "release.toml");
+    const fetch: typeof fetchOrigin = (root, options) =>
+      fetchOrigin(root, options).pipe(
+        Effect.tap(() => Effect.sync(() => fs.writeFileSync(draft, "editing"))),
+      );
+    expect(
+      failure(await run(update(p.public, p.private, { env: ENV, fetch }))),
+    ).toContain("changed during pull");
+    expect(fs.readFileSync(draft, "utf8")).toBe("editing");
+    expect([p.head(p.public), p.head(p.private)]).toEqual([
+      p.initial,
+      p.privateInitial,
+    ]);
+  });
+
   test("when both releases change between fetches, a retry installs the matching pair", async () => {
     const p = pair();
-    const merged: Record<string, string> = {};
     const fetch: typeof fetchOrigin = (root, options) =>
       fetchOrigin(root, options).pipe(
         Effect.tap(() =>
           Effect.sync(() => {
-            if (merged["public"] === undefined) {
-              merged["public"] = commit(
-                p.publicOrigin,
-                "content",
-                "what the private half needs",
-              );
-              merged["private"] = commit(
-                p.privateOrigin,
-                "note",
-                "needs the new content",
-              );
+            if (root === p.private) {
+              commit(p.publicOrigin, "content", "what the private half needs");
+              commit(p.privateOrigin, "note", "needs the new content");
             }
           }),
         ),
@@ -136,8 +209,8 @@ describe("update", () => {
     ]);
     await run(update(p.public, p.private, { env: ENV }));
     expect([p.head(p.public), p.head(p.private)]).toEqual([
-      merged["public"],
-      merged["private"],
+      p.head(p.publicOrigin),
+      p.head(p.privateOrigin),
     ]);
   });
 
@@ -172,7 +245,7 @@ describe("update", () => {
       p.initial,
       commit(p.publicOrigin, "content", "second"),
       commit(p.publicOrigin, "content", "third"),
-    ];
+    ] as const;
     const short = commits.map((sha) => sha.slice(0, 7));
     gitIn(p.public, "pull", "-q", "--ff-only");
     const held = (count: string, at: number) =>
@@ -190,8 +263,8 @@ describe("update", () => {
       [2, 1, 2, null],
       [2, 2, 2, []],
     ] as const) {
-      gitIn(p.public, "reset", "-q", "--hard", commits[head] ?? "");
-      p.setTested(p.publicOrigin, commits[tested] ?? "");
+      gitIn(p.public, "reset", "-q", "--hard", commits[head]);
+      p.setTested(p.publicOrigin, commits[tested]);
       const outcome = await run(update(p.public, p.private, { env: ENV }));
       if (notes === null)
         expect(failure(outcome)).toContain("ahead of origin/tested");
@@ -202,7 +275,7 @@ describe("update", () => {
             selected: { public: commits[tested], private: p.privateInitial },
           }),
         );
-      expect(p.head(p.public)).toBe(commits[installed] ?? "");
+      expect(p.head(p.public)).toBe(commits[installed]);
     }
   });
 
