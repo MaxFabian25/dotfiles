@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { AtomicFs, ProcessLock } from "@dotfiles/platform";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Fiber, Layer, Result } from "effect";

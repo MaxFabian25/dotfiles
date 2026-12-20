@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,7 +15,7 @@ import { Variant } from "../src/browser-and-computer-use/lib/dbus-wire.ts";
 import { fakeBus } from "./dbus-fake-bus.ts";
 
 const SCRIPT = path.resolve(
-  import.meta.dir,
+  import.meta.dirname,
   "../src/browser-and-computer-use/scripts/chrome_keyring.ts",
 );
 const unix = process.platform === "win32" ? test.skip : test;
@@ -110,9 +110,7 @@ describe("check", () => {
     );
     expect(status).toBe(1);
     expect(stdio.text("err")).toContain("is locked");
-    expect(stdio.text("err")).toStartWith(
-      "chrome_keyring: the default keyring",
-    );
+    expect(stdio.text("err")).toMatch(/^chrome_keyring: the default keyring/u);
   });
 
   unix("exits 0 while unlocked", async () => {
@@ -140,8 +138,8 @@ describe("check", () => {
       main(["status"], {}).pipe(Effect.provide(stdio.layer)),
     );
     expect(status).toBe(1);
-    expect(stdio.text("err")).toStartWith("Refuse to start Chrome");
-    expect(stdio.text("err")).toEndWith("never prints or stores it.\n\n");
+    expect(stdio.text("err")).toMatch(/^Refuse to start Chrome/u);
+    expect(stdio.text("err")).toMatch(/never prints or stores it\.\n\n$/u);
   });
 
   unix(

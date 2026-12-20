@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,7 +8,7 @@ import {
   removeTempDir,
 } from "@dotfiles/platform/testing";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const CDP = path.join(
   REPO_ROOT,
   "skills",

@@ -1,7 +1,7 @@
 // The PATH lookups and hooks.state path forms the D3a reviews found untested: which.ts against Python's
 // shutil.which where Bun.which spells or finds a command differently, the host CLIs a device finds
 // through it, and the UNC sources Windows counts as hooks files.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";

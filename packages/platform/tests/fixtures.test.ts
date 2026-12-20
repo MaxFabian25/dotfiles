@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
@@ -102,7 +102,7 @@ describe("portable testing fixtures", () => {
     ));
 });
 
-const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
+const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
 const TEMP_HELPER_POINTER =
   "Use makeTempDir or withTempDir from @dotfiles/platform/testing.";
 const MKDTEMP_TOKEN = `${"mkd"}${"temp"}`;

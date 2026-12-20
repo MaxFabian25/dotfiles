@@ -26,5 +26,5 @@ For other questions, [check a calculation or compare plans](plugin/skills/show-m
 From the repository root:
 
 ```bash
-bun --no-env-file test packages/visual/tests
+bun run test packages/visual/tests
 ```

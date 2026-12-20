@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,7 +19,12 @@ function skillText(description: string, name = "foo"): string {
 
 const INSTALLED = skillText("Installed wording.");
 const DRAFT = skillText("Draft wording.");
-const DRAFT_CLI = path.resolve(import.meta.dir, "..", "src", "skill-draft.ts");
+const DRAFT_CLI = path.resolve(
+  import.meta.dirname,
+  "..",
+  "src",
+  "skill-draft.ts",
+);
 
 function canUseLinuxUserMountNamespace(): boolean {
   if (process.platform !== "linux") {

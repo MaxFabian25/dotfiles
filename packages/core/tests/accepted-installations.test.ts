@@ -1,6 +1,6 @@
 // The plan side of tests/test_accepted_installations.py and tests/test_sync.py: what a check reports
 // for each artifact the engine owns, judged against the receipt of what this device accepted.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -501,8 +501,10 @@ describe("AcceptedInstallations.inspect", () => {
       },
     });
     const [row] = await inspect(f);
-    expect(row).toStartWith(
-      `incomplete ${identity}: its receipt records an in-place plugin replacement`,
+    expect(row).toSatisfy((text: string) =>
+      text.startsWith(
+        `incomplete ${identity}: its receipt records an in-place plugin replacement`,
+      ),
     );
   });
 

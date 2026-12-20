@@ -1,13 +1,20 @@
-import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { expect, test } from "vite-plus/test";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { withTempDir } from "@dotfiles/platform/testing";
 import { commit, ENV, gitIn, repository } from "./pull-fixtures.ts";
 
-const script = join(import.meta.dir, "../../../scripts/test-scope.ts");
+const script = join(import.meta.dirname, "../../../scripts/test-scope.ts");
 const workflow: unknown = Bun.YAML.parse(
   readFileSync(
-    join(import.meta.dir, "../../../.github/workflows/tests.yml"),
+    join(import.meta.dirname, "../../../.github/workflows/tests.yml"),
     "utf8",
   ),
 );
@@ -221,5 +228,83 @@ test("unknown paths and unreadable comparisons keep every suite", () => {
     const missing = scope(root, base, head);
     expect(missing.output).toBe("");
     expect(missing.reason).toMatch(/not a git repository/iu);
+  });
+});
+
+test("the PR command runs the selected directories and guard files as exact paths", () => {
+  withTempDir("pr-tests-", (root) => {
+    const { repo, base, head } = merge(root, "packages/cli/src/index.ts");
+    const paths =
+      scope(repo, base, head)
+        .output.split("\n")[0]
+        ?.split("=")[1]
+        ?.split(" ") ?? [];
+    const guard = "packages/platform/tests/fixtures.test.ts";
+    expect(paths.sort()).toEqual([
+      "packages/cli",
+      "packages/core",
+      guard,
+      "packages/skills",
+    ]);
+    const source = join(import.meta.dirname, "../../..");
+    for (const file of [
+      "package.json",
+      "tsconfig.json",
+      "bunfig.toml",
+      "vite.config.ts",
+      "vite.selected.config.ts",
+    ]) {
+      copyFileSync(join(source, file), join(repo, file));
+    }
+    symlinkSync(
+      join(source, "node_modules"),
+      join(repo, "node_modules"),
+      "junction",
+    );
+
+    const write = (file: string, value: string) => {
+      mkdirSync(dirname(join(repo, file)), { recursive: true });
+      writeFileSync(join(repo, file), value);
+    };
+    const passing =
+      'import { test, expect } from "vite-plus/test"; test("ok", () => expect(1).toBe(1));';
+    const excluded = 'throw new Error("Unselected file ran");';
+    for (const part of ["cli", "core", "skills"])
+      write("packages/" + part + "/tests/a.test.ts", passing);
+    write(guard, passing);
+    write("packages/devtools/tests/" + guard, excluded);
+    write("packages/devtools/tests/packages/cli/example.test.ts", excluded);
+
+    const run = () => {
+      const result = Bun.spawnSync(
+        [process.execPath, "--no-env-file", "run", "test:paths", ...paths],
+        {
+          cwd: repo,
+          env: { ...ENV, NO_COLOR: "1" },
+          timeout: 20_000,
+        },
+      );
+      return {
+        status: result.exitCode,
+        output: Bun.stripANSI(
+          result.stdout.toString() + result.stderr.toString(),
+        ),
+      };
+    };
+    const good = run();
+    expect(good.status, good.output).toBe(0);
+    expect(good.output).toMatch(/Tests\s+4 passed\b/u);
+    write(
+      guard,
+      'import { test, expect } from "vite-plus/test"; test("guard", () => expect(1).toBe(2));',
+    );
+    const bad = run();
+    expect(bad.status, bad.output).toBe(1);
+    expect(bad.output).toContain(guard + " > guard");
+    expect(bad.output).toContain("AssertionError");
+    unlinkSync(join(repo, guard));
+    const missing = run();
+    expect(missing.status).not.toBe(0);
+    expect(missing.output).toContain("Missing selected test: " + guard);
   });
 });

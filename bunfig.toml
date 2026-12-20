@@ -5,6 +5,7 @@ bun = true
 minimumReleaseAge = 86400
 
 [fmt]
+flavor = "prettier"
 printWidth = 80
 ignorePatterns = [
   "dist/**",

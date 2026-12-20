@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -25,7 +25,7 @@ import type {
 } from "../src/browser-and-computer-use/scripts/pw_server.ts";
 import { recordingStdio } from "../src/lib/cli.ts";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 
 interface FakeRuntimeState {
   readonly started: Array<ContainerStartRequest>;

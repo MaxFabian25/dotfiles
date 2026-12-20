@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,7 +6,7 @@ import { Effect, Predicate } from "effect";
 import { recordingStdio } from "../src/lib/cli.ts";
 import { main } from "../src/browser-and-computer-use/benchmarks/benchmark.ts";
 
-const REPO = path.resolve(import.meta.dir, "../../..");
+const REPO = path.resolve(import.meta.dirname, "../../..");
 const FIXTURES = path.join(REPO, "skills/browser-and-computer-use/benchmarks");
 // The fake CLI is a shell script, which Windows cannot run by its path.
 const unix = process.platform === "win32" ? test.skip : test;
@@ -204,8 +204,8 @@ unix(
       path.join(output, "cli", scripts[0] ?? ""),
       "utf8",
     );
-    expect(batch).toStartWith(
-      '[["fill", "#editor [name=\\"name\\"]", "Ada Example"], ["fill", ',
+    expect(batch).toMatch(
+      /^\[\["fill", "#editor \[name=\\"name\\"\]", "Ada Example"\], \["fill", /u,
     );
     const trials = report["trials"];
     expect(Array.isArray(trials) ? trials.length : 0).toBe(3);
@@ -243,17 +243,17 @@ test("checks its arguments before it starts", async () => {
     null,
   );
   expect(zero.code).toBe(2);
-  expect(zero.err).toEndWith(
-    "benchmark.mjs: error: --repetitions must be positive; use at least 5 for measured comparisons\n",
+  expect(zero.err).toMatch(
+    /benchmark\.mjs: error: --repetitions must be positive; use at least 5 for measured comparisons\n$/u,
   );
   const none = await bench(["--output", path.join(folder, "x")], {}, null);
   expect(none.code).toBe(2);
-  expect(none.err).toEndWith(
-    "benchmark.mjs: error: agent-browser must already be installed and on PATH\n",
+  expect(none.err).toMatch(
+    /benchmark\.mjs: error: agent-browser must already be installed and on PATH\n$/u,
   );
   const missing = await bench([], {}, null);
-  expect(missing.err).toEndWith(
-    "error: the following arguments are required: --output\n",
+  expect(missing.err).toMatch(
+    /error: the following arguments are required: --output\n$/u,
   );
   expect(fs.existsSync(path.join(folder, "x"))).toBe(false);
 });
@@ -261,5 +261,5 @@ test("checks its arguments before it starts", async () => {
 unix("refuses an output folder that exists", async () => {
   const run = await bench(["--output", folder]);
   expect(run.code).toBe(1);
-  expect(run.err).toStartWith("benchmark: ");
+  expect(run.err).toMatch(/^benchmark: /u);
 });

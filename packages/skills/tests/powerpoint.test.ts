@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,7 +8,7 @@ import { main } from "../src/powerpoint-com-wsl/scripts/powerpoint.ts";
 import { fakeWindows, WIN_TEMP } from "./office-fake-windows.ts";
 import type { Behaviour, Outcome } from "./office-fake-windows.ts";
 
-const REPO = path.resolve(import.meta.dir, "../../..");
+const REPO = path.resolve(import.meta.dirname, "../../..");
 const HERE = path.join(REPO, "skills/powerpoint-com-wsl/scripts");
 const BUNDLE = path.join(HERE, "powerpoint.mjs");
 const USAGE =
@@ -134,7 +134,7 @@ test("without --pdf and --allow-running the job gets neither switch", async () =
   expect(done.status).toBe(0);
   const command = done.calls[2]?.cmd ?? [];
   expect(command.slice(-2)).toEqual(["-Name", "deck"]);
-  expect(command.at(-3)).toEndWith("\\measure.ps1");
+  expect(command.at(-3)).toMatch(/\\measure\.ps1$/u);
 });
 
 test("a PowerPoint already running stops the job with exit 3 and what measure.ps1 said", async () => {

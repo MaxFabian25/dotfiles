@@ -107,6 +107,8 @@ const copyTree = Effect.fn("copyTree")(function* () {
           "scripts",
           "package.json",
           "tsconfig.json",
+          "vite.config.ts",
+          "vite.selected.config.ts",
           ".oxlintrc.json",
           "bunfig.toml",
         ]) {

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -359,7 +359,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
   test("distinct PStack requests work across hosts while protected workflows stay manual", async () => {
     const setup = await Effect.runPromise(
       loadSetup({
-        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+        publicRoot: path.resolve(import.meta.dirname, "../../../setup"),
         privateRoot: null,
       }),
     );
@@ -416,7 +416,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
   test("Teach scopes ordinary requests before the original named lesson", async () => {
     const setup = await Effect.runPromise(
       loadSetup({
-        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+        publicRoot: path.resolve(import.meta.dirname, "../../../setup"),
         privateRoot: null,
       }),
     );
@@ -441,14 +441,14 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       "open how and why and do both checks in this session",
     );
     expect(ordinary).toContain("does not request additional agents");
-    expect(ordinary).toEndWith("Stop here.");
+    expect(ordinary).toMatch(/Stop here\.$/u);
     expect(named).toBe("Original lesson.");
   });
 
   test("Impeccable launch instructions keep the selected role in T3 and standalone sessions", async () => {
     const setup = await Effect.runPromise(
       loadSetup({
-        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+        publicRoot: path.resolve(import.meta.dirname, "../../../setup"),
         privateRoot: null,
       }),
     );
@@ -532,7 +532,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       );
       const setup = await Effect.runPromise(
         loadSetup({
-          publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+          publicRoot: path.resolve(import.meta.dirname, "../../../setup"),
           privateRoot,
         }),
       );
@@ -2043,7 +2043,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
 
         // Offline validation against the pinned published OpenCode schema.
         const schemaPath = path.join(
-          import.meta.dir,
+          import.meta.dirname,
           "fixtures",
           "opencode-schema.json",
         );

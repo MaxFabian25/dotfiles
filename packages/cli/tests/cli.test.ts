@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,7 +8,7 @@ import { dig, ENV, tempRoot } from "../../core/tests/pull-fixtures.ts";
 
 describe("runCli", () => {
   test("prints every accepted top-level command and exits 0 for --help, -h, and help", () => {
-    const cliEntry = path.resolve(import.meta.dir, "../src/index.ts");
+    const cliEntry = path.resolve(import.meta.dirname, "../src/index.ts");
     const cliSource = fs.readFileSync(cliEntry, "utf8");
     const runCliSource = cliSource.slice(
       cliSource.indexOf("export const runCli"),
@@ -83,7 +83,7 @@ describe("runCli", () => {
       const child = Bun.spawnSync(
         [
           process.execPath,
-          path.resolve(import.meta.dir, "../src/index.ts"),
+          path.resolve(import.meta.dirname, "../src/index.ts"),
           "sync",
           "--apply",
           "--private",

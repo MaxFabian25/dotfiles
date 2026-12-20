@@ -1,9 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const MISE = Bun.which("mise");
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

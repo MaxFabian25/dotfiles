@@ -1,6 +1,6 @@
 // The cases the Python read_page passed, with its fixtures and expected strings. Where the Python tests patched one
 // of the module's functions, these stand in for the same part through ReadPageParts.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -62,7 +62,7 @@ const AGENT_BROWSER =
 const OWN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const RUNTIME = { XDG_RUNTIME_DIR: "/run/user/1000" };
 const SOURCE = path.resolve(
-  import.meta.dir,
+  import.meta.dirname,
   "../src/browser-and-computer-use/scripts",
 );
 const posix = process.platform === "win32" ? test.skip : test;
@@ -1915,8 +1915,8 @@ describe("save", () => {
         expect(saved).toEqual(["01-example-com-a.txt"]);
         const page = fs.readFileSync(path.join(folder, saved[0] ?? ""), "utf8");
         expect(page).toContain("Compare the plans.");
-        expect(page).toStartWith(
-          "URL: https://example.com/a\nADDRESS: https://example.com/a\nTITLE: A page\n\n",
+        expect(page).toMatch(
+          /^URL: https:\/\/example\.com\/a\nADDRESS: https:\/\/example\.com\/a\nTITLE: A page\n\n/u,
         );
         expect(result.out).toBe(
           `${String(pageText(WINDOWS_TREE).length).padStart(7)} characters  https://example.com/a\n`,
@@ -2071,16 +2071,16 @@ describe("arguments", () => {
     );
     const result = await runMain(urls, {});
     expect(result.code).toBe(2);
-    expect(result.err).toEndWith(
-      "read_page.mjs: error: read at most 5 NYT pages per session\n",
+    expect(result.err).toMatch(
+      /read_page\.mjs: error: read at most 5 NYT pages per session\n$/u,
     );
   });
 
   test("needs a URL", async () => {
     const result = await runMain([], {});
     expect(result.code).toBe(2);
-    expect(result.err).toEndWith(
-      "read_page.mjs: error: the following arguments are required: urls\n",
+    expect(result.err).toMatch(
+      /read_page\.mjs: error: the following arguments are required: urls\n$/u,
     );
   });
 });

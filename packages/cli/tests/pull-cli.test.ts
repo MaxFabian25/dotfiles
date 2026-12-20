@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test, vi } from "vite-plus/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Schema } from "effect";
@@ -14,9 +14,9 @@ import {
   recordingBunSync,
 } from "../../core/tests/pull-fixtures.ts";
 
-setDefaultTimeout(60_000);
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-const CLI = path.resolve(import.meta.dir, "../src/index.ts");
+const CLI = path.resolve(import.meta.dirname, "../src/index.ts");
 const SYNC_ENTRY = "packages/cli/src/index.ts";
 const decodeEnding = Schema.decodeUnknownSync(Ending, {
   onExcessProperty: "error",
