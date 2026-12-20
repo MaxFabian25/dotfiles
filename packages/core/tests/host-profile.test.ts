@@ -35,7 +35,13 @@ import type {
   RuntimePin,
   Setup,
 } from "../src/index.ts";
-import { ENV, Pair, commit, fakeSync, listener } from "./pull-fixtures.ts";
+import {
+  ENV,
+  Pair,
+  commitRelease,
+  fakeSync,
+  listener,
+} from "./pull-fixtures.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const tempDirs: Array<string> = [];
@@ -740,7 +746,11 @@ describe("HostProfile gating across blockers", () => {
   test("pull skips cua-driver MCP server pointing when profile lacks cua capability", async () => {
     const p = new Pair();
     try {
-      commit(p.private, "config/cua-driver/mcp.toml", "wrapper = true\n");
+      commitRelease(
+        p.private,
+        "config/cua-driver/mcp.toml",
+        "wrapper = true\n",
+      );
       const sync = fakeSync(0);
       const heard = listener();
       const ending = await Effect.runPromise(
@@ -823,7 +833,6 @@ describe("public-only standalone mode and schedule", () => {
         schedule({
           root: p.public,
           privateRoot: null,
-          publicOnly: true,
           profile: "headless-linux",
           install: true,
           home: p.home,
@@ -844,13 +853,11 @@ describe("public-only standalone mode and schedule", () => {
         false,
       );
 
-      // With systemd available and privateRoot: null, schedule installs and forwards publicOnly + profile
       const sync2 = fakeSync(0);
       const ending2 = await Effect.runPromise(
         schedule({
           root: p.public,
           privateRoot: null,
-          publicOnly: true,
           profile: "headless-linux",
           install: true,
           home: p.home,
@@ -867,7 +874,6 @@ describe("public-only standalone mode and schedule", () => {
       );
       expect(ending2.exitCode).toBe(0);
       expect(sync2.requests[0]?.privateRoot).toBeNull();
-      expect(sync2.requests[0]?.publicOnly).toBe(true);
       expect(sync2.requests[0]?.profile).toBe("headless-linux");
     } finally {
       p.dispose();

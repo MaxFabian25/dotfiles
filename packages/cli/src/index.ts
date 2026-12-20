@@ -292,6 +292,7 @@ const runDrift = Effect.fn("runDrift")(function* (
 const SYNC_VALUE_FLAGS = new Set([
   "--public",
   "--private",
+  "--install-root",
   "--ending",
   "--profile",
 ]);
@@ -343,6 +344,13 @@ const runSync = Effect.fn("runSync")(function* (
 
   const applying = booleans.has("--apply");
   const candidate = booleans.has("--candidate");
+  const installRoot = values.get("--install-root");
+  if (installRoot !== undefined && (!applying || ending === undefined)) {
+    yield* Console.error(
+      "Sync stopped: --install-root requires --apply and --ending",
+    );
+    return 2;
+  }
   const assessment: { plan?: Plan } = {};
   const backups: Array<string> = [];
   const runEffect = Effect.gen(function* () {
@@ -361,8 +369,11 @@ const runSync = Effect.fn("runSync")(function* (
           : new DescriptionError({ problems: [errorMessage(error)] }),
     });
     const setup = yield* loadSetup(roots);
-    // The engine is the checkout whose setup this sync reads, as for drift.
-    const engineDir = path.dirname(path.resolve(roots.publicRoot));
+    // Pull reads a temporary release but builds plugins where the hosts can keep using them.
+    const engineDir =
+      installRoot === undefined
+        ? path.dirname(path.resolve(roots.publicRoot))
+        : path.resolve(installRoot);
     const deviceRoots = DeviceRoots.current({ engine: engineDir, env });
     const installed = deviceRoots.installedEngine();
     // A candidate's engine is not the one Claude installs from, so its plan also lists the plugin builds
@@ -1361,8 +1372,8 @@ const PULL_FLAGS: ScriptFlags = {
     "  --private PRIVATE",
     "  --public-only      suppress sibling private checkout auto-discovery",
     "  --profile PROFILE  select a host profile from setup/profiles/<id>.toml",
-    "  --update           fetch and fast-forward clean checkouts",
-    "  --apply            apply the verified device plan",
+    "  --update           fetch and fast-forward clean checkouts to origin/tested",
+    "  --apply            install only if each checkout matches origin/tested (use --update to fetch it)",
     "  --notes            list each of sync's notes in full instead of counting them",
     "  --wait WAIT        seconds to wait for another pull on this machine before stopping",
     "  --json             write only the ending to stdout, as one JSON document",
@@ -1394,11 +1405,27 @@ const runPull = Effect.fn("runPull")(function* (
   const wait =
     text === undefined ? LOCK_WAIT_SECONDS : (parseWaitSeconds(text) ?? 0);
   const runId = values.get("--run-id");
-  const ending = yield* pull({
-    root: resolved(values.get("--root") ?? ENGINE_ROOT),
+  const root = resolved(values.get("--root") ?? ENGINE_ROOT);
+  const { privateRoot: setup } = resolveRoots({
+    engineDir: root,
     privateRoot:
-      publicOnly || privateArg === undefined ? null : resolved(privateArg),
+      privateArg === undefined
+        ? undefined
+        : path.join(resolved(privateArg), "setup"),
     publicOnly,
+    env,
+  });
+  const privateSetup = setup === null ? null : path.resolve(root, setup);
+  if (privateSetup !== null && path.basename(privateSetup) !== "setup") {
+    const reason =
+      "AGENT_SETUP_PRIVATE must point to the private checkout's setup directory";
+    yield* Console.error(`Dotfiles pull stopped: ${reason}`);
+    return yield* finish(usageEnding("pull", reason), json);
+  }
+  const ending = yield* pull({
+    root,
+    privateRoot:
+      privateSetup === null ? null : resolved(path.dirname(privateSetup)),
     profile: values.get("--profile"),
     update: booleans.has("--update"),
     apply: booleans.has("--apply"),
@@ -1455,7 +1482,6 @@ const runSchedule = Effect.fn("runSchedule")(function* (
   const ending = yield* schedule({
     root: resolved(values.get("--root") ?? ENGINE_ROOT),
     privateRoot,
-    publicOnly: publicOnly || privateRoot === null,
     profile: values.get("--profile"),
     install: booleans.has("--install"),
     home: os.homedir(),

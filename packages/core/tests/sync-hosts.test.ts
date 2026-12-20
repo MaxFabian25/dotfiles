@@ -29,6 +29,7 @@ import {
   computeIntent,
   factKeyId,
   planExitCode,
+  requestOf,
 } from "../src/index.ts";
 import type {
   Detail,
@@ -315,6 +316,90 @@ describe("a kept-current plugin whose install fails", () => {
       read(path.join(f.roots.codexHome, "config.toml")),
     );
     expect(parsed).toEqual({ plugins: { "kit@personal": { enabled: false } } });
+  });
+});
+
+describe("Claude plugin inventory", () => {
+  function inventory(f: Fixture, paths: Readonly<Record<string, string>>) {
+    const installed = Object.entries(paths).map(([id, installPath]) => ({
+      id,
+      scope: "user",
+      installPath,
+      version: "1.0.0",
+      enabled: true,
+    }));
+    const listing = JSON.stringify({ installed, available: [] });
+    const script = write(
+      path.join(f.bin, "claude.js"),
+      `console.log(process.argv[2] === "--version" ? "2.1.353" : ${JSON.stringify(listing)});`,
+    );
+    const cli = [process.execPath, script];
+    return Effect.runPromise(
+      observeClaude(f.roots, cli, requestOf(new Map())).pipe(
+        Effect.provide(HOST_LAYERS),
+      ),
+    );
+  }
+
+  test("lists a local skill once as a loose skill, not an unpinned plugin", async () => {
+    const f = bare();
+    const skill = path.join(f.roots.claudeHome, "skills", "sample");
+    write(
+      path.join(skill, "SKILL.md"),
+      "---\nname: sample\ndescription: A local skill.\n---\nBody.\n",
+    );
+    const seen = await inventory(f, { "sample@skills-dir": skill });
+    expect(seen.unknown).toEqual([]);
+    expect(seen.offered.has("sample@skills-dir")).toBe(false);
+    expect([...seen.facts.values()].map(({ key }) => key)).toEqual([
+      {
+        host: "claude",
+        surface: "loose_skill",
+        subject: "{claude_home}/skills/sample",
+      },
+    ]);
+  });
+
+  test("still requires commits for marketplace installs and mismatched or missing skill folders", async () => {
+    const f = bare();
+    const skills = path.join(f.roots.claudeHome, "skills");
+    const sample = path.join(skills, "sample");
+    write(path.join(sample, "SKILL.md"), "---\nname: sample\n---\nBody.\n");
+    const registered = path.join(skills, "registered");
+    write(path.join(registered, "SKILL.md"), "---\nname: registered\n---\n");
+    const plugins = path.join(f.roots.claudeHome, "plugins");
+    const cache = path.join(plugins, "cache", "sample");
+    fs.mkdirSync(cache, { recursive: true });
+    write(
+      path.join(plugins, "installed_plugins.json"),
+      JSON.stringify({
+        plugins: {
+          "sample@market": [{ scope: "user", installPath: cache }],
+          "registered@skills-dir": [{ scope: "user", installPath: registered }],
+        },
+      }),
+    );
+    const seen = await inventory(f, {
+      "sample@market": cache,
+      "sample@skills-dir": cache,
+      "other@skills-dir": sample,
+      "missing@skills-dir": path.join(skills, "missing"),
+      "sample@another": sample,
+      "registered@skills-dir": registered,
+    });
+    const unpinned = seen.unknown.find(
+      (issue) => issue.reason === "no commit is recorded for these installs",
+    );
+    expect(unpinned?.subjects).toEqual(
+      new Set([
+        "sample@market",
+        "sample@skills-dir",
+        "other@skills-dir",
+        "missing@skills-dir",
+        "sample@another",
+        "registered@skills-dir",
+      ]),
+    );
   });
 });
 

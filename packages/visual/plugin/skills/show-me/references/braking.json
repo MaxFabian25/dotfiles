@@ -1,0 +1,11 @@
+{
+  "model": {
+    "_tag": "Braking",
+    "startsKmh": [
+      72,
+      90
+    ],
+    "reactionS": 1,
+    "brakingMps2": 10
+  }
+}

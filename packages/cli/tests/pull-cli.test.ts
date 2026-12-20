@@ -5,8 +5,10 @@ import { Effect, Schema } from "effect";
 import { Ending } from "@dotfiles/core";
 import { runCli } from "../src/index.ts";
 import {
+  clone,
   commit,
   ENV,
+  gitIn,
   Pair,
   readPullRun,
   recordingBunSync,
@@ -25,6 +27,19 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
     Effect.runPromise(
       Effect.gen(function* () {
         expect(yield* runCli(["pull", "--bogus"])).toBe(2);
+        expect(yield* runCli(["sync", "--apply", "--install-root", "/p"])).toBe(
+          2,
+        );
+        expect(
+          yield* runCli([
+            "sync",
+            "--check",
+            "--ending",
+            "/r",
+            "--install-root",
+            "/p",
+          ]),
+        ).toBe(2);
         for (const refused of ["nan", "-1", "inf", "Infinity"]) {
           expect(yield* runCli(["pull", "--wait", refused])).toBe(2);
         }
@@ -44,11 +59,15 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
 });
 
 describe("dotfiles pull argument parsing", () => {
-  const ending = (args: ReadonlyArray<string>, home: string) => {
+  const ending = (
+    args: ReadonlyArray<string>,
+    home: string,
+    env: Readonly<Record<string, string>> = {},
+  ) => {
     const child = Bun.spawnSync(
       [process.execPath, CLI, "pull", "--json", ...args],
       {
-        env: { ...ENV, HOME: home, USERPROFILE: home },
+        env: { ...ENV, HOME: home, USERPROFILE: home, ...env },
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -57,6 +76,180 @@ describe("dotfiles pull argument parsing", () => {
     expect(child.exitCode).toBe(read.exitCode);
     return read;
   };
+
+  for (const source of ["sibling", "environment"] as const) {
+    test(`pull verifies the ${source} checkout and records the private revision it installs`, () => {
+      const pair = new Pair();
+      try {
+        const seen = path.join(pair.root, "sync-args.json");
+        commit(
+          pair.publicOrigin,
+          SYNC_ENTRY,
+          recordingBunSync(
+            0,
+            `const setup = process.argv[process.argv.indexOf("--private") + 1];
+             fs.writeFileSync(${JSON.stringify(seen)}, fs.readFileSync(setup + "/rules/example"));`,
+          ),
+        );
+        gitIn(pair.public, "pull", "-q", "--ff-only");
+        pair.setTested(pair.privateOrigin, pair.privateInitial);
+        const newer = commit(pair.privateOrigin, "setup/rules/example", "next");
+        const tree = clone(
+          pair.root,
+          pair.privateOrigin,
+          source === "sibling" ? "dotfiles-private" : "another-checkout",
+        );
+        const setup = path.join(tree, "setup");
+        const env = {
+          AGENT_SETUP_PRIVATE: source === "environment" ? setup : "",
+          DOTFILES_PUBLIC_ONLY: "",
+        };
+        const args = ["--root", pair.public, "--apply"];
+        for (const update of [[], ["--update"]]) {
+          const stopped = ending([...args, ...update], pair.home, env);
+          expect(stopped.exitCode).toBe(3);
+          expect(stopped.stop).toContain("origin/tested");
+          expect(fs.existsSync(seen)).toBe(false);
+          expect(fs.existsSync(pair.receipt)).toBe(false);
+        }
+        pair.setTested(pair.privateOrigin, newer);
+        expect(ending([...args, "--update"], pair.home, env).exitCode).toBe(0);
+        expect(fs.readFileSync(seen, "utf8")).toBe("next");
+        expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject(
+          {
+            private: newer,
+          },
+        );
+      } finally {
+        pair.dispose();
+      }
+    });
+  }
+
+  test("pull refuses an ambiguous private path unless public-only is explicit", () => {
+    const pair = new Pair();
+    try {
+      const env = {
+        AGENT_SETUP_PRIVATE: pair.private,
+        DOTFILES_PUBLIC_ONLY: "",
+      };
+      const args = ["--root", pair.public, "--apply"];
+      const refused = ending(args, pair.home, env);
+      expect(refused.exitCode).toBe(2);
+      expect(refused.stop).toContain("AGENT_SETUP_PRIVATE");
+      expect(fs.existsSync(pair.receipt)).toBe(false);
+      const seen = path.join(pair.root, "public-only.json");
+      commit(
+        pair.publicOrigin,
+        SYNC_ENTRY,
+        recordingBunSync(
+          0,
+          `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)));`,
+        ),
+      );
+      const explicit = ending(
+        [...args, "--update", "--public-only"],
+        pair.home,
+        env,
+      );
+      expect(explicit.exitCode).toBe(0);
+      const flags = Schema.decodeUnknownSync(Schema.Array(Schema.String), {
+        onExcessProperty: "error",
+      })(JSON.parse(fs.readFileSync(seen, "utf8")));
+      expect(flags).toContain("--public-only");
+      expect(flags).not.toContain("--private");
+      expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject({
+        private: null,
+      });
+    } finally {
+      pair.dispose();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "pull installs twice through the registered checkout and refuses a different one",
+    () => {
+      const pair = new Pair();
+      try {
+        commit(pair.publicOrigin, ".gitignore", "claude/\n");
+        commit(
+          pair.publicOrigin,
+          "setup/setup.toml",
+          "schema = 1\npublic = true\n",
+        );
+        commit(pair.privateOrigin, "setup/rules/AGENTS.md", "Released.\n");
+        commit(
+          pair.publicOrigin,
+          SYNC_ENTRY,
+          `const child = Bun.spawnSync([process.execPath, ${JSON.stringify(CLI)}, ...process.argv.slice(2)], {stdio: ["ignore", "inherit", "inherit"]});
+           process.exit(child.exitCode ?? 1);`,
+        );
+        const host = path.join(pair.home, "host");
+        fs.mkdirSync(path.join(pair.home, ".codex"), { recursive: true });
+        fs.writeFileSync(
+          host,
+          `#!/bin/sh\necho '{"installed":[],"available":[]}'\n`,
+          { mode: 0o700 },
+        );
+        fs.writeFileSync(
+          path.join(pair.home, ".codex", "config.toml"),
+          "[features]\nremote_plugin = false\n",
+        );
+        const registry = path.join(
+          pair.home,
+          ".claude",
+          "plugins",
+          "known_marketplaces.json",
+        );
+        fs.mkdirSync(path.dirname(registry), { recursive: true });
+        const register = (engine: string) => {
+          const folder = path.join(engine, "claude");
+          fs.writeFileSync(
+            registry,
+            JSON.stringify({
+              "personal-collections": {
+                source: { source: "directory", path: folder },
+                installLocation: folder,
+              },
+            }),
+          );
+        };
+        const install = (...args: string[]) =>
+          ending(
+            [
+              "--root",
+              pair.public,
+              "--private",
+              pair.private,
+              "--apply",
+              ...args,
+            ],
+            pair.home,
+            { CODEX_CLI: host, CLAUDE_CLI: host },
+          );
+        register(pair.public);
+        const first = install("--update", "--run-id", "registered");
+        expect(first.exitCode).toBe(0);
+        expect(readPullRun(pair, "registered")).toMatchObject({
+          configApplied: true,
+        });
+        const rules = path.join(pair.home, ".codex", "AGENTS.md");
+        expect(fs.readFileSync(rules, "utf8")).toBe("Released.\n");
+        expect(install().exitCode).toBe(0);
+        register(path.join(pair.root, "another"));
+        expect(install("--run-id", "other").exitCode).toBe(3);
+        const refused = readPullRun(pair, "other");
+        if (refused.status === "running") {
+          throw new Error("the pull exited without finishing its receipt");
+        }
+        expect(refused.summary).toContain(
+          "this device installs from the checkout",
+        );
+      } finally {
+        pair.dispose();
+      }
+    },
+  );
 
   test("a usage error exits 2 and is named one, and --help exits 0", () => {
     const pair = new Pair();
@@ -235,12 +428,16 @@ describe("dotfiles pull end to end", () => {
     const pair = new Pair();
     try {
       const seen = path.join(pair.root, "sync-argv.json");
+      const inputs = path.join(pair.root, "sync-inputs.json");
       const nextCommit = commit(
         pair.publicOrigin,
         SYNC_ENTRY,
         recordingBunSync(
           0,
-          `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)), "utf8");`,
+          `import * as path from "node:path";
+           const read = (flag, name) => fs.readFileSync(path.join(process.argv[process.argv.indexOf(flag) + 1], "..", name), "utf8");
+           fs.writeFileSync(${JSON.stringify(inputs)}, JSON.stringify([read("--public", "content"), read("--private", "note")]));
+           fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)), "utf8");`,
         ),
       );
       const privateCommit = commit(
@@ -283,12 +480,10 @@ describe("dotfiles pull end to end", () => {
       })(JSON.parse(fs.readFileSync(seen, "utf8")));
       expect(args[0]).toBe("sync");
       expect(args).toContain("--apply");
-      expect(args[args.indexOf("--public") + 1]).toBe(
-        path.join(pair.public, "setup"),
-      );
-      expect(args[args.indexOf("--private") + 1]).toBe(
-        path.join(pair.private, "setup"),
-      );
+      expect(JSON.parse(fs.readFileSync(inputs, "utf8"))).toEqual([
+        "first",
+        "next private release",
+      ]);
       expect(pair.head(pair.public)).toBe(nextCommit);
       expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject({
         public: nextCommit,

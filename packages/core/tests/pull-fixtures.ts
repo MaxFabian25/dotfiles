@@ -73,6 +73,18 @@ export function commit(root: string, name: string, text: string): string {
   return gitIn(root, "rev-parse", "HEAD");
 }
 
+function markReleased(root: string): void {
+  const origin = gitIn(root, "remote", "get-url", "origin");
+  gitIn(origin, "pull", "-q", "--ff-only", root, "HEAD");
+  gitIn(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  gitIn(root, "update-ref", "refs/remotes/origin/tested", "HEAD");
+}
+
+export function commitRelease(root: string, name: string, text: string): void {
+  commit(root, name, text);
+  markReleased(root);
+}
+
 export function clone(root: string, source: string, name: string): string {
   const folder = path.join(root, name);
   // A CRLF checkout would look locally edited on Windows.
@@ -80,7 +92,8 @@ export function clone(root: string, source: string, name: string): string {
   return folder;
 }
 
-/** The public and private pair a pull installs from, each a clone of an origin with one commit. */
+/** The public and private pair a pull installs from, each a clone of an origin with one commit. Every commit on main
+ * counts as tested at once, until a test calls setTested. */
 export class Pair {
   readonly root = tempRoot();
   readonly publicOrigin = repository(this.root, "public-origin");
@@ -91,12 +104,32 @@ export class Pair {
     "release.toml",
     `public_commit = "${this.initial}"\n`,
   );
-  readonly public = clone(this.root, this.publicOrigin, "public");
-  readonly private = clone(this.root, this.privateOrigin, "private");
+  readonly public: string;
+  readonly private: string;
   readonly home = path.join(this.root, "home");
   readonly state = path.join(this.home, ".local", "state", "dotfiles");
   readonly receipt = path.join(this.state, "last-applied.json");
   readonly runs = path.join(this.state, "pull-runs");
+
+  constructor() {
+    for (const origin of [this.publicOrigin, this.privateOrigin]) {
+      gitIn(origin, "symbolic-ref", "refs/heads/tested", "refs/heads/main");
+    }
+    this.public = clone(this.root, this.publicOrigin, "public");
+    this.private = clone(this.root, this.privateOrigin, "private");
+  }
+
+  /** Point an origin's tested branch at one commit, or remove it. */
+  setTested(origin: string, at: string | null): void {
+    gitIn(
+      origin,
+      "update-ref",
+      "--no-deref",
+      ...(at === null
+        ? ["-d", "refs/heads/tested"]
+        : ["refs/heads/tested", at]),
+    );
+  }
 
   head(tree: string): string {
     return gitIn(tree, "rev-parse", "HEAD");
@@ -226,8 +259,7 @@ export function dig(value: unknown, ...keys: ReadonlyArray<string>): unknown {
   return at;
 }
 
-/** Commit the removal of a file from a checkout, so that a pull still finds the checkout clean. */
-export function removeCommitted(root: string, name: string): void {
+export function releaseRemoval(root: string, name: string): void {
   gitIn(root, "rm", "-q", name);
   gitIn(
     root,
@@ -239,4 +271,5 @@ export function removeCommitted(root: string, name: string): void {
     "-qm",
     "remove",
   );
+  markReleased(root);
 }
