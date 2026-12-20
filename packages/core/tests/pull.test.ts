@@ -143,6 +143,25 @@ describe("update", () => {
     expect(fs.readFileSync(unrelated, "utf8")).toBe("local task");
   });
 
+  test("a release respects the checkout's own filename rules in both repositories", async () => {
+    const p = pair();
+    const publicHead = commit(p.publicOrigin, "content", "second");
+    const privateHead = commit(p.privateOrigin, "editor/settings", "released");
+    fs.appendFileSync(path.join(p.private, ".git/info/exclude"), "\neditor/\n");
+    const local = path.join(p.private, "editor/Settings");
+    const incoming = path.join(p.private, "editor/settings");
+    fs.mkdirSync(path.dirname(local));
+    fs.writeFileSync(local, "draft");
+    const sameFile = fs.existsSync(incoming);
+    const outcome = await run(update(p.public, p.private, { env: ENV }));
+    expect(fs.readFileSync(local, "utf8")).toBe("draft");
+    expect([p.head(p.public), p.head(p.private)]).toEqual(
+      sameFile ? [p.initial, p.privateInitial] : [publicHead, privateHead],
+    );
+    if (sameFile) expect(failure(outcome)).toContain("editor");
+    else expect(fs.readFileSync(incoming, "utf8")).toBe("released");
+  });
+
   test("a release cannot replace an ignored file with a directory or a directory with a file", async () => {
     for (const [local, incoming] of [
       ["scratch", "scratch/settings"],

@@ -588,6 +588,34 @@ const releases = Effect.fnUntraced(function* (
   return { public: publicCommit, private: privateCommit };
 });
 
+// Let each checkout's filesystem decide which spellings share a file.
+// Stop at the first blocking file or link, without following a link outside the checkout.
+function occupiedPath(tree: string, name: string) {
+  const ids: Array<string> = [];
+  let current = tree;
+  for (const component of name.split("/").filter(Boolean)) {
+    current = path.join(current, component);
+    const entry = fs.lstatSync(current, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (!entry) return [];
+    ids.push(`${String(entry.dev)}:${String(entry.ino)}`);
+    if (!entry.isDirectory()) break;
+  }
+  const last = ids.at(-1);
+  return last ? [{ name, ids, last }] : [];
+}
+
+const occupiedPaths = (tree: string, names: string) =>
+  Effect.try({
+    try: () => names.split("\0").flatMap((name) => occupiedPath(tree, name)),
+    catch: (cause) =>
+      new PullError({
+        message: `${tree}: could not check release paths: ${osErrorText(cause)}`,
+      }),
+  });
+
 const checkNewPaths = Effect.fnUntraced(function* (
   tree: string,
   head: string,
@@ -608,32 +636,24 @@ const checkNewPaths = Effect.fnUntraced(function* (
     ],
     options,
   );
-  if (!added) return;
-  const files = new Set(added.split("\0").filter(Boolean));
-  const parents = new Set<string>();
-  const roots = new Set<string>();
-  for (const file of files) {
-    let name = file;
-    while (name.includes("/")) {
-      name = path.posix.dirname(name);
-      parents.add(name);
-    }
-    roots.add(name);
-  }
-  // Without --exclude-standard, Git lists ignored files too. Limit the walk to
-  // roots that gain a file so ordinary pulls can leave dependency caches alone.
+  const incoming = yield* occupiedPaths(tree, added);
+  if (incoming.length === 0) return;
+  // Include ignored files. Collapse untracked directories such as dependency caches.
   const others = yield* git(
     tree,
-    ["--literal-pathspecs", "ls-files", "--others", "-z", "--", ...roots],
+    ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"],
     options,
   );
-  for (const local of others.split("\0")) {
-    let name = local;
-    while (!files.has(name) && name.includes("/"))
-      name = path.posix.dirname(name);
-    if (files.has(name) || parents.has(local)) {
+  const local = yield* occupiedPaths(tree, others);
+  const untracked = new Set(local.map((file) => file.last));
+  const containsLocal = new Set(local.flatMap((file) => file.ids));
+  for (const file of incoming) {
+    if (
+      containsLocal.has(file.last) ||
+      file.ids.some((id) => untracked.has(id))
+    ) {
       return yield* new PullError({
-        message: `${tree}: the release would overwrite ${local}; move it aside and retry. No checkout was advanced`,
+        message: `${tree}: the release would overwrite local work at ${file.name}; move it aside and retry. No checkout was advanced`,
       });
     }
   }
