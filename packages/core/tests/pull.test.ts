@@ -2298,11 +2298,15 @@ describe("pull", () => {
 
   describe("the check of the installed tools", () => {
     const SCRIPT = "scripts/check-installed.ts";
-    const checkFile = (p: Pair) => path.join(p.state, "installed-check.json");
+    const checkFile = (p: Pair) => path.join(p.state, "last-tool-check.json");
     const readCheck = (p: Pair): unknown =>
       JSON.parse(fs.readFileSync(checkFile(p), "utf8"));
     const findings = (value: unknown) =>
       `console.log(${JSON.stringify(JSON.stringify(value))});\n`;
+    const publishBeforeExit = (p: Pair) =>
+      `await Bun.write(${JSON.stringify(path.join(p.state, "installed-check.json"))}, JSON.stringify({
+        public: process.argv[3], private: process.argv[4], at: new Date().toISOString(), broken: [], unclear: [],
+      }));\n`;
     const stepsOf = (ending: Ending) => ending.steps.map(({ step }) => step);
 
     test("the installed release decides which check runs even if the checkout moves during installation", async () => {
@@ -2518,6 +2522,12 @@ describe("pull", () => {
           script: 'console.error("no such module"); process.exit(1);\n',
           why: "no such module",
         },
+        {
+          script:
+            publishBeforeExit(p) +
+            'console.error("late crash"); process.exit(1);\n',
+          why: "late crash",
+        },
         { script: 'console.log("hello");\n', why: "exited 0 without findings" },
         {
           script: findings({ summary: "busy", broken: [], unclear: "viewer" }),
@@ -2544,6 +2554,17 @@ describe("pull", () => {
           outcome: "failed",
           detail: why,
         });
+        if (why === "late crash") {
+          const early: unknown = JSON.parse(
+            fs.readFileSync(path.join(p.state, "installed-check.json"), "utf8"),
+          );
+          expect(early).toMatchObject({
+            public: p.head(p.public),
+            private: p.head(p.private),
+            broken: [],
+            unclear: [],
+          });
+        }
         expect(heard.err).toContain(`Installed tools not checked: ${why}`);
         expect(heard.err.join("\n")).not.toContain("Installed tool broken");
         expect(fs.existsSync(p.receipt)).toBe(true);
@@ -2566,6 +2587,7 @@ describe("pull", () => {
           [
             'import * as fs from "node:fs";',
             `process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(${JSON.stringify(closed)}, ""); process.exit(143); }, 300));`,
+            publishBeforeExit(p),
             `fs.writeFileSync(${JSON.stringify(started)}, "");`,
             "await Bun.sleep(120_000);",
           ].join("\n"),

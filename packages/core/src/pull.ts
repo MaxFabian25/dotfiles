@@ -1532,7 +1532,9 @@ function installedCheckFor(options: PullOptions, release: ReleaseCommits) {
   if (!isFile(script)) {
     return null;
   }
-  const file = path.join(stateFolder(options.home), "installed-check.json");
+  // A checker can write installed-check.json before failing. Only the pull
+  // publishes a result after the process has exited.
+  const file = path.join(stateFolder(options.home), "last-tool-check.json");
   const record = Effect.fnUntraced(function* (
     findings: typeof InstalledCheckOutput.Type | null,
   ) {
