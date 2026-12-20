@@ -306,6 +306,10 @@ describe("update", () => {
       expect(
         failure(await run(update(p.public, p.private, { env: ENV }))),
       ).toContain(`${where}, and a pull installs main`);
+      const stopped = await runPull(p, { apply: true });
+      expect(stopped.stop).toContain(`${where}, and a pull installs main`);
+      expect(stopped.steps.map((step) => step.step)).not.toContain("sync");
+      expect(fs.existsSync(p.receipt)).toBe(false);
       expect([p.head(p.public), p.head(p.private)]).toEqual([
         p.initial,
         privateHead,
@@ -2176,6 +2180,7 @@ describe("the Bun sync step", () => {
       "--public",
       path.join(root, "setup"),
       "--check",
+      "--public-only",
       "--ending",
     ]
       .map(repr)
@@ -2241,10 +2246,10 @@ describe("the Bun sync step", () => {
     args = kept();
     expect(args[0]).toBe("sync");
     expect(
-      ["--check", "--apply", "--private", "--notes"].map((flag) =>
-        args.includes(flag),
+      ["--check", "--apply", "--private", "--notes", "--public-only"].map(
+        (flag) => args.includes(flag),
       ),
-    ).toEqual([true, false, false, false]);
+    ).toEqual([true, false, false, false, true]);
     fs.rmSync(root, { recursive: true, force: true });
   });
 

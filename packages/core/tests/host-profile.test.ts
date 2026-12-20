@@ -833,7 +833,6 @@ describe("public-only standalone mode and schedule", () => {
         schedule({
           root: p.public,
           privateRoot: null,
-          publicOnly: true,
           profile: "headless-linux",
           install: true,
           home: p.home,
@@ -854,13 +853,11 @@ describe("public-only standalone mode and schedule", () => {
         false,
       );
 
-      // With systemd available and privateRoot: null, schedule installs and forwards publicOnly + profile
       const sync2 = fakeSync(0);
       const ending2 = await Effect.runPromise(
         schedule({
           root: p.public,
           privateRoot: null,
-          publicOnly: true,
           profile: "headless-linux",
           install: true,
           home: p.home,
@@ -877,7 +874,6 @@ describe("public-only standalone mode and schedule", () => {
       );
       expect(ending2.exitCode).toBe(0);
       expect(sync2.requests[0]?.privateRoot).toBeNull();
-      expect(sync2.requests[0]?.publicOnly).toBe(true);
       expect(sync2.requests[0]?.profile).toBe("headless-linux");
     } finally {
       p.dispose();

@@ -1394,11 +1394,27 @@ const runPull = Effect.fn("runPull")(function* (
   const wait =
     text === undefined ? LOCK_WAIT_SECONDS : (parseWaitSeconds(text) ?? 0);
   const runId = values.get("--run-id");
-  const ending = yield* pull({
-    root: resolved(values.get("--root") ?? ENGINE_ROOT),
+  const root = resolved(values.get("--root") ?? ENGINE_ROOT);
+  const { privateRoot: setup } = resolveRoots({
+    engineDir: root,
     privateRoot:
-      publicOnly || privateArg === undefined ? null : resolved(privateArg),
+      privateArg === undefined
+        ? undefined
+        : path.join(resolved(privateArg), "setup"),
     publicOnly,
+    env,
+  });
+  const privateSetup = setup === null ? null : path.resolve(root, setup);
+  if (privateSetup !== null && path.basename(privateSetup) !== "setup") {
+    const reason =
+      "AGENT_SETUP_PRIVATE must point to the private checkout's setup directory";
+    yield* Console.error(`Dotfiles pull stopped: ${reason}`);
+    return yield* finish(usageEnding("pull", reason), json);
+  }
+  const ending = yield* pull({
+    root,
+    privateRoot:
+      privateSetup === null ? null : resolved(path.dirname(privateSetup)),
     profile: values.get("--profile"),
     update: booleans.has("--update"),
     apply: booleans.has("--apply"),
@@ -1455,7 +1471,6 @@ const runSchedule = Effect.fn("runSchedule")(function* (
   const ending = yield* schedule({
     root: resolved(values.get("--root") ?? ENGINE_ROOT),
     privateRoot,
-    publicOnly: publicOnly || privateRoot === null,
     profile: values.get("--profile"),
     install: booleans.has("--install"),
     home: os.homedir(),

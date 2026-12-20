@@ -341,7 +341,11 @@ on `main` are waiting for tests. If either checkout is already ahead of `origin/
 moving either checkout. A dirty checkout, another branch, a local commit or a missing `tested` branch also
 stops the update.
 
-`pull --apply` requires each clean checkout to match its `origin/tested` commit on `origin/main`. Without
+`pull` uses the private checkout you name with `--private`. If you omit that flag, it looks for the
+setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`.
+`--public-only` skips both. The check, installation, and receipt use the same checkouts.
+
+`pull --apply` requires each checkout to be clean, on `main`, and at its `origin/tested` commit on `origin/main`. Without
 `--update`, the command checks the local copies of those refs from the last fetch. If you have already pulled
 a newer commit by hand, wait for the full run to pass and use `pull --update --apply` again.
 

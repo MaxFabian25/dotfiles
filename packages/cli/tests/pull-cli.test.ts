@@ -5,8 +5,10 @@ import { Effect, Schema } from "effect";
 import { Ending } from "@dotfiles/core";
 import { runCli } from "../src/index.ts";
 import {
+  clone,
   commit,
   ENV,
+  gitIn,
   Pair,
   readPullRun,
   recordingBunSync,
@@ -44,11 +46,15 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
 });
 
 describe("dotfiles pull argument parsing", () => {
-  const ending = (args: ReadonlyArray<string>, home: string) => {
+  const ending = (
+    args: ReadonlyArray<string>,
+    home: string,
+    env: Readonly<Record<string, string>> = {},
+  ) => {
     const child = Bun.spawnSync(
       [process.execPath, CLI, "pull", "--json", ...args],
       {
-        env: { ...ENV, HOME: home, USERPROFILE: home },
+        env: { ...ENV, HOME: home, USERPROFILE: home, ...env },
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -57,6 +63,84 @@ describe("dotfiles pull argument parsing", () => {
     expect(child.exitCode).toBe(read.exitCode);
     return read;
   };
+
+  for (const source of ["sibling", "environment"] as const) {
+    test(`pull verifies the ${source} checkout and records the private revision it installs`, () => {
+      const pair = new Pair();
+      try {
+        const seen = path.join(pair.root, "sync-args.json");
+        commit(
+          pair.publicOrigin,
+          SYNC_ENTRY,
+          recordingBunSync(
+            0,
+            `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)));`,
+          ),
+        );
+        gitIn(pair.public, "pull", "-q", "--ff-only");
+        pair.setTested(pair.privateOrigin, pair.privateInitial);
+        const newer = commit(pair.privateOrigin, "setup/rules/example", "next");
+        const tree = clone(
+          pair.root,
+          pair.privateOrigin,
+          source === "sibling" ? "dotfiles-private" : "another-checkout",
+        );
+        const setup = path.join(tree, "setup");
+        const env = {
+          AGENT_SETUP_PRIVATE: source === "environment" ? setup : "",
+          DOTFILES_PUBLIC_ONLY: "",
+        };
+        const args = ["--root", pair.public, "--apply"];
+        for (const update of [[], ["--update"]]) {
+          const stopped = ending([...args, ...update], pair.home, env);
+          expect(stopped.exitCode).toBe(3);
+          expect(stopped.stop).toContain("origin/tested");
+          expect(fs.existsSync(seen)).toBe(false);
+          expect(fs.existsSync(pair.receipt)).toBe(false);
+        }
+        pair.setTested(pair.privateOrigin, newer);
+        expect(ending([...args, "--update"], pair.home, env).exitCode).toBe(0);
+        const flags = Schema.decodeUnknownSync(Schema.Array(Schema.String), {
+          onExcessProperty: "error",
+        })(JSON.parse(fs.readFileSync(seen, "utf8")));
+        expect(flags[flags.indexOf("--private") + 1]).toBe(setup);
+        expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject(
+          {
+            private: newer,
+          },
+        );
+      } finally {
+        pair.dispose();
+      }
+    });
+  }
+
+  test("pull refuses an ambiguous private path unless public-only is explicit", () => {
+    const pair = new Pair();
+    try {
+      const env = {
+        AGENT_SETUP_PRIVATE: pair.private,
+        DOTFILES_PUBLIC_ONLY: "",
+      };
+      const args = ["--root", pair.public, "--apply"];
+      const refused = ending(args, pair.home, env);
+      expect(refused.exitCode).toBe(2);
+      expect(refused.stop).toContain("AGENT_SETUP_PRIVATE");
+      expect(fs.existsSync(pair.receipt)).toBe(false);
+      commit(pair.publicOrigin, SYNC_ENTRY, recordingBunSync(0));
+      const explicit = ending(
+        [...args, "--update", "--public-only"],
+        pair.home,
+        env,
+      );
+      expect(explicit.exitCode).toBe(0);
+      expect(JSON.parse(fs.readFileSync(pair.receipt, "utf8"))).toMatchObject({
+        private: null,
+      });
+    } finally {
+      pair.dispose();
+    }
+  });
 
   test("a usage error exits 2 and is named one, and --help exits 0", () => {
     const pair = new Pair();

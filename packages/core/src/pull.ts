@@ -165,7 +165,6 @@ export interface Say {
 export interface SyncRequest {
   readonly root: string;
   readonly privateRoot: string | null;
-  readonly publicOnly?: boolean | undefined;
   readonly profile?: string | undefined;
   readonly state: string;
   readonly apply: boolean;
@@ -272,9 +271,7 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
     path.join(request.root, "setup"),
     request.apply ? "--apply" : "--check",
     ...(request.privateRoot === null
-      ? request.publicOnly
-        ? ["--public-only"]
-        : []
+      ? ["--public-only"]
       : ["--private", path.join(request.privateRoot, "setup")]),
     ...(request.profile !== undefined ? ["--profile", request.profile] : []),
     ...(request.notes ? ["--notes"] : []),
@@ -496,6 +493,19 @@ const testedCommit = Effect.fnUntraced(function* (
   return tested;
 });
 
+const mainHead = Effect.fnUntraced(function* (
+  tree: string,
+  options: GitOptions,
+) {
+  const branch = yield* git(tree, ["branch", "--show-current"], options);
+  if (branch !== "main") {
+    return yield* new PullError({
+      message: `${tree}: is on ${branch === "" ? "no branch" : branch}, and a pull installs main; run \`git switch main\` there before retrying`,
+    });
+  }
+  return yield* git(tree, ["rev-parse", "HEAD"], options);
+});
+
 /** Fast-forward both checkouts to origin/tested and say what main holds back.
  *
  * The private checkout is fetched first. Private CI tests with the public tested branch, so the public tested fetched
@@ -520,13 +530,7 @@ export const update = Effect.fn("update")(function* (
         message: `${tree}: local changes; pull left all checkouts untouched`,
       });
     }
-    const branch = yield* git(tree, ["branch", "--show-current"], options);
-    if (branch !== "main") {
-      return yield* new PullError({
-        message: `${tree}: is on ${branch === "" ? "no branch" : branch}, and a pull installs main; run \`git switch main\` there; pull left all checkouts untouched`,
-      });
-    }
-    heads.set(tree, yield* git(tree, ["rev-parse", "HEAD"], options));
+    heads.set(tree, yield* mainHead(tree, options));
   }
   for (const tree of [...roots].reverse()) {
     yield* (options.fetch ?? fetchOrigin)(tree, options);
@@ -558,7 +562,7 @@ export const update = Effect.fn("update")(function* (
     }
   }
   for (const tree of roots) {
-    const head = yield* git(tree, ["rev-parse", "HEAD"], options);
+    const head = yield* mainHead(tree, options);
     const dirty = yield* git(
       tree,
       ["status", "--porcelain", "--untracked-files=normal"],
@@ -769,7 +773,6 @@ export const withPullLock = <A, E, R>(
 export interface PullOptions {
   readonly root: string;
   readonly privateRoot: string | null;
-  readonly publicOnly?: boolean | undefined;
   readonly profile?: string | undefined;
   readonly resolvedProfile?: HostProfile | undefined;
   readonly update: boolean;
@@ -1574,7 +1577,6 @@ export const pull = (options: PullOptions) =>
           syncEnding = yield* sync.run({
             root: options.root,
             privateRoot: options.privateRoot,
-            ...(options.publicOnly ? { publicOnly: true } : {}),
             ...(options.profile !== undefined
               ? { profile: options.profile }
               : {}),
@@ -1892,8 +1894,11 @@ const releaseCommits = Effect.fnUntraced(function* (
   gitOptions: GitOptions,
 ) {
   const revision = Effect.fnUntraced(function* (tree: string) {
-    const head = yield* git(tree, ["rev-parse", "HEAD"], gitOptions);
-    if (options.apply && head !== (yield* testedCommit(tree, gitOptions))) {
+    if (!options.apply) {
+      return yield* git(tree, ["rev-parse", "HEAD"], gitOptions);
+    }
+    const head = yield* mainHead(tree, gitOptions);
+    if (head !== (yield* testedCommit(tree, gitOptions))) {
       return yield* new PullError({
         message: `${tree}: HEAD must match origin/tested to install. Run pull with --update after the full run on main passes.`,
       });
