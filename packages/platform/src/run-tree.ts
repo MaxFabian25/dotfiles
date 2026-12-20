@@ -151,9 +151,23 @@ async function bytesOf(
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** Run a command to its end, as Python's portable.run_tree does: on POSIX it leads a session of its own, so a Ctrl+C
- * in its terminal reaches only the caller, and the time limit stops every process in that session. */
-export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
+interface Caller {
+  signal: number | null;
+  readonly stopped: Promise<void>;
+}
+
+const runCommand = Effect.fnUntraced(function* (
+  request: TreeRequest,
+  caller: Caller,
+) {
+  if (caller.signal !== null) {
+    return yield* Effect.failCause(
+      Cause.annotate(
+        Cause.interrupt(),
+        Context.make(Runtime.InterruptExitCode, 128 + caller.signal),
+      ),
+    );
+  }
   const command = [...request.cmd];
   const spawned = yield* Effect.try({
     try: () =>
@@ -173,33 +187,13 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
   });
   const graceMs =
     process.platform === "win32" ? 0 : (request.graceSeconds ?? 0) * 1000;
-  let ending = Promise.resolve();
+  let ending: Promise<void> | null = null;
   const end = () => {
-    ending = endTree(spawned, graceMs);
-  };
-  const listeners: Array<readonly [string, () => void]> = [];
-  // The signal that stopped the command on the caller's behalf, which the command's own end then does not report.
-  const caller: { signal: number | null } = { signal: null };
-  const { promise: callerStopped, resolve: stopForCaller } =
-    Promise.withResolvers<void>();
-  if (request.stopWithCaller === true) {
-    const ignored = ignoredSignals();
-    for (const [name, number] of STOP_SIGNALS) {
-      if (
-        ignored.has(number) ||
-        (process.platform === "win32" && number !== 2)
-      ) {
-        continue;
-      }
-      const listener = () => {
-        caller.signal = number;
-        end();
-        stopForCaller();
-      };
-      process.on(name, listener);
-      listeners.push([name, listener]);
+    if (spawned.exitCode !== null || spawned.signalCode !== null) {
+      return;
     }
-  }
+    ending ??= endTree(spawned, graceMs);
+  };
   const finished = Effect.tryPromise({
     try: async (signal) => {
       signal.addEventListener("abort", end, { once: true });
@@ -210,11 +204,11 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
       ]);
       // After the caller's stop, as Python's run_tree waits, at most 5 seconds for the command to end, since a process
       // that left its session can hold its output open.
-      const stoppedEarly = callerStopped.then(() =>
-        Promise.race([spawned.exited, Bun.sleep(graceMs + 5000)]).then(
-          () => null,
-        ),
-      );
+      const stoppedEarly = caller.stopped.then(async () => {
+        end();
+        await Promise.race([spawned.exited, Bun.sleep(graceMs + 5000)]);
+        return null;
+      });
       const outcome = await Promise.race([ended, stoppedEarly]);
       if (outcome === null) {
         return null;
@@ -233,21 +227,13 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
         message: error instanceof Error ? error.message : String(error),
       }),
     // The time limit and an interrupted caller end here. Without the wait, the caller could exit before the stop.
-  }).pipe(Effect.onInterrupt(() => Effect.promise(() => ending)));
-  const seconds = request.timeoutSeconds;
-  const outcome = yield* (
-    seconds === undefined
-      ? Effect.asSome(finished)
-      : Effect.timeoutOption(finished, seconds * 1000)
-  ).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        for (const [name, listener] of listeners) {
-          process.off(name, listener);
-        }
-      }),
-    ),
+  }).pipe(
+    Effect.onInterrupt(() => Effect.promise(() => ending ?? Promise.resolve())),
   );
+  const seconds = request.timeoutSeconds;
+  const outcome = yield* seconds === undefined
+    ? Effect.asSome(finished)
+    : Effect.timeoutOption(finished, seconds * 1000);
   if (Option.isNone(outcome)) {
     // A process can take a moment to end after the kill, and until then it holds its working folder.
     yield* Effect.tryPromise({
@@ -270,4 +256,38 @@ export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
     );
   }
   return outcome.value;
+});
+
+/** Run a command to its end, as Python's portable.run_tree does: on POSIX it leads a session of its own, so a Ctrl+C
+ * in its terminal reaches only the caller, and the time limit stops every process in that session. */
+export const runTree = Effect.fn("runTree")(function* (request: TreeRequest) {
+  const listeners: Array<readonly [string, () => void]> = [];
+  const { promise: stopped, resolve } = Promise.withResolvers<void>();
+  const caller: Caller = { signal: null, stopped };
+  if (request.stopWithCaller === true) {
+    const ignored = ignoredSignals();
+    for (const [name, number] of STOP_SIGNALS) {
+      if (
+        ignored.has(number) ||
+        (process.platform === "win32" && number !== 2)
+      ) {
+        continue;
+      }
+      const listener = () => {
+        caller.signal = number;
+        resolve();
+      };
+      process.on(name, listener);
+      listeners.push([name, listener]);
+    }
+  }
+  return yield* runCommand(request, caller).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        for (const [name, listener] of listeners) {
+          process.off(name, listener);
+        }
+      }),
+    ),
+  );
 });
