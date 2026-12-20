@@ -144,7 +144,7 @@ describe("runTree", () => {
     const tidyingUp = (dir: string, onTerm: string) => [
       "sh",
       "-c",
-      `trap '${onTerm}' TERM; : > "${dir}/started"; while :; do sleep 0.05; done`,
+      `trap '${onTerm}' TERM; : > "${dir}/started"; while test -d "${dir}"; do sleep 0.05; done`,
     ];
     const tidies = (dir: string) =>
       tidyingUp(dir, `sleep 0.3; : > "${dir}/tidied"; exit 0`);
@@ -199,26 +199,42 @@ describe("runTree", () => {
       }
     }, 30_000);
 
-    test("lets the command tidy up before a caller that gets a signal exits, longer than the 5 seconds without one", async () => {
+    test("a signal during startup lets the command finish six seconds of cleanup before the caller exits", async () => {
       const dir = makeTempDir("dotfiles-run-tree-");
+      const resume = path.join(dir, "resume");
       const caller = [
         `const { Effect, Runtime } = require("effect");`,
         `const { runTree } = require(${JSON.stringify(path.resolve(import.meta.dirname, "../src/run-tree.ts"))});`,
+        `const fs = require("node:fs");`,
+        `const spawn = Bun.spawn;`,
+        `Bun.spawn = (...args) => {`,
+        `  const child = spawn(...args);`,
+        `  const deadline = Date.now() + 30_000;`,
+        `  while (!fs.existsSync(${JSON.stringify(resume)}) && Date.now() < deadline) Bun.sleepSync(5);`,
+        `  return child;`,
+        `};`,
         `const run = runTree({ cmd: ${JSON.stringify(tidyingUp(dir, `sleep 6; : > "${dir}/tidied"; exit 0`))}, stopWithCaller: true, graceSeconds: 20 });`,
-        `Effect.runPromiseExit(run).then((exit) => Runtime.defaultTeardown(exit, (code) => process.exit(code)));`,
+        `const release = Effect.sync(() => fs.writeFileSync(${JSON.stringify(path.join(dir, "released"))}, ""));`,
+        `Effect.runPromiseExit(run.pipe(Effect.ensuring(release))).then((exit) => Runtime.defaultTeardown(exit, (code) => process.exit(code)));`,
       ].join("\n");
       const child = Bun.spawn([bun, "-e", caller], {
         cwd: path.resolve(import.meta.dirname, "../../.."),
         stdout: "ignore",
-        stderr: "ignore",
+        stderr: "inherit",
+        timeout: 50_000,
+        killSignal: "SIGKILL",
       });
       try {
         await waitForStart(dir);
+        expect(fs.existsSync(path.join(dir, "started"))).toBe(true);
         child.kill("SIGTERM");
+        fs.writeFileSync(resume, "");
         expect(await child.exited).toBe(143);
         expect(fs.existsSync(path.join(dir, "tidied"))).toBe(true);
+        expect(fs.existsSync(path.join(dir, "released"))).toBe(true);
       } finally {
         child.kill("SIGKILL");
+        await child.exited;
         removeTempDir(dir);
       }
     }, 60_000);
@@ -250,12 +266,23 @@ describe("runTree", () => {
     }, 30_000);
   });
 
-  test("a command that cannot start is a typed failure", async () => {
+  test("a command that cannot start reports a typed failure and leaves signal handlers alone", async () => {
+    const listeners = () =>
+      (["SIGHUP", "SIGINT", "SIGTERM"] as const).map((name) =>
+        process.listeners(name),
+      );
+    const before = listeners();
     const outcome = await Effect.runPromise(
       withTempDirEffect("dotfiles-run-tree-", (dir) =>
-        Effect.result(runTree({ cmd: [path.join(dir, "no-such-program")] })),
+        Effect.result(
+          runTree({
+            cmd: [path.join(dir, "no-such-program")],
+            stopWithCaller: true,
+          }),
+        ),
       ),
     );
+    expect(listeners()).toEqual(before);
     expect(Result.isFailure(outcome)).toBe(true);
     if (Result.isFailure(outcome)) {
       expect(outcome.failure._tag).toBe("TreeSpawnError");
