@@ -318,6 +318,47 @@ describe("a kept-current plugin whose install fails", () => {
   });
 });
 
+test("Claude counts a plugin loaded from the skills directory once and still requires marketplace commits", async () => {
+  const f = bare();
+  const local = path.join(f.roots.claudeHome, "skills", "helper");
+  write(path.join(local, ".claude-plugin", "plugin.json"), '{"name":"helper"}');
+  const cached = path.join(f.roots.claudeHome, "plugins", "cache", "other");
+  write(path.join(cached, ".claude-plugin", "plugin.json"), '{"name":"other"}');
+  const installed = [
+    { id: "helper@skills-dir", installPath: local },
+    { id: "other@skills-dir", installPath: cached },
+    { id: "helper@community", installPath: local },
+  ].map((plugin) => ({
+    ...plugin,
+    version: "1.0.0",
+    enabled: true,
+    scope: "user",
+  }));
+  const inventory = JSON.stringify({ installed, available: [] });
+  const script = write(
+    path.join(f.bin, "claude.js"),
+    `console.log(process.argv[2] === "--version" ? "2.1.0" : ${JSON.stringify(inventory)});`,
+  );
+  const observed = await Effect.runPromise(
+    observeClaude(f.roots, [process.execPath, script], {
+      trees: new Set(),
+      skills: new Set(),
+      disables: new Set(),
+      everything: false,
+    }).pipe(Effect.provide(HOST_LAYERS)),
+  );
+  expect(observed.unknown.map((row) => row.subjects)).toEqual([
+    new Set(["other@skills-dir", "helper@community"]),
+  ]);
+  expect([...observed.facts.values()].map((fact) => fact.key)).toEqual([
+    {
+      host: "claude",
+      surface: "loose_skill",
+      subject: "{claude_home}/skills/helper",
+    },
+  ]);
+});
+
 describe("a Claude native plugin whose commit moves without a version bump", () => {
   class InstallProbe extends HostApply {
     runInstall(identity: string): void {

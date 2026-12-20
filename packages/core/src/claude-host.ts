@@ -806,6 +806,19 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       `${String(scoped)} project-scoped installs`,
     );
   }
+  yield* observeLoose(
+    seen,
+    path.join(roots.claudeHome, "skills"),
+    (_childPath, name) => !name.startsWith(".") && name !== "synced",
+    treeOptions,
+  );
+  user = user.filter(({ id, installPath }) => {
+    const [, marketplace] = splitPluginId(id);
+    if (marketplace !== "skills-dir") return true;
+    const key = seen.key("loose_skill", roots.tokens(installPath));
+    return !seen.facts.has(factKeyId(key));
+  });
+
   const offered = new Set<string>([
     ...inventory.map((p) => p.id),
     ...availableIds,
@@ -1232,13 +1245,6 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       }
     }
   }
-
-  yield* observeLoose(
-    seen,
-    path.join(roots.claudeHome, "skills"),
-    (_childPath, name) => !name.startsWith(".") && name !== "synced",
-    treeOptions,
-  );
 
   const rulesPath = path.join(roots.claudeHome, "CLAUDE.md");
   const rulesRes = readFileBytesSafe(rulesPath);
