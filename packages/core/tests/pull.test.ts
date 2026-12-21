@@ -18,7 +18,7 @@ import {
   withPullLock,
 } from "../src/index.ts";
 import type { SyncRequest } from "../src/index.ts";
-import { quoteCommandArg } from "../src/pull.ts";
+import { pruneStaleIsolatedNodeModules, quoteCommandArg } from "../src/pull.ts";
 import {
   commit,
   commitRelease,
@@ -3436,5 +3436,278 @@ describe("the Bun sync step", () => {
     expect(homeFailEnding.steps.some(({ step }) => step === "agent-bun")).toBe(
       false,
     );
+  });
+
+  test("pruneStaleIsolatedNodeModules removes only undeclared .bun symlinks and their .bin shims, and fails closed on incomplete manifests", () => {
+    const dir = tempRoot();
+    try {
+      const linkType: "junction" | "dir" =
+        process.platform === "win32" ? "junction" : "dir";
+      const nm = path.join(dir, "node_modules");
+      const bunStore = path.join(nm, ".bun");
+      const binDir = path.join(nm, ".bin");
+      fs.mkdirSync(path.join(dir, "packages", "app"), { recursive: true });
+      fs.mkdirSync(path.join(dir, "packages", "ws-extra"), { recursive: true });
+      fs.mkdirSync(binDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({
+          name: "repo-root",
+          workspaces: ["packages/*"],
+          dependencies: {
+            effect: "4.2.1",
+            "@effect/platform-bun": "4.2.1",
+          },
+          devDependencies: {
+            "effect-config": "1.0.0",
+          },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(dir, "packages", "app", "package.json"),
+        JSON.stringify({
+          name: "@repo/app",
+          dependencies: { "ws-dep": "1.0.0" },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(dir, "packages", "ws-extra", "package.json"),
+        JSON.stringify({ name: "ws-extra" }),
+      );
+
+      const makeBunPkg = (storeKey: string, pkgName: string) => {
+        const target = path.join(bunStore, storeKey, "node_modules", pkgName);
+        fs.mkdirSync(target, { recursive: true });
+        return target;
+      };
+      const linkPkg = (pkgName: string, target: string) => {
+        const dest = path.join(nm, ...pkgName.split("/"));
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const rel =
+          process.platform === "win32"
+            ? target
+            : path.relative(path.dirname(dest), target);
+        fs.symlinkSync(rel, dest, linkType);
+      };
+
+      // Declared packages (must survive)
+      linkPkg("effect", makeBunPkg("effect@4.2.1", "effect"));
+      linkPkg(
+        "@effect/platform-bun",
+        makeBunPkg("@effect+platform-bun@4.2.1", "@effect/platform-bun"),
+      );
+      linkPkg(
+        "effect-config",
+        makeBunPkg("effect-config@1.0.0", "effect-config"),
+      );
+      linkPkg("ws-dep", makeBunPkg("ws-dep@1.0.0", "ws-dep"));
+
+      // Stale undeclared packages pointing into .bun (must be pruned)
+      linkPkg("typescript", makeBunPkg("typescript@7.0.2", "typescript"));
+      linkPkg("oxlint", makeBunPkg("oxlint@1.97.0", "oxlint"));
+      linkPkg(
+        "@effect/tsgo",
+        makeBunPkg("@effect+tsgo@0.77.1", "@effect/tsgo"),
+      );
+      linkPkg(
+        "@oxlint/binding",
+        makeBunPkg("@oxlint+binding@1.97.0", "@oxlint/binding"),
+      );
+
+      // Dangling stale symlink whose .bun target was already removed (must still be pruned on POSIX)
+      const danglingTarget = path.join(
+        bunStore,
+        "oxlint-tsgolint@7.0.2009",
+        "node_modules",
+        "oxlint-tsgolint",
+      );
+      if (process.platform !== "win32") {
+        fs.symlinkSync(
+          path.relative(nm, danglingTarget),
+          path.join(nm, "oxlint-tsgolint"),
+        );
+      } else {
+        linkPkg(
+          "oxlint-tsgolint",
+          makeBunPkg("oxlint-tsgolint@7.0.2009", "oxlint-tsgolint"),
+        );
+      }
+
+      // Non-.bun entries (real folder + external symlink: must never be pruned)
+      fs.mkdirSync(path.join(nm, "manual-dir"), { recursive: true });
+      const externalTarget = path.join(dir, "external-pkg");
+      fs.mkdirSync(externalTarget, { recursive: true });
+      fs.symlinkSync(
+        process.platform === "win32"
+          ? externalTarget
+          : path.relative(nm, externalTarget),
+        path.join(nm, "external-link"),
+        linkType,
+      );
+
+      // .bin shims (POSIX symlinks)
+      if (process.platform !== "win32") {
+        fs.symlinkSync(
+          "../effect-config/dist/effect-tsgo.js",
+          path.join(binDir, "effect-tsgo"),
+        );
+        fs.symlinkSync("../typescript/bin/tsc", path.join(binDir, "tsc"));
+        fs.symlinkSync("../oxlint/bin/oxlint", path.join(binDir, "oxlint"));
+        fs.symlinkSync(
+          "../oxlint-tsgolint/bin/tsgolint.js",
+          path.join(binDir, "tsgolint"),
+        );
+        fs.symlinkSync(
+          "../@oxlint/binding/bin/bind.js",
+          path.join(binDir, "oxlint-bind"),
+        );
+      }
+
+      const pruned = pruneStaleIsolatedNodeModules(dir, nm);
+      expect(pruned).toEqual([
+        "@effect/tsgo",
+        "@oxlint/binding",
+        "oxlint",
+        "oxlint-tsgolint",
+        "typescript",
+      ]);
+
+      // Declared and non-.bun entries survived
+      expect(fs.existsSync(path.join(nm, "effect"))).toBe(true);
+      expect(fs.existsSync(path.join(nm, "@effect", "platform-bun"))).toBe(
+        true,
+      );
+      expect(fs.existsSync(path.join(nm, "effect-config"))).toBe(true);
+      expect(fs.existsSync(path.join(nm, "ws-dep"))).toBe(true);
+      expect(fs.existsSync(path.join(nm, "manual-dir"))).toBe(true);
+      expect(fs.existsSync(path.join(nm, "external-link"))).toBe(true);
+
+      // Stale symlinks and empty @oxlint scope dir are gone; .bun store targets stay untouched
+      expect(fs.lstatSync(path.join(nm, "@effect")).isDirectory()).toBe(true);
+      expect(fs.existsSync(path.join(nm, "@oxlint"))).toBe(false);
+      expect(fs.existsSync(path.join(nm, "typescript"))).toBe(false);
+      expect(fs.existsSync(path.join(nm, "oxlint"))).toBe(false);
+      expect(fs.existsSync(path.join(nm, "oxlint-tsgolint"))).toBe(false);
+      expect(
+        fs.existsSync(
+          path.join(bunStore, "typescript@7.0.2", "node_modules", "typescript"),
+        ),
+      ).toBe(true);
+
+      if (process.platform !== "win32") {
+        expect(
+          fs.lstatSync(path.join(binDir, "effect-tsgo")).isSymbolicLink(),
+        ).toBe(true);
+        expect(fs.existsSync(path.join(binDir, "tsc"))).toBe(false);
+        expect(fs.existsSync(path.join(binDir, "oxlint"))).toBe(false);
+        expect(fs.existsSync(path.join(binDir, "tsgolint"))).toBe(false);
+        expect(fs.existsSync(path.join(binDir, "oxlint-bind"))).toBe(false);
+      }
+
+      // Repeat call is a no-op
+      expect(pruneStaleIsolatedNodeModules(dir, nm)).toEqual([]);
+
+      // Fail-closed checks: add another stale link, then break manifest/workspace
+      linkPkg("stale-pkg", makeBunPkg("stale-pkg@1.0.0", "stale-pkg"));
+      fs.writeFileSync(path.join(dir, "package.json"), "{invalid json");
+      expect(pruneStaleIsolatedNodeModules(dir, nm)).toEqual([]);
+      expect(fs.existsSync(path.join(nm, "stale-pkg"))).toBe(true);
+
+      // Negated workspace pattern fails closed
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({
+          name: "repo-root",
+          workspaces: ["packages/*", "!packages/ws-extra"],
+          dependencies: { effect: "4.2.1" },
+        }),
+      );
+      expect(pruneStaleIsolatedNodeModules(dir, nm)).toEqual([]);
+      expect(fs.existsSync(path.join(nm, "stale-pkg"))).toBe(true);
+
+      // Zero declared dependencies fails closed
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name: "repo-root" }),
+      );
+      expect(pruneStaleIsolatedNodeModules(dir, nm)).toEqual([]);
+      expect(fs.existsSync(path.join(nm, "stale-pkg"))).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("syncBunDeps prunes stale isolated links and re-runs install even when the bun.lock stamp already matches", async () => {
+    const p = pair();
+    const linkType: "junction" | "dir" =
+      process.platform === "win32" ? "junction" : "dir";
+    commitRelease(p.private, ".gitignore", "node_modules/\n");
+    commitRelease(
+      p.private,
+      "package.json",
+      JSON.stringify({
+        name: "priv",
+        dependencies: { effect: "4.2.1" },
+      }) + "\n",
+    );
+    commitRelease(p.private, "bun.lock", '{"lockfileVersion":1,"priv":1}\n');
+
+    const installs: Array<string> = [];
+    const fakeInstallDeps = (root: string, label: "public" | "private") =>
+      Effect.sync(() => {
+        installs.push(`${label}:${root}`);
+        fs.mkdirSync(path.join(root, "node_modules", ".bun"), {
+          recursive: true,
+        });
+      });
+
+    // Initial pull records stamp
+    const first = await runPull(p, {
+      apply: true,
+      installDeps: fakeInstallDeps,
+    });
+    expect(first.exitCode).toBe(0);
+    expect(installs.length).toBe(1);
+
+    // Plant a stale undeclared .bun symlink while bun.lock is unchanged
+    const nm = path.join(p.private, "node_modules");
+    const staleTarget = path.join(
+      nm,
+      ".bun",
+      "oxlint-tsgolint@7.0.2009",
+      "node_modules",
+      "oxlint-tsgolint",
+    );
+    fs.mkdirSync(staleTarget, { recursive: true });
+    fs.symlinkSync(
+      process.platform === "win32"
+        ? staleTarget
+        : path.relative(nm, staleTarget),
+      path.join(nm, "oxlint-tsgolint"),
+      linkType,
+    );
+
+    // Pull must prune the stale link and re-run installDeps despite unchanged bun.lock
+    installs.length = 0;
+    const repair = await runPull(p, {
+      apply: true,
+      installDeps: fakeInstallDeps,
+    });
+    expect(repair.exitCode).toBe(0);
+    expect(installs.length).toBe(1);
+    expect(fs.existsSync(path.join(nm, "oxlint-tsgolint"))).toBe(false);
+    const step = repair.steps.find(({ step: s }) => s === "bun-deps-private");
+    expect(step?.outcome).toBe("done");
+    expect(step?.detail).toContain("pruned 1 stale isolated link");
+
+    // Next pull skips cleanly now that stale link is gone
+    installs.length = 0;
+    const cleanRun = await runPull(p, {
+      apply: true,
+      installDeps: fakeInstallDeps,
+    });
+    expect(cleanRun.exitCode).toBe(0);
+    expect(installs).toEqual([]);
   });
 });
