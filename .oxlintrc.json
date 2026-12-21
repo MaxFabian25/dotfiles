@@ -1,6 +1,9 @@
 {
   "$schema": "./node_modules/effect-config/dist/effect-tsgo/oxlint-schema.json",
   "extends": ["./node_modules/effect-config/oxlint/base.json"],
+  "rules": {
+    "no-unused-private-class-members": "off"
+  },
   "ignorePatterns": [
     "packages/prose/eval/tasks/**",
     "packages/prose/node_modules/**",
