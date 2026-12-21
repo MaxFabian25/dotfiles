@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { runTree } from "@dotfiles/platform";
+import { decodeJson, runTree } from "@dotfiles/platform";
 import { Clock, Effect, Result } from "effect";
 import { isPlainRecord, nativeCliEnvironment } from "../host-state.ts";
 import { errorCodeOf, osErrorText, utf8, whileHeld } from "../portable.ts";
@@ -69,7 +69,7 @@ function readJsonRecord(filePath: string): Record<string, unknown> | null {
     if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
       return null;
     }
-    const parsed: unknown = JSON.parse(
+    const parsed: unknown = decodeJson(
       utf8(new Uint8Array(fs.readFileSync(filePath))),
     );
     return isPlainRecord(parsed) ? parsed : null;

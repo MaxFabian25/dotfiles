@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect } from "effect";
 import {
   ALIGNED_MARKETPLACE,
@@ -212,7 +213,7 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
       });
     }
     const manifestData: unknown = yield* Effect.try({
-      try: (): unknown => JSON.parse(readUtf8Strict(manifestPath)),
+      try: (): unknown => decodeJson(readUtf8Strict(manifestPath)),
       catch: (error) =>
         new UnreadError({
           message: `Cannot read native marketplace ${name}: ${errorMessage(error)}`,
@@ -479,7 +480,7 @@ function readJsonOptional(filePath: string): Record<string, unknown> {
     return {};
   }
   try {
-    const parsed: unknown = JSON.parse(readUtf8Strict(filePath));
+    const parsed: unknown = decodeJson(readUtf8Strict(filePath));
     return isPlainRecord(parsed) ? parsed : {};
   } catch {
     return {};
@@ -509,7 +510,7 @@ function readAlignedEntrySafe(
       );
     }
     const loaded = resolveLoadedDir(catalogs, identity, alignedDir);
-    const manifest: unknown = JSON.parse(
+    const manifest: unknown = decodeJson(
       readUtf8Strict(path.join(loaded, ".claude-plugin", "plugin.json")),
     );
     if (
@@ -559,7 +560,7 @@ function readAlignmentExcludedSafe(alignmentPath: string):
       readonly error: unknown;
     } {
   try {
-    const parsed: unknown = JSON.parse(readUtf8Strict(alignmentPath));
+    const parsed: unknown = decodeJson(readUtf8Strict(alignmentPath));
     const rawExcluded = isPlainRecord(parsed)
       ? parsed["excludedSkillNames"]
       : [];
@@ -734,7 +735,7 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
     Effect.tap((stdout) =>
       Effect.try({
         try: () => {
-          const parsed: unknown = JSON.parse(stdout);
+          const parsed: unknown = decodeJson(stdout);
           if (
             !isPlainRecord(parsed) ||
             !Array.isArray(parsed["installed"]) ||

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { encodeCanonicalJson } from "@dotfiles/platform";
+import { decodeJson, encodeCanonicalJson } from "@dotfiles/platform";
 import type { DigestCache, SnapshotOptions } from "@dotfiles/platform";
 import { Data, Effect, Schema } from "effect";
 import { which } from "./which.ts";
@@ -616,7 +616,7 @@ export class DeviceRoots {
         "plugins",
         "known_marketplaces.json",
       );
-      const raw: unknown = JSON.parse(fs.readFileSync(registryPath, "utf8"));
+      const raw: unknown = decodeJson(fs.readFileSync(registryPath, "utf8"));
       if (!isPlainRecord(raw)) {
         return undefined;
       }
@@ -686,7 +686,7 @@ export class DeviceRoots {
     }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(new TextDecoder("utf-8").decode(data));
+      parsed = decodeJson(new TextDecoder("utf-8").decode(data));
     } catch {
       return this.neutralBytes(data);
     }

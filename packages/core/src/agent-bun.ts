@@ -2,7 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { runTree, writeAtomicFileSync } from "@dotfiles/platform";
+import { decodeJson, runTree, writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect, Predicate, Result, Schema } from "effect";
 import { compareCodeUnits } from "./host-state.ts";
 import { errorCodeOf, osErrorText, utf8 } from "./portable.ts";
@@ -230,7 +230,7 @@ function parseJsonObjectFile(
 ): Effect.Effect<Record<string, unknown>, AgentBunError> {
   return Effect.try({
     try: () => {
-      const parsed: unknown = JSON.parse(
+      const parsed: unknown = decodeJson(
         utf8(new Uint8Array(fs.readFileSync(filePath))),
       );
       if (!isRecordObject(parsed)) {
@@ -252,7 +252,7 @@ function isOwnedShimDirectory(subpathDir: string): boolean {
     return false;
   }
   try {
-    const parsed: unknown = JSON.parse(
+    const parsed: unknown = decodeJson(
       utf8(new Uint8Array(fs.readFileSync(pkgJsonPath))),
     );
     return isRecordObject(parsed) && parsed[AGENT_BUN_SHIM_MARKER] === true;
@@ -544,7 +544,7 @@ function checkDeclaredDepsReady(
     }
     let parsed: Record<string, unknown>;
     try {
-      const raw: unknown = JSON.parse(
+      const raw: unknown = decodeJson(
         utf8(new Uint8Array(fs.readFileSync(pkgJsonPath))),
       );
       if (!isRecordObject(raw)) {
@@ -678,7 +678,7 @@ export const syncAgentBun = Effect.fn("syncAgentBun")(function* (
   });
   const parsedPkg = yield* Effect.try({
     try: () => {
-      const parsed: unknown = JSON.parse(utf8(pkgBytes));
+      const parsed: unknown = decodeJson(utf8(pkgBytes));
       if (!isRecordObject(parsed)) {
         throw new Error("JSON root must be an object");
       }

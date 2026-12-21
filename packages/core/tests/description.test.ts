@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isolatedGitEnv, withTempDirEffect } from "@dotfiles/platform/testing";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import {
   DescriptionError,
   REPLACEMENT_EXCEPTION_MESSAGE,
@@ -25,6 +25,11 @@ const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const PUBLIC_SETUP = path.join(REPO_ROOT, "setup");
 
 const withTempDir = withTempDirEffect;
+
+class MissingKeyError extends Schema.TaggedError<
+  MissingKeyError,
+  { readonly brand: unique symbol }
+>()("MissingKeyError", { message: Schema.String }) {}
 
 function writeMinimalPublicRoot(dir: string): void {
   fs.mkdirSync(path.join(dir, "packages"), { recursive: true });
@@ -587,7 +592,9 @@ describe("description loader, validator, and renderer", () => {
           expect(addedKeys.length).toBe(1);
           const addedKey = addedKeys[0];
           if (addedKey === undefined) {
-            throw new Error("expected one added replacement key");
+            return yield* new MissingKeyError({
+              message: "expected one added replacement key",
+            });
           }
           expect(
             checkReplacementExceptions(addedSetup, baseSetup, {
@@ -748,7 +755,9 @@ describe("description loader, validator, and renderer", () => {
           expect(keys.length).toBe(1);
           const key = keys[0];
           if (key === undefined) {
-            throw new Error("expected one replacement key");
+            return yield* new MissingKeyError({
+              message: "expected one replacement key",
+            });
           }
           fs.writeFileSync(
             excPath,

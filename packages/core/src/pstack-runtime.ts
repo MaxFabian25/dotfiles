@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Option, Schema } from "effect";
 import { isPlainRecord, nativeCliEnvironment } from "./host-state.ts";
 import { discoverWindowsCodexAppCli } from "./drift.ts";
@@ -399,7 +400,7 @@ export async function runCodexAppServerRpc(options: {
       }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(trimmed);
+        parsed = decodeJson(trimmed);
       } catch {
         continue;
       }

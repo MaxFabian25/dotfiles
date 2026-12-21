@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
 import type { TriggerQuery } from "./codex-triggers.ts";
 import { TriggerQueryListSchema } from "./codex-triggers.ts";
@@ -98,7 +99,7 @@ export function readSessionModel(homeDir: string = os.homedir()): string {
       path.join(homeDir, ".claude", "settings.json"),
       "utf-8",
     );
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = decodeJson(raw);
     if (isPlainRecord(parsed)) {
       const model = parsed["model"];
       if (typeof model === "string" && model.length > 0) {
@@ -223,7 +224,7 @@ export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(function* (
             }
             let event: unknown;
             try {
-              event = JSON.parse(next.value);
+              event = decodeJson(next.value);
             } catch {
               continue;
             }
@@ -277,7 +278,7 @@ export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(function* (
             } else if (kind === "content_block_stop" && currentTool !== null) {
               if (currentTool === "Skill") {
                 try {
-                  const decoded: unknown = JSON.parse(partialJson);
+                  const decoded: unknown = decodeJson(partialJson);
                   const skillName =
                     isPlainRecord(decoded) &&
                     typeof decoded["skill"] === "string"
@@ -396,7 +397,7 @@ export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
 
     const rawJson: unknown = yield* Effect.try({
       try: (): unknown =>
-        JSON.parse(fs.readFileSync(options.queriesPath, "utf-8")),
+        decodeJson(fs.readFileSync(options.queriesPath, "utf-8")),
       catch: (error) =>
         new SessionFailedError({
           message: `Cannot read queries ${options.queriesPath}: ${error instanceof Error ? error.message : String(error)}`,
