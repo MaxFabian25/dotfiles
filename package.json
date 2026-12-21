@@ -36,7 +36,7 @@
   "devDependencies": {
     "@effect/vitest": "4.2.1",
     "@types/bun": "1.5.0",
-    "effect-config": "github:MaxFabian25/effect-config#942bcd40dfd8efa8300242b4b8bda2bcb65415e9",
+    "effect-config": "github:MaxFabian25/effect-config#63dcd1cec7e0389fd7b323517c4a898d7492c295",
     "exceljs": "4.4.0"
   },
   "packageManager": "bun@1.5.0",
