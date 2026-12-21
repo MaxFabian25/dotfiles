@@ -600,6 +600,75 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     }
   });
 
+  test("OpenCode keeps lead-qualified native seats and skips prefixed Antigravity seats", async () => {
+    const tmp = makeTempDir("dotfiles-oc-antigravity-seats-");
+    try {
+      const privateRoot = path.join(tmp, "setup");
+      const config = path.join(tmp, "config");
+      fs.mkdirSync(privateRoot);
+      fs.mkdirSync(path.join(config, "opencode"), { recursive: true });
+      fs.mkdirSync(path.join(config, "pstack"));
+      fs.writeFileSync(
+        path.join(config, "opencode", "setup.toml"),
+        'enabled = true\nbaseline = "codex"\n',
+      );
+      fs.writeFileSync(
+        path.join(config, "pstack", "models.md"),
+        [
+          "## codex",
+          "swarm workers: gpt-5@high",
+          "## claude-code",
+          "swarm workers: opus@high",
+          "## opencode",
+          "feature, refactoring (Opus lead): opus@high",
+          "swarm workers (Opus lead): opus@xhigh",
+          "swarm workers (Astra lead): antigravity:gemini-4-neon@high, antigravity:gemini-4-neon@xhigh",
+        ].join("\n"),
+      );
+      const setup = await Effect.runPromise(
+        loadSetup({
+          publicRoot: path.resolve(import.meta.dir, "../../../setup"),
+          privateRoot,
+        }),
+      );
+      const plan = planProjection({
+        kind: "opencode",
+        setup,
+        roots: DeviceRoots.current({
+          home: path.join(tmp, "home"),
+          engine: tmp,
+        }),
+        platform: "linux",
+      });
+      const item = plan?.configurations.find((c) => c.name === "opencode");
+      if (!item || !ConfigurationItem.$is("JsonConfiguration")(item)) {
+        throw new Error("expected an OpenCode JSON configuration");
+      }
+
+      const rendered = patchFields(null, item.fields, "json");
+      const fields = readFields(rendered, [["agents"]], "json");
+      const agents = fields.get(fieldPathKey(["agents"]))?.value;
+      expect(agents).toMatchObject({
+        "pstack-opus-high": {
+          model: "anthropic-api/claude-opus-5-5#high",
+        },
+        "pstack-opus-xhigh": {
+          model: "anthropic-api/claude-opus-5-5#xhigh",
+        },
+        "comment-sicko": {
+          model: "anthropic-api/claude-opus-5-5#high",
+        },
+      });
+      const renderedText = new TextDecoder().decode(rendered);
+      expect(renderedText).toContain("feature, refactoring (Opus lead)");
+      expect(renderedText).toContain("swarm workers (Opus lead)");
+      expect(renderedText).not.toContain("gemini-4-neon");
+      expect(patchFields(rendered, item.fields, "json")).toBe(rendered);
+    } finally {
+      removeTempDir(tmp);
+    }
+  });
+
   test("planProjection and materialiseProjection project both OpenCode and Antigravity through one engine", () => {
     const tmp = makeTempDir("dotfiles-proj-");
     try {
