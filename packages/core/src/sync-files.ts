@@ -363,6 +363,41 @@ function decoded(data: Uint8Array, dropBom: boolean): string {
   );
 }
 
+const PYTHON_CACHE = "__pycache__";
+
+/** Human-readable text for what a write step raises (OS error text or error message). */
+export function failureText(error: unknown): string {
+  if (errorCodeOf(error) !== "") {
+    return osErrorText(error);
+  }
+  if (typeof error === "object" && error !== null && "message" in error) {
+    return String(error.message);
+  }
+  return String(error);
+}
+
+/** Copy a directory tree without Python caches, preserving file bytes and permissions. */
+export function copyTree(source: string, destination: string): void {
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.mkdirSync(destination);
+  for (const name of fs.readdirSync(source)) {
+    if (name === PYTHON_CACHE) {
+      continue;
+    }
+    const from = path.join(source, name);
+    const to = path.join(destination, name);
+    const stat = fs.statSync(from);
+    if (stat.isDirectory()) {
+      copyTree(from, to);
+    } else {
+      // Read and written, not copied by the system, so a copy stopped part-way leaves a short file.
+      fs.writeFileSync(to, fs.readFileSync(from));
+      fs.chmodSync(to, stat.mode & 0o7777);
+    }
+  }
+  fs.chmodSync(destination, fs.statSync(source).mode & 0o7777);
+}
+
 /** The backup folder of a run that writes the device's own files: CODEX_HOME/sync-backups/dotfiles/<UTC stamp>. */
 export function backupDirectory(
   roots: DeviceRoots,

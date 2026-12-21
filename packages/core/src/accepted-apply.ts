@@ -61,7 +61,6 @@ import {
   HELD_RETRIES,
   StillHeldError,
   errorCodeOf,
-  osErrorText,
   stagingFolder,
   whileHeld,
 } from "./portable.ts";
@@ -75,11 +74,18 @@ import {
 } from "./json-io.ts";
 import { BuildError } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
-import { ChangedDuringWriteError, FilesError, followed } from "./sync-files.ts";
+import {
+  ChangedDuringWriteError,
+  FilesError,
+  copyTree,
+  failureText,
+  followed,
+} from "./sync-files.ts";
 import type { Files } from "./sync-files.ts";
-import type { HostPlan } from "./sync-hosts.ts";
+import type { HostPlan } from "./host-plan.ts";
 
-const PYTHON_CACHE = "__pycache__";
+export { copyTree, failureText } from "./sync-files.ts";
+
 // The manifests Codex 0.171.0-alpha.12 reads a plugin's version from: the root plugin.json when it
 // names an Agent Plugins schema, otherwise the first of the other three.
 const MANIFESTS = [
@@ -218,40 +224,6 @@ export function isWriteFailure(error: unknown): boolean {
     error instanceof FilesError ||
     errorCodeOf(error) !== ""
   );
-}
-
-// str(error) for what a write step raises.
-export function failureText(error: unknown): string {
-  if (errorCodeOf(error) !== "") {
-    return osErrorText(error);
-  }
-  if (typeof error === "object" && error !== null && "message" in error) {
-    return String(error.message);
-  }
-  return String(error);
-}
-
-// shutil.copytree without the Python caches image() leaves out: each file's bytes written in order and
-// its mode copied, each folder's mode copied once its entries are in.
-export function copyTree(source: string, destination: string): void {
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.mkdirSync(destination);
-  for (const name of fs.readdirSync(source)) {
-    if (name === PYTHON_CACHE) {
-      continue;
-    }
-    const from = path.join(source, name);
-    const to = path.join(destination, name);
-    const stat = fs.statSync(from);
-    if (stat.isDirectory()) {
-      copyTree(from, to);
-    } else {
-      // Read and written, not copied by the system, so a copy stopped part-way leaves a short file.
-      fs.writeFileSync(to, fs.readFileSync(from));
-      fs.chmodSync(to, stat.mode & 0o7777);
-    }
-  }
-  fs.chmodSync(destination, fs.statSync(source).mode & 0o7777);
 }
 
 function removeTree(target: string): void {

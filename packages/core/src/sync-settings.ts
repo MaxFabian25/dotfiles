@@ -3,7 +3,7 @@
 // Claude Code's settings.json, the plugin catalogs, and the managed fields of a configuration file.
 // Each takes the parsed file and changes it in place; Files.toml and Files.json read and write it.
 import { Schema } from "effect";
-import type { FieldEntry } from "./configuration.ts";
+import type { FieldEntry } from "./configuration-types.ts";
 import { isPlainRecord } from "./host-state.ts";
 import type { SkillMode } from "./host-state.ts";
 import { compareCodePoints, equalJson } from "./json-io.ts";
