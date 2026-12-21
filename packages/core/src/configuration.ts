@@ -1,6 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Data, Schema } from "effect";
+import type {
+  FieldEntry,
+  FieldLookupResult,
+  FieldPath,
+} from "./configuration-types.ts";
 import { profileHasCapability } from "./host-profile.ts";
 import type { HostProfile } from "./host-profile.ts";
 import { isPlainRecord } from "./host-state.ts";
@@ -28,10 +33,11 @@ export class ConfigurationError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-export type FieldPath = ReadonlyArray<string>;
-export type FieldEntry =
-  | readonly [path: FieldPath, value: unknown]
-  | readonly [path: FieldPath, value: null, operation: "remove"];
+export type {
+  FieldEntry,
+  FieldLookupResult,
+  FieldPath,
+} from "./configuration-types.ts";
 
 export type ConfigurationItem = Data.TaggedEnum<{
   readonly FileConfiguration: {
@@ -61,11 +67,6 @@ export type ConfigurationItem = Data.TaggedEnum<{
   };
 }>;
 export const ConfigurationItem = Data.taggedEnum<ConfigurationItem>();
-
-export interface FieldLookupResult {
-  readonly present: boolean;
-  readonly value?: unknown;
-}
 
 export const CUA_WRAPPER = ".local/bin/cua-driver-defaults";
 

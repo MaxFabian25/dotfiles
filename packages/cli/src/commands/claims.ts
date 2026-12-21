@@ -1,0 +1,158 @@
+import * as path from "node:path";
+import {
+  errorMessage,
+  listActiveClaims,
+  releaseClaim,
+  takeClaim,
+  waitClaim,
+} from "@dotfiles/core";
+import { HostInfo } from "@dotfiles/platform";
+import { Cause, Console, Effect } from "effect";
+import { parseStandardOptions } from "../options.ts";
+import type { OptionSpec } from "../options.ts";
+import { BaseRuntimeLayer } from "../runtime.ts";
+
+const CLAIMS_HELP = [
+  "usage: dotfiles claims [-h] [status|take|release|wait] [options]",
+  "",
+  "Inspect, take, wait on or release maintenance claims.",
+  "",
+  "options:",
+  "  -h, --help         show this help message and exit",
+  "  --dir DIR          override claims directory",
+  "  --name NAME        claim name (or positional argument)",
+  "  --who OWNER        owner identifier (default: dotfiles-cli)",
+  "  --hours HOURS      lease duration in hours",
+  "  --note TEXT        optional claim note",
+  "  --timeout SECONDS  wait timeout in seconds (default: 300)",
+  "  --poll-ms MS       wait poll interval in milliseconds",
+].join("\n");
+
+const CLAIMS_SPEC: OptionSpec = {
+  values: [
+    "--dir",
+    "--name",
+    "--who",
+    "--hours",
+    "--note",
+    "--timeout",
+    "--poll-ms",
+  ],
+  allowPositionals: true,
+  help: CLAIMS_HELP,
+};
+
+export const runClaims = Effect.fn("runClaims")(function* (
+  args: ReadonlyArray<string>,
+) {
+  const sub = args[0] ?? "status";
+  if (sub === "-h" || sub === "--help") {
+    yield* Console.log(CLAIMS_HELP);
+    return 0;
+  }
+  const parsedRes = yield* parseStandardOptions(
+    "Claims failed",
+    args.slice(1),
+    CLAIMS_SPEC,
+  );
+  if (!parsedRes.ok) {
+    return parsedRes.exitCode;
+  }
+
+  const dirOverride = parsedRes.parsed.values.get("--dir");
+  const nameFlag =
+    parsedRes.parsed.values.get("--name") ?? parsedRes.parsed.positionals[0];
+  const whoFlag = parsedRes.parsed.values.get("--who") ?? "dotfiles-cli";
+  const hoursRaw = parsedRes.parsed.values.get("--hours");
+  const note = parsedRes.parsed.values.get("--note");
+  const timeoutRaw = parsedRes.parsed.values.get("--timeout");
+  const pollMsRaw = parsedRes.parsed.values.get("--poll-ms");
+
+  const runEffect = Effect.gen(function* () {
+    const hostInfo = yield* HostInfo;
+    const hostEnv = yield* hostInfo.current;
+    const claimsDir = dirOverride ?? path.join(hostEnv.stateDir, "claims");
+
+    if (sub === "status") {
+      const active = yield* listActiveClaims(claimsDir);
+      yield* Console.log(JSON.stringify(active, null, 2));
+      return 0;
+    }
+    if (sub === "take") {
+      if (nameFlag === undefined) {
+        yield* Console.error("claims take requires a claim name");
+        return 2;
+      }
+      const hours =
+        hoursRaw !== undefined ? Number.parseFloat(hoursRaw) : undefined;
+      const record = yield* takeClaim({
+        claimsDir,
+        name: nameFlag,
+        who: whoFlag,
+        hours,
+        note,
+      });
+      yield* Console.log(JSON.stringify(record, null, 2));
+      return 0;
+    }
+    if (sub === "release") {
+      if (nameFlag === undefined) {
+        yield* Console.error("claims release requires a claim name");
+        return 2;
+      }
+      const released = yield* releaseClaim(claimsDir, nameFlag, whoFlag);
+      yield* Console.log(JSON.stringify({ released }));
+      return 0;
+    }
+    if (sub === "wait") {
+      if (nameFlag === undefined) {
+        yield* Console.error("claims wait requires a claim name");
+        return 2;
+      }
+      const timeoutSeconds =
+        timeoutRaw !== undefined ? Number.parseFloat(timeoutRaw) : 300;
+      const pollIntervalMs =
+        pollMsRaw !== undefined ? Number.parseFloat(pollMsRaw) : undefined;
+      const result = yield* waitClaim({
+        claimsDir,
+        name: nameFlag,
+        timeoutSeconds,
+        pollIntervalMs,
+      });
+      yield* Console.log(JSON.stringify(result, null, 2));
+      if (result.status === "timeout") {
+        yield* Console.error(
+          `Claim ${result.claim} is still held by ${result.holder.who} until ${result.holder.until}`,
+        );
+        return 124;
+      }
+      return 0;
+    }
+    yield* Console.error(`Unknown claims subcommand: ${sub}`);
+    return 2;
+  });
+
+  return yield* runEffect.pipe(
+    Effect.provide(BaseRuntimeLayer),
+    Effect.catchTag("ClaimConflictError", (conflict) =>
+      Effect.gen(function* () {
+        yield* Console.error(
+          `Claim ${conflict.claim} is held by ${conflict.holder.who} until ${conflict.holder.until}`,
+        );
+        return 3;
+      }),
+    ),
+    Effect.catch((error) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Claims failed: ${errorMessage(error)}`);
+        return 1;
+      }),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        yield* Console.error(`Claims failed: ${Cause.pretty(cause)}`);
+        return 1;
+      }),
+    ),
+  );
+});

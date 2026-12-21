@@ -7,13 +7,7 @@ import * as path from "node:path";
 import { LockHeldError } from "@dotfiles/platform";
 import type { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
-import {
-  AcceptedApply,
-  ApplyError,
-  HeldMoveError,
-  copyTree,
-  failureText,
-} from "./accepted-apply.ts";
+import { AcceptedApply, ApplyError, HeldMoveError } from "./accepted-apply.ts";
 import type { Prepared, SyncWarning } from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
 import type { RuntimeValidator } from "./accepted-installations.ts";
@@ -59,7 +53,6 @@ import {
   inspectProfilePlugins,
   preflightMirrors,
 } from "./profile-plugins.ts";
-import type { Mirror } from "./profile-plugins.ts";
 import {
   compareCodePoints,
   decodeJsonBytes,
@@ -68,7 +61,14 @@ import {
 } from "./json-io.ts";
 import { resolveChildPath } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
-import { Files, RehearsalFiles, backupDirectory } from "./sync-files.ts";
+import type { HostPlan } from "./host-plan.ts";
+import {
+  Files,
+  RehearsalFiles,
+  backupDirectory,
+  copyTree,
+  failureText,
+} from "./sync-files.ts";
 import {
   everySkillOff,
   mergeCatalog,
@@ -99,15 +99,7 @@ type Steps = Effect.Effect<
   CommandRunner | ProcessLock
 >;
 
-// The plan the steps act on: its changes and the observations it made.
-export interface HostPlan {
-  readonly changes: ReadonlyArray<Difference>;
-  readonly observations: DeviceObservations;
-  readonly configurations: boolean;
-  readonly profileMirrors: ReadonlyArray<Mirror>;
-}
-
-type DeviceObservations = Parameters<AcceptedInstallations["artifacts"]>[0];
+export type { HostPlan } from "./host-plan.ts";
 
 export interface HostStepOptions {
   readonly warn?: SyncWarning | undefined;

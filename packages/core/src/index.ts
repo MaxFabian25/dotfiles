@@ -31,8 +31,6 @@ export {
   ApplyError,
   HeldMoveError,
   PreparedToken,
-  copyTree,
-  failureText,
 } from "./accepted-apply.ts";
 export type {
   CatalogPoint,
@@ -78,7 +76,8 @@ export {
   HostStepError,
   changedPackages,
 } from "./sync-hosts.ts";
-export type { HostPlan, RuntimeInstaller } from "./sync-hosts.ts";
+export type { RuntimeInstaller } from "./sync-hosts.ts";
+export type { HostPlan } from "./host-plan.ts";
 export { TomlDocument, editToml } from "./toml-edit.ts";
 export { which } from "./which.ts";
 export {
@@ -407,7 +406,7 @@ export type {
   FieldEntry,
   FieldLookupResult,
   FieldPath,
-} from "./configuration.ts";
+} from "./configuration-types.ts";
 export {
   HookEventSchema,
   HookGroupKindSchema,
@@ -629,6 +628,8 @@ export {
   backupDirectory,
   ChangedDuringWriteError,
   contents,
+  copyTree,
+  failureText,
   Files,
   FilesError,
   RehearsalFiles,

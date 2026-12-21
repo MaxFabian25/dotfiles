@@ -39,6 +39,7 @@
       "name": "@dotfiles/devtools",
       "version": "0.1.0",
       "dependencies": {
+        "@dotfiles/core": "workspace:*",
         "@dotfiles/platform": "workspace:*",
       },
     },

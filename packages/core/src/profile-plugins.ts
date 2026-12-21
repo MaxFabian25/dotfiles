@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect } from "effect";
-import { copyTree, failureText } from "./accepted-apply.ts";
+import { copyTree, failureText } from "./sync-files.ts";
 import type { AcceptedRecord } from "./accepted-installations.ts";
 import { pluginHookKeys } from "./codex-host.ts";
 import {

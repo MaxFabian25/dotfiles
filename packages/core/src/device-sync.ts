@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
 import { Clock, Effect, Exit, Schema } from "effect";
-import { AcceptedApply, failureText } from "./accepted-apply.ts";
+import { AcceptedApply } from "./accepted-apply.ts";
 import type { HeldMoveError, SyncWarning } from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
 import type {
@@ -43,7 +43,7 @@ import { inspectProfilePlugins } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
 import { validateRuntime } from "./runtime-validation.ts";
-import { backupDirectory } from "./sync-files.ts";
+import { backupDirectory, failureText } from "./sync-files.ts";
 import { HostApply } from "./sync-hosts.ts";
 import type { RuntimeInstaller } from "./sync-hosts.ts";
 
