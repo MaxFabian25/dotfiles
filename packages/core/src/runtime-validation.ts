@@ -33,8 +33,8 @@ export class RuntimeValidationError extends Schema.TaggedError<
 
 const fail = (message: string) => new RuntimeValidationError({ message });
 
-/** Names the launcher that runs Codex seats outside T3 on every host. Older models files start it with "WSL". */
-const LAUNCHER_LINE = /^# (?:WSL s|S)tandalone Codex launcher:/u;
+/** Names the launcher that runs Codex seats outside T3 on every host. */
+const LAUNCHER_LINE = /^# Standalone Codex launcher:(.*)$/u;
 
 const ModelPage = Schema.Struct({
   data: Schema.Array(
@@ -103,9 +103,9 @@ const validateModels = Effect.fn("validateModels")(function* (
   const routes = new TextDecoder()
     .decode(data)
     .split(/\r?\n/u)
-    .filter((line) => LAUNCHER_LINE.test(line));
+    .flatMap((line) => LAUNCHER_LINE.exec(line)?.[1] ?? []);
   if (routes.length > 0) {
-    const name = /: ~\/\.local\/bin\/([\w-]+)$/u.exec(routes[0] ?? "")?.[1];
+    const name = /^ ~\/\.local\/bin\/([\w-]+)$/u.exec(routes[0] ?? "")?.[1];
     if (routes.length !== 1 || name === undefined) {
       return yield* fail(
         "Expected one standalone Codex launcher under ~/.local/bin",
