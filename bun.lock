@@ -11,7 +11,7 @@
       "devDependencies": {
         "@effect/vitest": "4.2.1",
         "@types/bun": "1.5.0",
-        "effect-config": "github:MaxFabian25/effect-config#63dcd1cec7e0389fd7b323517c4a898d7492c295",
+        "effect-config": "github:MaxFabian25/effect-config#fcf8a9b4adba2245faeed99ae2ca9118aa0236b6",
         "exceljs": "4.4.0",
         "markdown-it": "15.1.0",
         "markdownlint-cli2": "0.24.2",
@@ -321,7 +321,7 @@
 
     "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
-    "effect-config": ["effect-config@github:MaxFabian25/effect-config#63dcd1c", { "dependencies": { "@effect/tsgo": "0.79.0", "@oxlint/plugins": "1.98.0", "oxlint": "1.98.0", "oxlint-tsgolint": "7.1.2000", "smol-toml": "1.9.1", "typescript": "7.1.2" }, "peerDependencies": { "@effect/vitest": "^4.2.0", "effect": "^4.2.0" }, "optionalPeers": ["@effect/vitest"], "hasInstallScript": true, "bin": { "effect-config": "./dist/bin.js", "effect-doctor": "./dist/bin.js", "effect-test": "./dist/run-tests.js", "effect-tsgo": "./dist/effect-tsgo.js" } }, "MaxFabian25-effect-config-63dcd1c", "sha512-JRLYVuGJFwK4WzGITtMA/FGsoe+388s+DS6scuz6exNjdE2WOYDF5Yn0x7kqJp98d2vNgUtwfkNTK5iXYCT5TA=="],
+    "effect-config": ["effect-config@github:MaxFabian25/effect-config#fcf8a9b", { "dependencies": { "@effect/tsgo": "0.79.0", "@oxlint/plugins": "1.98.0", "oxlint": "1.98.0", "oxlint-tsgolint": "7.1.2000", "typescript": "7.1.2" }, "peerDependencies": { "@effect/vitest": "^4.2.0", "effect": "^4.2.0" }, "optionalPeers": ["@effect/vitest"], "hasInstallScript": true, "bin": { "effect-config": "./dist/bin.js", "effect-doctor": "./dist/bin.js", "effect-boundaries": "./dist/module-boundaries-bin.js", "effect-test": "./dist/run-tests.js", "effect-tsgo": "./dist/effect-tsgo.js" } }, "MaxFabian25-effect-config-fcf8a9b", "sha512-M45GpYAnvCZwh/bqQL/HlrFUlQMB4Slr5JZMwHXjX4/A4Tk5HhPLmI81l4impZTZyfkZvi69r+avi3vq9IPmPg=="],
 
     "end-of-stream": ["end-of-stream@1.4.5", "", { "dependencies": { "once": "^1.4.0" } }, "sha512-ooEGc6HP26xXq/N+GCGOT0JKCLDGrq2bQUZrQ7gyrJiZANJ/8YDTxTpQBXGMn+WbIQXNVpyWymm7KYVICQnyOg=="],
 
