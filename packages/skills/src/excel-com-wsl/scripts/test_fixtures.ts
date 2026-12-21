@@ -19,6 +19,7 @@ import {
   Schema,
 } from "effect";
 import { bunScript, runScript, splitLines, Stdio } from "../../lib/cli.ts";
+import { decodeJson } from "../../lib/json.ts";
 import { Processes } from "../../lib/processes.ts";
 import { dumps, fromPlain, str, strip, toPlain } from "../../lib/py.ts";
 import {
@@ -208,7 +209,7 @@ const jsonText = (value: Plain) => dumps(fromPlain(value), 1);
 
 // The JSON a file holds, with any byte-order mark dropped.
 const readJson = (file: string): Plain =>
-  JSON.parse(new TextDecoder().decode(fs.readFileSync(file)));
+  decodeJson(new TextDecoder().decode(fs.readFileSync(file)));
 
 const writeText = (file: string, content: string) => {
   fs.writeFileSync(file, content, "utf8");
@@ -1943,7 +1944,7 @@ const excelCases = (
 // The JSON a stand-in run printed, or what it printed instead.
 const printedJson = (done: Ran): Plain => {
   try {
-    return JSON.parse(done.stdout);
+    return decodeJson(done.stdout);
   } catch {
     return { stdout: done.stdout.slice(-300), stderr: done.stderr.slice(-300) };
   }
@@ -1951,7 +1952,7 @@ const printedJson = (done: Ran): Plain => {
 
 const parsedOr = (said: string, otherwise: Plain): Plain => {
   try {
-    return JSON.parse(said);
+    return decodeJson(said);
   } catch {
     return otherwise;
   }

@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { CommandRunner } from "@dotfiles/platform";
 import { Duration, Effect, Predicate, Random, Result, Schema } from "effect";
 import { runScript, Stdio } from "../../lib/cli.ts";
+import { decodeJson } from "../../lib/json.ts";
 import {
   flagValue,
   numberValue,
@@ -166,7 +167,7 @@ const browser = (session: string) =>
       }),
     );
     const data = yield* Effect.try({
-      try: (): unknown => JSON.parse(result.stdout),
+      try: (): unknown => decodeJson(result.stdout),
       catch: () =>
         new PageCheckError({
           message: `agent-browser ${args[0] ?? ""}: ${tail(result.stdout + result.stderr, 400)}`,

@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Clock, Duration, Effect, Schema } from "effect";
 import { runScript, Stdio } from "../../lib/cli.ts";
+import { decodeJson } from "../../lib/json.ts";
 
 export const NO_MATCH_ERROR =
   "No matching browser for this project version." as const;
@@ -154,7 +155,7 @@ function readJsonRecord(filePath: string): Record<string, unknown> | null {
     return null;
   }
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const parsed: unknown = decodeJson(fs.readFileSync(filePath, "utf8"));
     return toUnknownRecord(parsed);
   } catch {
     return null;
