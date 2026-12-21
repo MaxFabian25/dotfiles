@@ -18,7 +18,6 @@ import type { CodexLauncherCategory } from "./pstack-runtime.ts";
 import {
   errorMessage,
   isPlainRecord,
-  isWslHost,
   locateCli,
   nativeCliEnvironment,
 } from "./host-state.ts";
@@ -33,6 +32,9 @@ export class RuntimeValidationError extends Schema.TaggedError<
 }) {}
 
 const fail = (message: string) => new RuntimeValidationError({ message });
+
+/** Names the launcher that runs Codex seats outside T3 on every host. Older models files start it with "WSL". */
+const LAUNCHER_LINE = /^# (?:WSL s|S)tandalone Codex launcher:/u;
 
 const ModelPage = Schema.Struct({
   data: Schema.Array(
@@ -55,7 +57,6 @@ export interface ValidateRuntimeOptions {
         readonly category: CodexLauncherCategory;
       })
     | undefined;
-  readonly isWslHost?: (() => boolean) | undefined;
 }
 
 const rpc = (
@@ -96,27 +97,21 @@ const validateModels = Effect.fn("validateModels")(function* (
   options: ValidateRuntimeOptions,
 ) {
   const callRpc = options.rpc ?? runCodexAppServerRpc;
-  const checkWslHost = options.isWslHost ?? isWslHost;
   const models = new Map<string, ReadonlySet<string>>();
   const seen = new Set<string>();
   let explicitCodexCli: string | undefined;
-  if (checkWslHost()) {
-    const routes = new TextDecoder()
-      .decode(data)
-      .split(/\r?\n/u)
-      .filter((line) => line.startsWith("# WSL standalone Codex launcher:"));
-    if (routes.length > 0) {
-      const route =
-        /^# WSL standalone Codex launcher: ~\/\.local\/bin\/([\w-]+)$/u.exec(
-          routes[0] ?? "",
-        );
-      if (routes.length !== 1 || route?.[1] === undefined) {
-        return yield* fail(
-          "Expected one WSL standalone Codex launcher under ~/.local/bin",
-        );
-      }
-      explicitCodexCli = path.join(roots.home, ".local", "bin", route[1]);
+  const routes = new TextDecoder()
+    .decode(data)
+    .split(/\r?\n/u)
+    .filter((line) => LAUNCHER_LINE.test(line));
+  if (routes.length > 0) {
+    const name = /: ~\/\.local\/bin\/([\w-]+)$/u.exec(routes[0] ?? "")?.[1];
+    if (routes.length !== 1 || name === undefined) {
+      return yield* fail(
+        "Expected one standalone Codex launcher under ~/.local/bin",
+      );
     }
+    explicitCodexCli = path.join(roots.home, ".local", "bin", name);
   }
   const resolvedLauncher =
     options.resolveCodexLauncher !== undefined
@@ -124,7 +119,7 @@ const validateModels = Effect.fn("validateModels")(function* (
       : explicitCodexCli !== undefined
         ? {
             cli: explicitCodexCli,
-            category: "WSL standalone launcher" as const,
+            category: "standalone launcher" as const,
           }
         : options.rpc !== undefined
           ? { cli: undefined, category: "PATH" as const }

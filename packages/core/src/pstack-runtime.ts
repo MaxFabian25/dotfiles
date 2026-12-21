@@ -179,7 +179,7 @@ function existingExecutable(
 }
 
 export type CodexLauncherCategory =
-  | "WSL standalone launcher"
+  | "standalone launcher"
   | "CODEX_CLI override"
   | "desktop app"
   | "PATH"
@@ -197,7 +197,7 @@ export function resolveCodexCliSource(
   platform: NodeJS.Platform = process.platform,
 ): ResolvedCodexCli {
   if (explicitCli !== undefined) {
-    return { cli: explicitCli, category: "WSL standalone launcher" };
+    return { cli: explicitCli, category: "standalone launcher" };
   }
   const override = env["CODEX_CLI"];
   if (override !== undefined && override !== "") {
