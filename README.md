@@ -338,20 +338,21 @@ bun packages/cli/src/index.ts sync --candidate --public setup --private ../dotfi
 A device installs the newest commit on `main` whose full test run passed there. In each repository CI moves the
 `tested` branch to that commit, only ever forward. With `--update`, a pull fetches `main` and `tested` together,
 even in a single-branch clone. It fetches the private repository first and the public one second.
-It fast-forwards each checkout's `main` to `origin/tested` and says how many newer commits
-on `main` are waiting for tests. If either checkout is already ahead of `origin/tested`, the pull stops before
-moving either checkout. A dirty checkout, another branch, a local commit or a missing `tested` branch also
+It fast-forwards each clean trailing checkout's `main` to `origin/tested` and says how many newer commits
+on `main` are waiting for tests. If a clean checkout is already ahead of `origin/tested` along `origin/main`
+(for example after an IDE auto-pull), the pull leaves that checkout on `main` and reads `origin/tested`
+from `.git`. A dirty checkout, another branch, a local unpushed commit or a missing `tested` branch still
 stops the update.
 
 `pull` uses the private checkout you name with `--private`. If you omit that flag, it looks for the
 setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`.
 `--public-only` skips both. Once a pull has verified the commits, it checks out temporary copies of
-those revisions for the installation. If you edit a file or run `git pull` in the meantime, the installer
+those `origin/tested` revisions for the preview or installation. If you edit a file or run `git pull` in the meantime, the installer
 keeps reading the files named by the receipt. Each copy uses the original checkout's `node_modules`
 directory so that installed dependencies remain available after the pull removes the copies. The hosts
 still find their plugin builds in the original public checkout.
 
-`pull --apply` requires each checkout to be clean, on `main`, and at its `origin/tested` commit on `origin/main`.
+`pull --apply` requires each checkout to be clean, on `main`, and either at `origin/tested` or cleanly ahead of it on `origin/main`.
 When installing both repositories, a pull checks the private release on the server before and after it reads
 the public release. The private commit must be the same both times. This also applies without `--update`,
 when the pull checks the two releases online but leaves the checkouts in place. If the releases have changed,

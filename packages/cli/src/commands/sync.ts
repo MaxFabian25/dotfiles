@@ -68,7 +68,7 @@ const SYNC_SPEC: OptionSpec = {
     "  --candidate         rehearse candidate changes without applying",
     "  --json              emit JSON output",
     "  --notes             list notes in full",
-    "  --install-root DIR  target engine checkout (requires --apply and --ending)",
+    "  --install-root DIR  target engine checkout (requires --ending; cannot be combined with --candidate)",
     "  --ending FILE       write JSON sync ending report to FILE",
   ].join("\n"),
 };
@@ -113,9 +113,9 @@ export const runSync = Effect.fn("runSync")(function* (
   const applying = booleans.has("--apply");
   const candidate = booleans.has("--candidate");
   const installRoot = values.get("--install-root");
-  if (installRoot !== undefined && (!applying || ending === undefined)) {
+  if (installRoot !== undefined && (candidate || ending === undefined)) {
     yield* Console.error(
-      "Sync stopped: --install-root requires --apply and --ending",
+      "Sync stopped: --install-root requires --ending and cannot be combined with --candidate",
     );
     return 2;
   }
