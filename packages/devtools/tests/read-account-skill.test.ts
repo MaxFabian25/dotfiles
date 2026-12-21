@@ -328,10 +328,10 @@ describe("sanitizeStderrLines", () => {
       "header Bearer made-up",
       "Basic dXNlcjpwYXNz",
       `ghp_${"A".repeat(36)}`,
-      "AKIAABCDEFGHIJKLMNOP",
+      "AKIAABCDEFGHIJKLMNOP", // gitleaks:allow
       "xoxb-123-made-up",
-      "-----BEGIN PRIVATE KEY-----",
-      "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+      "-----BEGIN PRIVATE KEY-----", // gitleaks:allow
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----", // gitleaks:allow
       `sk-proj-${"a".repeat(20)}`,
       "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.made-up",
       "\x1b[3mrefresh_token\x1b[0m\x1b[2m=\x1b[0mmade-up",
@@ -345,7 +345,7 @@ describe("sanitizeStderrLines", () => {
 
   test("withholds every line of a PEM private key block even past the window", () => {
     const body = [
-      "-----BEGIN PRIVATE KEY-----",
+      "-----BEGIN PRIVATE KEY-----", // gitleaks:allow
       ...Array.from({ length: 12 }, () => "TUFERS1VUA".repeat(6)),
       "-----END PRIVATE KEY-----",
       "after the key",
@@ -358,7 +358,7 @@ describe("sanitizeStderrLines", () => {
     const joined = [
       "-----BEGIN CERTIFICATE-----",
       "TUFERS1VUA",
-      "-----END CERTIFICATE----------BEGIN PRIVATE KEY-----",
+      "-----END CERTIFICATE----------BEGIN PRIVATE KEY-----", // gitleaks:allow
       "TUFERS1VUA",
       "-----END PRIVATE KEY-----",
       "after the keys",
