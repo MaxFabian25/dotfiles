@@ -672,7 +672,19 @@ const checkNewPaths = Effect.fnUntraced(function* (
   }
 });
 
-/** Fast-forward both checkouts to the same release pair and say what main holds back. */
+const isAheadOnMain = Effect.fnUntraced(function* (
+  tree: string,
+  head: string,
+  release: string,
+  options: GitOptions,
+) {
+  return (
+    (yield* isAncestor(tree, release, head, options)) &&
+    (yield* isAncestor(tree, head, MAIN, options))
+  );
+});
+
+/** Fast-forward clean checkouts that trail origin/tested and keep checkouts already ahead on origin/main. */
 export const update = Effect.fn("update")(function* (
   root: string,
   privateRoot: string | null,
@@ -708,12 +720,10 @@ export const update = Effect.fn("update")(function* (
   for (const [tree, release] of targets) {
     const name = path.basename(tree);
     const head = heads.get(tree) ?? "";
-    if (!(yield* isAncestor(tree, head, release, options))) {
-      if (yield* isAncestor(tree, head, MAIN, options)) {
-        return yield* new PullError({
-          message: `${tree}: ${head.slice(0, 7)} is ahead of origin/tested (${release.slice(0, 7)}); wait for the full run on main. No checkout was advanced`,
-        });
-      }
+    if (
+      !(yield* isAncestor(tree, head, release, options)) &&
+      !(yield* isAheadOnMain(tree, head, release, options))
+    ) {
       return yield* new PullError({
         message: `${tree}: selected release would discard local commits; no checkout was advanced`,
       });
@@ -727,28 +737,46 @@ export const update = Effect.fn("update")(function* (
       );
     }
   }
-  const unchangedHead = Effect.fnUntraced(function* (tree: string) {
+  const verifiedHead = Effect.fnUntraced(function* (
+    tree: string,
+    release: string,
+  ) {
+    const initial = heads.get(tree) ?? "";
     const head = yield* mainHead(tree, options);
     const dirty = yield* git(
       tree,
       ["status", "--porcelain", "--untracked-files=normal"],
       options,
     );
-    if (head !== heads.get(tree) || dirty !== "") {
+    if (dirty !== "") {
       return yield* new PullError({
         message: `${tree}: changed during pull; no device files changed`,
       });
     }
+    if (
+      head !== initial &&
+      !(
+        (yield* isAncestor(tree, initial, head, options)) &&
+        ((yield* isAncestor(tree, head, release, options)) ||
+          (yield* isAheadOnMain(tree, head, release, options)))
+      )
+    ) {
+      return yield* new PullError({
+        message: `${tree}: changed during pull; no device files changed`,
+      });
+    }
+    heads.set(tree, head);
     return head;
   });
   for (const [tree, release] of targets) {
-    const head = yield* unchangedHead(tree);
-    if (head !== release) {
+    const head = yield* verifiedHead(tree, release);
+    if (head !== release && (yield* isAncestor(tree, head, release, options))) {
       yield* checkNewPaths(tree, head, release, options);
     }
   }
   for (const [tree, release] of targets) {
-    if ((yield* unchangedHead(tree)) !== release) {
+    const head = yield* verifiedHead(tree, release);
+    if (head !== release && (yield* isAncestor(tree, head, release, options))) {
       yield* git(
         tree,
         ["merge", "--ff-only", "--no-overwrite-ignore", release],
@@ -2236,7 +2264,7 @@ export const pull = (options: PullOptions) =>
           yield* clean(options.root, options.privateRoot, gitOptions);
           record("clean", "done");
           const release =
-            options.apply || running !== undefined
+            options.apply || running !== undefined || selected !== undefined
               ? yield* releaseCommits(options, gitOptions, selected)
               : null;
           if (running !== undefined && release !== null) {
@@ -2244,7 +2272,7 @@ export const pull = (options: PullOptions) =>
             yield* writePullRun(state, running, "replace");
           }
           const sources =
-            options.apply && release !== null
+            (options.apply || selected !== undefined) && release !== null
               ? yield* releaseSources(options, release, state, gitOptions)
               : options;
           stage = "sync";
@@ -2665,6 +2693,9 @@ const releaseCommits = Effect.fnUntraced(function* (
   selected: ReleaseCommits | undefined,
 ) {
   if (!options.apply) {
+    if (selected !== undefined) {
+      return selected;
+    }
     const head = (tree: string) => git(tree, ["rev-parse", "HEAD"], gitOptions);
     return {
       public: yield* head(options.root),
@@ -2684,11 +2715,13 @@ const releaseCommits = Effect.fnUntraced(function* (
     tree: string,
     commit: string | null,
   ) {
-    if ((yield* mainHead(tree, gitOptions)) !== commit) {
-      return yield* new PullError({
-        message: `${tree}: HEAD must match origin/tested to install. Run pull with --update after the full run on main passes.`,
-      });
-    }
+    if (commit === null) return;
+    const head = yield* mainHead(tree, gitOptions);
+    if (head === commit) return;
+    if (yield* isAheadOnMain(tree, head, commit, gitOptions)) return;
+    return yield* new PullError({
+      message: `${tree}: HEAD must match origin/tested to install. Run pull with --update after the full run on main passes.`,
+    });
   });
   yield* requireHead(options.root, release.public);
   if (options.privateRoot !== null)

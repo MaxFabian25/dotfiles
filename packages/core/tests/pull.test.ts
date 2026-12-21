@@ -122,12 +122,109 @@ describe("pull", () => {
 
   for (const update of [true, false]) {
     for (const side of ["public", "private"] as const) {
-      test(`an applying pull with update=${String(update)} stops before installing an untested ${side} checkout`, async () => {
+      test(`an applying pull with update=${String(update)} installs origin/tested when a clean ${side} checkout is ahead on origin/main`, async () => {
         const p = pair();
         const origin = side === "public" ? p.publicOrigin : p.privateOrigin;
-        p.setTested(origin, p.head(p[side]));
+        const tested = p.head(p[side]);
+        p.setTested(origin, tested);
         const next = commit(origin, "pending", "not tested yet");
         gitIn(p[side], "pull", "-q", "--ff-only");
+        const before = [p.head(p.public), p.head(p.private)];
+        const observed: Array<{
+          readonly head: string;
+          readonly hasPending: boolean;
+        }> = [];
+        const sync = Layer.succeed(
+          SyncStep,
+          SyncStep.of({
+            run: (request) =>
+              Effect.sync(() => {
+                const dir =
+                  side === "public"
+                    ? request.root
+                    : (request.privateRoot ?? "");
+                observed.push({
+                  head: gitIn(dir, "rev-parse", "HEAD"),
+                  hasPending: fs.existsSync(path.join(dir, "pending")),
+                });
+                return { status: 0 as const };
+              }),
+          }),
+        );
+        const ending = await runPull(p, {
+          update,
+          apply: true,
+          sync,
+        });
+        expect(ending.exitCode).toBe(0);
+        expect(observed).toEqual([{ head: tested, hasPending: false }]);
+        expect([p.head(p.public), p.head(p.private)]).toEqual(before);
+        expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+          [side]: tested,
+        });
+        p.setTested(origin, next);
+        expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(
+          0,
+        );
+        expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+          [side]: next,
+        });
+      });
+
+      if (update) {
+        test(`a check-only pull with update=true previews origin/tested and records it in the run receipt when a clean ${side} checkout is ahead on origin/main`, async () => {
+          const p = pair();
+          const origin = side === "public" ? p.publicOrigin : p.privateOrigin;
+          const tested = p.head(p[side]);
+          p.setTested(origin, tested);
+          const next = commit(origin, "pending", "not tested yet");
+          gitIn(p[side], "pull", "-q", "--ff-only");
+          expect(p.head(p[side])).toBe(next);
+          const observed: Array<{
+            readonly head: string;
+            readonly hasPending: boolean;
+            readonly apply: boolean;
+          }> = [];
+          const sync = Layer.succeed(
+            SyncStep,
+            SyncStep.of({
+              run: (request) =>
+                Effect.sync(() => {
+                  const dir =
+                    side === "public"
+                      ? request.root
+                      : (request.privateRoot ?? "");
+                  observed.push({
+                    head: gitIn(dir, "rev-parse", "HEAD"),
+                    hasPending: fs.existsSync(path.join(dir, "pending")),
+                    apply: request.apply,
+                  });
+                  return { status: 0 as const };
+                }),
+            }),
+          );
+          const runId = runIdOf(`preview-${side}-ahead`);
+          const ending = await runPull(p, {
+            update: true,
+            apply: false,
+            runId,
+            sync,
+          });
+          expect(ending.exitCode).toBe(0);
+          expect(observed).toEqual([
+            { head: tested, hasPending: false, apply: false },
+          ]);
+          expect(p.head(p[side])).toBe(next);
+          expect(readPullRun(p, runId)).toMatchObject({
+            status: "done",
+            [side]: tested,
+          });
+        });
+      }
+
+      test(`an applying pull with update=${String(update)} stops before installing an unpushed local commit on ${side}`, async () => {
+        const p = pair();
+        commit(p[side], "unpushed", "local only");
         const before = [p.head(p.public), p.head(p.private)];
         const sync = fakeSync(0);
         const ending = await runPull(p, {
@@ -140,15 +237,7 @@ describe("pull", () => {
           syncs: sync.requests.length,
           receipt: fs.existsSync(p.receipt),
         }).toEqual({ exit: 3, syncs: 0, receipt: false });
-        expect(ending.stop).toContain("origin/tested");
         expect([p.head(p.public), p.head(p.private)]).toEqual(before);
-        p.setTested(origin, next);
-        expect((await runPull(p, { update: true, apply: true })).exitCode).toBe(
-          0,
-        );
-        expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
-          [side]: next,
-        });
       });
     }
   }

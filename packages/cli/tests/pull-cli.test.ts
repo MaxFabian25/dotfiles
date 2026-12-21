@@ -30,10 +30,13 @@ describe("dotfiles pull and dotfiles schedule arguments", () => {
         expect(yield* runCli(["sync", "--apply", "--install-root", "/p"])).toBe(
           2,
         );
+        expect(yield* runCli(["sync", "--check", "--install-root", "/p"])).toBe(
+          2,
+        );
         expect(
           yield* runCli([
             "sync",
-            "--check",
+            "--candidate",
             "--ending",
             "/r",
             "--install-root",
@@ -92,7 +95,12 @@ describe("dotfiles pull argument parsing", () => {
           ),
         );
         gitIn(pair.public, "pull", "-q", "--ff-only");
-        pair.setTested(pair.privateOrigin, pair.privateInitial);
+        const tested = commit(
+          pair.privateOrigin,
+          "setup/rules/example",
+          "tested",
+        );
+        pair.setTested(pair.privateOrigin, tested);
         const newer = commit(pair.privateOrigin, "setup/rules/example", "next");
         const tree = clone(
           pair.root,
@@ -106,11 +114,14 @@ describe("dotfiles pull argument parsing", () => {
         };
         const args = ["--root", pair.public, "--apply"];
         for (const update of [[], ["--update"]]) {
-          const stopped = ending([...args, ...update], pair.home, env);
-          expect(stopped.exitCode).toBe(3);
-          expect(stopped.stop).toContain("origin/tested");
-          expect(fs.existsSync(seen)).toBe(false);
-          expect(fs.existsSync(pair.receipt)).toBe(false);
+          const applied = ending([...args, ...update], pair.home, env);
+          expect(applied.exitCode).toBe(0);
+          expect(fs.readFileSync(seen, "utf8")).toBe("tested");
+          expect(
+            JSON.parse(fs.readFileSync(pair.receipt, "utf8")),
+          ).toMatchObject({
+            private: tested,
+          });
         }
         pair.setTested(pair.privateOrigin, newer);
         expect(ending([...args, "--update"], pair.home, env).exitCode).toBe(0);
@@ -120,6 +131,13 @@ describe("dotfiles pull argument parsing", () => {
             private: newer,
           },
         );
+        commit(tree, "setup/rules/example", "local-unpushed");
+        fs.rmSync(seen, { force: true });
+        for (const update of [[], ["--update"]]) {
+          const stopped = ending([...args, ...update], pair.home, env);
+          expect(stopped.exitCode).toBe(3);
+          expect(fs.existsSync(seen)).toBe(false);
+        }
       } finally {
         pair.dispose();
       }
