@@ -281,7 +281,7 @@ test("OpenCode retires an unneeded reviewer only while it matches the receipt", 
   const initial = apply(worker);
   const original = read(file);
   expect(field(initial.agents, name, "model")).toBe(
-    "anthropic-api/claude-opus-5-5#high",
+    "anthropic-api/claude-opus-5-6#high",
   );
   const edited = JSON.stringify({
     ...initial.document,
@@ -319,7 +319,7 @@ function projectionRetirementFixture() {
   write(path.join(opencode, "runtime"), "#!/bin/sh\n");
   write(
     path.join(opencode, "runtime.toml"),
-    'vault_reference = "op://Agents/example/credential"\nmodel = "anthropic-api/claude-opus-5-5"\n',
+    'vault_reference = "op://Agents/example/credential"\nmodel = "anthropic-api/claude-opus-5-6"\n',
   );
   write(
     path.join(opencode, "credentials.js.in"),

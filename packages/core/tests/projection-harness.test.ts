@@ -340,7 +340,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     const entries = parseModelEntries(new TextEncoder().encode(md));
     expect(entries.length).toBe(4);
     expect(formatOpencodeModel("opus", "high")).toBe(
-      "anthropic-api/claude-opus-5-5#high",
+      "anthropic-api/claude-opus-5-6#high",
     );
     expect(formatOpencodeModel("codex:gpt-5", "medium")).toBe(
       "openai-api/gpt-5#medium",
@@ -477,7 +477,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       "the worker over an Opus reviewer",
       "reviewer: opus@xhigh\nswarm workers: codex:gpt-5@max",
       "openai-api/gpt-5#max",
-      { "pstack-opus-xhigh": { model: "anthropic-api/claude-opus-5-5#xhigh" } },
+      { "pstack-opus-xhigh": { model: "anthropic-api/claude-opus-5-6#xhigh" } },
     ],
     [
       "the worker when it is the only seat",
@@ -489,13 +489,13 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       "the parent even with a named reviewer",
       "reviewer: opus@high\nswarm workers: inherit-parent@high",
       null,
-      { "pstack-opus-high": { model: "anthropic-api/claude-opus-5-5#high" } },
+      { "pstack-opus-high": { model: "anthropic-api/claude-opus-5-6#high" } },
     ],
     [
       "the parent for auto",
       "reviewer: opus@high\nswarm workers: auto@high",
       null,
-      { "pstack-opus-high": { model: "anthropic-api/claude-opus-5-5#high" } },
+      { "pstack-opus-high": { model: "anthropic-api/claude-opus-5-6#high" } },
     ],
     [
       "the lowest Opus effort for lead-specific workers",
@@ -504,7 +504,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         "reviewer: opus@xhigh",
         "swarm workers (Opus lead): opus@high",
       ].join("\n"),
-      "anthropic-api/claude-opus-5-5#high",
+      "anthropic-api/claude-opus-5-6#high",
       { "pstack-gpt-5-max": { model: "openai-api/gpt-5#max" } },
     ],
   ])("OpenCode built-ins use %s", async (_name, roles, model, named) => {
@@ -558,11 +558,11 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
           agents: {
             general: {
               ...local.general,
-              model: "anthropic-api/claude-opus-5-5#high",
+              model: "anthropic-api/claude-opus-5-6#high",
             },
             explore: {
               ...local.explore,
-              model: "anthropic-api/claude-opus-5-5#high",
+              model: "anthropic-api/claude-opus-5-6#high",
             },
           },
         }),
@@ -650,13 +650,13 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       const agents = fields.get(fieldPathKey(["agents"]))?.value;
       expect(agents).toMatchObject({
         "pstack-opus-high": {
-          model: "anthropic-api/claude-opus-5-5#high",
+          model: "anthropic-api/claude-opus-5-6#high",
         },
         "pstack-opus-xhigh": {
-          model: "anthropic-api/claude-opus-5-5#xhigh",
+          model: "anthropic-api/claude-opus-5-6#xhigh",
         },
         "comment-sicko": {
-          model: "anthropic-api/claude-opus-5-5#high",
+          model: "anthropic-api/claude-opus-5-6#high",
         },
       });
       const renderedText = new TextDecoder().decode(rendered);
@@ -859,7 +859,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       );
       fs.writeFileSync(
         path.join(ocDir, "runtime.toml"),
-        'vault_reference = "op://Agents/Anthropic/credential"\nmodel = "anthropic-api/claude-opus-5-5#high"\n',
+        'vault_reference = "op://Agents/Anthropic/credential"\nmodel = "anthropic-api/claude-opus-5-6#high"\n',
         "utf8",
       );
       const sh = '#!/bin/sh\nprintf "%s\\n" "$1"\n';
@@ -963,7 +963,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
           ocConfig.fields.map(([fp, val]) => [fieldPathKey(fp), val]),
         );
         expect(fieldMap.get(fieldPathKey(["model"]))).toBe(
-          "anthropic-api/claude-opus-5-5#high",
+          "anthropic-api/claude-opus-5-6#high",
         );
         const policies = fieldMap.get(fieldPathKey(["policies"]));
         expect(Array.isArray(policies)).toBe(true);
@@ -1033,7 +1033,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         ],
       ] as const) {
         expect(rendered(plan, "opencode-credentials-plugin")).toBe(
-          `const cmd = ${JSON.stringify(credential)}; const m = "claude-opus-5-5";\n`,
+          `const cmd = ${JSON.stringify(credential)}; const m = "claude-opus-5-6";\n`,
         );
         expect(rendered(plan, "opencode-guards-plugin")).toBe(
           `const a = ${JSON.stringify(adapter)}; const h = [{"mode":"pre-tool-use","matcher":"*"},{"mode":"credential-guard","matcher":"*"}];\n`,
