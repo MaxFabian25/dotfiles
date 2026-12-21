@@ -4,6 +4,7 @@
   "compilerOptions": {
     "types": ["bun"],
     "allowImportingTsExtensions": true,
+    "noUnusedLocals": true,
     "paths": {
       "@dotfiles/platform": ["./packages/platform/src/index.ts"],
       "@dotfiles/platform/testing": ["./packages/platform/testing/fixtures.ts"],
