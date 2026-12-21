@@ -256,7 +256,7 @@ describe("update", () => {
     expect(fs.existsSync(path.join(p.public, "content"))).toBe(false);
   });
 
-  test("a checkout takes the tested commit, stops when it is newer, and names what main holds back", async () => {
+  test("a checkout takes the tested commit, keeps a clean checkout ahead on main, and names what main holds back", async () => {
     const p = pair();
     const commits = [
       p.initial,
@@ -269,31 +269,123 @@ describe("update", () => {
       `public: ${count} held back until the tests pass there; this pull installs ${short[at] ?? ""}`;
     const one = "1 newer commit on main is";
     const two = "2 newer commits on main are";
-    for (const [head, tested, installed, notes] of [
+    for (const [head, tested, checkoutHead, notes] of [
       [0, 0, 0, [held(two, 0)]],
       [0, 1, 1, [held(one, 1)]],
       [0, 2, 2, []],
-      [1, 0, 1, null],
+      [1, 0, 1, [held(two, 0)]],
       [1, 1, 1, [held(one, 1)]],
       [1, 2, 2, []],
-      [2, 0, 2, null],
-      [2, 1, 2, null],
+      [2, 0, 2, [held(two, 0)]],
+      [2, 1, 2, [held(one, 1)]],
       [2, 2, 2, []],
     ] as const) {
       gitIn(p.public, "reset", "-q", "--hard", commits[head]);
       p.setTested(p.publicOrigin, commits[tested]);
       const outcome = await run(update(p.public, p.private, { env: ENV }));
-      if (notes === null)
-        expect(failure(outcome)).toContain("ahead of origin/tested");
-      else
-        expect(outcome).toEqual(
-          Result.succeed({
-            notes: [...notes],
-            selected: { public: commits[tested], private: p.privateInitial },
-          }),
-        );
-      expect(p.head(p.public)).toBe(commits[installed]);
+      expect(outcome).toEqual(
+        Result.succeed({
+          notes: [...notes],
+          selected: { public: commits[tested], private: p.privateInitial },
+        }),
+      );
+      expect(p.head(p.public)).toBe(commits[checkoutHead]);
     }
+  });
+
+  test("an applying pull installs origin/tested from .git while leaving a clean checkout ahead on origin/main untouched", async () => {
+    const p = pair();
+    const testedCommit = commit(p.privateOrigin, "note", "tested release");
+    p.setTested(p.privateOrigin, testedCommit);
+    const untestedMain = commit(p.privateOrigin, "note", "untested main");
+    p.setTested(p.privateOrigin, testedCommit);
+    // Simulate an IDE auto-pull advancing the clean checkout to origin/main ahead of origin/tested.
+    gitIn(p.private, "pull", "-q", "--ff-only");
+    expect(p.head(p.private)).toBe(untestedMain);
+
+    const res = await runPull(p, { apply: true, update: true });
+    expect(res.exitCode).toBe(0);
+    expect(p.head(p.private)).toBe(untestedMain);
+    const receipt: unknown = JSON.parse(
+      fs.readFileSync(
+        path.join(p.home, ".local/state/dotfiles/last-applied.json"),
+        "utf8",
+      ),
+    );
+    expect(receipt).toMatchObject({
+      public: p.initial,
+      private: testedCommit,
+    });
+    expect(fs.readFileSync(path.join(p.private, "note"), "utf8")).toBe(
+      "untested main",
+    );
+
+    // Repeating --apply without --update also succeeds while HEAD stays ahead on origin/main.
+    const repeat = await runPull(p, { apply: true, update: false });
+    expect(repeat.exitCode).toBe(0);
+    expect(p.head(p.private)).toBe(untestedMain);
+
+    // An unpushed local commit on top of origin/main must still be refused by --apply.
+    const localCommit = commit(p.private, "note", "unpushed local commit");
+    const refused = await runPull(p, { apply: true, update: false });
+    expect(refused.exitCode).toBe(3);
+    expect(refused.stop).toContain("HEAD must match origin/tested");
+    expect(p.head(p.private)).toBe(localCommit);
+  });
+
+  test("a clean IDE fast-forward along origin/main during fetch succeeds, while a local commit mid-fetch still stops", async () => {
+    const p = pair();
+    const testedCommit = commit(p.privateOrigin, "note", "tested release");
+    p.setTested(p.privateOrigin, testedCommit);
+    const untestedMain = commit(p.privateOrigin, "note", "untested main");
+    p.setTested(p.privateOrigin, testedCommit);
+
+    let autoPulled = false;
+    const fetch: typeof fetchOrigin = (root, options) =>
+      fetchOrigin(root, options).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (root === p.private && !autoPulled) {
+              autoPulled = true;
+              gitIn(p.private, "merge", "-q", "--ff-only", untestedMain);
+            }
+          }),
+        ),
+      );
+    const outcome = await run(update(p.public, p.private, { env: ENV, fetch }));
+    expect(outcome).toEqual(
+      Result.succeed({
+        notes: [
+          `private: 1 newer commit on main is held back until the tests pass there; this pull installs ${testedCommit.slice(0, 7)}`,
+        ],
+        selected: { public: p.initial, private: testedCommit },
+      }),
+    );
+    expect(p.head(p.private)).toBe(untestedMain);
+
+    // Contrast: an unpushed local commit created during fetch must still abort.
+    let committedLocally = false;
+    const fetchWithLocalCommit: typeof fetchOrigin = (root, options) =>
+      fetchOrigin(root, options).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (root === p.private && !committedLocally) {
+              committedLocally = true;
+              commit(p.private, "local-mid-fetch", "unpushed");
+            }
+          }),
+        ),
+      );
+    expect(
+      failure(
+        await run(
+          update(p.public, p.private, {
+            env: ENV,
+            fetch: fetchWithLocalCommit,
+          }),
+        ),
+      ),
+    ).toBe(`${p.private}: changed during pull; no device files changed`);
   });
 
   test("an origin without a tested branch, or with one outside main, moves no checkout", async () => {
