@@ -442,6 +442,16 @@ describe.skipIf(process.platform === "win32")(
       expect(fs.readFileSync(s.claude, "utf8")).toBe(original);
     });
 
+    test("a .claude.json that holds no JSON is left as it is and named", async () => {
+      const s = new Servers();
+      const text = '{"mcpServers": {"cua-driver":';
+      fs.writeFileSync(s.claude, text);
+      const [status, , err] = await s.pull();
+      expect(status).toBe(1);
+      expect(err).toContain(".claude.json");
+      expect(fs.readFileSync(s.claude, "utf8")).toBe(text);
+    });
+
     test("a Codex layout this does not rewrite line for line is left as it is", async () => {
       const s = new Servers();
       for (const layout of [

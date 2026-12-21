@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result } from "effect";
 import { SyncStep } from "../src/index.ts";
 import type { Ending } from "../src/index.ts";
+import { writeAppliedReceipt } from "../src/pull/post-sync.ts";
 import {
   bun,
   commit,
@@ -16,6 +17,7 @@ import {
   readPullRun,
   runIdOf,
   runPull,
+  tempRoot,
 } from "./pull-fixtures.ts";
 
 // Each case runs git and child processes, which take seconds on a Windows runner.
@@ -34,6 +36,24 @@ afterEach(() => {
 });
 
 describe("pull steps", () => {
+  test("an applied receipt that cannot be read is reported and never replaced", async () => {
+    const state = tempRoot("dotfiles-applied-receipt-");
+    const receipt = path.join(state, "last-applied.json");
+    for (const text of ["{", "[]"]) {
+      fs.writeFileSync(receipt, text);
+      const outcome = await Effect.runPromise(
+        Effect.result(
+          writeAppliedReceipt(state, { public: "a", private: null }),
+        ),
+      );
+      expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
+        `${receipt}: `,
+      );
+      expect(fs.readFileSync(receipt, "utf8")).toBe(text);
+    }
+    fs.rmSync(state, { recursive: true, force: true });
+  });
+
   test("pull --apply runs scripts/deliver-agent.ts against the pull home, while --check and a blocked sync skip it", async () => {
     const p = pair();
     const script = [
