@@ -1,9 +1,20 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
-import { NULL_DEVICE, makeTempDir } from "@dotfiles/platform/testing";
-import { Effect, Layer, Schema } from "effect";
-import { pull, PullRunReceipt, SyncStep, SyncStepError } from "../src/index.ts";
+import {
+  IS_WINDOWS,
+  NULL_DEVICE,
+  makeTempDir,
+  removeTempDir,
+} from "@dotfiles/platform/testing";
+import { Effect, Layer, Result, Schema } from "effect";
+import {
+  pull,
+  PullRunId,
+  PullRunReceipt,
+  SyncStep,
+  SyncStepError,
+} from "../src/index.ts";
 import type {
   Ending,
   PullOptions,
@@ -92,31 +103,151 @@ export function clone(root: string, source: string, name: string): string {
   return folder;
 }
 
+interface SnapshotFile {
+  readonly rel: string;
+  readonly bytes: Uint8Array;
+  readonly executable: boolean;
+}
+
+interface PairTemplate {
+  readonly dirs: ReadonlyArray<string>;
+  readonly files: ReadonlyArray<SnapshotFile>;
+  readonly initial: string;
+  readonly privateInitial: string;
+}
+
+let cachedPairTemplate: PairTemplate | null = null;
+
+function snapshotTree(root: string): {
+  readonly dirs: ReadonlyArray<string>;
+  readonly files: ReadonlyArray<SnapshotFile>;
+} {
+  const dirs: Array<string> = [];
+  const files: Array<SnapshotFile> = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`unexpected symlink in Pair template: ${rel}`);
+      }
+      if (entry.isDirectory()) {
+        dirs.push(rel);
+        walk(full);
+      } else {
+        const stat = fs.statSync(full);
+        files.push({
+          rel,
+          bytes: new Uint8Array(fs.readFileSync(full)),
+          executable: (stat.mode & 0o111) !== 0,
+        });
+      }
+    }
+  };
+  walk(root);
+  return { dirs, files };
+}
+
+function buildPairTemplate(): PairTemplate {
+  const root = tempRoot("dotfiles-pull-template-");
+  try {
+    const publicOrigin = repository(root, "public-origin");
+    const initial = commit(publicOrigin, "content", "first");
+    const privateOrigin = repository(root, "private-origin");
+    const privateInitial = commit(
+      privateOrigin,
+      "release.toml",
+      `public_commit = "${initial}"\n`,
+    );
+    for (const origin of [publicOrigin, privateOrigin]) {
+      gitIn(origin, "symbolic-ref", "refs/heads/tested", "refs/heads/main");
+    }
+    clone(root, publicOrigin, "public");
+    clone(root, privateOrigin, "private");
+    const { dirs, files } = snapshotTree(root);
+    return { dirs, files, initial, privateInitial };
+  } finally {
+    removeTempDir(root);
+  }
+}
+
+function getPairTemplate(): PairTemplate {
+  if (cachedPairTemplate === null) {
+    cachedPairTemplate = buildPairTemplate();
+  }
+  return cachedPairTemplate;
+}
+
+const REMOTE_ORIGIN_URL_RE =
+  /(\[remote "origin"\](?:(?!^\[)[\s\S])*?^\s*url\s*=\s*)([^\r\n]+)/mu;
+
+function rewriteOriginUrl(repoDir: string, originDir: string): void {
+  const configPath = path.join(repoDir, ".git", "config");
+  const before = fs.readFileSync(configPath, "utf8");
+  const normalizedOrigin = originDir.replace(/\\/gu, "/");
+  let replaced = false;
+  const after = before.replace(
+    REMOTE_ORIGIN_URL_RE,
+    (_match, prefix: string) => {
+      replaced = true;
+      return `${prefix}${normalizedOrigin}`;
+    },
+  );
+  if (!replaced) {
+    throw new Error(`missing [remote "origin"] url in ${configPath}`);
+  }
+  fs.writeFileSync(configPath, after, "utf8");
+}
+
+function materializeTemplate(template: PairTemplate, dest: string): void {
+  for (const dir of template.dirs) {
+    fs.mkdirSync(path.join(dest, dir), { recursive: true });
+  }
+  for (const file of template.files) {
+    const target = path.join(dest, file.rel);
+    fs.writeFileSync(target, file.bytes);
+    if (file.executable && !IS_WINDOWS) {
+      fs.chmodSync(target, 0o755);
+    }
+  }
+}
+
 /** The public and private pair a pull installs from, each a clone of an origin with one commit. Every commit on main
  * counts as tested at once, until a test calls setTested. */
 export class Pair {
-  readonly root = tempRoot();
-  readonly publicOrigin = repository(this.root, "public-origin");
-  readonly initial = commit(this.publicOrigin, "content", "first");
-  readonly privateOrigin = repository(this.root, "private-origin");
-  readonly privateInitial = commit(
-    this.privateOrigin,
-    "release.toml",
-    `public_commit = "${this.initial}"\n`,
-  );
+  readonly root: string;
+  readonly publicOrigin: string;
+  readonly initial: string;
+  readonly privateOrigin: string;
+  readonly privateInitial: string;
   readonly public: string;
   readonly private: string;
-  readonly home = path.join(this.root, "home");
-  readonly state = path.join(this.home, ".local", "state", "dotfiles");
-  readonly receipt = path.join(this.state, "last-applied.json");
-  readonly runs = path.join(this.state, "pull-runs");
+  readonly home: string;
+  readonly state: string;
+  readonly receipt: string;
+  readonly runs: string;
 
   constructor() {
-    for (const origin of [this.publicOrigin, this.privateOrigin]) {
-      gitIn(origin, "symbolic-ref", "refs/heads/tested", "refs/heads/main");
+    const template = getPairTemplate();
+    this.root = tempRoot();
+    try {
+      materializeTemplate(template, this.root);
+      this.publicOrigin = path.join(this.root, "public-origin");
+      this.initial = template.initial;
+      this.privateOrigin = path.join(this.root, "private-origin");
+      this.privateInitial = template.privateInitial;
+      this.public = path.join(this.root, "public");
+      this.private = path.join(this.root, "private");
+      rewriteOriginUrl(this.public, this.publicOrigin);
+      rewriteOriginUrl(this.private, this.privateOrigin);
+      this.home = path.join(this.root, "home");
+      this.state = path.join(this.home, ".local", "state", "dotfiles");
+      this.receipt = path.join(this.state, "last-applied.json");
+      this.runs = path.join(this.state, "pull-runs");
+    } catch (error) {
+      removeTempDir(this.root);
+      throw error;
     }
-    this.public = clone(this.root, this.publicOrigin, "public");
-    this.private = clone(this.root, this.privateOrigin, "private");
   }
 
   /** Point an origin's tested branch at one commit, or remove it. */
@@ -136,8 +267,31 @@ export class Pair {
   }
 
   dispose(): void {
-    fs.rmSync(this.root, { recursive: true, force: true });
+    removeTempDir(this.root);
   }
+}
+
+export const bun = process.execPath;
+
+export const runIdOf = Schema.decodeUnknownSync(PullRunId, {
+  onExcessProperty: "error",
+});
+
+/** A stand-in git that runs code under Bun, in place of git with the engine's settings. */
+export const fakeGit = (code: string) => [bun, "-e", code, "--"];
+
+export const runWithLock = <A, E>(effect: Effect.Effect<A, E, ProcessLock>) =>
+  Effect.runPromise(
+    Effect.result(effect.pipe(Effect.provide(ProcessLock.layer))),
+  );
+
+export function failureMessage<A, E extends { readonly message: string }>(
+  outcome: Result.Result<A, E>,
+): string {
+  if (Result.isSuccess(outcome)) {
+    throw new Error("expected a failure");
+  }
+  return outcome.failure.message;
 }
 
 export function readPullRun(pair: Pair, runId: string): PullRunReceipt {
