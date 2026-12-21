@@ -96,5 +96,5 @@ bun mech-checks.ts maps-v4
 
 `python-compat.ts` keeps the output format of the earlier Python tools, such as argparse-style
 messages, `json` and `repr` formatting and float rounding, so earlier work directories and notes
-still compare. `make eval-test`, from `packages/prose`, checks `measure.ts` against pages with known
-values.
+still compare. `bun run test:paths packages/prose/eval/tests`, from the dotfiles root, checks
+`measure.ts` against pages with known values.

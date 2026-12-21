@@ -285,12 +285,34 @@ describe("validate-release", () => {
     }),
   );
 
+  function tryCreateSymlink(target: string, linkPath: string): boolean {
+    try {
+      fs.symlinkSync(target, linkPath);
+      return true;
+    } catch (error) {
+      if (
+        process.platform === "win32" &&
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "EPERM"
+      ) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
   runTest("symlink is rejected", () =>
     Effect.gen(function* () {
       const root = cloneSource();
       const outside = path.join(parent, "outside.md");
       writeText(outside, "outside\n");
-      fs.symlinkSync(outside, path.join(root, "skills/prose/outside.md"));
+      if (
+        !tryCreateSymlink(outside, path.join(root, "skills/prose/outside.md"))
+      ) {
+        return;
+      }
       expect(yield* codes(root)).toContain("symlink-forbidden");
     }),
   );

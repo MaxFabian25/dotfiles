@@ -1,13 +1,12 @@
 # Develop Prose
 
-Run development commands from `packages/prose` in the dotfiles checkout. Install
-[Bun](https://bun.sh/) at the version the repository's root `package.json` pins, Node.js 22 or later,
-npm, and Make.
+Run development commands from the dotfiles repository root. Install
+[Bun](https://bun.sh/) at the version the repository's root `package.json` pins.
 
-Install the development dependencies:
+Install the workspace dependencies:
 
 ```sh
-make setup
+bun install --frozen-lockfile
 ```
 
 ## Edit the guidance
@@ -77,14 +76,14 @@ says it.
 
 ## Check the change
 
-Run the repository checks:
+Run the repository checks from the dotfiles root:
 
 ```sh
-make check
+bun run verify:static && bun run test:paths packages/prose/tests packages/prose/eval/tests
 ```
 
-This checks types, lint, formatting, Markdown, the shipped scripts on Bun and Node, release tests,
-reference integrity, and the payload. It
+This checks types, lint, formatting, Markdown (`prose:lint`), release validation (`prose:validate`),
+the shipped scripts on Bun, release tests, reference integrity, and the payload. It
 does not establish writing quality; the user's corrections do, as
 [Count repeated corrections](#count-repeated-corrections) describes.
 
@@ -116,9 +115,9 @@ Tests should exercise retained behaviour through the validator's public interfac
 for meaningful contracts such as broken links and exact installed bytes. Avoid assertions about
 incidental wording, headings, or internal call order.
 
-Use `make format` for TypeScript formatting. Commit lockfiles when dependencies change. Development
-scripts, tests, and the evaluation tools stay outside `plugin/`. The scripts under `plugin/` ship to
-machines that may lack Bun, so write them as dependency-free `.mjs` that runs on both Node and Bun.
+Use `bun run format` for TypeScript formatting. Commit `bun.lock` when dependencies change.
+Development scripts, tests, and the evaluation tools stay outside `plugin/`. The scripts under
+`plugin/` stay dependency-free `.mjs` modules.
 
 ## Review a source
 
@@ -155,7 +154,8 @@ edit in `packages/prose/plugin`, the source. The copies under `~/.claude/marketp
 and `~/.codex/plugins/cache/` are generated, and the next pull overwrites edits made there, reflect
 edits included.
 
-1. In a worktree of `origin/main`, make the change and run `make check` in `packages/prose`.
+1. In a worktree of `origin/main`, make the change and run
+   `bun run verify:static && bun run test:paths packages/prose/tests packages/prose/eval/tests`.
 2. When the change touches `plugin/`, raise the version in `plugin/.codex-plugin/plugin.json`. Keep
    its form, `MAJOR.MINOR.PATCH+dotfiles.YYYYMMDD`, with the date of the change.
 3. From the worktree's root, refresh the setup lock, which rewrites `setup/packages/prose.toml` and

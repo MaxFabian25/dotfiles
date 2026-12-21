@@ -22,11 +22,13 @@
     "doctor": "effect-doctor --strict .",
     "refresh": "bun scripts/refresh.ts",
     "check:overlays": "bun scripts/check-overlays.ts",
+    "prose:lint": "cd packages/prose && markdownlint-cli2",
+    "prose:validate": "bun packages/prose/scripts/validate-release.ts --source packages/prose/plugin --json",
     "verify:faults": "bun scripts/verify-faults.ts",
     "test:paths": "NO_COLOR=1 bun --no-env-file test --parallel=4 --timeout 60000",
-    "test": "bun run test:paths packages/platform packages/core packages/cli packages/devtools packages/skills packages/visual/tests",
+    "test": "bun run test:paths packages/platform packages/core packages/cli packages/devtools packages/skills packages/visual/tests packages/prose/tests packages/prose/eval/tests",
     "check": "effect-tsgo oxlint --type-aware --type-check",
-    "verify:static": "bun run check && bun run format:check && bun run doctor && bun run refresh -- --check --public-only && bun run check:overlays",
+    "verify:static": "bun run check && bun run format:check && bun run doctor && bun run refresh -- --check --public-only && bun run check:overlays && bun run prose:lint && bun run prose:validate",
     "verify": "bun run verify:static && bun run test && bun run verify:faults"
   },
   "dependencies": {
@@ -37,10 +39,14 @@
     "@effect/vitest": "4.2.1",
     "@types/bun": "1.5.0",
     "effect-config": "github:MaxFabian25/effect-config#63dcd1cec7e0389fd7b323517c4a898d7492c295",
-    "exceljs": "4.4.0"
+    "exceljs": "4.4.0",
+    "markdown-it": "15.1.0",
+    "markdownlint-cli2": "0.24.2"
   },
   "packageManager": "bun@1.5.0",
   "overrides": {
+    "katex": "0.18.2",
+    "smol-toml": "1.9.1",
     "unzipper": "0.12.5"
   }
 }
