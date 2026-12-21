@@ -8,8 +8,8 @@
     "lint:markdown": "markdownlint-cli2"
   },
   "devDependencies": {
-    "markdown-it": "15.1.0",
-    "markdownlint-cli2": "0.24.2"
+    "markdown-it": "15.1.1",
+    "markdownlint-cli2": "0.25.0"
   },
   "overrides": {
     "markdownlint-cli2": {
