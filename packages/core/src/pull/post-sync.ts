@@ -1,0 +1,591 @@
+import * as path from "node:path";
+import { runTree, writeAtomicFileSync } from "@dotfiles/platform";
+import { DateTime, Effect, Result, Schema } from "effect";
+import { syncAgentBun } from "../agent-bun.ts";
+import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
+import { deliverHomeFiles, deliveryLines } from "../home-files.ts";
+import type { Delivery } from "../home-files.ts";
+import { profileHasCapability } from "../host-profile.ts";
+import type { HostProfile } from "../host-profile.ts";
+import { isPlainRecord, nativeCliEnvironment } from "../host-state.ts";
+import {
+  osErrorText,
+  stateFolder,
+  utf8,
+  wallClockNanos,
+  whileHeld,
+} from "../portable.ts";
+import { Files, contents, isFile } from "../sync-files.ts";
+import { deliverWindowsHooks } from "../windows-hooks.ts";
+import { PullError, decodeTrimmedText, isoUtcMicros } from "./ending.ts";
+import type { PullOptions, ReleaseCommits } from "./ending.ts";
+import { LOCK_WAIT_SECONDS } from "./lock-signals.ts";
+
+const AGENT_DELIVERY_SCRIPT = path.join("scripts", "deliver-agent.ts");
+const AGENT_DELIVERY_TIMEOUT_SECONDS = 120;
+const HOOKS_RECONCILE_SCRIPT = path.join("scripts", "reconcile-hooks.ts");
+const HOOKS_RECONCILE_TIMEOUT_SECONDS = 120;
+const CLIENT_RECORD_REFRESH_SCRIPT = path.join(
+  "scripts",
+  "refresh-client-record.ts",
+);
+const CLIENT_RECORD_REFRESH_TIMEOUT_SECONDS = 30;
+const INSTALLED_CHECK_SCRIPT = path.join("scripts", "check-installed.ts");
+/** On SIGTERM the script closes its browser, which can take about 16 seconds, and deletes its folder. */
+const INSTALLED_CHECK_GRACE_SECONDS = 20;
+/** The script ends by itself within 240 seconds. This limit leaves room for its grace and runTree's 5 seconds after it,
+ * so that the check never holds the pull's lock for as long as another pull waits. */
+const INSTALLED_CHECK_TIMEOUT_SECONDS =
+  LOCK_WAIT_SECONDS - INSTALLED_CHECK_GRACE_SECONDS - 20;
+
+const AgentDeliveryOutput = Schema.Struct({
+  digest: Schema.String,
+});
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- scripts/deliver-agent.ts prints additional bundle metadata beyond the digest.
+const decodeAgentDeliveryOutput = Schema.decodeUnknownResult(
+  Schema.fromJsonString(AgentDeliveryOutput),
+  { onExcessProperty: "ignore" },
+);
+
+export const deliverAgent = Effect.fn("deliverAgent")(function* (
+  options: PullOptions,
+) {
+  const privateRoot = options.privateRoot;
+  if (!options.apply || privateRoot === null) {
+    return null;
+  }
+  const script = path.join(privateRoot, AGENT_DELIVERY_SCRIPT);
+  if (!isFile(script)) {
+    return null;
+  }
+  const env: Record<string, string | undefined> = { ...options.env };
+  if (process.platform === "win32" || options.platform === "win32") {
+    for (const key of Object.keys(env)) {
+      const upper = key.toUpperCase();
+      if (upper === "HOME" || upper === "USERPROFILE") {
+        delete env[key];
+      }
+    }
+    env["USERPROFILE"] = options.home;
+  }
+  env["HOME"] = options.home;
+  const result = yield* runTree({
+    cmd: [process.execPath, "--no-env-file", script],
+    cwd: privateRoot,
+    env,
+    timeoutSeconds: AGENT_DELIVERY_TIMEOUT_SECONDS,
+    stdout: "pipe",
+    stderr: "pipe",
+    stopWithCaller: true,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        Effect.succeed(
+          `timed out after ${String(AGENT_DELIVERY_TIMEOUT_SECONDS)} seconds`,
+        ),
+      TreeSpawnError: (error) =>
+        Effect.succeed(`did not start: ${error.message}`),
+    }),
+  );
+  if (typeof result === "string") {
+    yield* options.say.err(`Agent bundle not delivered: ${result}`);
+    return {
+      outcome: "failed",
+      detail: result,
+      left: true,
+      attention: [result],
+    } as const;
+  }
+  if (result.exitCode !== 0) {
+    const detail =
+      decodeTrimmedText(result.stderr) ||
+      decodeTrimmedText(result.stdout) ||
+      `exited ${String(result.exitCode)}`;
+    yield* options.say.err(`Agent bundle not delivered: ${detail}`);
+    return {
+      outcome: "failed",
+      detail,
+      left: true,
+      attention: [detail],
+    } as const;
+  }
+  const decoded = decodeAgentDeliveryOutput(decodeTrimmedText(result.stdout));
+  const detail = Result.isSuccess(decoded) ? decoded.success.digest : undefined;
+  yield* options.say.out(
+    detail === undefined
+      ? "Agent bundle delivered"
+      : `Agent bundle delivered: ${detail}`,
+  );
+  return {
+    outcome: "done",
+    detail,
+    left: false,
+    attention: [],
+  } as const;
+});
+
+export const deliverHome = Effect.fn("deliverHome")(function* (
+  options: PullOptions,
+  state: string,
+) {
+  const privateRoot = options.privateRoot;
+  if (
+    privateRoot === null ||
+    (options.platform !== "linux" &&
+      options.platform !== "darwin" &&
+      options.platform !== "win32")
+  ) {
+    return null;
+  }
+  const delivery: Delivery | string = yield* (
+    options.platform === "win32"
+      ? deliverWindowsHooks(privateRoot, options.home, state, {
+          apply: options.apply,
+        })
+      : deliverHomeFiles(privateRoot, options.home, state, {
+          apply: options.apply,
+        })
+  ).pipe(Effect.catch((error) => Effect.succeed(error.message)));
+  if (typeof delivery === "string") {
+    yield* options.say.err(`Home files not delivered: ${delivery}`);
+    return {
+      outcome: "failed",
+      detail: delivery,
+      left: true,
+      attention: [delivery],
+    } as const;
+  }
+  const lines = deliveryLines(delivery, options.apply);
+  for (const line of lines) {
+    yield* (
+      line.startsWith("Home file left") ? options.say.err : options.say.out
+    )(line);
+  }
+  const left =
+    delivery.left.length > 0 || (!options.apply && delivery.written.length > 0);
+  return {
+    outcome:
+      delivery.left.length > 0
+        ? "left"
+        : delivery.written.length > 0
+          ? "changes"
+          : "done",
+    detail: `${String(delivery.written.length)} written, ${String(delivery.left.length)} left`,
+    left,
+    attention: options.apply
+      ? deliveryLines({ ...delivery, written: [] }, true)
+      : lines,
+  } as const;
+});
+
+export const syncAgentBunStep = Effect.fn("syncAgentBunStep")(function* (
+  options: PullOptions,
+) {
+  if (options.privateRoot === null) {
+    return null;
+  }
+  const outcome = yield* syncAgentBun(options.home, {
+    apply: options.apply,
+    env: nativeCliEnvironment(options.env),
+    install: options.agentBunInstall,
+    installCommand: options.agentBunInstallCommand,
+    timeoutMs: options.agentBunTimeoutMs,
+  }).pipe(Effect.catch((error) => Effect.succeed(error.message)));
+  if (outcome === null) {
+    return null;
+  }
+  if (typeof outcome === "string") {
+    yield* options.say.err(`Agent Bun dependencies not synced: ${outcome}`);
+    return {
+      outcome: "failed",
+      detail: outcome,
+      left: true,
+      attention: [outcome],
+    } as const;
+  }
+  if (outcome.status === "pending") {
+    const detail = outcome.reason ?? "sync pending";
+    yield* options.say.out(`Agent Bun dependencies to sync: ${detail}`);
+    return {
+      outcome: "changes",
+      detail,
+      left: true,
+      attention: [`Agent Bun dependencies to sync: ${detail}`],
+    } as const;
+  }
+  if (outcome.status === "synced") {
+    const detail = `synced ${outcome.digest.slice(0, 12)}`;
+    yield* options.say.out(`Agent Bun dependencies synced: ${detail}`);
+    return {
+      outcome: "done",
+      detail,
+      left: false,
+      attention: [],
+    } as const;
+  }
+  return {
+    outcome: "done",
+    detail: "up to date",
+    left: false,
+    attention: [],
+  } as const;
+});
+
+export const reconcileHooks = Effect.fn("reconcileHooks")(function* (
+  options: PullOptions,
+) {
+  const privateRoot = options.privateRoot;
+  if (!options.apply || privateRoot === null || options.platform === "win32") {
+    return null;
+  }
+  const script = path.join(privateRoot, HOOKS_RECONCILE_SCRIPT);
+  if (!isFile(script)) {
+    return null;
+  }
+  const env: Record<string, string | undefined> = { ...options.env };
+  if (process.platform === "win32") {
+    for (const key of Object.keys(env)) {
+      const upper = key.toUpperCase();
+      if (upper === "HOME" || upper === "USERPROFILE") {
+        delete env[key];
+      }
+    }
+    env["USERPROFILE"] = options.home;
+  }
+  env["HOME"] = options.home;
+  const timeoutSeconds =
+    options.hooksReconcileTimeoutSeconds ?? HOOKS_RECONCILE_TIMEOUT_SECONDS;
+  const result = yield* runTree({
+    cmd: [process.execPath, "--no-env-file", script],
+    cwd: privateRoot,
+    env,
+    timeoutSeconds,
+    stdout: "pipe",
+    stderr: "pipe",
+    stopWithCaller: true,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        Effect.succeed(`timed out after ${String(timeoutSeconds)} seconds`),
+      TreeSpawnError: (error) =>
+        Effect.succeed(`did not start: ${error.message}`),
+    }),
+  );
+  if (typeof result === "string") {
+    yield* options.say.err(`Hooks not reconciled: ${result}`);
+    return {
+      outcome: "failed",
+      detail: result,
+      left: true,
+      attention: [result],
+    } as const;
+  }
+  if (result.exitCode !== 0) {
+    const detail =
+      decodeTrimmedText(result.stderr) ||
+      decodeTrimmedText(result.stdout) ||
+      `exited ${String(result.exitCode)}`;
+    yield* options.say.err(`Hooks not reconciled: ${detail}`);
+    return {
+      outcome: "failed",
+      detail,
+      left: true,
+      attention: [detail],
+    } as const;
+  }
+  const stdout = decodeTrimmedText(result.stdout);
+  const detail = stdout.length > 0 ? stdout : undefined;
+  yield* options.say.out(
+    detail === undefined ? "Hooks reconciled" : `Hooks reconciled: ${detail}`,
+  );
+  return {
+    outcome: "done",
+    detail,
+    left: false,
+    attention: [],
+  } as const;
+});
+
+export const refreshClientRecord = Effect.fn("refreshClientRecord")(function* (
+  options: PullOptions,
+) {
+  const privateRoot = options.privateRoot;
+  if (!options.apply || privateRoot === null || options.platform === "win32") {
+    return null;
+  }
+  const script = path.join(privateRoot, CLIENT_RECORD_REFRESH_SCRIPT);
+  if (!isFile(script)) {
+    return null;
+  }
+  const env: Record<string, string | undefined> = { ...options.env };
+  if (process.platform === "win32") {
+    for (const key of Object.keys(env)) {
+      const upper = key.toUpperCase();
+      if (upper === "HOME" || upper === "USERPROFILE") {
+        delete env[key];
+      }
+    }
+    env["USERPROFILE"] = options.home;
+  }
+  env["HOME"] = options.home;
+  const timeoutSeconds =
+    options.clientRecordRefreshTimeoutSeconds ??
+    CLIENT_RECORD_REFRESH_TIMEOUT_SECONDS;
+  const result = yield* runTree({
+    cmd: [process.execPath, "--no-env-file", script],
+    cwd: privateRoot,
+    env,
+    timeoutSeconds,
+    stdout: "pipe",
+    stderr: "pipe",
+    stopWithCaller: true,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        Effect.succeed(`timed out after ${String(timeoutSeconds)} seconds`),
+      TreeSpawnError: (error) =>
+        Effect.succeed(`did not start: ${error.message}`),
+    }),
+  );
+  if (typeof result === "string") {
+    yield* options.say.err(`Client install record not refreshed: ${result}`);
+    return {
+      outcome: "failed",
+      detail: result,
+      left: true,
+      attention: [result],
+    } as const;
+  }
+  if (result.exitCode !== 0) {
+    const detail =
+      decodeTrimmedText(result.stderr) ||
+      decodeTrimmedText(result.stdout) ||
+      `exited ${String(result.exitCode)}`;
+    yield* options.say.err(`Client install record not refreshed: ${detail}`);
+    return {
+      outcome: "failed",
+      detail,
+      left: true,
+      attention: [detail],
+    } as const;
+  }
+  const stdout = decodeTrimmedText(result.stdout);
+  const detail = stdout.length > 0 ? stdout : undefined;
+  if (detail !== undefined) {
+    yield* options.say.out(`Client install record refreshed: ${detail}`);
+  }
+  return {
+    outcome: "done",
+    detail,
+    left: false,
+    attention: [],
+  } as const;
+});
+
+const InstalledCheckOutput = Schema.Struct({
+  summary: Schema.String,
+  broken: Schema.Array(Schema.String),
+  unclear: Schema.optional(Schema.Array(Schema.String)),
+});
+const decodeInstalledCheckOutput = Schema.decodeUnknownResult(
+  Schema.fromJsonString(InstalledCheckOutput),
+  { onExcessProperty: "error" },
+);
+
+export function installedCheckFor(
+  options: PullOptions,
+  release: ReleaseCommits,
+) {
+  const privateRoot = options.privateRoot;
+  if (
+    privateRoot === null ||
+    release.private === null ||
+    options.platform === "win32"
+  ) {
+    return null;
+  }
+  const script = path.join(privateRoot, INSTALLED_CHECK_SCRIPT);
+  if (!isFile(script)) {
+    return null;
+  }
+  // A checker can write installed-check.json before failing. Only the pull
+  // publishes a result after the process has exited.
+  const file = path.join(stateFolder(options.home), "last-tool-check.json");
+  const record = Effect.fnUntraced(function* (
+    findings: typeof InstalledCheckOutput.Type | null,
+  ) {
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const result =
+      findings === null
+        ? { status: "incomplete" }
+        : { broken: findings.broken, unclear: findings.unclear ?? [] };
+    yield* Effect.try({
+      try: () =>
+        writeAtomicFileSync(
+          file,
+          `${JSON.stringify({ ...release, at, ...result }, null, 2)}\n`,
+          {
+            mode: 0o600,
+            runRename: (publish) => whileHeld(publish),
+          },
+        ),
+      catch: (error) =>
+        new PullError({ message: `${file}: ${osErrorText(error)}` }),
+    });
+  });
+  return {
+    cwd: privateRoot,
+    cmd: [
+      process.execPath,
+      "--no-env-file",
+      script,
+      "--release",
+      release.public,
+      release.private,
+    ],
+    record,
+  };
+}
+
+export const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
+  options: PullOptions,
+  check: NonNullable<ReturnType<typeof installedCheckFor>>,
+) {
+  const timeoutSeconds =
+    options.installedCheckTimeoutSeconds ?? INSTALLED_CHECK_TIMEOUT_SECONDS;
+  const result = yield* runTree({
+    cmd: check.cmd,
+    cwd: check.cwd,
+    env: { ...options.env, HOME: options.home },
+    timeoutSeconds,
+    stdout: "pipe",
+    stderr: "pipe",
+    stopWithCaller: true,
+    graceSeconds: INSTALLED_CHECK_GRACE_SECONDS,
+  }).pipe(
+    Effect.catchTags({
+      TreeTimeoutError: () =>
+        Effect.succeed(`timed out after ${String(timeoutSeconds)} seconds`),
+      TreeSpawnError: (error) =>
+        Effect.succeed(`did not start: ${error.message}`),
+    }),
+  );
+  let unchecked: string;
+  if (typeof result === "string") {
+    unchecked = result;
+  } else {
+    const found = decodeInstalledCheckOutput(decodeTrimmedText(result.stdout));
+    if (result.exitCode === 0 && Result.isSuccess(found)) {
+      yield* check.record(found.success);
+      const { summary, broken } = found.success;
+      yield* options.say.out(`Installed tools checked: ${summary}`);
+      for (const line of broken) {
+        yield* options.say.err(`Installed tool broken: ${line}`);
+      }
+      if (broken.length > 0) {
+        yield* options.say.err(
+          "Dotfiles pull: the release is installed, but the tools above fail a real command; the next pull checks them again",
+        );
+      }
+      return {
+        outcome: broken.length > 0 ? "failed" : "done",
+        detail: [summary, ...broken].join("; "),
+        left: broken.length > 0,
+        attention: broken,
+      } as const;
+    }
+    unchecked =
+      decodeTrimmedText(result.stderr) ||
+      `exited ${String(result.exitCode)} without findings`;
+  }
+  yield* options.say.err(`Installed tools not checked: ${unchecked}`);
+  return {
+    outcome: "failed",
+    detail: unchecked,
+    left: true,
+    attention: [`not checked: ${unchecked}`],
+  } as const;
+});
+
+export const pointMcpServers = Effect.fn("pointMcpServers")(function* (
+  options: PullOptions,
+  state: string,
+  activeProfile: HostProfile | undefined,
+) {
+  const privateRoot = options.privateRoot;
+  if (
+    privateRoot === null ||
+    (options.platform !== "linux" && options.platform !== "darwin") ||
+    !profileHasCapability(activeProfile, "cua", true)
+  ) {
+    return null;
+  }
+  const outcome = yield* reconcileMcpServers(privateRoot, options.home, state, {
+    apply: options.apply,
+    env: options.env,
+    lockPauseMs: options.mcpLockPauseMs,
+  }).pipe(Effect.catch((error) => Effect.succeed(error.message)));
+  if (typeof outcome === "string") {
+    yield* options.say.err(`MCP servers not pointed: ${outcome}`);
+    return {
+      outcome: "failed",
+      detail: outcome,
+      left: true,
+      attention: [outcome],
+    } as const;
+  }
+  if (outcome === null) {
+    return null;
+  }
+  const lines = mcpLines(outcome, options.apply);
+  for (const line of lines) {
+    yield* (
+      line.startsWith("MCP server left") ? options.say.err : options.say.out
+    )(line);
+  }
+  return {
+    outcome:
+      outcome.left.length > 0
+        ? "left"
+        : outcome.changed.length > 0
+          ? "changes"
+          : "done",
+    detail: `${String(outcome.changed.length)} changed, ${String(outcome.left.length)} left`,
+    left:
+      outcome.left.length > 0 || (!options.apply && outcome.changed.length > 0),
+    attention: options.apply ? lines.slice(outcome.changed.length) : lines,
+  } as const;
+});
+
+export const writeAppliedReceipt = Effect.fn("writeAppliedReceipt")(function* (
+  state: string,
+  commits: ReleaseCommits,
+) {
+  const receipt = path.join(state, "last-applied.json");
+  const before = yield* contents(receipt);
+  const previous = yield* Effect.try({
+    try: (): unknown => (before === null ? {} : JSON.parse(utf8(before))),
+    catch: (error) =>
+      new PullError({ message: `${receipt}: ${osErrorText(error)}` }),
+  });
+  if (!isPlainRecord(previous)) {
+    return yield* new PullError({
+      message: `${receipt}: holds no table of commits`,
+    });
+  }
+  if (
+    previous["public"] === commits.public &&
+    previous["private"] === commits.private &&
+    previous["toolsInstalled"] === true
+  ) {
+    return;
+  }
+  const at = isoUtcMicros(yield* wallClockNanos);
+  yield* new Files(path.join(state, "receipt-backups")).write(
+    receipt,
+    new TextEncoder().encode(
+      `${JSON.stringify({ at, ...commits, toolsInstalled: true }, null, 2)}\n`,
+    ),
+    before,
+  );
+});
