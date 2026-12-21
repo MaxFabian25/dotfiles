@@ -20,6 +20,7 @@ import {
   isList,
   loads,
   pyRepr,
+  relativeTo,
   rglob,
 } from "../eval/python-compat.ts";
 import type { Py, PyDict } from "../eval/python-compat.ts";
@@ -221,7 +222,7 @@ describe("eval harness", () => {
         const inputs = new Map<string, Py>(
           rglob(ws)
             .filter((p) => fs.statSync(p).isFile())
-            .map((p) => [path.relative(ws, p), digest(p)]),
+            .map((p) => [relativeTo(p, ws), digest(p)]),
         );
         fs.writeFileSync(path.join(seat, "inputs.json"), dumps(inputs));
         fs.writeFileSync(path.join(ws, "data/edited.csv"), "changed\n");

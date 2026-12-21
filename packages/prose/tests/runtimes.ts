@@ -1,8 +1,6 @@
 import * as path from "node:path";
 
-// The skills' scripts ship to machines that may have Node and no Bun, so every
-// script test runs on both. Set PROSE_REQUIRE_NODE=1 (CI does) to fail when Node
-// is missing instead of testing Bun alone.
+// The shipped Prose helper scripts run on Bun in this workspace.
 export const PROSE_ROOT = path.resolve(import.meta.dir, "..");
 
 export const SCRIPTS = {
@@ -18,18 +16,12 @@ export const SCRIPTS = {
 } as const;
 
 export interface Runtime {
-  readonly name: "bun" | "node";
+  readonly name: "bun";
   readonly executable: string;
-}
-
-const node = Bun.which("node");
-if (node === null && Bun.env["PROSE_REQUIRE_NODE"] === "1") {
-  throw new Error("PROSE_REQUIRE_NODE=1 but node is not on PATH");
 }
 
 export const RUNTIMES: ReadonlyArray<Runtime> = [
   { name: "bun", executable: process.execPath },
-  ...(node === null ? [] : [{ name: "node" as const, executable: node }]),
 ];
 
 export interface Run {

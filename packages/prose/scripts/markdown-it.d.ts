@@ -1,6 +1,5 @@
-// The part of markdown-it's API that validate-release.ts uses. The package is
-// installed by `npm ci` in packages/prose, which the root `bun run verify` does
-// not run, so this declaration lets the root typecheck pass without it.
+// The part of markdown-it's API that validate-release.ts uses (markdown-it does
+// not bundle TypeScript declarations).
 declare module "markdown-it" {
   export interface Token {
     readonly type: string;

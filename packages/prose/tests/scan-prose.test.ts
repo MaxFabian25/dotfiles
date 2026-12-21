@@ -9,7 +9,6 @@ import {
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { pathToFileURL } from "node:url";
 import { RUNTIMES, SCRIPTS, runScript } from "./runtimes.ts";
 import { SCAN_CASES } from "./scan-prose-cases.ts";
 import type { Run, RunOptions } from "./runtimes.ts";
@@ -256,12 +255,8 @@ String.prototype.split = function (...args) {
         "crash/draft.md",
         "Line with INJECT_INTERNAL_CRASH trigger.\n",
       );
-      const preloadArgs =
-        runtime.name === "node"
-          ? ["--import", pathToFileURL(preload).href]
-          : ["--preload", preload];
       const result = Bun.spawnSync(
-        [runtime.executable, ...preloadArgs, SCRIPTS.scanProse, draft],
+        [runtime.executable, "--preload", preload, SCRIPTS.scanProse, draft],
         { stdout: "pipe", stderr: "pipe" },
       );
       expect(result.exitCode).toBe(2);

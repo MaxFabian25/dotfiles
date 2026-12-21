@@ -12,7 +12,7 @@ const workflow: unknown = Bun.YAML.parse(
   ),
 );
 
-test("only a first pull request attempt selects tests, on all five required jobs", () => {
+test("only a first pull request attempt selects tests, on all three required jobs", () => {
   const selection: unknown = expect.objectContaining({
     id: "scope",
     if: "github.event_name == 'pull_request' && github.run_attempt == 1",
@@ -23,15 +23,6 @@ test("only a first pull request attempt selects tests, on all five required jobs
     },
     run: 'bun --no-env-file scripts/test-scope.ts "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"',
   });
-  const prose: unknown = expect.arrayContaining([
-    selection,
-    expect.objectContaining({ if: "matrix.leg == '3.14'", run: "make lint" }),
-    expect.objectContaining({ run: "make validate" }),
-    expect.objectContaining({
-      if: "steps.scope.outputs.prose != 'skip'",
-      run: "make test eval-test",
-    }),
-  ]);
   const effect: unknown = expect.arrayContaining([
     selection,
     expect.objectContaining({ run: "bun audit --audit-level=high" }),
@@ -71,12 +62,6 @@ test("only a first pull request attempt selects tests, on all five required jobs
         "${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}",
     },
     jobs: {
-      prose: {
-        name: "prose (${{ matrix.leg }})",
-        "runs-on": "ubuntu-latest",
-        strategy: { matrix: { include: [{ leg: "3.10" }, { leg: "3.14" }] } },
-        steps: prose,
-      },
       "effect-verify": {
         name: "effect-verify (${{ matrix.os }})",
         "runs-on": "${{ matrix.os }}",
@@ -87,6 +72,15 @@ test("only a first pull request attempt selects tests, on all five required jobs
       },
     },
   });
+  expect(
+    typeof workflow === "object" &&
+      workflow !== null &&
+      "jobs" in workflow &&
+      typeof workflow.jobs === "object" &&
+      workflow.jobs !== null
+      ? Object.keys(workflow.jobs)
+      : [],
+  ).toEqual(["effect-verify"]);
 });
 
 function scope(root: string, base: string, head: string) {
@@ -124,7 +118,7 @@ test("a change to the instructions keeps repository guards and skips unrelated s
     expect(output).toContain("packages/platform/tests/fixtures.test.ts");
     expect(output).toContain("packages/skills/tests/skill-sizes.test.ts");
     expect(output).not.toContain("packages/devtools");
-    expect(output).toContain("prose=skip");
+    expect(output).not.toContain("packages/prose");
     expect(output).toContain("faults=skip");
     expect(scope(repo, head, base).output).toBe("");
     expect(scope(repo, "", head).output).toBe("");
@@ -138,7 +132,8 @@ test("the selector includes readers outside the package, and both sides of a mov
       "packages/prose/plugin/example.md",
     );
     const { output } = scope(repo, base, head);
-    expect(output).not.toContain("prose=skip");
+    expect(output).toContain("packages/prose/tests");
+    expect(output).toContain("packages/prose/eval/tests");
     expect(output).toContain("packages/skills");
     expect(output).toContain("packages/core");
     expect(output).toContain("faults=skip");
@@ -160,7 +155,7 @@ test("a runtime edit includes dependants and exercises its planted faults", () =
     expect(output).toContain("packages/cli");
     expect(output).toContain("packages/skills");
     expect(output).toContain("packages/devtools");
-    expect(output).toContain("prose=skip");
+    expect(output).not.toContain("packages/prose");
     expect(output).not.toContain("faults=skip");
   });
 });
