@@ -61,7 +61,7 @@ case, report the gap and adjust the generator or add a separate fixed example.
   sources the checks read into the copy, or freeze them for the run, because a symlinked source
   edited during the run changes every copy at once.
 - Before a run of more than a handful of plants, read the estimate that `plant.mjs` prints once the
-  unchanged copy passes, its wall and CPU time multiplied by the number of plants, and the load
+  unchanged copy passes, its wall and CPU time for every plant and one last run, and the load
   warning it prints at start. With another tool, time one plant yourself and multiply. Choose the
   number of workers and the machine from that total.
 - Run copies in parallel where the tools and the machine's load allow it, and one at a time for a

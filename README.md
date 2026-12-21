@@ -11,7 +11,7 @@ Four of the agent skills here work on their own, in Claude Code, Codex and other
 | --- | --- | --- |
 | [`excel-com-wsl`](skills/excel-com-wsl/SKILL.md) | Open, recalculate and change a workbook in real desktop Excel, and read back the results and every formula error | WSL, desktop Excel on Windows, Bun |
 | [`powerpoint-com-wsl`](skills/powerpoint-com-wsl/SKILL.md) | Measure a deck in real desktop PowerPoint, find words broken across lines, and export PowerPoint's own PDF | WSL, desktop PowerPoint on Windows, Bun |
-| [`planted-error-checks`](skills/planted-error-checks/SKILL.md) | Test your tests: plant known mistakes in copies of the project and see which ones the tests catch | Bun, and tests written for `bun test`, for Python's unittest (with `unittest.main()` at the end), or as a script that prints `FAIL  name` |
+| [`planted-error-checks`](skills/planted-error-checks/SKILL.md) | Test your tests: plant known mistakes in copies of the project and see which ones the tests catch | Bun, and tests written for `bun test`, for Vitest, for Python's unittest (with `unittest.main()` at the end), or as a script that prints `FAIL  name` |
 | [`agent-tool-study`](skills/agent-tool-study/SKILL.md) | Compare agents or agent tools on one fixed job, with a method that keeps the comparison fair | Nothing else |
 
 Install one into the project you are in:

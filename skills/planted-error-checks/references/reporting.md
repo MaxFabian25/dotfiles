@@ -12,7 +12,10 @@ that breaks the import, and leaves it out of its count. It prints CAUGHT for any
 exit, an error inside a test or a test that fails now and then on a busy machine included, and
 counts every such line in its closing "N of M plants caught" line and its exit status, so read the
 test names on each CAUGHT line and count the score yourself. A CAUGHT line names at most three tests, so when the aimed
-test is not among them, rerun that plant with `-- -k` and the test's name. When another check, a
+test is not among them, rerun that plant with `-- -k` (unittest) or `-- -t` (Bun, Vitest) and the
+test's name. When `plant.mjs` exits 2 after the last plant without that closing line, the unchanged copy no
+longer passes. A test then left something outside its copy or doesn't always pass, so fix that and
+rerun before you trust any CAUGHT line. When another check, a
 build guard or a crash catches the plant instead of the aimed check, or stops the run before the
 aimed check runs, report it as "aimed check did not fire", outside the caught count. Rerun the same
 plant in a copy without the check or guard that caught it. The plant is CAUGHT when the aimed check

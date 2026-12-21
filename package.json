@@ -41,7 +41,8 @@
     "effect-config": "github:MaxFabian25/effect-config#fcf8a9b4adba2245faeed99ae2ca9118aa0236b6",
     "exceljs": "4.4.0",
     "markdown-it": "15.1.0",
-    "markdownlint-cli2": "0.24.2"
+    "markdownlint-cli2": "0.24.2",
+    "planted-errors": "github:MaxFabian25/planted-errors#f4fa839c9d335ff23495d46fd717c409cd03a1f3"
   },
   "packageManager": "bun@1.5.0",
   "overrides": {
