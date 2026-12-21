@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -133,7 +133,7 @@ process.exit(code);
 `;
 
 const SCRIPT = path.resolve(
-  import.meta.dirname,
+  import.meta.dir,
   "../src/browser-and-computer-use/scripts/win_paste.ts",
 );
 const MINE = "PRIVATE-COPY-OF-THE-USER";

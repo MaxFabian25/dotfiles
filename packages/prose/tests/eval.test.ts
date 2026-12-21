@@ -1,5 +1,5 @@
 // Checks of the evaluation harness that need no model, browser or network.
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -36,7 +36,7 @@ import {
   whichProse,
 } from "../eval/skill-usage.ts";
 
-const ROOT = path.resolve(import.meta.dirname, "..");
+const ROOT = path.resolve(import.meta.dir, "..");
 
 const readJsonFile = (file: string): Py => loads(fs.readFileSync(file, "utf8"));
 
@@ -322,9 +322,7 @@ describe("tool arguments", () => {
         if (typeof expected === "string") {
           const failure = exit(argv);
           expect(failure.code).toBe(2);
-          expect(failure.stderr).toSatisfy((text: string) =>
-            text.endsWith(`tool.ts: error: ${expected}\n`),
-          );
+          expect(failure.stderr).toEndWith(`tool.ts: error: ${expected}\n`);
         } else {
           expect(Object.fromEntries(values(argv))).toEqual({
             label: "r1",

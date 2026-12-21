@@ -172,7 +172,6 @@ export const decodePng = (bytes: Uint8Array): Rgba => {
 // A Bun.Image pipeline, which runs to its end on a worker thread once started, so it is left uninterruptible.
 const run = <A>(what: string, pipeline: () => Promise<A>) =>
   Effect.tryPromise({
-    // oxlint-disable-next-line anti-slop/require-try-promise-abort-signal -- Bun.Image terminals take no AbortSignal
     try: () => {
       // Bun's own codecs and resize on every platform, so macOS and Windows write the bytes Linux writes.
       Bun.Image.backend = "bun";

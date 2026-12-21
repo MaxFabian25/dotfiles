@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,7 +8,7 @@ import { decode } from "../src/imagegen/lib/image.ts";
 import { HELP, main } from "../src/imagegen/scripts/remove_chroma_key.ts";
 import { CHROMA_FIXTURES, png } from "./imagegen-fixtures.ts";
 
-const REPO = path.resolve(import.meta.dirname, "../../..");
+const REPO = path.resolve(import.meta.dir, "../../..");
 const BUNDLE = path.join(REPO, "skills/imagegen/scripts/remove_chroma_key.mjs");
 
 // sha256 of the help text that remove_chroma_key.py printed, run as remove_chroma_key.mjs.
@@ -625,10 +625,9 @@ test("an input Pillow could not open fails with exit status 1", async () => {
     ),
   );
   expect(code).toBe(1);
-  expect(recording.text("err")).toSatisfy((text: string) =>
-    text.startsWith(
-      `Error: cannot identify image file '${garbage.replaceAll("\\", "\\\\")}'`,
-    ),
+  expect(recording.text("err")).toStartWith(
+    // Python's repr doubles each backslash, so a Windows path prints with doubled backslashes.
+    `Error: cannot identify image file '${garbage.replaceAll("\\", "\\\\")}'`,
   );
   expect(fs.existsSync(path.join(dir, "garbage-out.png"))).toBe(false);
 });

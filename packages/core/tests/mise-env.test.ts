@@ -1,9 +1,14 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
+import {
+  ConfigurationItem,
+  DeviceRoots,
+  desiredConfigurations,
+} from "../src/index.ts";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
+const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const MISE = Bun.which("mise");
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -261,6 +266,184 @@ describe("MiseEnvironmentTests", () => {
           throw new Error("mise env --json did not return an object");
         }
         expect(emptyOut["BASH_ENV"]).toBe("");
+      } finally {
+        removeTempDir(folder);
+      }
+    },
+    120_000,
+  );
+
+  test("desiredConfigurations emits mise [settings] fields and rejects unknown top-level tables", () => {
+    const folder = makeTempDir("dotfiles-mise-config-");
+    try {
+      const home = fs.realpathSync(folder);
+      const roots = DeviceRoots.current({ home, engine: REPO_ROOT });
+      const items = desiredConfigurations({
+        publicRoot: REPO_ROOT,
+        privateRoot: null,
+        roots,
+        platform: "linux",
+        environ: {},
+      });
+      const miseItem = items.find(
+        (item) =>
+          ConfigurationItem.$is("TomlConfiguration")(item) &&
+          item.name === "mise-tools",
+      );
+      expect(miseItem).toBeDefined();
+      if (
+        miseItem === undefined ||
+        !ConfigurationItem.$is("TomlConfiguration")(miseItem)
+      ) {
+        throw new Error("expected mise-tools TomlConfiguration");
+      }
+      expect(miseItem.fields).toContainEqual([
+        ["settings", "idiomatic_version_file_enable_tools"],
+        ["bun"],
+      ]);
+
+      const badPub = path.join(home, "bad-pub");
+      fs.mkdirSync(path.join(badPub, "config", "mise"), { recursive: true });
+      fs.writeFileSync(
+        path.join(badPub, "config", "mise", "config.toml"),
+        '[tools]\nbun = "1.5.0"\n\n[unexpected]\nfoo = true\n',
+        "utf8",
+      );
+      expect(() =>
+        desiredConfigurations({
+          publicRoot: badPub,
+          privateRoot: null,
+          roots,
+          platform: "linux",
+          environ: {},
+        }),
+      ).toThrow(/tools table and optional env and settings tables/u);
+    } finally {
+      removeTempDir(folder);
+    }
+  });
+
+  test.skipIf(MISE === null)(
+    "switches Bun to package.json packageManager and falls back to the global pin when absent or non-Bun",
+    () => {
+      if (MISE === null) {
+        return;
+      }
+      const parsed = Bun.TOML.parse(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "config", "mise", "config.toml"),
+          "utf8",
+        ),
+      );
+      if (
+        !isPlainRecord(parsed) ||
+        !isPlainRecord(parsed["settings"]) ||
+        !isPlainRecord(parsed["tools"]) ||
+        typeof parsed["tools"]["bun"] !== "string"
+      ) {
+        throw new Error(
+          "config/mise/config.toml must define [tools].bun and [settings]",
+        );
+      }
+      const globalBun = parsed["tools"]["bun"];
+      const otherBun = globalBun === "1.4.5" ? "1.5.0" : "1.4.5";
+
+      const folder = makeTempDir("dotfiles-mise-bun-switch-");
+      try {
+        const home = fs.realpathSync(folder);
+        const configDir = path.join(home, ".config", "mise");
+        const repoOther = path.join(home, "repo-other-bun");
+        const repoPnpm = path.join(home, "repo-pnpm");
+        const repoNone = path.join(home, "repo-none");
+        for (const dir of [configDir, repoOther, repoPnpm, repoNone]) {
+          fs.mkdirSync(dir, { recursive: true });
+        }
+
+        const lines: Array<string> = [];
+        renderTomlSections(
+          [],
+          {
+            tools: { bun: globalBun },
+            settings: parsed["settings"],
+          },
+          lines,
+        );
+        fs.writeFileSync(
+          path.join(configDir, "config.toml"),
+          `${lines.join("\n")}\n`,
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(repoOther, "package.json"),
+          JSON.stringify({ packageManager: `bun@${otherBun}` }),
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(repoPnpm, "package.json"),
+          JSON.stringify({ packageManager: "pnpm@12.30.1" }),
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(repoNone, "package.json"),
+          JSON.stringify({ name: "no-pm" }),
+          "utf8",
+        );
+
+        const environment: Record<string, string> = {};
+        for (const [key, value] of Object.entries(process.env)) {
+          if (!key.startsWith("MISE_") && value !== undefined) {
+            environment[key] = value;
+          }
+        }
+        Object.assign(environment, {
+          HOME: home,
+          USERPROFILE: home,
+          MISE_CONFIG_DIR: configDir,
+          MISE_CEILING_PATHS: home,
+          MISE_OFFLINE: "1",
+          MISE_GLOBAL_CONFIG_ROOT: home,
+          MISE_DATA_DIR: path.join(home, "data"),
+          MISE_STATE_DIR: path.join(home, "state"),
+          MISE_CACHE_DIR: path.join(home, "cache"),
+          MISE_SYSTEM_CONFIG_DIR: path.join(home, "system_config"),
+        });
+
+        const readSelectedBun = (cwd: string) => {
+          const result = Bun.spawnSync(
+            [MISE, "ls", "--current", "--json", "bun"],
+            {
+              cwd,
+              env: environment,
+              stdout: "pipe",
+              stderr: "pipe",
+            },
+          );
+          expect(result.exitCode, result.stderr.toString()).toBe(0);
+          const raw: unknown = JSON.parse(result.stdout.toString());
+          if (!Array.isArray(raw) || !isPlainRecord(raw[0])) {
+            throw new Error(
+              "mise ls --current --json bun returned unexpected output",
+            );
+          }
+          const source = raw[0]["source"];
+          return {
+            requestedVersion: raw[0]["requested_version"],
+            sourceType: isPlainRecord(source) ? source["type"] : undefined,
+          };
+        };
+
+        expect(readSelectedBun(repoOther)).toEqual({
+          requestedVersion: otherBun,
+          sourceType: "idiomatic-version-file",
+        });
+        expect(readSelectedBun(repoPnpm)).toEqual({
+          requestedVersion: globalBun,
+          sourceType: "mise.toml",
+        });
+        expect(readSelectedBun(repoNone)).toEqual({
+          requestedVersion: globalBun,
+          sourceType: "mise.toml",
+        });
       } finally {
         removeTempDir(folder);
       }

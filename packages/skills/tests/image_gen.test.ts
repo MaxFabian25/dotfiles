@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,12 +15,14 @@ import {
   slugify,
 } from "../src/imagegen/scripts/image_gen.ts";
 import {
+  apiImage,
   fakeImagesApi,
   IMAGE_GEN_CASES,
+  png,
   runImageGenCase,
 } from "./imagegen-fixtures.ts";
 
-const REPO = path.resolve(import.meta.dirname, "../../..");
+const REPO = path.resolve(import.meta.dir, "../../..");
 const SOURCE = path.join(
   REPO,
   "packages/skills/src/imagegen/scripts/image_gen.ts",
@@ -37,8 +39,9 @@ const PYTHON_HELP_SHA256 = {
 };
 
 // What image_gen.py did with the openai SDK and Pillow 13 on each case of imagegen-fixtures.ts, against the same
-// fake API: a traceback cut to its last line, {help:X} and {usage:X} standing for parser X's help and usage, each
-// written file as its sha256, and each downscaled copy as Pillow's RGBA pixels (or their sha256 where large).
+// fake API: a traceback cut to its last line, {help:X}, {usage:X} and {fixture:X} standing for parser X's help,
+// usage and runtime-generated fixture PNG sha256s, each written file as its sha256, and each downscaled copy as
+// Pillow's RGBA pixels (or their sha256 where large).
 const Golden = Schema.Struct({
   status: Schema.Int,
   stdout: Schema.String,
@@ -60,7 +63,7 @@ const Golden = Schema.Struct({
 const GOLDENS = Schema.decodeUnknownSync(Schema.Record(Schema.String, Golden))(
   JSON.parse(
     fs.readFileSync(
-      path.join(import.meta.dirname, "image_gen.goldens.json"),
+      path.join(import.meta.dir, "image_gen.goldens.json"),
       "utf8",
     ),
   ),
@@ -69,6 +72,35 @@ const GOLDENS = Schema.decodeUnknownSync(Schema.Record(Schema.String, Golden))(
 
 const sha256 = (bytes: Uint8Array) =>
   new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+
+// Why: fixture PNGs use node:zlib level-6 deflate, whose compressed bytes vary across Bun zlib versions while
+// decoding to identical RGBA pixels; resolve their hashes from the fixtures generated in this runtime.
+const FIXTURE_SHA256 = new Map<string, string>([
+  ["api", sha256(png(apiImage(120, 80, false)))],
+  ["api-opaque", sha256(png(apiImage(120, 80, true)))],
+  ["in", sha256(png(apiImage(8, 8, true)))],
+  ["mask", sha256(png(apiImage(8, 8, false)))],
+]);
+
+const fillFixture = (text: string) =>
+  text.replaceAll(
+    /\{fixture:([a-z-]+)\}/g,
+    (_, name: string) => FIXTURE_SHA256.get(name) ?? `{no ${name}}`,
+  );
+
+const fillFixtures = (value: unknown): unknown =>
+  typeof value === "string"
+    ? fillFixture(value)
+    : Array.isArray(value)
+      ? value.map(fillFixtures)
+      : typeof value === "object" && value !== null
+        ? Object.fromEntries(
+            Object.entries(value).map(([key, item]) => [
+              key,
+              fillFixtures(item),
+            ]),
+          )
+        : value;
 
 const usageOf = (help: string) => help.slice(0, help.indexOf("\n\n") + 1);
 
@@ -206,14 +238,19 @@ describe("as image_gen.py did", () => {
           const each = list.map(canonical);
           return unordered ? each.toSorted() : each;
         };
-        expect(requests(outcome.requests)).toEqual(requests(golden.requests));
+        expect(requests(outcome.requests)).toEqual(
+          requests(golden.requests.map(fillFixtures)),
+        );
         expect([...outcome.files.keys()].toSorted()).toEqual(
           Object.keys(golden.files).toSorted(),
         );
         for (const [name, expected] of Object.entries(golden.files)) {
           const bytes = outcome.files.get(name) ?? new Uint8Array();
           if (typeof expected === "string") {
-            expect([name, sha256(bytes)]).toEqual([name, expected]);
+            expect([name, sha256(bytes)]).toEqual([
+              name,
+              fillFixture(expected),
+            ]);
           } else {
             await closeTo(bytes, expected, name);
           }

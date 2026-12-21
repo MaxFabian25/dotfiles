@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -23,8 +23,6 @@ import {
   verifyCodexRuntime,
 } from "../src/codex-runtime.ts";
 import type { CodexRuntimeFetch } from "../src/codex-runtime.ts";
-
-vi.mock(import("node:fs"), async (load) => ({ ...(await load()) }));
 
 const ROOT = "codex-primary-runtime";
 const REGISTERED = new Set(["pdf@openai-primary-runtime"]);
@@ -680,7 +678,7 @@ describe("inspectCodexRuntime", () => {
       // Windows lstat refuses a socket, as Python's does, and an OSError is incomplete too.
       const { kind, observed, detail } = only(difference);
       expect([kind, observed]).toEqual(["incomplete", null]);
-      expect(detail).toSatisfy((text: string) => text.startsWith(prefix));
+      expect(detail).toStartWith(prefix);
       expect(detail).toContain(path.join("dependencies", "pipe"));
       return;
     }
@@ -1039,7 +1037,7 @@ function runtimeVersion(home: Home): unknown {
 // A rename that fails like a power cut when it matches, and renames otherwise.
 function cutPower(matches: (from: string, to: string) => boolean) {
   const rename = fs.renameSync;
-  return vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+  return spyOn(fs, "renameSync").mockImplementation((from, to) => {
     if (matches(String(from), String(to))) {
       throw Object.assign(new Error("power cut"), { code: "EIO", errno: -5 });
     }
@@ -1093,12 +1091,10 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
     await installed_(home, pin, server);
     expect(fs.statSync(home.record).mode & 0o777).toBe(0o600);
     const text = fs.readFileSync(home.record, "utf8");
-    expect(text).toSatisfy((text: string) =>
-      text.startsWith(
-        `{"schema":1,"accepted":{"version":"26.1.1","tree":"${pin.tree}","files":{`,
-      ),
+    expect(text).toStartWith(
+      `{"schema":1,"accepted":{"version":"26.1.1","tree":"${pin.tree}","files":{`,
     );
-    expect(text).toMatch(/,"pending":null\}$/u);
+    expect(text).toEndWith(',"pending":null}');
     expect(text).not.toContain(" ");
     const node = path.join(home.bundle, "dependencies/node/bin/node");
     const info = fs.lstatSync(node, { bigint: true });
@@ -1121,7 +1117,7 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
     const pin = server.publish("26.1.1");
     await installed_(home, pin, server);
     const downloads = [...server.calls];
-    const opened = vi.spyOn(fs, "openSync");
+    const opened = spyOn(fs, "openSync");
     try {
       await installed_(home, pin, server);
       expect(await inspect(home, pin)).toEqual([]);
@@ -1684,16 +1680,16 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
     const openFds = new Set<number>();
     const realOpen = fs.openSync;
     const realClose = fs.closeSync;
-    const openSpy = vi
-      .spyOn(fs, "openSync")
-      .mockImplementation((target, flags, mode) => {
+    const openSpy = spyOn(fs, "openSync").mockImplementation(
+      (target, flags, mode) => {
         const fd = realOpen(target, flags, mode);
         if (String(target).endsWith("archive.tar.xz")) {
           openFds.add(fd);
         }
         return fd;
-      });
-    const closeSpy = vi.spyOn(fs, "closeSync").mockImplementation((fd) => {
+      },
+    );
+    const closeSpy = spyOn(fs, "closeSync").mockImplementation((fd) => {
       openFds.delete(fd);
       return realClose(fd);
     });

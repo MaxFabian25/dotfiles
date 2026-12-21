@@ -1,7 +1,14 @@
 // The apply side of tests/test_accepted_installations.py: what a sync writes into the agent homes, the
 // receipts it keeps, the work folders it leaves, and what it refuses to replace. Each sync runs the host
 // steps of the plan made just before it, as device_sync.apply does, with a stand-in for the codex CLI.
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { CommandRunner, ProcessLock } from "@dotfiles/platform";
@@ -65,11 +72,9 @@ import {
 } from "./apply-fixtures.ts";
 import type { Fixture } from "./apply-fixtures.ts";
 
-vi.mock(import("node:fs"), async (load) => ({ ...(await load()) }));
-
 afterEach(cleanUp);
 // A sync with the codex stand-in takes 3 to 6 s on Windows, over Bun's 5 s default.
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+setDefaultTimeout(60_000);
 
 const LOOSE = "codex:LOOSE_SKILL:{codex_home}/skills/loose";
 const ATTEMPTS = 3;
@@ -99,20 +104,18 @@ function refusing(
 ): { readonly refusals: Array<Error>; readonly restore: () => void } {
   f.held = { retries: true, attempts: ATTEMPTS, delaySeconds: 0 };
   const refusals: Array<Error> = [];
-  const spy = vi
-    .spyOn(fs, "renameSync")
-    .mockImplementation((source, target) => {
-      if (!refuse(String(source), String(target))) {
-        realRename(source, target);
-        return;
-      }
-      const error = accessDenied(String(source), String(target));
-      refusals.push(error);
-      if (atLastAttempt !== undefined && refusals.length % ATTEMPTS === 0) {
-        atLastAttempt();
-      }
-      throw error;
-    });
+  const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+    if (!refuse(String(source), String(target))) {
+      realRename(source, target);
+      return;
+    }
+    const error = accessDenied(String(source), String(target));
+    refusals.push(error);
+    if (atLastAttempt !== undefined && refusals.length % ATTEMPTS === 0) {
+      atLastAttempt();
+    }
+    throw error;
+  });
   return {
     refusals,
     restore: () => {
@@ -561,14 +564,12 @@ describe("a sync", () => {
     const f = fixture();
     await looseBackup(f);
     reviseLoose(f, "A third loose skill.\n");
-    const spy = vi
-      .spyOn(fs, "renameSync")
-      .mockImplementation((source, target) => {
-        realRename(source, target);
-        if (path.basename(String(source)) === "staged") {
-          throw new Error("after the swap");
-        }
-      });
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      realRename(source, target);
+      if (path.basename(String(source)) === "staged") {
+        throw new Error("after the swap");
+      }
+    });
     try {
       expect(await stopped(f)).toContain("after the swap");
     } finally {
@@ -619,16 +620,16 @@ describe("a sync", () => {
       const skills = path.dirname(f.loose);
       const moved = path.join(f.roots.codexHome, "skills-moved");
       let linked = false;
-      const spy = vi
-        .spyOn(fs, "renameSync")
-        .mockImplementation((source, target) => {
+      const spy = spyOn(fs, "renameSync").mockImplementation(
+        (source, target) => {
           realRename(source, target);
           if (!linked && String(target) === file) {
             linked = true;
             realRename(skills, moved);
             fs.symlinkSync(moved, skills);
           }
-        });
+        },
+      );
       try {
         expect(await stopped(f)).toBe(
           `Path binding changed after preparation: ${LOOSE}`,
@@ -647,20 +648,18 @@ describe("a sync", () => {
     const f = fixture();
     expect(planExitCode((await sync(f)).plan)).toBe(0);
     reviseLoose(f, "A second loose skill.\n");
-    const spy = vi
-      .spyOn(fs, "renameSync")
-      .mockImplementation((source, target) => {
-        realRename(source, target);
-        if (
-          path.basename(String(source)) === "staged" &&
-          String(target) === f.loose
-        ) {
-          realWrite(
-            path.join(f.loose, "SKILL.md"),
-            "Written by hand during the sync.\n",
-          );
-        }
-      });
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      realRename(source, target);
+      if (
+        path.basename(String(source)) === "staged" &&
+        String(target) === f.loose
+      ) {
+        realWrite(
+          path.join(f.loose, "SKILL.md"),
+          "Written by hand during the sync.\n",
+        );
+      }
+    });
     try {
       expect(await stopped(f)).toBe(
         `Effective output failed verification: ${LOOSE}`,
@@ -790,8 +789,8 @@ describe("the backup of the tree before", () => {
     write(path.join(backup, "mine.txt"), "mine");
     reviseLoose(f, "A third loose skill.\n");
     const [line] = await applyReporting(f);
-    expect(line).toSatisfy((text: string) =>
-      text.startsWith(`Work folder left in place: ${path.dirname(backup)}: `),
+    expect(line).toStartWith(
+      `Work folder left in place: ${path.dirname(backup)}: `,
     );
     expect(read(path.join(backup, "mine.txt"))).toBe("mine");
   });
@@ -810,8 +809,8 @@ describe("the backup of the tree before", () => {
     });
     reviseLoose(f, "A third loose skill.\n");
     const [line] = await applyReporting(f);
-    expect(line).toSatisfy((text: string) =>
-      text.startsWith(`Work folder left in place: ${path.dirname(other)}: `),
+    expect(line).toStartWith(
+      `Work folder left in place: ${path.dirname(other)}: `,
     );
     expect(read(path.join(other, "SKILL.md"))).toBe("mine");
   });
@@ -869,7 +868,7 @@ describe("the backup of the tree before", () => {
         digest: `sha256:${new Bun.CryptoHasher("sha256").update("Revised rules.\n").digest("hex")}`,
       },
     };
-    const spy = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+    const spy = spyOn(fs, "rmSync").mockImplementation((target, options) => {
       if (String(target) === work) {
         throw Object.assign(new Error("EACCES: permission denied"), {
           code: "EACCES",
@@ -900,7 +899,7 @@ describe("the backup of the tree before", () => {
     const f = fixture();
     const work = path.dirname(await looseBackup(f));
     reviseLoose(f, "A third loose skill.\n");
-    const spy = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+    const spy = spyOn(fs, "rmSync").mockImplementation((target, options) => {
       if (String(target) === work) {
         throw new Error("stopped during the removal");
       }
@@ -924,7 +923,7 @@ describe("the backup of the tree before", () => {
 
   test("a run that stops while removing the folder of a replacement that moved nothing aside leaves it named (test_a_run_that_stops_while_removing_the_folder_of_a_replacement_that_moved_nothing_aside_leaves_it_named)", async () => {
     const f = fixture();
-    const spy = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+    const spy = spyOn(fs, "rmSync").mockImplementation((target, options) => {
       if (path.basename(String(target)).startsWith(".sync-loose-")) {
         throw new Error("stopped during the removal");
       }
@@ -949,9 +948,8 @@ async function copyStoppedInsideAFile(
 ): Promise<string> {
   expect(planExitCode((await sync(f)).plan)).toBe(0);
   reviseLoose(f, "A second loose skill.\n");
-  const spy = vi
-    .spyOn(fs, "writeFileSync")
-    .mockImplementation((target, bytes, options) => {
+  const spy = spyOn(fs, "writeFileSync").mockImplementation(
+    (target, bytes, options) => {
       const where = String(target);
       if (
         path.basename(where) === "SKILL.md" &&
@@ -963,7 +961,8 @@ async function copyStoppedInsideAFile(
         throw new Error("stopped while copying the stage");
       }
       realWrite(target, bytes, options);
-    });
+    },
+  );
   try {
     expect(await stopped(f)).toContain("stopped while copying the stage");
   } finally {
@@ -1026,9 +1025,8 @@ describe("a stage", () => {
     const f = fixture();
     expect(planExitCode((await sync(f)).plan)).toBe(0);
     reviseLoose(f, "A second loose skill.\n");
-    const spy = vi
-      .spyOn(fs, "writeFileSync")
-      .mockImplementation((target, bytes, options) => {
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(
+      (target, bytes, options) => {
         const where = String(target);
         if (
           path.basename(where) === "SKILL.md" &&
@@ -1038,7 +1036,8 @@ describe("a stage", () => {
           return;
         }
         realWrite(target, bytes, options);
-      });
+      },
+    );
     let message: string;
     try {
       message = await stopped(f);
@@ -1519,7 +1518,7 @@ describe("the personal catalog", () => {
     const f = fixture();
     expect(planExitCode((await sync(f)).plan)).toBe(0);
     const folder = installed(f) ?? "";
-    expect(path.basename(folder)).toMatch(/^1\.0\.0\+notes\./u);
+    expect(path.basename(folder)).toStartWith("1.0.0+notes.");
     assertCodexKeepsTheFolder(f, folder);
     expect(stagedSources(f)).toEqual([path.basename(catalogSource(f))]);
     const calls = codexCalls(f).length;
@@ -1553,7 +1552,7 @@ describe("the personal catalog", () => {
     await sync(f);
     reviseKit(f, { "ordinary.txt": "second release bytes\n" }, "2.0.0");
     expect(planExitCode((await sync(f)).plan)).toBe(0);
-    expect(path.basename(installed(f) ?? "")).toMatch(/^2\.0\.0\+notes\./u);
+    expect(path.basename(installed(f) ?? "")).toStartWith("2.0.0+notes.");
     assertCodexKeepsTheFolder(f, installed(f) ?? "");
     expect(stagedSources(f)).toEqual([path.basename(catalogSource(f))]);
   });
@@ -1767,7 +1766,7 @@ describe("a plugin", () => {
     ).toEqual([["plugin", "add", "kit@personal"]]);
     const loaded = installed(f) ?? "";
     expect(path.dirname(loaded)).toBe(path.dirname(first));
-    expect(path.basename(loaded)).toMatch(/^2\.0\.0\+notes\./u);
+    expect(path.basename(loaded)).toStartWith("2.0.0+notes.");
     expect(read(path.join(loaded, "ordinary.txt"))).toBe(
       "second release bytes\n",
     );
@@ -1790,8 +1789,8 @@ describe("a plugin", () => {
         Effect.provide(Layer.mergeAll(CommandRunner.layer, ProcessLock.layer)),
       ),
     );
-    expect(Result.isFailure(outcome) && outcome.failure.message).toMatch(
-      /^Sync is blocked by incomplete reads/u,
+    expect(Result.isFailure(outcome) && outcome.failure.message).toStartWith(
+      "Sync is blocked by incomplete reads",
     );
     expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).toBe(
       "my edit\n",
@@ -1908,7 +1907,7 @@ describe("a hand-edited file", () => {
       write(target, "by hand\n");
       const file = receiptFile(f, "codex:AGENT:helper.toml");
       let held = "";
-      const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
         if (path.basename(String(to)) !== "helper.toml") {
           realRename(from, to);
           return;
@@ -1961,14 +1960,12 @@ describe("a hand-edited file", () => {
     const f = fixture();
     await sync(f);
     write(f.rules, "Edited by hand.\n");
-    const spy = vi
-      .spyOn(fs, "renameSync")
-      .mockImplementation((source, target) => {
-        if (path.basename(String(target)) === path.basename(f.rules)) {
-          throw new Error("stopped before the install");
-        }
-        realRename(source, target);
-      });
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      if (path.basename(String(target)) === path.basename(f.rules)) {
+        throw new Error("stopped before the install");
+      }
+      realRename(source, target);
+    });
     try {
       expect(await stopped(f)).toContain("stopped before the install");
     } finally {
@@ -1989,15 +1986,15 @@ describe("a hand-edited file", () => {
     await sync(f);
     write(f.rules, "Edited by hand.\n");
     const copy = new RegExp(`^\\d{4}-${path.basename(f.rules)}$`, "u");
-    const spy = vi
-      .spyOn(fs, "writeFileSync")
-      .mockImplementation((file, data, options) => {
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(
+      (file, data, options) => {
         realWrite(
           file,
           copy.test(path.basename(String(file))) ? "torn\n" : data,
           options,
         );
-      });
+      },
+    );
     try {
       expect(await stopped(f)).toContain(
         "The backup of a hand edit does not hold it",
@@ -2215,7 +2212,7 @@ describe("a Claude Code plugin", () => {
     expect(folders.length).toBe(2);
     const folder = path.join(path.dirname(loaded), folders[1] ?? "");
     expect(folders[0]).toBe("1.0.0");
-    expect(path.basename(folder)).toMatch(/^1\.0\.0-notes\./u);
+    expect(path.basename(folder)).toStartWith("1.0.0-notes.");
     const entry = asRecord(
       field(before, "plugins", "kit@personal-collections", 0),
     );
@@ -2426,7 +2423,7 @@ describe("applySync", () => {
       expect(planExitCode((await sync(f)).plan)).toBe(0);
     }
     const active = installed(f) ?? "";
-    expect(path.basename(active)).toMatch(/^1\.0\.0\+notes\./u);
+    expect(path.basename(active)).toStartWith("1.0.0+notes.");
     expect(fs.readdirSync(cache)).toHaveLength(revisions + 1);
     reviseKit(f, { "ordinary.txt": "Version two.\n" }, "2.0.0");
     return { f, cache, first, active };
@@ -2556,7 +2553,7 @@ describe("applySync", () => {
           return readFile(...args);
         },
       });
-      const spy = vi.spyOn(fs, "readFileSync").mockImplementation(failedRead);
+      const spy = spyOn(fs, "readFileSync").mockImplementation(failedRead);
       try {
         const result = await applied(f, current);
         expect(Result.isFailure(result) && result.failure.message).toContain(
@@ -2634,9 +2631,7 @@ describe("applySync", () => {
     write(path.join(active, "ordinary.txt"), "Active edit.\n");
     const before = snapshot(cache);
     const result = await applied(f, await plan(f));
-    expect(Result.isFailure(result) && result.failure.message).toSatisfy(
-      (text: string) => text.endsWith(first),
-    );
+    expect(Result.isFailure(result) && result.failure.message).toEndWith(first);
     expect(snapshot(cache)).toEqual(before);
   });
 
@@ -2664,8 +2659,8 @@ describe("applySync", () => {
       fs.symlinkSync(outside, middle, "dir");
       const before = snapshot(outside);
       const result = await applied(f, await plan(f));
-      expect(Result.isFailure(result) && result.failure.message).toSatisfy(
-        (text: string) => text.endsWith(middle),
+      expect(Result.isFailure(result) && result.failure.message).toEndWith(
+        middle,
       );
       expect(fs.readlinkSync(middle)).toBe(outside);
       expect(snapshot(outside)).toEqual(before);
@@ -2682,8 +2677,8 @@ describe("applySync", () => {
       fs.mkdirSync(path.dirname(cache), { recursive: true });
       fs.symlinkSync(outside, cache, "dir");
       const result = await applied(f, await plan(f));
-      expect(Result.isFailure(result) && result.failure.message).toSatisfy(
-        (text: string) => text.endsWith(cache),
+      expect(Result.isFailure(result) && result.failure.message).toEndWith(
+        cache,
       );
       expect(fs.readlinkSync(cache)).toBe(outside);
       expect(fs.readdirSync(outside)).toEqual([]);
@@ -2695,7 +2690,7 @@ describe("applySync", () => {
     const file = write(path.join(active, "ordinary.txt"), "Edited.\n");
     const late = path.join(first, "late.txt");
     const moved: Array<[string, string]> = [];
-    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
       realRename(from, to);
       if (from === active) write(late, "Late edit.\n");
     });
@@ -2723,7 +2718,7 @@ describe("applySync", () => {
           fs.renameSync(folder, path.join(f.dir, "elsewhere"));
         else write(file, "Independent.\n");
       });
-      expect(message).toSatisfy((text: string) => text.endsWith(folder));
+      expect(message).toEndWith(folder);
       if (change !== "disappeared") expect(read(file)).toBe("Independent.\n");
       expect(
         codexCalls(f)
@@ -2749,7 +2744,7 @@ describe("applySync", () => {
     const file = write(path.join(active, "ordinary.txt"), "Edit.\n");
     const saved = receiptFile(f, kitIdentity);
     const moved: Array<[string, string]> = [];
-    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
       realRename(from, to);
       if (from === active) {
         write(
@@ -2813,9 +2808,8 @@ describe("applySync", () => {
       );
       if (fault === "failed rename")
         f.held = { retries: false, attempts: 1, delaySeconds: 0 };
-      const spy = vi
-        .spyOn(fs, "writeFileSync")
-        .mockImplementation((file, data, options) => {
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(
+        (file, data, options) => {
           if (
             fault === "short write" &&
             String(file).endsWith(path.join("staged", "SKILL.md"))
@@ -2824,7 +2818,8 @@ describe("applySync", () => {
             throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
           }
           realWrite(file, data, options);
-        });
+        },
+      );
       try {
         const result = await applied(f, await plan(f), undefined, moved);
         if (fault === "held rename") {
@@ -2917,9 +2912,8 @@ describe("applySync", () => {
     write(path.join(f.loose, "SKILL.md"), "Edited skill.\n");
     const file = receiptFile(f, LOOSE);
     let competing = "";
-    const spy = vi
-      .spyOn(fs, "writeFileSync")
-      .mockImplementation((where, data, options) => {
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(
+      (where, data, options) => {
         realWrite(where, data, options);
         if (String(where).endsWith(path.join("staged", "SKILL.md"))) {
           editReceipt(f, LOOSE, (value) => {
@@ -2930,7 +2924,8 @@ describe("applySync", () => {
           });
           competing = read(file);
         }
-      });
+      },
+    );
     const moved: Array<[string, string]> = [];
     try {
       const result = await applied(f, await plan(f), undefined, moved);
@@ -3083,12 +3078,10 @@ describe("applySync", () => {
     await sync(f);
     const skill = write(path.join(f.loose, "SKILL.md"), "My skill.\n");
     const current = await plan(f);
-    const spy = vi
-      .spyOn(fs, "renameSync")
-      .mockImplementation((source, target) => {
-        realRename(source, target);
-        if (source === f.loose) write(npmrc, "min-release-age=0\n");
-      });
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      realRename(source, target);
+      if (source === f.loose) write(npmrc, "min-release-age=0\n");
+    });
     try {
       const result = await applied(f, current);
       expect(Result.isFailure(result) && result.failure.message).toContain(

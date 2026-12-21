@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
@@ -28,8 +28,6 @@ import {
   setSkillRow,
 } from "../src/sync-settings.ts";
 import { tempRoot } from "./pull-fixtures.ts";
-
-vi.mock(import("node:fs"), async (load) => ({ ...(await load()) }));
 
 const roots: Array<string> = [];
 afterEach(() => {
@@ -201,7 +199,7 @@ describe("Files", () => {
     const settings = path.join(dir, "settings.json");
     fs.writeFileSync(settings, "as read\n");
     const realChmod = fs.chmodSync;
-    const spy = vi.spyOn(fs, "chmodSync").mockImplementation((target, mode) => {
+    const spy = spyOn(fs, "chmodSync").mockImplementation((target, mode) => {
       realChmod(target, mode);
       if (path.basename(String(target)).startsWith(".sync-")) {
         fs.writeFileSync(settings, "edited elsewhere\n");
@@ -231,9 +229,8 @@ describe("Files", () => {
       fs.chmodSync(secret, 0o600);
       const staged: Array<readonly [string, number]> = [];
       const write = fs.writeFileSync;
-      const spy = vi
-        .spyOn(fs, "writeFileSync")
-        .mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(
+        (...args: Parameters<typeof fs.writeFileSync>) => {
           write(...args);
           const [file] = args;
           if (
@@ -242,7 +239,8 @@ describe("Files", () => {
           ) {
             staged.push([path.basename(file), fs.statSync(file).mode & 0o777]);
           }
-        });
+        },
+      );
       try {
         const files = new Files(path.join(dir, "backup"));
         await Effect.runPromise(
@@ -285,7 +283,7 @@ describe("Files", () => {
 
 describe("backup stamps", () => {
   test("a process's first stamp carries its real microseconds, as Python's datetime.now() gives them", () => {
-    const portable = path.resolve(import.meta.dirname, "../src/portable.ts");
+    const portable = path.resolve(import.meta.dir, "../src/portable.ts");
     const stamps = [0, 1, 2, 3, 4].map(() => {
       const child = Bun.spawnSync(
         [
@@ -293,7 +291,7 @@ describe("backup stamps", () => {
           "-e",
           `const { Effect } = require("effect"); const p = require(${JSON.stringify(portable)}); console.log(p.utcStamp(Effect.runSync(p.wallClockNanos)), Date.now());`,
         ],
-        { cwd: path.resolve(import.meta.dirname, "../../.."), stdout: "pipe" },
+        { cwd: path.resolve(import.meta.dir, "../../.."), stdout: "pipe" },
       );
       expect(child.exitCode).toBe(0);
       const [stamp = "", millis = "0"] = child.stdout
@@ -613,7 +611,7 @@ describe("Files edits", () => {
     });
     const realRename = fs.renameSync;
     let calls = 0;
-    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
       calls += 1;
       if (calls === 1 && to === target) {
         fs.writeFileSync(target, '{"v":99}\n');
@@ -867,7 +865,7 @@ describe("Files edits", () => {
     });
     const realRename = fs.renameSync;
     let calls = 0;
-    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
       calls += 1;
       if (calls === 1 && String(to).endsWith("settings.json")) {
         fs.unlinkSync(linkParent);

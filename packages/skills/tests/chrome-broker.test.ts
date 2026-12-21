@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -14,7 +14,7 @@ import {
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
+const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const BROKER = path.join(
   REPO_ROOT,
   "skills",
@@ -202,7 +202,7 @@ function spawnBroker(
     stderr: "pipe",
   });
   return {
-    exitCode: done.exitCode,
+    exitCode: done.exitCode ?? 1,
     stdout: done.stdout.toString(),
     stderr: done.stderr.toString(),
   };

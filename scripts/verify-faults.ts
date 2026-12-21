@@ -107,8 +107,6 @@ const copyTree = Effect.fn("copyTree")(function* () {
           "scripts",
           "package.json",
           "tsconfig.json",
-          "vite.config.ts",
-          "vite.selected.config.ts",
           ".oxlintrc.json",
           "bunfig.toml",
         ]) {
@@ -142,11 +140,12 @@ const main = Effect.gen(function* () {
     copyTree(),
     (cleanDir) =>
       Effect.gen(function* () {
-        const cleanLint = yield* runCmd(
+        const cleanCheck = yield* runCmd(
           [
             EFFECT_TSGO_BIN,
             "oxlint",
             "--type-aware",
+            "--type-check",
             "packages/platform",
             "packages/core",
             "packages/cli",
@@ -154,16 +153,8 @@ const main = Effect.gen(function* () {
           ],
           cleanDir,
         );
-        if (cleanLint.exitCode !== 0) {
-          yield* Console.error(`CLEAN LINT FAILED:\n${cleanLint.output}`);
-          return 1;
-        }
-        const cleanTsgo = yield* runCmd(
-          [EFFECT_TSGO_BIN, "tsc", "--noEmit"],
-          cleanDir,
-        );
-        if (cleanTsgo.exitCode !== 0) {
-          yield* Console.error(`CLEAN TSGO FAILED:\n${cleanTsgo.output}`);
+        if (cleanCheck.exitCode !== 0) {
+          yield* Console.error(`CLEAN CHECK FAILED:\n${cleanCheck.output}`);
           return 1;
         }
         return 0;
@@ -208,9 +199,16 @@ const main = Effect.gen(function* () {
               EFFECT_TSGO_BIN,
               "oxlint",
               "--type-aware",
+              "--type-check",
               plant.targetFile,
             ]),
-            Match.when("tsgo", () => [EFFECT_TSGO_BIN, "tsc", "--noEmit"]),
+            Match.when("tsgo", () => [
+              EFFECT_TSGO_BIN,
+              "oxlint",
+              "--type-aware",
+              "--type-check",
+              plant.targetFile,
+            ]),
             Match.exhaustive,
           );
           const res = yield* runCmd(cmd, dir);

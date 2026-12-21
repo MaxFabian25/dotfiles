@@ -1,14 +1,7 @@
 // Check measure.ts against fixture pages with known values. Needs agent-browser and Chrome.
 //
-// Run from the repository root: make -C packages/prose eval-test
-import {
-  afterAll,
-  beforeAll,
-  describe,
-  expect,
-  test,
-  vi,
-} from "vite-plus/test";
+// Run from the repository root: bun --no-env-file test packages/prose/eval/tests
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -65,9 +58,7 @@ describe.skipIf(Bun.which("agent-browser") === null)("measure", () => {
       "fixture",
       path.dirname(blindedSeat),
     ];
-    const print = vi
-      .spyOn(process.stdout, "write")
-      .mockImplementation(() => true);
+    const print = spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
       await Effect.runPromise(main(argv, { vars: {}, home: os.homedir() }));
     } finally {

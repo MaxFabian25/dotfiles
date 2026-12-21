@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
@@ -21,7 +21,7 @@ import {
 } from "./pull-fixtures.ts";
 
 // Each case runs git and child processes, which take seconds on a Windows runner.
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+setDefaultTimeout(60_000);
 
 const NS = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 
@@ -49,7 +49,7 @@ describe("the Windows schedule", () => {
       path.join("/home/fixture", ".local/state/dotfiles", "pull-task.xml"),
     ]);
     const xml = utf16(files[0]?.[1] ?? new Uint8Array());
-    expect(xml).toMatch(/^<\?xml version="1\.0" encoding="UTF-16"\?>\n/u);
+    expect(xml).toStartWith('<?xml version="1.0" encoding="UTF-16"?>\n');
     expect(xml).toContain(`xmlns="${NS}"`);
     expect(tag(xml, "StartBoundary")).toBe("2026-10-16T00:00:30+00:00");
     expect(tag(xml, "Interval")).toBe("PT30M");
