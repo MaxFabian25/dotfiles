@@ -74,7 +74,6 @@ describe("validateRuntime", () => {
       Effect.result(
         validateRuntime(configurations, roots, {
           proposed: true,
-          isWslHost: () => true,
           rpc: async (options) => {
             const cursor = options.requests[0]?.params["cursor"] ?? null;
             seenCursors.push(cursor);
@@ -122,7 +121,7 @@ describe("validateRuntime", () => {
       expect(message).toContain(
         "Missing Codex model for codex/worker: gpt-5.4@high",
       );
-      expect(message).toContain("launcher: WSL standalone launcher");
+      expect(message).toContain("launcher: standalone launcher");
       expect(message).toContain(
         "config: proposed pstack-models (custom CODEX_HOME)",
       );
@@ -136,6 +135,83 @@ describe("validateRuntime", () => {
       expect(message).not.toContain("secret-response-token");
       expect(message).not.toContain("gpt-5.2-mini");
       expect(message).not.toContain("gpt-5.3-codex");
+    }
+  });
+
+  test("asks the launcher that the models file names, under either heading, for its models", async () => {
+    for (const heading of [
+      "# Standalone Codex launcher:",
+      "# WSL standalone Codex launcher:",
+    ]) {
+      const { home, roots } = makeTempRoots();
+      const launcher = path.join(home, ".local", "bin", "codex-pool");
+      const asked: Array<string | undefined> = [];
+      const result = await Effect.runPromise(
+        Effect.result(
+          validateRuntime(
+            makeModelsConfig(
+              [
+                `${heading} ~/.local/bin/codex-pool`,
+                "## codex",
+                "worker: gpt-5.4@high",
+                "## claude-code",
+                "reviewer: opus@high",
+              ].join("\n"),
+            ),
+            roots,
+            {
+              proposed: false,
+              rpc: async (options) => {
+                asked.push(options.codexCli);
+                return [
+                  {
+                    data:
+                      options.codexCli === launcher
+                        ? [
+                            {
+                              model: "gpt-5.4",
+                              supportedReasoningEfforts: [
+                                { reasoningEffort: "high" },
+                              ],
+                            },
+                          ]
+                        : [],
+                    nextCursor: null,
+                  },
+                ];
+              },
+            },
+          ),
+        ),
+      );
+      expect(asked).toEqual([launcher]);
+      expect(Result.isSuccess(result)).toBe(true);
+    }
+  });
+
+  test("refuses a launcher line that is repeated or points outside ~/.local/bin", async () => {
+    for (const lines of [
+      [
+        "# Standalone Codex launcher: ~/.local/bin/one",
+        "# WSL standalone Codex launcher: ~/.local/bin/two",
+      ],
+      ["# Standalone Codex launcher: /usr/bin/codex"],
+    ]) {
+      const { roots } = makeTempRoots();
+      const result = await Effect.runPromise(
+        Effect.result(
+          validateRuntime(makeModelsConfig(lines.join("\n")), roots, {
+            proposed: false,
+            rpc: async () => [{ data: [], nextCursor: null }],
+          }),
+        ),
+      );
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure.message).toBe(
+          "Expected one standalone Codex launcher under ~/.local/bin",
+        );
+      }
     }
   });
 
@@ -153,7 +229,6 @@ describe("validateRuntime", () => {
       Effect.result(
         validateRuntime(configurations, roots, {
           proposed: false,
-          isWslHost: () => false,
           resolveCodexLauncher: () => ({
             cli: path.join(home, "ChatGPT.app", "codex"),
             category: "desktop app",
@@ -217,7 +292,6 @@ describe("validateRuntime", () => {
       Effect.result(
         validateRuntime(configurations, roots, {
           proposed: true,
-          isWslHost: () => false,
           rpc: async (options) => {
             const cursor = options.requests[0]?.params["cursor"] ?? null;
             seenCursors.push(cursor);
@@ -275,7 +349,6 @@ describe("validateRuntime", () => {
       Effect.result(
         validateRuntime(configurations, roots, {
           proposed: false,
-          isWslHost: () => false,
           rpc: async () => [{ data: [], nextCursor: null }],
         }),
       ),
@@ -301,7 +374,6 @@ describe("validateRuntime", () => {
         Effect.result(
           validateRuntime(configurations, roots, {
             proposed: false,
-            isWslHost: () => false,
             rpc: async () => [{ data: [], nextCursor: null }],
           }),
         ),
@@ -324,9 +396,9 @@ describe("validateRuntime", () => {
     fs.writeFileSync(overrideBin, "#!/usr/bin/env sh\nexit 0\n");
     fs.chmodSync(overrideBin, 0o755);
 
-    expect(
-      resolveCodexCliSource("/any/wsl/launcher", {}, "linux").category,
-    ).toBe("WSL standalone launcher");
+    expect(resolveCodexCliSource("/any/launcher", {}, "linux").category).toBe(
+      "standalone launcher",
+    );
     expect(
       resolveCodexCliSource(undefined, { CODEX_CLI: overrideBin }, "linux")
         .category,

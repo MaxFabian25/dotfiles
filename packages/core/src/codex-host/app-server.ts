@@ -450,9 +450,19 @@ function findRemoteMarketplaceLoadError(rawErrors: unknown): string | null {
   return null;
 }
 
+/** The catalog lists a plugin that `codex plugin add` then refuses, such as one outside a Free ChatGPT plan. */
+function refusesInstall(plugin: Record<string, unknown>): boolean {
+  const summary = plugin["summary"];
+  return (
+    isPlainRecord(summary) &&
+    (summary["availability"] === "DISABLED_BY_ADMIN" ||
+      summary["installPolicy"] === "NOT_AVAILABLE")
+  );
+}
+
 type PluginReadOutcome =
   | { readonly kind: "found" }
-  | { readonly kind: "not-found" }
+  | { readonly kind: "not-offered" }
   | { readonly kind: "disabled"; readonly error: unknown }
   | { readonly kind: "error"; readonly error: unknown };
 
@@ -471,13 +481,15 @@ async function probeRemotePlugin(
         error: new TypeError("plugin/read returned invalid plugin shape"),
       };
     }
-    return { kind: "found" };
+    return {
+      kind: refusesInstall(response["plugin"]) ? "not-offered" : "found",
+    };
   } catch (error) {
     if (isRemoteDisabledOrUnauthError(error)) {
       return { kind: "disabled", error };
     }
     if (isRemoteNotFoundError(error)) {
-      return { kind: "not-found" };
+      return { kind: "not-offered" };
     }
     return { kind: "error", error };
   }
@@ -574,7 +586,7 @@ export function readRemoteCatalogRpcEffect(options: {
           const outcome = await probeRemotePlugin(rpcRequest, pluginName);
           if (outcome.kind === "found") {
             offered.add(wantedId);
-          } else if (outcome.kind === "not-found") {
+          } else if (outcome.kind === "not-offered") {
             // Unavailable on this account; omit from offered.
           } else {
             offerErrors.push({ pluginId: wantedId, error: outcome.error });
@@ -633,7 +645,7 @@ export function readRemoteCatalogRpcEffect(options: {
         const outcome = await probeRemotePlugin(rpcRequest, pluginName);
         if (outcome.kind === "found") {
           offered.add(wantedId);
-        } else if (outcome.kind === "not-found") {
+        } else if (outcome.kind === "not-offered") {
           // Unavailable on this account; omit from offered.
         } else {
           offerErrors.push({ pluginId: wantedId, error: outcome.error });

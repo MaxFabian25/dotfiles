@@ -60,7 +60,10 @@ interface FakeCodexBehavior {
   readonly pluginReadByName?: Readonly<
     Record<
       string,
-      | { readonly ok: true }
+      | {
+          readonly ok: true;
+          readonly summary?: Readonly<Record<string, unknown>>;
+        }
       | { readonly ok: false; readonly code: number; readonly message: string }
     >
   >;
@@ -159,7 +162,7 @@ if (args[0] === "app-server" && args[1] === "--stdio") {
             id: msg.id,
             result: {
               plugin: {
-                summary: { id: pluginName + "@openai-curated-remote", name: pluginName },
+                summary: { id: pluginName + "@openai-curated-remote", name: pluginName, ...entry.summary },
               },
             },
           }));
@@ -194,7 +197,9 @@ function makeRoots(dir: string): DeviceRoots {
   });
   fs.mkdirSync(
     path.join(roots.codexHome, "plugins", "cache", "personal", "demo", "1.0.0"),
-    { recursive: true },
+    {
+      recursive: true,
+    },
   );
   return roots;
 }
@@ -431,6 +436,83 @@ describe("Codex split listing and remote app-server RPC", () => {
                 n.subject === "missing-app@openai-curated-remote",
             ),
           ).toBeDefined();
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
+  test("a plugin this account may not install is unavailable instead of missing, on both probe paths", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-refused-", (dir) =>
+        Effect.gen(function* () {
+          const roots = makeRoots(dir);
+          const setup = makeSetup(dir, {
+            "plan-refused": remotePkg("plan-refused", true),
+            "policy-refused": remotePkg("policy-refused", true),
+            "open-app": remotePkg("open-app", true),
+          });
+          const req = requestOf(projectCodex(setup));
+          for (const [name, marketplaces] of [
+            ["listed", [{ name: "openai-curated-remote", plugins: [] }]],
+            ["omitted", []],
+          ] as const) {
+            const sub = path.join(dir, name);
+            fs.mkdirSync(sub, { recursive: true });
+            const { cli } = writeFakeCodex(sub, {
+              marketplaces,
+              pluginReadByName: {
+                "plan-refused": {
+                  ok: true,
+                  summary: {
+                    availability: "DISABLED_BY_ADMIN",
+                    disabledReason: "plan_not_eligible",
+                    installPolicy: "NOT_AVAILABLE",
+                  },
+                },
+                "policy-refused": {
+                  ok: true,
+                  summary: {
+                    availability: "AVAILABLE",
+                    installPolicy: "NOT_AVAILABLE",
+                  },
+                },
+                "open-app": {
+                  ok: true,
+                  summary: {
+                    availability: "AVAILABLE",
+                    installPolicy: "INSTALLED_BY_DEFAULT",
+                  },
+                },
+              },
+            });
+            const obs = yield* observeCodex(roots, cli, req);
+            expect(obs.unknown).toEqual([]);
+            const diff = yield* diffSetup(
+              setup,
+              {
+                platform: "linux",
+                deviceList: "linux",
+                roots,
+                hosts: [{ host: "codex", cli }],
+                absent: [],
+                wsl: false,
+              },
+              { observations: { codex: obs } },
+            );
+            expect(
+              diff.differences
+                .filter((d) => d.key?.surface === "plugin")
+                .map((d) => [d.key?.subject, d.kind]),
+            ).toEqual([["open-app@openai-curated-remote", "missing"]]);
+            expect(
+              diff.notes
+                .filter((n) => n.kind === "unavailable")
+                .map((n) => n.subject)
+                .sort(),
+            ).toEqual([
+              "plan-refused@openai-curated-remote",
+              "policy-refused@openai-curated-remote",
+            ]);
+          }
         }),
       ).pipe(Effect.provide(CommandRunner.layer)),
     ));
@@ -710,7 +792,9 @@ describe("Codex split listing and remote app-server RPC", () => {
             timeoutCli.cli,
             req,
             undefined,
-            { remoteRpcTimeoutMs: 150 },
+            {
+              remoteRpcTimeoutMs: 150,
+            },
           );
           expect(obsTimeout.unknown).toHaveLength(1);
           expect(obsTimeout.unknown[0]?.reason).toContain("timed out");
@@ -1119,7 +1203,9 @@ describe("Codex split listing and remote app-server RPC", () => {
               cli,
               requestOf(projectCodex(setup)),
               undefined,
-              { remoteRpcTimeoutMs: 150 },
+              {
+                remoteRpcTimeoutMs: 150,
+              },
             );
             expect(obs.unknown).toHaveLength(1);
             expect(obs.unknown[0]?.reason).toContain("timed out");
