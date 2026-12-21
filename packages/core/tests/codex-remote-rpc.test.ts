@@ -448,6 +448,7 @@ describe("Codex split listing and remote app-server RPC", () => {
           const setup = makeSetup(dir, {
             "plan-refused": remotePkg("plan-refused", true),
             "policy-refused": remotePkg("policy-refused", true),
+            "admin-refused": remotePkg("admin-refused", true),
             "open-app": remotePkg("open-app", true),
           });
           const req = requestOf(projectCodex(setup));
@@ -473,6 +474,13 @@ describe("Codex split listing and remote app-server RPC", () => {
                   summary: {
                     availability: "AVAILABLE",
                     installPolicy: "NOT_AVAILABLE",
+                  },
+                },
+                "admin-refused": {
+                  ok: true,
+                  summary: {
+                    availability: "DISABLED_BY_ADMIN",
+                    installPolicy: "AVAILABLE",
                   },
                 },
                 "open-app": {
@@ -509,6 +517,7 @@ describe("Codex split listing and remote app-server RPC", () => {
                 .map((n) => n.subject)
                 .sort(),
             ).toEqual([
+              "admin-refused@openai-curated-remote",
               "plan-refused@openai-curated-remote",
               "policy-refused@openai-curated-remote",
             ]);

@@ -62,7 +62,7 @@ describe("validateRuntime", () => {
     const { home, roots } = makeTempRoots({ customCodexHome: true });
     const configurations = makeModelsConfig(
       [
-        "# WSL standalone Codex launcher: ~/.local/bin/codex-standalone",
+        "# Standalone Codex launcher: ~/.local/bin/codex-standalone",
         "## codex",
         "worker: gpt-5.4@high",
         "## claude-code",
@@ -138,64 +138,61 @@ describe("validateRuntime", () => {
     }
   });
 
-  test("asks the launcher that the models file names, under either heading, for its models", async () => {
-    for (const heading of [
-      "# Standalone Codex launcher:",
-      "# WSL standalone Codex launcher:",
-    ]) {
-      const { home, roots } = makeTempRoots();
-      const launcher = path.join(home, ".local", "bin", "codex-pool");
-      const asked: Array<string | undefined> = [];
-      const result = await Effect.runPromise(
-        Effect.result(
-          validateRuntime(
-            makeModelsConfig(
-              [
-                `${heading} ~/.local/bin/codex-pool`,
-                "## codex",
-                "worker: gpt-5.4@high",
-                "## claude-code",
-                "reviewer: opus@high",
-              ].join("\n"),
-            ),
-            roots,
-            {
-              proposed: false,
-              rpc: async (options) => {
-                asked.push(options.codexCli);
-                return [
-                  {
-                    data:
-                      options.codexCli === launcher
-                        ? [
-                            {
-                              model: "gpt-5.4",
-                              supportedReasoningEfforts: [
-                                { reasoningEffort: "high" },
-                              ],
-                            },
-                          ]
-                        : [],
-                    nextCursor: null,
-                  },
-                ];
-              },
-            },
+  test("asks the launcher that the models file names for its models", async () => {
+    const { home, roots } = makeTempRoots();
+    const launcher = path.join(home, ".local", "bin", "codex-pool");
+    const asked: Array<string | undefined> = [];
+    const result = await Effect.runPromise(
+      Effect.result(
+        validateRuntime(
+          makeModelsConfig(
+            [
+              "# Standalone Codex launcher: ~/.local/bin/codex-pool",
+              "## codex",
+              "worker: gpt-5.4@high",
+              "## claude-code",
+              "reviewer: opus@high",
+            ].join("\n"),
           ),
+          roots,
+          {
+            proposed: false,
+            rpc: async (options) => {
+              asked.push(options.codexCli);
+              return [
+                {
+                  data:
+                    options.codexCli === launcher
+                      ? [
+                          {
+                            model: "gpt-5.4",
+                            supportedReasoningEfforts: [
+                              { reasoningEffort: "high" },
+                            ],
+                          },
+                        ]
+                      : [],
+                  nextCursor: null,
+                },
+              ];
+            },
+          },
         ),
-      );
-      expect(asked).toEqual([launcher]);
-      expect(Result.isSuccess(result)).toBe(true);
-    }
+      ),
+    );
+    expect(asked).toEqual([launcher]);
+    expect(Result.isSuccess(result)).toBe(true);
   });
 
   test("refuses a launcher line that is repeated or points outside ~/.local/bin", async () => {
     for (const lines of [
       [
         "# Standalone Codex launcher: ~/.local/bin/one",
-        "# WSL standalone Codex launcher: ~/.local/bin/two",
+        "# Standalone Codex launcher: ~/.local/bin/two",
       ],
       ["# Standalone Codex launcher: /usr/bin/codex"],
+      ["# Standalone Codex launcher: not here: ~/.local/bin/one"],
+      ["# Standalone Codex launcher:"],
     ]) {
       const { roots } = makeTempRoots();
       const result = await Effect.runPromise(
