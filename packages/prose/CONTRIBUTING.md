@@ -182,7 +182,7 @@ After a device has pulled, compare each host's copy with the source. Codex's is
 older cache that Claude no longer reads. Replace `INSTALLED_PLUGIN_ROOT` with each in turn:
 
 ```sh
-bun scripts/validate-release.ts --source plugin --installed INSTALLED_PLUGIN_ROOT --json
+bun packages/prose/scripts/validate-release.ts --source packages/prose/plugin --installed INSTALLED_PLUGIN_ROOT --json
 ```
 
 Require exact payload parity. Claude's copy has its own manifest, so the check compares its
