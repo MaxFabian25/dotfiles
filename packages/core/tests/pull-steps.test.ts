@@ -1,0 +1,1044 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { Effect, Layer } from "effect";
+import { SyncStep } from "../src/index.ts";
+import type { Ending } from "../src/index.ts";
+import {
+  bun,
+  commit,
+  commitRelease,
+  dig,
+  fakeSync,
+  gitIn,
+  listener,
+  Pair,
+  readPullRun,
+  runIdOf,
+  runPull,
+} from "./pull-fixtures.ts";
+
+// Each case runs git and child processes, which take seconds on a Windows runner.
+setDefaultTimeout(60_000);
+
+const pairs: Array<Pair> = [];
+function pair(): Pair {
+  const made = new Pair();
+  pairs.push(made);
+  return made;
+}
+afterEach(() => {
+  for (const made of pairs.splice(0)) {
+    made.dispose();
+  }
+});
+
+describe("pull steps", () => {
+  test("pull --apply runs scripts/deliver-agent.ts against the pull home, while --check and a blocked sync skip it", async () => {
+    const p = pair();
+    const script = [
+      'import * as fs from "node:fs";',
+      'import * as os from "node:os";',
+      'import * as path from "node:path";',
+      'const out = path.join(os.homedir(), ".local", "lib", "agent", "current", "agent.js");',
+      "fs.mkdirSync(path.dirname(out), { recursive: true });",
+      'fs.writeFileSync(out, "delivered\\n", "utf8");',
+      'console.log(JSON.stringify({ digest: "abcdef0123456789", extra: true }));',
+      "",
+    ].join("\n");
+    commitRelease(p.private, "scripts/deliver-agent.ts", script);
+    const delivered = path.join(p.home, ".local/lib/agent/current/agent.js");
+
+    const checkEnding = await runPull(p, { apply: false });
+    expect(checkEnding.exitCode).toBe(0);
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "agent-bundle",
+    );
+    expect(fs.existsSync(delivered)).toBe(false);
+
+    const blockedEnding = await runPull(p, {
+      apply: true,
+      sync: fakeSync(2).layer,
+    });
+    expect(blockedEnding.exitCode).toBe(2);
+    expect(blockedEnding.steps.map(({ step }) => step)).not.toContain(
+      "agent-bundle",
+    );
+    expect(fs.existsSync(delivered)).toBe(false);
+
+    const heard = listener();
+    const applyEnding = await runPull(p, { apply: true, heard });
+    expect(applyEnding.exitCode).toBe(0);
+    expect(applyEnding.status).toBe("in-step");
+    expect(fs.readFileSync(delivered, "utf8")).toBe("delivered\n");
+    expect(heard.out).toContain("Agent bundle delivered: abcdef0123456789");
+    const agentIndex = applyEnding.steps.findIndex(
+      ({ step }) => step === "agent-bundle",
+    );
+    const homeIndex = applyEnding.steps.findIndex(
+      ({ step }) => step === "home-files",
+    );
+    expect(agentIndex).toBeGreaterThan(-1);
+    expect(agentIndex).toBeLessThan(homeIndex);
+    expect(applyEnding.steps[agentIndex]).toEqual({
+      step: "agent-bundle",
+      outcome: "done",
+      detail: "abcdef0123456789",
+    });
+    expect(fs.existsSync(p.receipt)).toBe(true);
+  });
+
+  test("pull --apply delivers the agent bundle before Windows hook verification checks it", async () => {
+    const p = pair();
+    commitRelease(
+      p.private,
+      "config/agent-env/windows-hooks.json",
+      JSON.stringify({
+        files: {},
+        registrations: {},
+        requiresAgentBundle: true,
+      }),
+    );
+    commitRelease(
+      p.private,
+      "scripts/deliver-agent.ts",
+      [
+        'import * as fs from "node:fs";',
+        'import * as os from "node:os";',
+        'import * as path from "node:path";',
+        'const lib = path.join(os.homedir(), ".local", "lib", "agent");',
+        'const runtime = path.join(lib, "runtime", "bun.exe");',
+        "fs.mkdirSync(path.dirname(runtime), { recursive: true });",
+        'fs.mkdirSync(path.join(lib, "current"), { recursive: true });',
+        "try { fs.linkSync(process.execPath, runtime); } catch { fs.copyFileSync(process.execPath, runtime); }",
+        'fs.writeFileSync(path.join(lib, "runtime", "bunfig.toml"), "# empty\\n");',
+        'fs.writeFileSync(path.join(lib, "current", "agent.js"), "console.log(JSON.stringify({ok:true,securityGuardChecked:true}));\\n");',
+        'console.log(JSON.stringify({ digest: "1234567890abcdef" }));',
+        "",
+      ].join("\n"),
+    );
+    const ending = await runPull(p, { apply: true, platform: "win32" });
+    expect(ending.exitCode).toBe(0);
+    expect(ending.steps).toContainEqual({
+      step: "agent-bundle",
+      outcome: "done",
+      detail: "1234567890abcdef",
+    });
+    expect(ending.steps).toContainEqual({
+      step: "home-files",
+      outcome: "done",
+      detail: "0 written, 0 left",
+    });
+  });
+
+  test("a pull on macOS delivers home files, and a check-only pull there only reports them", async () => {
+    const p = pair();
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/tool",
+      "tool 1\n",
+    );
+    const delivered = path.join(p.home, ".local/bin/tool");
+
+    const check = await runPull(p, { apply: false, platform: "darwin" });
+    expect(check.steps).toContainEqual({
+      step: "home-files",
+      outcome: "changes",
+      detail: "1 written, 0 left",
+    });
+    expect(fs.existsSync(delivered)).toBe(false);
+
+    const applied = await runPull(p, { apply: true, platform: "darwin" });
+    expect(applied.steps).toContainEqual({
+      step: "home-files",
+      outcome: "changes",
+      detail: "1 written, 0 left",
+    });
+    expect(fs.readFileSync(delivered, "utf8")).toBe("tool 1\n");
+    fs.writeFileSync(delivered, "local edit\n");
+    const afterEdit = await runPull(p, {
+      runId: runIdOf("backed-up-home-file"),
+      apply: true,
+      platform: "darwin",
+    });
+    expect(afterEdit.exitCode).toBe(0);
+    expect(fs.readFileSync(delivered, "utf8")).toBe("tool 1\n");
+    const receipt = readPullRun(p, "backed-up-home-file");
+    if (receipt.status === "running") {
+      throw new Error("expected finished receipt");
+    }
+    const notices = receipt.attention.filter(
+      (entry) => entry.step === "home-files",
+    );
+    expect(notices).toHaveLength(1);
+    const prefix = "Home file edited by hand, backed up: ~/.local/bin/tool to ";
+    expect(notices[0]?.detail).toStartWith(prefix);
+    const backup = notices[0]?.detail.slice(prefix.length) ?? "";
+    expect(fs.readFileSync(backup, "utf8")).toBe("local edit\n");
+  });
+
+  test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {
+    const p = pair();
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/tool",
+      "tool 1\n",
+    );
+    commitRelease(
+      p.private,
+      "scripts/deliver-agent.ts",
+      [
+        'console.error("deliver:agent failed (build): boom");',
+        "process.exit(1);",
+        "",
+      ].join("\n"),
+    );
+    const heard = listener();
+    const ending = await runPull(p, {
+      apply: true,
+      runId: runIdOf("agent-bundle-failed"),
+      heard,
+    });
+    expect(ending.exitCode).toBe(1);
+    expect(ending.status).toBe("changes-remain");
+    expect(ending.steps).toContainEqual({
+      step: "agent-bundle",
+      outcome: "failed",
+      detail: "deliver:agent failed (build): boom",
+    });
+    expect(ending.steps).toContainEqual({
+      step: "home-files",
+      outcome: "changes",
+      detail: "1 written, 0 left",
+    });
+    expect(ending.steps).toContainEqual({
+      step: "tools-after-sync",
+      outcome: "done",
+    });
+    expect(heard.err).toContain(
+      "Agent bundle not delivered: deliver:agent failed (build): boom",
+    );
+    expect(heard.err.join("\n")).toContain(
+      "the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(p.receipt)).toBe(false);
+    expect(fs.readFileSync(path.join(p.home, ".local/bin/tool"), "utf8")).toBe(
+      "tool 1\n",
+    );
+    const receipt = readPullRun(p, "agent-bundle-failed");
+    expect(receipt).toMatchObject({
+      status: "changes_remain",
+      exitCode: 1,
+      stage: "sync",
+      configApplied: true,
+      toolsInstalled: true,
+    });
+    if (receipt.status === "running") {
+      throw new Error("expected finished receipt");
+    }
+    expect(receipt.summary).toContain("deliver:agent failed (build): boom");
+    expect(receipt.attention[0]).toEqual({
+      step: "agent-bundle",
+      kind: "failed",
+      detail: "deliver:agent failed (build): boom",
+    });
+  });
+
+  test("pull --apply runs scripts/reconcile-hooks.ts on POSIX after deliver-agent and home-files, and skips on --check, win32, or blocked sync", async () => {
+    const p = pair();
+    const orderFile = path.join(p.root, "order.log");
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/tool",
+      "tool 1\n",
+    );
+    commitRelease(
+      p.private,
+      "scripts/deliver-agent.ts",
+      [
+        'import * as fs from "node:fs";',
+        `fs.appendFileSync(${JSON.stringify(orderFile)}, "deliver-agent\\n", "utf8");`,
+        'console.log(JSON.stringify({ digest: "abcdef0123456789" }));',
+        "",
+      ].join("\n"),
+    );
+    commitRelease(
+      p.private,
+      "scripts/reconcile-hooks.ts",
+      [
+        'import * as fs from "node:fs";',
+        'import * as os from "node:os";',
+        'import * as path from "node:path";',
+        `fs.appendFileSync(${JSON.stringify(orderFile)}, "reconcile-hooks\\n", "utf8");`,
+        'const marker = path.join(os.homedir(), ".claude", "hooks-reconciled.txt");',
+        "fs.mkdirSync(path.dirname(marker), { recursive: true });",
+        'fs.writeFileSync(marker, "ok\\n", "utf8");',
+        'console.log("reconciled 2 hosts");',
+        "",
+      ].join("\n"),
+    );
+    const marker = path.join(p.home, ".claude", "hooks-reconciled.txt");
+
+    const checkEnding = await runPull(p, { apply: false, platform: "linux" });
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const winEnding = await runPull(p, { apply: true, platform: "win32" });
+    expect(winEnding.steps.map(({ step }) => step)).not.toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const blockedEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      sync: fakeSync(2).layer,
+    });
+    expect(blockedEnding.exitCode).toBe(2);
+    expect(blockedEnding.steps.map(({ step }) => step)).not.toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    fs.rmSync(orderFile, { force: true });
+    const heard = listener();
+    const applyEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      heard,
+    });
+    expect(applyEnding.exitCode).toBe(0);
+    expect(applyEnding.status).toBe("in-step");
+    expect(fs.readFileSync(marker, "utf8")).toBe("ok\n");
+    expect(fs.readFileSync(orderFile, "utf8").trim().split("\n")).toEqual([
+      "deliver-agent",
+      "reconcile-hooks",
+    ]);
+    expect(heard.out).toContain("Hooks reconciled: reconciled 2 hosts");
+    const homeIndex = applyEnding.steps.findIndex(
+      ({ step }) => step === "home-files",
+    );
+    const hooksIndex = applyEnding.steps.findIndex(
+      ({ step }) => step === "hooks-reconcile",
+    );
+    expect(hooksIndex).toBeGreaterThan(homeIndex);
+    expect(applyEnding.steps[hooksIndex]).toEqual({
+      step: "hooks-reconcile",
+      outcome: "done",
+      detail: "reconciled 2 hosts",
+    });
+    expect(fs.existsSync(p.receipt)).toBe(true);
+
+    // Also runs on macOS ("darwin").
+    fs.rmSync(marker, { force: true });
+    const darwinEnding = await runPull(p, {
+      apply: true,
+      platform: "darwin",
+    });
+    expect(darwinEnding.exitCode).toBe(0);
+    expect(darwinEnding.steps.map(({ step }) => step)).toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(true);
+
+    // Skips hooks-reconcile when deliver-agent.ts fails (avoids cascade failure).
+    fs.rmSync(marker, { force: true });
+    commitRelease(
+      p.private,
+      "scripts/deliver-agent.ts",
+      ['console.error("agent boom");', "process.exit(1);", ""].join("\n"),
+    );
+    const agentFailEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+    });
+    expect(agentFailEnding.exitCode).toBe(1);
+    expect(agentFailEnding.steps.map(({ step }) => step)).not.toContain(
+      "hooks-reconcile",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  test("a failing or timing-out scripts/reconcile-hooks.ts records failed and withholds last-applied.json", async () => {
+    const p = pair();
+    commitRelease(
+      p.private,
+      "scripts/reconcile-hooks.ts",
+      ['console.error("reconcile-hooks boom");', "process.exit(1);", ""].join(
+        "\n",
+      ),
+    );
+    const heardFail = listener();
+    const failEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      heard: heardFail,
+    });
+    expect(failEnding.exitCode).toBe(1);
+    expect(failEnding.steps).toContainEqual({
+      step: "hooks-reconcile",
+      outcome: "failed",
+      detail: "reconcile-hooks boom",
+    });
+    expect(heardFail.err).toContain(
+      "Hooks not reconciled: reconcile-hooks boom",
+    );
+    expect(heardFail.err.join("\n")).toContain(
+      "hook reconciliation failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(p.receipt)).toBe(false);
+
+    commitRelease(
+      p.private,
+      "scripts/reconcile-hooks.ts",
+      ["await Bun.sleep(30_000);", ""].join("\n"),
+    );
+    const heardTimeout = listener();
+    const timeoutEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      hooksReconcileTimeoutSeconds: 1,
+      heard: heardTimeout,
+    });
+    expect(timeoutEnding.exitCode).toBe(1);
+    expect(timeoutEnding.steps).toContainEqual({
+      step: "hooks-reconcile",
+      outcome: "failed",
+      detail: "timed out after 1 seconds",
+    });
+    expect(heardTimeout.err).toContain(
+      "Hooks not reconciled: timed out after 1 seconds",
+    );
+    expect(fs.existsSync(p.receipt)).toBe(false);
+  });
+
+  test("pull --apply runs scripts/refresh-client-record.ts on POSIX before sync and after tools-after-sync, and skips on --check or win32", async () => {
+    const p = pair();
+    const orderFile = path.join(p.root, "client-record-order.log");
+    commitRelease(
+      p.private,
+      "scripts/refresh-client-record.ts",
+      [
+        'import * as fs from "node:fs";',
+        'import * as os from "node:os";',
+        'import * as path from "node:path";',
+        `fs.appendFileSync(${JSON.stringify(orderFile)}, "refresh\\n", "utf8");`,
+        'const marker = path.join(os.homedir(), ".local", "share", "cliproxyapi", "client-install-record.json");',
+        "fs.mkdirSync(path.dirname(marker), { recursive: true });",
+        "const existed = fs.existsSync(marker);",
+        'fs.writeFileSync(marker, JSON.stringify({ version: 1, clients: {} }) + "\\n", "utf8");',
+        "if (!existed) console.log(JSON.stringify({ changed: true }));",
+        "",
+      ].join("\n"),
+    );
+    const marker = path.join(
+      p.home,
+      ".local",
+      "share",
+      "cliproxyapi",
+      "client-install-record.json",
+    );
+
+    const checkEnding = await runPull(p, { apply: false, platform: "linux" });
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-before-sync",
+    );
+    expect(checkEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-after-tools",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const winEnding = await runPull(p, { apply: true, platform: "win32" });
+    expect(winEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-before-sync",
+    );
+    expect(winEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-after-tools",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const blockedEnding = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      sync: fakeSync(2).layer,
+    });
+    expect(blockedEnding.exitCode).toBe(2);
+    expect(blockedEnding.steps.map(({ step }) => step)).toContain(
+      "client-record-before-sync",
+    );
+    expect(blockedEnding.steps.map(({ step }) => step)).not.toContain(
+      "client-record-after-tools",
+    );
+
+    fs.rmSync(orderFile, { force: true });
+    fs.rmSync(marker, { force: true });
+    const heard = listener();
+    const syncLayer = Layer.succeed(
+      SyncStep,
+      SyncStep.of({
+        run: () =>
+          Effect.sync(() => {
+            fs.appendFileSync(orderFile, "sync\n", "utf8");
+            return { status: 0 as const };
+          }),
+      }),
+    );
+    const applyEnding = await runPull(p, {
+      apply: true,
+      platform: "darwin",
+      heard,
+      sync: syncLayer,
+      installTools: () =>
+        Effect.sync(() => {
+          fs.appendFileSync(orderFile, "tools\n", "utf8");
+        }),
+    });
+    expect(applyEnding.exitCode).toBe(0);
+    expect(applyEnding.status).toBe("in-step");
+    expect(fs.readFileSync(orderFile, "utf8").trim().split("\n")).toEqual([
+      "tools",
+      "refresh",
+      "sync",
+      "tools",
+      "refresh",
+    ]);
+    expect(heard.out).toContain(
+      'Client install record refreshed: {"changed":true}',
+    );
+    expect(
+      heard.out.filter((line) =>
+        line.startsWith("Client install record refreshed:"),
+      ).length,
+    ).toBe(1);
+    const beforeIdx = applyEnding.steps.findIndex(
+      ({ step }) => step === "client-record-before-sync",
+    );
+    const syncIdx = applyEnding.steps.findIndex(({ step }) => step === "sync");
+    const toolsAfterIdx = applyEnding.steps.findIndex(
+      ({ step }) => step === "tools-after-sync",
+    );
+    const afterIdx = applyEnding.steps.findIndex(
+      ({ step }) => step === "client-record-after-tools",
+    );
+    expect(beforeIdx).toBeGreaterThan(-1);
+    expect(beforeIdx).toBeLessThan(syncIdx);
+    expect(afterIdx).toBeGreaterThan(toolsAfterIdx);
+    expect(fs.existsSync(p.receipt)).toBe(true);
+  });
+
+  test("client-record-before-sync failure still lets tools-after-sync recover, while client-record-after-tools failure or timeout withholds last-applied.json", async () => {
+    const p = pair();
+    const readyFile = path.join(p.root, "tool-ready");
+    commitRelease(
+      p.private,
+      "scripts/refresh-client-record.ts",
+      [
+        'import * as fs from "node:fs";',
+        `if (!fs.existsSync(${JSON.stringify(readyFile)})) { console.error("not installed yet"); process.exit(1); }`,
+        'console.log("recovered");',
+        "",
+      ].join("\n"),
+    );
+    let installs = 0;
+    const recovered = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      installTools: () =>
+        Effect.sync(() => {
+          installs += 1;
+          if (installs === 2) {
+            fs.writeFileSync(readyFile, "ok\n", "utf8");
+          }
+        }),
+    });
+    expect(recovered.exitCode).toBe(0);
+    expect(recovered.steps).toContainEqual({
+      step: "client-record-before-sync",
+      outcome: "failed",
+      detail: "not installed yet",
+    });
+    expect(recovered.steps).toContainEqual({
+      step: "client-record-after-tools",
+      outcome: "done",
+      detail: "recovered",
+    });
+    expect(fs.existsSync(p.receipt)).toBe(true);
+
+    const pFail = pair();
+    commitRelease(
+      pFail.private,
+      "scripts/refresh-client-record.ts",
+      ['console.error("missing codex");', "process.exit(1);", ""].join("\n"),
+    );
+    const heardFail = listener();
+    const failEnding = await runPull(pFail, {
+      apply: true,
+      platform: "linux",
+      heard: heardFail,
+    });
+    expect(failEnding.exitCode).toBe(1);
+    expect(failEnding.steps).toContainEqual({
+      step: "client-record-after-tools",
+      outcome: "failed",
+      detail: "missing codex",
+    });
+    expect(heardFail.err).toContain(
+      "Client install record not refreshed: missing codex",
+    );
+    expect(heardFail.err.join("\n")).toContain(
+      "client install record refresh failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(pFail.receipt)).toBe(false);
+
+    commitRelease(
+      pFail.private,
+      "scripts/refresh-client-record.ts",
+      ["await Bun.sleep(30_000);", ""].join("\n"),
+    );
+    const heardTimeout = listener();
+    const timeoutEnding = await runPull(pFail, {
+      apply: true,
+      platform: "linux",
+      clientRecordRefreshTimeoutSeconds: 1,
+      heard: heardTimeout,
+    });
+    expect(timeoutEnding.exitCode).toBe(1);
+    expect(timeoutEnding.steps).toContainEqual({
+      step: "client-record-after-tools",
+      outcome: "failed",
+      detail: "timed out after 1 seconds",
+    });
+    expect(fs.existsSync(pFail.receipt)).toBe(false);
+  });
+
+  describe("the check of the installed tools", () => {
+    const SCRIPT = "scripts/check-installed.ts";
+    const checkFile = (p: Pair) => path.join(p.state, "last-tool-check.json");
+    const readCheck = (p: Pair): unknown =>
+      JSON.parse(fs.readFileSync(checkFile(p), "utf8"));
+    const findings = (value: unknown) =>
+      `console.log(${JSON.stringify(JSON.stringify(value))});\n`;
+    const publishBeforeExit = (p: Pair) =>
+      `await Bun.write(${JSON.stringify(path.join(p.state, "installed-check.json"))}, JSON.stringify({
+        public: process.argv[3], private: process.argv[4], at: new Date().toISOString(), broken: [], unclear: [],
+      }));\n`;
+    const stepsOf = (ending: Ending) => ending.steps.map(({ step }) => step);
+
+    test("the installed release decides which check runs even if the checkout moves during installation", async () => {
+      for (const hasCheck of [true, false]) {
+        const p = pair();
+        const approved = hasCheck
+          ? commit(
+              p.privateOrigin,
+              SCRIPT,
+              findings({ summary: "tested", broken: ["tool failed"] }),
+            )
+          : p.privateInitial;
+        p.setTested(p.privateOrigin, approved);
+        const pending = commit(
+          p.privateOrigin,
+          SCRIPT,
+          findings({ summary: "pending", broken: [] }),
+        );
+        const ending = await runPull(p, {
+          update: true,
+          apply: true,
+          installTools: () =>
+            Effect.sync(() => {
+              gitIn(p.private, "pull", "-q", "--ff-only");
+            }),
+        });
+        expect(p.head(p.private)).toBe(pending);
+        expect(JSON.parse(fs.readFileSync(p.receipt, "utf8"))).toMatchObject({
+          private: approved,
+        });
+        const check = ending.steps.find(
+          ({ step }) => step === "installed-tools",
+        );
+        if (hasCheck) {
+          expect(check).toMatchObject({
+            outcome: "failed",
+            detail: "tested; tool failed",
+          });
+        } else {
+          expect(check).toBeUndefined();
+        }
+        expect(ending.exitCode).toBe(hasCheck ? 1 : 0);
+      }
+    });
+
+    test("it gets the release as the last step of an applying pull, once the receipt is written", async () => {
+      for (const platform of ["linux", "darwin"] as const) {
+        const p = pair();
+        const seen = path.join(p.root, "seen.json");
+        commitRelease(
+          p.private,
+          SCRIPT,
+          [
+            'import * as fs from "node:fs";',
+            `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), home: process.env.HOME, receipt: JSON.parse(fs.readFileSync(${JSON.stringify(p.receipt)}, "utf8")) }));`,
+            findings({ summary: "2 of 2 work, in 0.1 s", broken: [] }),
+          ].join("\n"),
+        );
+        const heard = listener();
+        const ending = await runPull(p, { apply: true, platform, heard });
+        const release = {
+          public: gitIn(p.public, "rev-parse", "HEAD"),
+          private: gitIn(p.private, "rev-parse", "HEAD"),
+        };
+        expect(ending).toMatchObject({ exitCode: 0, status: "in-step" });
+        expect(ending.steps.at(-1)).toEqual({
+          step: "installed-tools",
+          outcome: "done",
+          detail: "2 of 2 work, in 0.1 s",
+        });
+        expect(heard.out).toContain(
+          "Installed tools checked: 2 of 2 work, in 0.1 s",
+        );
+        expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toMatchObject({
+          args: ["--release", release.public, release.private],
+          home: p.home,
+          receipt: release,
+        });
+      }
+    });
+
+    test("a repeat clears the prior pass before starting the check, even if the script crashes", async () => {
+      const p = pair();
+      const crash = path.join(p.root, "crash");
+      const seen = path.join(p.root, "seen");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `if (fs.existsSync(${JSON.stringify(crash)})) {`,
+          `  fs.copyFileSync(${JSON.stringify(checkFile(p))}, ${JSON.stringify(seen)});`,
+          '  console.error("checker unavailable");',
+          "  process.exit(1);",
+          "}",
+          findings({ summary: "ok", broken: [] }),
+        ].join("\n"),
+      );
+      const installed = {
+        public: p.head(p.public),
+        private: p.head(p.private),
+      };
+      const healthy = { ...installed, broken: [], unclear: [] };
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      const prior = readCheck(p);
+      expect(prior).toEqual({ ...healthy, at: dig(prior, "at") });
+      const receipt = fs.readFileSync(p.receipt);
+      fs.writeFileSync(crash, "");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(1);
+      const incomplete = readCheck(p);
+      const started = dig(incomplete, "at");
+      expect(started).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u);
+      expect(incomplete).toEqual({
+        ...installed,
+        at: started,
+        status: "incomplete",
+      });
+      expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toEqual(incomplete);
+      expect(fs.readFileSync(p.receipt)).toEqual(receipt);
+      fs.rmSync(crash);
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      const recovered = readCheck(p);
+      const finished = dig(recovered, "at");
+      expect(finished).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u);
+      expect(recovered).toEqual({ ...healthy, at: finished });
+    });
+
+    test("a check whose result cannot be recorded stops the pull and names its file", async () => {
+      const p = pair();
+      commitRelease(p.private, SCRIPT, findings({ summary: "ok", broken: [] }));
+      fs.mkdirSync(checkFile(p), { recursive: true });
+      const runId = runIdOf("cannot-record-tools");
+      const ending = await runPull(p, { runId, apply: true });
+      expect(ending.exitCode).toBe(3);
+      expect(ending.stop).toContain(checkFile(p));
+      expect(readPullRun(p, runId)).toMatchObject({
+        stage: "finalize",
+        attention: [{ step: "installed-tools" }],
+      });
+    });
+
+    test("it does not run in a preview, on Windows, or when the installation is incomplete", async () => {
+      const p = pair();
+      const ran = path.join(p.root, "ran");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        `await Bun.write(${JSON.stringify(ran)}, "");\n`,
+      );
+      const endings = [
+        await runPull(p, { apply: false }),
+        await runPull(p, { apply: true, platform: "win32" }),
+        await runPull(p, { apply: true, sync: fakeSync(1).layer }),
+        await runPull(p, { apply: true, sync: fakeSync(2).layer }),
+      ];
+      commitRelease(
+        p.private,
+        "scripts/reconcile-hooks.ts",
+        "process.exit(1);\n",
+      );
+      endings.push(await runPull(p, { apply: true }));
+      for (const ending of endings) {
+        expect(stepsOf(ending)).toContain("sync");
+        expect(stepsOf(ending)).not.toContain("installed-tools");
+      }
+      expect(fs.existsSync(ran)).toBe(false);
+      expect(fs.existsSync(checkFile(p))).toBe(false);
+    });
+
+    test("a broken tool fails the pull and is named in its report, and the release stays installed", async () => {
+      const p = pair();
+      const broken = [
+        "browser: `agent-browser batch`: exit 127: not found",
+        "codex: `codex exec`: no answer after 60 s",
+      ];
+      const unclear = ["viewer: too busy"];
+      commitRelease(
+        p.private,
+        SCRIPT,
+        findings({ summary: "1 of 4 work, in 9.0 s", broken, unclear }),
+      );
+      const heard = listener();
+      const runId = runIdOf("broken-tool");
+      const ending = await runPull(p, { runId, apply: true, heard });
+      expect(ending).toMatchObject({
+        exitCode: 1,
+        status: "changes-remain",
+        stop: null,
+      });
+      expect(fs.existsSync(p.receipt)).toBe(true);
+      expect(
+        heard.err.filter((line) => line.startsWith("Installed tool broken: ")),
+      ).toEqual(broken.map((line) => `Installed tool broken: ${line}`));
+      expect(readCheck(p)).toMatchObject({ broken, unclear });
+      expect(readPullRun(p, runId)).toMatchObject({
+        status: "changes_remain",
+        exitCode: 1,
+        configApplied: true,
+        toolsInstalled: true,
+        summary: broken.join("; "),
+        attention: broken.map((detail) => ({
+          step: "installed-tools",
+          kind: "failed",
+          detail,
+        })),
+      });
+    });
+
+    test("a check that crashes, prints no findings or takes too long blames no tool", async () => {
+      const p = pair();
+      const cases = [
+        {
+          script: 'console.error("no such module"); process.exit(1);\n',
+          why: "no such module",
+        },
+        {
+          script:
+            publishBeforeExit(p) +
+            'console.error("late crash"); process.exit(1);\n',
+          why: "late crash",
+        },
+        { script: 'console.log("hello");\n', why: "exited 0 without findings" },
+        {
+          script: findings({ summary: "busy", broken: [], unclear: "viewer" }),
+          why: "exited 0 without findings",
+        },
+        {
+          script: "await Bun.sleep(30_000);\n",
+          why: "timed out after 1 seconds",
+        },
+      ];
+      for (const { script, why } of cases) {
+        commitRelease(p.private, SCRIPT, script);
+        const heard = listener();
+        const ending = await runPull(p, {
+          apply: true,
+          heard,
+          ...(why.startsWith("timed")
+            ? { installedCheckTimeoutSeconds: 1 }
+            : {}),
+        });
+        expect(ending.exitCode).toBe(1);
+        expect(ending.steps.at(-1)).toEqual({
+          step: "installed-tools",
+          outcome: "failed",
+          detail: why,
+        });
+        if (why === "late crash") {
+          const early: unknown = JSON.parse(
+            fs.readFileSync(path.join(p.state, "installed-check.json"), "utf8"),
+          );
+          expect(early).toMatchObject({
+            public: p.head(p.public),
+            private: p.head(p.private),
+            broken: [],
+            unclear: [],
+          });
+        }
+        expect(heard.err).toContain(`Installed tools not checked: ${why}`);
+        expect(heard.err.join("\n")).not.toContain("Installed tool broken");
+        expect(fs.existsSync(p.receipt)).toBe(true);
+        expect(readCheck(p)).toMatchObject({
+          private: p.head(p.private),
+          status: "incomplete",
+        });
+      }
+    });
+
+    test.skipIf(process.platform === "win32")(
+      "a check that the pull stops, at its limit or with itself, can first close what it started",
+      async () => {
+        const p = pair();
+        const started = path.join(p.root, "started");
+        const closed = path.join(p.root, "closed");
+        commitRelease(
+          p.private,
+          SCRIPT,
+          [
+            'import * as fs from "node:fs";',
+            `process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(${JSON.stringify(closed)}, ""); process.exit(143); }, 300));`,
+            publishBeforeExit(p),
+            `fs.writeFileSync(${JSON.stringify(started)}, "");`,
+            "await Bun.sleep(120_000);",
+          ].join("\n"),
+        );
+        // A check that starts slower than the limit gets a longer one.
+        for (const limit of [2, 10, 30]) {
+          const ending = await runPull(p, {
+            apply: true,
+            installedCheckTimeoutSeconds: limit,
+          });
+          expect(ending.steps.at(-1)?.detail).toBe(
+            `timed out after ${String(limit)} seconds`,
+          );
+          if (fs.existsSync(started)) break;
+        }
+        expect(fs.existsSync(closed)).toBe(true);
+
+        fs.rmSync(started);
+        fs.rmSync(closed);
+        const runId = runIdOf("stop-installed-check");
+        const child = Bun.spawn(
+          [
+            bun,
+            "-e",
+            [
+              `const { runPull } = await import(${JSON.stringify(path.join(import.meta.dir, "pull-fixtures.ts"))});`,
+              `await runPull(${JSON.stringify(p)}, { apply: true, runId: ${JSON.stringify(runId)} });`,
+            ].join("\n"),
+          ],
+          { stdout: "ignore", stderr: "ignore" },
+        );
+        try {
+          const deadline = Date.now() + 30_000;
+          while (!fs.existsSync(started) && Date.now() < deadline) {
+            await Bun.sleep(20);
+          }
+          expect(fs.existsSync(started)).toBe(true);
+          child.kill("SIGTERM");
+          expect(await child.exited).not.toBe(0);
+          expect(fs.existsSync(closed)).toBe(true);
+          expect(readCheck(p)).toMatchObject({ status: "incomplete" });
+          expect(readPullRun(p, runId)).toMatchObject({
+            status: "stopped",
+            stage: "finalize",
+            attention: [{ step: "installed-tools" }],
+          });
+        } finally {
+          child.kill("SIGKILL");
+        }
+      },
+    );
+  });
+
+  test("failed home-files or mcp-servers withholds last-applied.json", async () => {
+    const pHome = pair();
+    fs.mkdirSync(pHome.state, { recursive: true });
+    fs.writeFileSync(path.join(pHome.state, "home-files.json"), "{invalid");
+    const heardHome = listener();
+    const homeEnding = await runPull(pHome, {
+      apply: true,
+      platform: "linux",
+      heard: heardHome,
+    });
+    expect(homeEnding.exitCode).toBe(1);
+    expect(
+      homeEnding.steps.find(({ step }) => step === "home-files")?.outcome,
+    ).toBe("failed");
+    expect(heardHome.err.join("\n")).toContain(
+      "home file delivery failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(pHome.receipt)).toBe(false);
+
+    const pMcp = pair();
+    commitRelease(
+      pMcp.private,
+      "config/cua-driver/mcp.toml",
+      'wrapper = "yes"\n',
+    );
+    const heardMcp = listener();
+    const mcpEnding = await runPull(pMcp, {
+      apply: true,
+      platform: "linux",
+      heard: heardMcp,
+    });
+    expect(mcpEnding.exitCode).toBe(1);
+    expect(
+      mcpEnding.steps.find(({ step }) => step === "mcp-servers")?.outcome,
+    ).toBe("failed");
+    expect(heardMcp.err.join("\n")).toContain(
+      "MCP server configuration failed; the pair is not recorded as applied",
+    );
+    expect(fs.existsSync(pMcp.receipt)).toBe(false);
+  });
+
+  test("a pull on macOS points the cua-driver MCP server when configured", async () => {
+    const p = pair();
+    commitRelease(p.private, "config/cua-driver/mcp.toml", "wrapper = true\n");
+    commitRelease(
+      p.private,
+      "config/agent-env/home/.local/bin/cua-driver-defaults",
+      "#!/bin/sh\n",
+    );
+    fs.mkdirSync(p.home, { recursive: true });
+    const claudeConfig = path.join(p.home, ".claude.json");
+    fs.writeFileSync(
+      claudeConfig,
+      JSON.stringify(
+        {
+          mcpServers: {
+            "cua-driver": {
+              command: "/usr/local/bin/cua-driver",
+              args: ["mcp"],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const ending = await runPull(p, { apply: true, platform: "darwin" });
+    expect(ending.exitCode).toBe(0);
+    expect(ending.steps).toContainEqual({
+      step: "mcp-servers",
+      outcome: "changes",
+      detail: "1 changed, 0 left",
+    });
+    const updated: unknown = JSON.parse(fs.readFileSync(claudeConfig, "utf8"));
+    expect(dig(updated, "mcpServers", "cua-driver", "command")).toBe(
+      path.join(p.home, ".local", "bin", "cua-driver-defaults"),
+    );
+    expect(
+      dig(updated, "mcpServers", "cua-driver", "env", "CUA_DRIVER_BIN"),
+    ).toBe("/usr/local/bin/cua-driver");
+    expect(fs.existsSync(p.receipt)).toBe(true);
+  });
+});
