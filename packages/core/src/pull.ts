@@ -737,7 +737,10 @@ export const update = Effect.fn("update")(function* (
       );
     }
   }
-  const verifiedHead = Effect.fnUntraced(function* (tree: string) {
+  const verifiedHead = Effect.fnUntraced(function* (
+    tree: string,
+    release: string,
+  ) {
     const initial = heads.get(tree) ?? "";
     const head = yield* mainHead(tree, options);
     const dirty = yield* git(
@@ -754,23 +757,25 @@ export const update = Effect.fn("update")(function* (
       head !== initial &&
       !(
         (yield* isAncestor(tree, initial, head, options)) &&
-        (yield* isAncestor(tree, head, MAIN, options))
+        ((yield* isAncestor(tree, head, release, options)) ||
+          (yield* isAheadOnMain(tree, head, release, options)))
       )
     ) {
       return yield* new PullError({
         message: `${tree}: changed during pull; no device files changed`,
       });
     }
+    heads.set(tree, head);
     return head;
   });
   for (const [tree, release] of targets) {
-    const head = yield* verifiedHead(tree);
+    const head = yield* verifiedHead(tree, release);
     if (head !== release && (yield* isAncestor(tree, head, release, options))) {
       yield* checkNewPaths(tree, head, release, options);
     }
   }
   for (const [tree, release] of targets) {
-    const head = yield* verifiedHead(tree);
+    const head = yield* verifiedHead(tree, release);
     if (head !== release && (yield* isAncestor(tree, head, release, options))) {
       yield* git(
         tree,
@@ -2259,7 +2264,7 @@ export const pull = (options: PullOptions) =>
           yield* clean(options.root, options.privateRoot, gitOptions);
           record("clean", "done");
           const release =
-            options.apply || running !== undefined
+            options.apply || running !== undefined || selected !== undefined
               ? yield* releaseCommits(options, gitOptions, selected)
               : null;
           if (running !== undefined && release !== null) {
@@ -2267,7 +2272,7 @@ export const pull = (options: PullOptions) =>
             yield* writePullRun(state, running, "replace");
           }
           const sources =
-            options.apply && release !== null
+            (options.apply || selected !== undefined) && release !== null
               ? yield* releaseSources(options, release, state, gitOptions)
               : options;
           stage = "sync";
@@ -2688,6 +2693,9 @@ const releaseCommits = Effect.fnUntraced(function* (
   selected: ReleaseCommits | undefined,
 ) {
   if (!options.apply) {
+    if (selected !== undefined) {
+      return selected;
+    }
     const head = (tree: string) => git(tree, ["rev-parse", "HEAD"], gitOptions);
     return {
       public: yield* head(options.root),

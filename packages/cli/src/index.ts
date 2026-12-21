@@ -345,9 +345,9 @@ const runSync = Effect.fn("runSync")(function* (
   const applying = booleans.has("--apply");
   const candidate = booleans.has("--candidate");
   const installRoot = values.get("--install-root");
-  if (installRoot !== undefined && (!applying || ending === undefined)) {
+  if (installRoot !== undefined && (candidate || ending === undefined)) {
     yield* Console.error(
-      "Sync stopped: --install-root requires --apply and --ending",
+      "Sync stopped: --install-root requires --ending and cannot be combined with --candidate",
     );
     return 2;
   }
@@ -1372,8 +1372,8 @@ const PULL_FLAGS: ScriptFlags = {
     "  --private PRIVATE",
     "  --public-only      suppress sibling private checkout auto-discovery",
     "  --profile PROFILE  select a host profile from setup/profiles/<id>.toml",
-    "  --update           fetch and fast-forward clean checkouts to origin/tested",
-    "  --apply            install only if each checkout matches origin/tested (use --update to fetch it)",
+    "  --update           fetch origin/tested, fast-forward clean trailing checkouts, and keep checkouts already ahead on origin/main",
+    "  --apply            install origin/tested when each checkout is at or cleanly ahead of origin/tested on origin/main (use --update to fetch it)",
     "  --notes            list each of sync's notes in full instead of counting them",
     "  --wait WAIT        seconds to wait for another pull on this machine before stopping",
     "  --json             write only the ending to stdout, as one JSON document",

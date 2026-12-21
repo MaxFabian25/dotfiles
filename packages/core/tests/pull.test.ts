@@ -171,6 +171,57 @@ describe("pull", () => {
         });
       });
 
+      if (update) {
+        test(`a check-only pull with update=true previews origin/tested and records it in the run receipt when a clean ${side} checkout is ahead on origin/main`, async () => {
+          const p = pair();
+          const origin = side === "public" ? p.publicOrigin : p.privateOrigin;
+          const tested = p.head(p[side]);
+          p.setTested(origin, tested);
+          const next = commit(origin, "pending", "not tested yet");
+          gitIn(p[side], "pull", "-q", "--ff-only");
+          expect(p.head(p[side])).toBe(next);
+          const observed: Array<{
+            readonly head: string;
+            readonly hasPending: boolean;
+            readonly apply: boolean;
+          }> = [];
+          const sync = Layer.succeed(
+            SyncStep,
+            SyncStep.of({
+              run: (request) =>
+                Effect.sync(() => {
+                  const dir =
+                    side === "public"
+                      ? request.root
+                      : (request.privateRoot ?? "");
+                  observed.push({
+                    head: gitIn(dir, "rev-parse", "HEAD"),
+                    hasPending: fs.existsSync(path.join(dir, "pending")),
+                    apply: request.apply,
+                  });
+                  return { status: 0 as const };
+                }),
+            }),
+          );
+          const runId = runIdOf(`preview-${side}-ahead`);
+          const ending = await runPull(p, {
+            update: true,
+            apply: false,
+            runId,
+            sync,
+          });
+          expect(ending.exitCode).toBe(0);
+          expect(observed).toEqual([
+            { head: tested, hasPending: false, apply: false },
+          ]);
+          expect(p.head(p[side])).toBe(next);
+          expect(readPullRun(p, runId)).toMatchObject({
+            status: "done",
+            [side]: tested,
+          });
+        });
+      }
+
       test(`an applying pull with update=${String(update)} stops before installing an unpushed local commit on ${side}`, async () => {
         const p = pair();
         commit(p[side], "unpushed", "local only");
