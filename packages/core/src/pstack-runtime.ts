@@ -26,6 +26,7 @@ export const OPENCODE_CLAUDE_MODELS: Readonly<Record<string, string>> = {
 };
 export const ANTIGRAVITY_MODELS = new Set([
   "gemini-4-neon",
+  "gemini-helium",
   "gemini-pro-orchestrator-neon",
 ]);
 export const ANTIGRAVITY_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);

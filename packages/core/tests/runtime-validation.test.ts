@@ -257,6 +257,67 @@ describe("validateRuntime", () => {
     expect(Result.isSuccess(result)).toBe(true);
   });
 
+  test("accepts supported Antigravity models and efforts across every pstack section", async () => {
+    const { roots } = makeTempRoots();
+    const configurations = makeModelsConfig(
+      [
+        "## antigravity",
+        "runtime seats: gemini-4-neon@high, gemini-4-neon@xhigh, gemini-helium@high, gemini-helium@xhigh, gemini-pro-orchestrator-neon@high",
+        "## claude-code",
+        "prefixed seats: antigravity:gemini-4-neon@high, antigravity:gemini-4-neon@xhigh",
+        "## codex",
+        "prefixed seats: antigravity:gemini-4-neon@high, antigravity:gemini-4-neon@xhigh",
+        "## opencode",
+        "prefixed seats: antigravity:gemini-4-neon@high, antigravity:gemini-4-neon@xhigh",
+      ].join("\n"),
+    );
+    const result = await Effect.runPromise(
+      Effect.result(
+        validateRuntime(configurations, roots, {
+          proposed: false,
+          isWslHost: () => false,
+          rpc: async () => [{ data: [], nextCursor: null }],
+        }),
+      ),
+    );
+
+    expect(Result.isSuccess(result)).toBe(true);
+  });
+
+  test("rejects an unavailable Antigravity model or effort with a blocking validation error", async () => {
+    for (const invalid of ["gemini-helim@high", "gemini-helium@max"] as const) {
+      const { roots } = makeTempRoots();
+      const configurations = makeModelsConfig(
+        [
+          "## antigravity",
+          `runtime seat: ${invalid}`,
+          "## claude-code",
+          "prefixed seat: antigravity:gemini-4-neon@high",
+          "## codex",
+          "prefixed seat: antigravity:gemini-4-neon@high",
+        ].join("\n"),
+      );
+      const result = await Effect.runPromise(
+        Effect.result(
+          validateRuntime(configurations, roots, {
+            proposed: false,
+            isWslHost: () => false,
+            rpc: async () => [{ data: [], nextCursor: null }],
+          }),
+        ),
+      );
+
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure._tag).toBe("RuntimeValidationError");
+        expect(result.failure.message).toContain(
+          "Unavailable Antigravity model or effort",
+        );
+        expect(result.failure.message).toContain(invalid);
+      }
+    }
+  });
+
   test("resolveCodexCliSource categorizes explicit, override, and local bin launchers", () => {
     const { home } = makeTempRoots();
     const overrideBin = path.join(home, "custom-codex");
