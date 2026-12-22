@@ -78,3 +78,32 @@ testPosix(
     }
   },
 );
+
+testPosix("a program that reaches the limit is killed", async () => {
+  const dir = makeTempDir("processes-test-");
+  const pidFile = path.join(dir, "pid");
+  try {
+    await Effect.gen(function* () {
+      const processes = yield* Processes;
+      const cmd = [
+        "sh",
+        "-c",
+        'echo $$ > "$0.new"; mv "$0.new" "$0"; exec sleep 60',
+        pidFile,
+      ];
+      const limited = yield* Effect.forkChild(
+        processes.run({ cmd, stdin: "" }, Duration.seconds(30)),
+      );
+      yield* Effect.promise(() => exists(pidFile));
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* Fiber.join(limited)).toEqual(Option.none());
+    }).pipe(
+      Effect.provide(Layer.merge(Processes.layer, TestClock.layer())),
+      Effect.runPromise,
+    );
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+  } finally {
+    removeTempDir(dir);
+  }
+});

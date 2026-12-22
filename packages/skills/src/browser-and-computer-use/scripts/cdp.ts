@@ -65,6 +65,10 @@ const decodeAttached = Schema.decodeUnknownEffect(
   Schema.StructWithRest(Schema.Struct({ sessionId: Schema.String }), [Fields]),
   { onExcessProperty: "error" },
 );
+// A sleep with anything but a number is no call either.
+const Method = Schema.String.check(
+  Schema.makeFilter((name) => name !== "sleep"),
+);
 const decodeSteps = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Array(
@@ -73,7 +77,7 @@ const decodeSteps = Schema.decodeEffect(
           Schema.Literal("sleep"),
           Schema.optionalKey(Schema.Finite),
         ]),
-        Schema.Tuple([Schema.String, Schema.optionalKey(Fields)]),
+        Schema.Tuple([Method, Schema.optionalKey(Fields)]),
       ]),
     ),
   ),
@@ -199,7 +203,15 @@ const openPage = Effect.fn("openPage")(function* (
   );
   return {
     send: (method: string, params?: Readonly<Record<string, unknown>>) =>
-      browser.send(method, params, sessionId),
+      browser.send(method, params, sessionId).pipe(
+        Effect.mapError((error) =>
+          error.unanswered === true
+            ? new PageError({
+                message: `${explain(error)}. This step may have happened, so read the page's state before you run it again.`,
+              })
+            : error,
+        ),
+      ),
     detach: quickly(
       "detach from the page",
       browser.send("Target.detachFromTarget", { sessionId }),
@@ -266,7 +278,11 @@ export const main = (
     return 0;
   });
 
-const live = Layer.mergeAll(CdpClient.layer, Processes.layer, Stdio.layer);
+const live = Layer.mergeAll(
+  CdpClient.layer,
+  Processes.layer,
+  Stdio.layerOutlivingReader,
+);
 
 // The page as Promises, for a program that imports this script.
 export const connect = async (

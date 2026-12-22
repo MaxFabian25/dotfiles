@@ -95,6 +95,7 @@ const withAgentBrowser = async (
   "--session s get cdp-url") echo "${chrome?.url ?? ""}" ;;
   "--session s get url") echo "a warning" >&2; echo "${PAGE}" ;;
 esac`,
+  reader?: string,
 ) => {
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
@@ -103,8 +104,16 @@ esac`,
     `#!/bin/sh\n${agentBrowser}\n`,
     { mode: 0o755 },
   );
+  const argv = [
+    process.execPath,
+    "--no-env-file",
+    `--config=${os.devNull}`,
+    ...cmd,
+  ];
   const child = Bun.spawn(
-    [process.execPath, "--no-env-file", `--config=${os.devNull}`, ...cmd],
+    reader === undefined
+      ? argv
+      : ["sh", "-c", `{ "$@"; echo $? > status; } ${reader}`, "sh", ...argv],
     {
       cwd: dir,
       env: {
@@ -249,7 +258,58 @@ testPosix("says so when the browser closes the socket in a call", async () => {
   expect(run).toMatchObject({
     code: 1,
     out: "",
-    err: "a warning\nRuntime.evaluate: CDP WebSocket closed\n",
+    err: "a warning\nRuntime.evaluate: CDP WebSocket closed. This step may have happened, so read the page's state before you run it again.\n",
+  });
+});
+
+testPosix(
+  "runs every step when the program that reads its output stops early",
+  async () => {
+    // Longer than a pipe holds, so the reader has gone before the first result is out.
+    const value = "x".repeat(300_000);
+    const method = "Runtime.evaluate";
+    const steps = JSON.stringify(
+      ["add", "send", "check"].map((expression) => [method, { expression }]),
+    );
+    for (const reader of ["| head -c 10", "2>&1 | head -c 10"]) {
+      const page = fakeChrome({ [method]: { result: { value } } });
+      chrome = page;
+      const run = await withAgentBrowser([CDP, "s"], steps, undefined, reader);
+      const received = page.calls.filter((call) => call.method === method);
+      await page.server.stop(true);
+      expect(received.map((call) => call.params)).toEqual([
+        { expression: "add" },
+        { expression: "send" },
+        { expression: "check" },
+      ]);
+      expect(run.out).toHaveLength(10);
+      expect(run.err).toBe(reader.startsWith("2>&1") ? "" : "a warning\n");
+      expect(fs.readFileSync(path.join(dir, "status"), "utf8")).toBe("0\n");
+    }
+  },
+);
+
+test("stops waiting for an agent-browser that gives no answer", async () => {
+  const stdio = recordingStdio();
+  const silent = Layer.mock(Processes, {
+    run: (_request, limit) =>
+      Effect.timeoutOption(Effect.never, limit ?? "1 day"),
+  });
+  const code = await Effect.gen(function* () {
+    const running = yield* Effect.forkChild(
+      main(["no-saved-session"], Effect.succeed("[]")),
+    );
+    yield* TestClock.adjust("30 seconds");
+    return yield* Fiber.join(running);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(stdio.layer, silent, CdpClient.layer, TestClock.layer()),
+    ),
+    Effect.runPromise,
+  );
+  expect({ code, err: stdio.text("err") }).toEqual({
+    code: 1,
+    err: "agent-browser --session no-saved-session get cdp-url did not end within 30s\n",
   });
 });
 
@@ -299,7 +359,11 @@ const runAt = (
 
 test("stops waiting for a browser that has gone silent", async () => {
   const cases = [
-    ["Runtime.evaluate", "5 minutes", "Runtime.evaluate: no answer within 5m"],
+    [
+      "Runtime.evaluate",
+      "5 minutes",
+      "Runtime.evaluate: no answer within 5m. This step may have happened, so read the page's state before you run it again.",
+    ],
     [
       "Target.getTargets",
       "30 seconds",
@@ -350,7 +414,13 @@ test("stops waiting for a socket that never opens", async () => {
 });
 
 test("refuses steps of another shape before it starts anything", async () => {
-  for (const steps of ["nope", "{}", '[["Page.reload", "now"]]', "[[7]]"]) {
+  for (const steps of [
+    "nope",
+    "{}",
+    '[["Page.reload", "now"]]',
+    "[[7]]",
+    '[["Page.reload"], ["sleep", {"ms": 50}]]',
+  ]) {
     const run = await runAt("ws://127.0.0.1:9/x", steps);
     expect(run).toMatchObject({ code: 1, out: "", started: [] });
     expect(run.err).toStartWith("standard input holds no JSON list of steps: ");

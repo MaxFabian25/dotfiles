@@ -8,6 +8,8 @@ export class CdpError extends Schema.TaggedError<
 >()("CdpError", {
   method: Schema.String,
   message: Schema.String,
+  // The call was sent and no answer came, so the browser may have carried it out.
+  unanswered: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 export interface CdpSession {
@@ -35,7 +37,9 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
 
     const failAll = (message: string) => {
       for (const [, entry] of pending) {
-        entry.reject(new CdpError({ method: entry.method, message }));
+        entry.reject(
+          new CdpError({ method: entry.method, message, unanswered: true }),
+        );
       }
       pending.clear();
     };
@@ -205,6 +209,7 @@ const limitCalls = (
           new CdpError({
             method,
             message: `no answer within ${Duration.format(Duration.fromInputUnsafe(limit))}`,
+            unanswered: true,
           }),
         ),
     }),

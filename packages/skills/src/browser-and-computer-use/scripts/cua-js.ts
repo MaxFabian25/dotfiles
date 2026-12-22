@@ -1,5 +1,13 @@
 import * as fs from "node:fs";
-import { Duration, Effect, Option, Predicate, Result, Schema } from "effect";
+import {
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+} from "effect";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import { failStart, Processes } from "../../lib/processes.ts";
 
@@ -13,6 +21,9 @@ const USAGE = `Usage: bun --no-env-file --config=${process.platform === "win32" 
 // that has gone silent.
 const LONGEST_SCRIPT_MS = 120_000;
 const GRACE_MS = 60_000;
+
+const MAY_HAVE_ACTED =
+  "The script may have acted already, so read the app's state before you run it again.";
 
 const outerLimit = (timeoutMs: number | undefined) =>
   Duration.millis(
@@ -160,7 +171,7 @@ export const main = (
     }
     if (Option.isNone(ran.success)) {
       yield* stdio.err(
-        `cua-driver gave no answer within ${Duration.format(limit)}. The script may have acted already, so read the app's state before you run it again.\n`,
+        `cua-driver gave no answer within ${Duration.format(limit)}. ${MAY_HAVE_ACTED}\n`,
       );
       return 1;
     }
@@ -169,7 +180,12 @@ export const main = (
     const answered = text.decode(stdout);
     const answer = decodeJson(answered);
     if (Option.isNone(answer)) {
-      yield* stdio.err(answered + text.decode(stderr));
+      const said = answered + text.decode(stderr);
+      yield* stdio.err(
+        said === ""
+          ? `cua-driver ended with status ${String(status)} and no answer. ${MAY_HAVE_ACTED}\n`
+          : said,
+      );
       return status === 0 ? 2 : status;
     }
     const { out, err, code } = report(answer.value, calls);
@@ -185,6 +201,10 @@ if (import.meta.main) {
     main(
       process.argv.slice(2),
       Effect.promise(() => Bun.stdin.text()),
-    ).pipe(Effect.provide(Processes.layer)),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(Processes.layer, Stdio.layerOutlivingReader),
+      ),
+    ),
   );
 }

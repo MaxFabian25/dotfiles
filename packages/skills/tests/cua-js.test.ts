@@ -153,8 +153,50 @@ testPosix("passes on output that is no JSON with its status", async () => {
     out: "",
     err: "partial\nsession expired\n",
   });
+});
+
+const NO_ANSWER =
+  "and no answer. The script may have acted already, so read the app's state before you run it again.\n";
+
+testPosix("warns when cua-driver ends without a word", async () => {
   answering("");
-  expect(await run([])).toEqual({ code: 2, out: "", err: "" });
+  expect(await run([])).toEqual({
+    code: 2,
+    out: "",
+    err: `cua-driver ended with status 0 ${NO_ANSWER}`,
+  });
+  fs.writeFileSync(path.join(dir, "cua-driver"), "#!/bin/sh\nkill -9 $$\n");
+  expect(await run([])).toEqual({
+    code: 137,
+    out: "",
+    err: `cua-driver ended with status 137 ${NO_ANSWER}`,
+  });
+});
+
+testPosix("a reader that stops early changes no exit status", async () => {
+  answering({ ok: true, value: "x".repeat(300_000) });
+  const piped = Bun.spawnSync(
+    [
+      "sh",
+      "-c",
+      '{ "$@"; echo $? > status; } | head -c 10',
+      "sh",
+      process.execPath,
+      CUA_JS,
+    ],
+    {
+      cwd: dir,
+      env: {
+        ...process.env,
+        PATH: `${dir}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      },
+      stdin: new TextEncoder().encode("return 1"),
+      stderr: "pipe",
+    },
+  );
+  expect(piped.stdout.toString()).toHaveLength(10);
+  expect(piped.stderr.toString()).toBe("");
+  expect(fs.readFileSync(path.join(dir, "status"), "utf8")).toBe("0\n");
 });
 
 test("exits 2 for a wrong option or a cua-driver that cannot start", async () => {
