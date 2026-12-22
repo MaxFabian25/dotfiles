@@ -45,3 +45,7 @@ On 11 December 2026 the user chose fewer prompts for personal browser use. On th
 ## Standing exception for `e-conomic-ledger-read`
 
 On 14 November 2026 the user approved opening or attaching to their own Chrome profile for read-only `e-conomic-ledger-read` searches without asking first, provided the agent states that it did so in the same message.
+
+## A window left open for the user
+
+On 22 December 2026, on the Omarchy laptop, a T3 Code delegate left filled forms open for the user. systemd stopped the delegate's scope when it finished, Chrome closed two seconds later, and the unsent text was lost. A window then started with `systemd-run --user --scope` outlived the agent that opened it. A side-by-side test the same day gave the same result: when the starting agent's unit stopped, the plain session's daemon ended, and the separate one stayed with its typed text.
