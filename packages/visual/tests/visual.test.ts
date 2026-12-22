@@ -257,18 +257,15 @@ describe("VisualKitTests", () => {
       path.join(PLUGIN_DIR, "skills", "visual-pr", "SKILL.md"),
       "utf8",
     );
-    const htmlCanvas = fs.readFileSync(
-      path.join(
-        PLUGIN_DIR,
-        "skills",
-        "visual-pr",
-        "references",
-        "html-canvas.md",
-      ),
-      "utf8",
+    const [explanation, workbench] = ["explanation.md", "workbench.md"].map(
+      (name) =>
+        fs.readFileSync(
+          path.join(PLUGIN_DIR, "skills", "visual-pr", "references", name),
+          "utf8",
+        ),
     );
 
-    for (const text of [showMe, htmlKit, visualPr, htmlCanvas]) {
+    for (const text of [showMe, htmlKit, explanation, workbench]) {
       expect(text).toContain("effect-visual");
       expect(text).not.toContain("build.py");
       expect(text).not.toContain("check.py");
@@ -277,9 +274,19 @@ describe("VisualKitTests", () => {
 
     expect(showMe).toContain("effect-visual compile");
     expect(showMe).toContain("effect-visual check --browser");
-    expect(visualPr).toContain("effect-visual pr");
-    expect(htmlCanvas).toContain("effect-visual pr --pr");
-    expect(htmlCanvas).toContain("effect-visual pr --local");
+    const commands = (text = "") => text.match(/^effect-visual pr .*$/gmu);
+    expect(commands(explanation)).toHaveLength(2);
+    expect(commands(workbench)).toHaveLength(2);
+    for (const command of commands(explanation) ?? [])
+      expect(command).not.toContain("--workbench");
+    for (const command of commands(workbench) ?? [])
+      expect(command).toContain("--workbench");
+    expect(visualPr).toMatch(
+      /Explanation page \(default[^\n]*references\/explanation\.md/u,
+    );
+    expect(visualPr).toMatch(
+      /Diff workbench \(only when the user asks[^\n]*references\/workbench\.md/u,
+    );
     for (const tag of [
       "Graph",
       "Sequence",

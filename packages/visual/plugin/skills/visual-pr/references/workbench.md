@@ -1,6 +1,6 @@
-# Interactive HTML PR workbench
+# Diff workbench
 
-Read this file for `visual-pr`'s default HTML workbench mode. Workbenches are generated and compiled by the `effect-visual` CLI (`MaxFabian25/effect-visual`).
+Read this file only when the user asked for the diffs, a code review page or the workbench. Workbenches are generated and compiled by the `effect-visual` CLI (`MaxFabian25/effect-visual`).
 
 ## Step 1. Extract the PR spec deterministically
 
@@ -8,13 +8,13 @@ Never hand-copy diffs into JSON. Generate the typed `VisualDocument` spec (`pr.j
 
 ```bash
 # For an open GitHub PR:
-effect-visual pr --pr 123 --repo owner/repo --out-spec /abs/path/pr.json
+effect-visual pr --pr 123 --repo owner/repo --workbench --out-spec /abs/path/pr.json
 
 # Or for an unpushed local branch against origin/main:
-effect-visual pr --local --base origin/main --cwd /abs/path/repo --out-spec /abs/path/pr.json
+effect-visual pr --local --base origin/main --cwd /abs/path/repo --workbench --out-spec /abs/path/pr.json
 ```
 
-`effect-visual pr` classifies files (`core`, `tests`, `mechanical`), counts `+additions`/`-deletions`, extracts changed-file import edges into the `PrWorkbench` dependency graph when files reference each other, and attaches existing GitHub review comments.
+`effect-visual pr --workbench` classifies files (`core`, `tests`, `mechanical`), counts `+additions`/`-deletions`, extracts changed-file import edges into the `PrWorkbench` dependency graph when files reference each other, and attaches existing GitHub review comments.
 
 ## Step 2. Enrich the `PrWorkbench` spec for peer review
 

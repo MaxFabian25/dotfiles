@@ -1,20 +1,19 @@
 ---
 name: visual-pr
-description: Generate an interactive HTML pull-request workbench or a visual GitHub Markdown PR description.
+description: Explain a pull request on a page by its idea and its outcome, without code. On request, make a diff workbench or a visual GitHub Markdown description instead.
 disable-model-invocation: true
 ---
 
 # Visual PR
 
-Explain a pull request clearly so a reviewer sees why the change exists, how the changed files connect, and which lines deserve close scrutiny.
+The reader owns the project, reads no code, and wants to understand the change well enough to judge it. Give them the idea, how the parts work together, the outcome and the limits.
 
-## Choose the output mode
+## Choose the output
 
-- **Interactive HTML PR workbench (default):** read [references/html-canvas.md](references/html-canvas.md). Uses `effect-visual pr` to generate a self-contained `@effect/ui` walkthrough with syntax-highlighted unified/split diffs, moved-code detection, changed-file dependency graph, fuzzy file search, category filters, reviewed-file progress tracking, and inline reviewer comments.
-- **GitHub Markdown PR description (`--github`, or when asked to write or update the PR body on GitHub):** read [references/github-pr.md](references/github-pr.md). Writes a tight Markdown PR body using native GitHub Mermaid and structural `diff` outlines, then updates the PR via `pull_request_*` tools or `gh pr edit`.
+- **Explanation page (default, for a pull request of any size):** read [references/explanation.md](references/explanation.md). One HTML file to read from top to bottom, with nothing to click. It works in a thread viewer, offline in a browser, on paper and as a GitHub pull request artifact.
+- **Diff workbench (only when the user asks for the diffs, a code review page or the workbench):** read [references/workbench.md](references/workbench.md). An interactive page with every changed file, its diff and the review comments. A large pull request alone is no reason to choose it.
+- **GitHub Markdown description (`--github`, or when asked to write or update the text of the pull request):** read [references/github-pr.md](references/github-pr.md).
 
-## Gather PR context first
+## Gather the facts first
 
-- Prefer `effect-visual pr` for the HTML workbench (fetches metadata, paginated files, review comments, and static import edges deterministically via `gh api` or `--local` git diff).
-- For GitHub Markdown descriptions, prefer T3 Code `pull_request_*` tools when available, otherwise `gh pr view` and `gh api`.
-- Read the complete diff and enough surrounding code to order files by reviewer narrative (core behaviour changes first, tests and mechanical edits after).
+Read the description, the complete diff, the linked issue, the reviews and enough of the surrounding code to say what happened before and what happens now. Prefer T3 Code's `pull_request_*` tools when available, otherwise `gh pr view` and `gh api`.
