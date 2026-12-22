@@ -3,10 +3,30 @@
   "extends": "effect-config/tsconfig/base.json",
   "compilerOptions": {
     "types": ["bun"],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnostics": false,
+        "includeSuggestionsInTsc": false,
+        "diagnosticSeverity": { "floatingEffect": "error" },
+        "allowedUnstableApis": [
+          "effect/encoding",
+          "effect/http",
+          "effect/process",
+          "effect/sql",
+          "@effect/platform-bun/BunChildProcessSpawner",
+          "@effect/platform-bun/BunFileSystem",
+          "@effect/platform-bun/BunPath",
+          "@effect/sql-pg",
+          "@effect/vitest"
+        ]
+      }
+    ],
     "allowImportingTsExtensions": true,
     "noUnusedLocals": true,
     "paths": {
       "@dotfiles/platform": ["./packages/platform/src/index.ts"],
+      "@dotfiles/platform/codex": ["./packages/platform/src/codex-client.ts"],
       "@dotfiles/platform/testing": ["./packages/platform/testing/fixtures.ts"],
       "@dotfiles/core": ["./packages/core/src/index.ts"],
       "@dotfiles/cli": ["./packages/cli/src/index.ts"],

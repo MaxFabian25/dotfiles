@@ -11,6 +11,7 @@
   "exports": {
     ".": "./packages/platform/src/index.ts",
     "./platform": "./packages/platform/src/index.ts",
+    "./codex": "./packages/platform/src/codex-client.ts",
     "./core": "./packages/core/src/index.ts"
   },
   "scripts": {

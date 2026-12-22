@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./codex": "./src/codex-client.ts",
     "./testing": "./testing/fixtures.ts"
   }
 }

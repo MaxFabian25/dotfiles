@@ -101,7 +101,6 @@ export const checkSkillListing = Effect.fn("checkSkillListing")(function* (
       {
         cwd: dir,
         env,
-        stdin: "ignore",
         stderrPath: path.join(dir, "stderr.log"),
         stop: (child) => stopChild(child),
       },

@@ -1,0 +1,367 @@
+import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpawner";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import * as BunPath from "@effect/platform-bun/BunPath";
+import { Effect, Fiber, Layer, Schema } from "effect";
+import { TestClock } from "effect/testing";
+import {
+  CodexGone,
+  CodexRefused,
+  codexSession,
+  HIDDEN,
+  hooksList,
+  skillsList,
+} from "../src/codex-client.ts";
+import type { CodexSessionOptions } from "../src/codex-client.ts";
+import { decodeJson } from "../src/index.ts";
+import { withTempDirEffect } from "../testing/fixtures.ts";
+
+const spawner = BunChildProcessSpawner.layer.pipe(
+  Layer.provide(Layer.merge(BunFileSystem.layer, BunPath.layer)),
+);
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Wait for a file that the stand-in writes. The test's own limit ends a wait for one that never comes. */
+const fileText = (file: string) =>
+  Effect.promise(async (signal) => {
+    while (!signal.aborted) {
+      const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+      if (text.endsWith("\n")) {
+        return text.trim();
+      }
+      await Bun.sleep(5);
+    }
+    return "";
+  });
+
+/** A stand-in for `codex app-server`. It introduces itself, then `body` handles each further `msg`. */
+const standIn = (
+  dir: string,
+  body: string,
+): Pick<CodexSessionOptions, "command" | "env" | "clientName" | "limit"> => {
+  const script = path.join(dir, "stand-in.ts");
+  fs.writeFileSync(
+    script,
+    `import * as fs from "node:fs";
+import * as readline from "node:readline";
+const DIR = ${JSON.stringify(dir)};
+const note = (name: string, text: unknown) => fs.writeFileSync(DIR + "/" + name, String(text) + "\\n");
+const say = (value: unknown) => process.stdout.write((typeof value === "string" ? value : JSON.stringify(value)) + "\\n");
+note("pid", process.pid);
+for await (const line of readline.createInterface({ input: process.stdin })) {
+  const msg = JSON.parse(line);
+  fs.appendFileSync(DIR + "/seen", line + "\\n");
+  if (msg.method === "initialize") { say({ id: msg.id, result: { userAgent: "stand-in" } }); continue; }
+  if (msg.id === undefined) continue;
+${body}
+}
+`,
+  );
+  return {
+    command: [process.execPath, "--no-env-file", script],
+    env: process.env,
+    clientName: "test",
+    limit: "1 minute",
+  };
+};
+
+const run = <A, E>(
+  body: string,
+  use: (
+    options: ReturnType<typeof standIn>,
+    dir: string,
+  ) => Effect.Effect<A, E, Layer.Success<typeof spawner>>,
+) =>
+  Effect.runPromise(
+    withTempDirEffect("codex-client-", (dir) =>
+      use(standIn(dir, body), dir),
+    ).pipe(Effect.provide(spawner)),
+  );
+
+const echo = (name: string) => ({
+  method: name,
+  answer: Schema.Struct({ name: Schema.String }),
+});
+
+describe("codexSession", () => {
+  test("introduces itself, sends the Codex home and reads an answer with fields it does not know", () =>
+    run(
+      `  note("home", process.env["CODEX_HOME"]);
+  say({ id: msg.id, extra: 1, result: { more: true, data: [{ cwd: "/w", extra: {}, warnings: [], errors: [], hooks: [{ key: "k", source: "user", enabled: true, trustStatus: "trusted", added: [1] }] }] } });`,
+      (options, dir) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession({
+            ...options,
+            home: path.join(dir, "home"),
+            experimentalApi: true,
+          });
+          const list = yield* codex.ask(hooksList(["/w"]));
+          expect(list.data[0]?.hooks[0]?.key).toBe("k");
+          expect(fs.readFileSync(path.join(dir, "home"), "utf8").trim()).toBe(
+            path.join(dir, "home"),
+          );
+          const seen = fs
+            .readFileSync(path.join(dir, "seen"), "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => decodeJson(line));
+          expect(seen).toEqual([
+            {
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: {
+                clientInfo: { name: "test", version: "1.0.0" },
+                capabilities: { experimentalApi: true },
+              },
+            },
+            { jsonrpc: "2.0", method: "initialized" },
+            {
+              jsonrpc: "2.0",
+              id: 2,
+              method: "hooks/list",
+              params: { cwds: ["/w"] },
+            },
+          ]);
+        }).pipe(Effect.scoped),
+    ));
+
+  test("matches answers that come out of order, between notices, stray lines and questions of Codex's own", () =>
+    run(
+      `  globalThis.held ??= [];
+  globalThis.held.push(msg);
+  if (globalThis.held.length < 2) continue;
+  say("starting a tool, please wait");
+  say("");
+  say({ method: "remoteControl/status/changed", params: { status: "disabled" } });
+  for (const { id, method } of globalThis.held.reverse()) {
+    say({ id, method: "item/tool/requestUserInput", params: {} });
+    say([1, 2]);
+    say({ id, result: { name: method } });
+  }`,
+      (options) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession(options);
+          const answers = yield* Effect.all(
+            [codex.ask(echo("first")), codex.ask(echo("second"))],
+            { concurrency: "unbounded" },
+          );
+          expect(answers).toEqual([{ name: "first" }, { name: "second" }]);
+        }).pipe(Effect.scoped),
+    ));
+
+  test("a refusal names the method and the code", () =>
+    run(
+      `  say({ id: msg.id, error: { code: -32600, message: "not signed in", data: null } });`,
+      (options) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession(options);
+          const error = yield* Effect.flip(codex.ask(skillsList(["/w"])));
+          expect(error).toBeInstanceOf(CodexRefused);
+          expect(error).toMatchObject({
+            method: "skills/list",
+            code: -32600,
+            reason: "not signed in",
+          });
+          expect(error.message).toBe(
+            "Codex refused skills/list (code -32600): not signed in",
+          );
+        }).pipe(Effect.scoped),
+    ));
+
+  test("an answer of the wrong shape names the place and not the value", () =>
+    run(
+      `  say(msg.method === "skills/list"
+    ? { id: msg.id, result: { data: [{ cwd: "/w", errors: [], skills: [{ name: { mail: "private@example.com" }, path: "/p", enabled: true }] }] } }
+    : { id: msg.id, error: msg.method === "bare" ? { code: 7 } : "private@example.com" });`,
+      (options) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession(options);
+          const answer = yield* Effect.flip(codex.ask(skillsList(["/w"])));
+          expect(answer).toBeInstanceOf(CodexGone);
+          expect(answer).toMatchObject({
+            why: "unreadable",
+          });
+          expect(answer.message).toContain("skills/list");
+          expect(answer.message).toContain("data.0.skills.0.name");
+          expect(answer.message).not.toContain("private");
+          const refusal = yield* Effect.flip(codex.ask(echo("other")));
+          expect(refusal).toMatchObject({ why: "unreadable" });
+          expect(refusal.message).not.toContain("private");
+          expect(yield* Effect.flip(codex.ask(echo("bare")))).toMatchObject({
+            method: "bare",
+            code: 7,
+          });
+        }).pipe(Effect.scoped),
+    ));
+
+  test("a Codex that dies reports its exit code and last error line, also to later questions", () =>
+    run(
+      `  process.stderr.write("loading\\n\\u001b[31mError\\u001b[0m: config.toml is broken\\n");
+  process.exit(3);`,
+      (options) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession(options);
+          const error = yield* Effect.flip(codex.ask(hooksList(["/w"])));
+          expect(error).toBeInstanceOf(CodexGone);
+          expect(error).toMatchObject({
+            why: "ended",
+            method: "hooks/list",
+          });
+          expect(error.message).toBe(
+            "Codex ended before it answered hooks/list (exit code 3): Error: config.toml is broken",
+          );
+          const later = yield* Effect.flip(codex.ask(skillsList(["/w"])));
+          expect(later).toMatchObject({ why: "ended", method: "skills/list" });
+        }).pipe(Effect.scoped),
+    ));
+
+  test("a dying Codex's credential stays out of the error", () =>
+    run(
+      `  process.stderr.write("refresh_token=made-up\\n");
+  process.exit(1);`,
+      (options) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession(options);
+          const error = yield* Effect.flip(codex.ask(hooksList(["/w"])));
+          expect(error.message).toContain(`refresh_token=${HIDDEN}`);
+          expect(JSON.stringify(error)).not.toContain("made-up");
+        }).pipe(Effect.scoped),
+    ));
+
+  // Codex repeats a value that stands where a table belongs, in a refusal and beside a normal answer.
+  test("a value from the configuration stays out of refusals and of the problems beside an answer", () =>
+    run(
+      `  const text = 'invalid type: string "made-up", expected a map';
+  say(msg.method === "hooks/list"
+    ? { id: msg.id, result: { data: [{ cwd: "/w", hooks: [], warnings: [text], errors: [{ path: "/made-up/config.toml", message: text }] }] } }
+    : { id: msg.id, error: { code: -32603, message: "failed to reload config: " + text } });`,
+      (options) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession(options);
+          const { data } = yield* codex.ask(hooksList(["/w"]));
+          expect(data[0]).toMatchObject({
+            warnings: ['invalid type: string "***", expected a map'],
+            errors: [
+              '/***/config.toml: invalid type: string "***", expected a map',
+            ],
+          });
+          const refusal = yield* Effect.flip(codex.ask(skillsList(["/w"])));
+          expect(refusal.message).toBe(
+            'Codex refused skills/list (code -32603): failed to reload config: invalid type: string "***", expected a map',
+          );
+        }).pipe(Effect.scoped),
+    ));
+
+  test("a program that is not there is an error with a name", () =>
+    run("", (options, dir) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          codexSession({
+            ...options,
+            command: [path.join(dir, "no-codex"), "--secret=made-up"],
+          }),
+        );
+        expect(error).toMatchObject({ why: "not-started" });
+        expect(error.message).toContain("no-codex");
+        expect(error.message).not.toContain("made-up");
+      }).pipe(Effect.scoped),
+    ));
+
+  // The stand-in and a child of its own both ignore SIGTERM, as a hung Codex with a tool server would.
+  const HANG = `  process.on("SIGTERM", () => {});
+  const child = Bun.spawn([process.execPath, "-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('up')"], { stdout: "pipe", stdin: "ignore", stderr: "ignore" });
+  await child.stdout.getReader().read();
+  note("hung", process.pid + " " + child.pid);
+  await new Promise(() => {});`;
+  const hungPids = (dir: string) =>
+    fileText(path.join(dir, "hung")).pipe(
+      Effect.map((text) => text.split(" ").map(Number)),
+    );
+
+  test("a Codex that hangs meets the limit, and it and its children are gone", () =>
+    run(HANG, (options, dir) =>
+      Effect.gen(function* () {
+        const asking = yield* codexSession({
+          ...options,
+          limit: "30 seconds",
+        }).pipe(
+          Effect.flatMap((codex) => codex.ask(hooksList(["/w"]))),
+          Effect.scoped,
+          Effect.flip,
+          Effect.forkChild,
+        );
+        const pids = yield* hungPids(dir);
+        expect(pids.map(alive)).toEqual([true, true]);
+        yield* TestClock.adjust("30 seconds");
+        const error = yield* Fiber.join(asking);
+        expect(error).toBeInstanceOf(CodexGone);
+        expect(error).toMatchObject({
+          why: "timed-out",
+          method: "hooks/list",
+        });
+        expect(error.message).toContain("within 30s");
+        expect(pids.map(alive)).toEqual([false, false]);
+      }).pipe(Effect.provide(TestClock.layer())),
+    ));
+
+  test("a Codex that never introduces itself meets the limit too", () =>
+    run("", (options, dir) =>
+      Effect.gen(function* () {
+        const script = path.join(dir, "mute.ts");
+        fs.writeFileSync(
+          script,
+          `require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, "hung"))}, process.pid + "\\n"); setInterval(() => {}, 1000);`,
+        );
+        const opening = yield* codexSession({
+          ...options,
+          command: [process.execPath, "--no-env-file", script],
+        }).pipe(Effect.scoped, Effect.flip, Effect.forkChild);
+        const pids = yield* hungPids(dir);
+        yield* TestClock.adjust("1 minute");
+        expect(yield* Fiber.join(opening)).toMatchObject({
+          why: "timed-out",
+          method: "initialize",
+        });
+        expect(pids.map(alive)).toEqual([false]);
+      }).pipe(Effect.provide(TestClock.layer())),
+    ));
+
+  test("an interrupted caller leaves no process behind", () =>
+    run(HANG, (options, dir) =>
+      Effect.gen(function* () {
+        const asking = yield* codexSession(options).pipe(
+          Effect.flatMap((codex) => codex.ask(hooksList(["/w"]))),
+          Effect.scoped,
+          Effect.forkChild,
+        );
+        const pids = yield* hungPids(dir);
+        yield* Fiber.interrupt(asking);
+        expect(pids.map(alive)).toEqual([false, false]);
+      }),
+    ));
+
+  test("a caller that fails between questions leaves no process behind", () =>
+    run(`  say({ id: msg.id, result: {} });`, (options, dir) =>
+      Effect.gen(function* () {
+        const failure = yield* codexSession(options).pipe(
+          Effect.andThen(Effect.fail("the caller's own problem")),
+          Effect.scoped,
+          Effect.flip,
+        );
+        expect(failure).toBe("the caller's own problem");
+        const pid = Number(yield* fileText(path.join(dir, "pid")));
+        expect(alive(pid)).toBe(false);
+      }),
+    ));
+});

@@ -495,13 +495,10 @@ export {
   formatOpencodeModel,
   parseModelEntries,
   resolveModelTarget,
-  runCodexAppServerRpc,
 } from "./pstack-runtime.ts";
-export type {
-  CodexRpcRequest,
-  EffortLevel,
-  ModelEntry,
-} from "./pstack-runtime.ts";
+export { withCodex } from "./codex-session.ts";
+export type { WithCodexOptions } from "./codex-session.ts";
+export type { EffortLevel, ModelEntry } from "./pstack-runtime.ts";
 export {
   BuildError,
   PackageBuilder,

@@ -49,3 +49,7 @@ On 14 November 2026 the user approved opening or attaching to their own Chrome p
 ## A window left open for the user
 
 On 22 December 2026, on the Omarchy laptop, a T3 Code delegate left filled forms open for the user. systemd stopped the delegate's scope when it finished, Chrome closed two seconds later, and the unsent text was lost. A window then started with `systemd-run --user --scope` outlived the agent that opened it. A side-by-side test the same day gave the same result: when the starting agent's unit stopped, the plain session's daemon ended, and the separate one stayed with its typed text.
+
+## A D-Bus session of its own on the shared runtime folder
+
+On 22 December 2026 at 11:14, on WSL, a reviewer started a `dbus-run-session` with the usual `XDG_RUNTIME_DIR`. Its accessibility bus replaced the socket `/run/user/1000/at-spi/bus`, and when it ended it left a dead one. Until the service was restarted at 11:28, a newly started `cua-driver` saw windows but nothing in them. A server that had been connected before did not reconnect after the restart. Two such sessions on one scratch folder gave the same result.
