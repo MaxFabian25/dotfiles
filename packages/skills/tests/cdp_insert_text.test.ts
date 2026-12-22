@@ -306,3 +306,38 @@ test("waits --wait seconds for the user to allow the connection", async () => {
     silent.stop(true);
   }
 });
+
+const insertAt = (prefix: string, url: string) =>
+  insert(
+    { targets: [{ ...TAB, url }], focus: "focused", keeps: true },
+    "s3cret",
+    ["--url-prefix", prefix],
+  );
+
+test.each([
+  ["https://example.com", "https://example.com.evil.test/login"],
+  ["https://example.com", "https://example.community/login"],
+  ["https://example.com", "https://example.com@evil.test/login"],
+  ["https://example.com", "https://example.com:8443/login"],
+  ["https://example.com", "https://example.com./login"],
+])("%s does not reach %s", async (prefix, url) => {
+  const run = await insertAt(prefix, url);
+  expect(run).toMatchObject({ code: 1, out: "tabs matching the prefix: 0\n" });
+  expect(run.received.map((message) => message["method"])).not.toContain(
+    "Input.insertText",
+  );
+});
+
+test.each([
+  ["https://example.com", "https://example.com/login"],
+  ["https://EXAMPLE.com:443/log", "https://example.com/login"],
+  ["https://example.com/login?next=", "https://example.com/login?next=/a"],
+])("%s still reaches %s", async (prefix, url) => {
+  expect((await insertAt(prefix, url)).code).toBe(0);
+});
+
+test("refuses a prefix that is no address", async () => {
+  const run = await insertAt("example.com", TAB.url);
+  expect(run).toMatchObject({ code: 1, received: [] });
+  expect(run.err).toContain("--url-prefix");
+});
