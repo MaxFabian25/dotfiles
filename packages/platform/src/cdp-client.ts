@@ -1,4 +1,5 @@
 import { Context, Duration, Effect, Layer, Predicate, Schema } from "effect";
+import type { Scope } from "effect";
 import { decodeJson } from "./json-text.ts";
 
 export class CdpError extends Schema.TaggedError<
@@ -7,6 +8,8 @@ export class CdpError extends Schema.TaggedError<
 >()("CdpError", {
   method: Schema.String,
   message: Schema.String,
+  // The call was sent and no answer came, so the browser may have carried it out.
+  unanswered: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 export interface CdpSession {
@@ -34,7 +37,9 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
 
     const failAll = (message: string) => {
       for (const [, entry] of pending) {
-        entry.reject(new CdpError({ method: entry.method, message }));
+        entry.reject(
+          new CdpError({ method: entry.method, message, unanswered: true }),
+        );
       }
       pending.clear();
     };
@@ -187,27 +192,58 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
 export interface CdpSessionOptions {
   // How long to wait for the socket to open, such as while Chrome asks the user to allow remote debugging.
   readonly openTimeout?: Duration.Input;
+  // How long each call may wait for its answer.
+  readonly callTimeout?: Duration.Input;
 }
+
+const limitCalls = (
+  session: CdpSession,
+  limit: Duration.Input,
+): CdpSession => ({
+  ...session,
+  send: (method, params, sessionId) =>
+    Effect.timeoutOrElse(session.send(method, params, sessionId), {
+      duration: limit,
+      orElse: () =>
+        Effect.fail(
+          new CdpError({
+            method,
+            message: `no answer within ${Duration.format(Duration.fromInputUnsafe(limit))}`,
+            unanswered: true,
+          }),
+        ),
+    }),
+});
 
 const connect = (wsUrl: string, options: CdpSessionOptions | undefined) => {
   const limit = options?.openTimeout;
-  return limit === undefined
-    ? connectWebSocket(wsUrl)
-    : Effect.timeoutOrElse(connectWebSocket(wsUrl), {
-        duration: limit,
-        orElse: () =>
-          Effect.fail(
-            new CdpError({
-              method: "connect",
-              message: `${wsUrl} did not open within ${Duration.format(Duration.fromInputUnsafe(limit))}`,
-            }),
-          ),
-      });
+  const callLimit = options?.callTimeout;
+  const opened =
+    limit === undefined
+      ? connectWebSocket(wsUrl)
+      : Effect.timeoutOrElse(connectWebSocket(wsUrl), {
+          duration: limit,
+          orElse: () =>
+            Effect.fail(
+              new CdpError({
+                method: "connect",
+                message: `${wsUrl} did not open within ${Duration.format(Duration.fromInputUnsafe(limit))}`,
+              }),
+            ),
+        });
+  return callLimit === undefined
+    ? opened
+    : Effect.map(opened, (session) => limitCalls(session, callLimit));
 };
 
 export class CdpClient extends Context.Service<
   CdpClient,
   {
+    // Opens a session that lasts until the scope closes.
+    readonly openSession: (
+      wsUrl: string,
+      options?: CdpSessionOptions,
+    ) => Effect.Effect<CdpSession, CdpError, Scope.Scope>;
     readonly withSession: <A, E, R>(
       wsUrl: string,
       use: (session: CdpSession) => Effect.Effect<A, E, R>,
@@ -218,6 +254,11 @@ export class CdpClient extends Context.Service<
   static readonly layer = Layer.succeed(
     CdpClient,
     CdpClient.of({
+      openSession: (wsUrl, options) =>
+        Effect.acquireRelease(
+          connect(wsUrl, options),
+          (session) => session.close,
+        ),
       withSession: (wsUrl, use, options) =>
         Effect.acquireUseRelease(
           connect(wsUrl, options),
