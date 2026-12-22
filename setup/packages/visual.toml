@@ -1,9 +1,9 @@
 public = true
-note = "Owned visual explanation and PR walkthrough plugin replacing humanlayer/show-me, humanlayer/visual-pr, and cursor-team-kit/pr-review-canvas (user decision 2026-11-28). show-me is model-invocable; visual-pr is explicit-only."
+note = "Owned plugin for visual explanations and pull request pages replacing humanlayer/show-me, humanlayer/visual-pr, and cursor-team-kit/pr-review-canvas (user decision 2026-11-28). show-me is model-invocable; visual-pr is explicit-only."
 
 [source]
 local = "packages/visual/plugin"
-tree = "sha256:fd45db7ad1ba05728d2d19059f1c1e54986561511846d2c403ad0c3ea937efb6"
+tree = "sha256:46554e10fe2881912b99d38cb87210e48b2a123b324759f0275ae6070a2abe2c"
 
 [skills]
 explicit = ["visual-pr"]

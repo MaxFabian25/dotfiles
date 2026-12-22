@@ -1,6 +1,6 @@
 # Explanation page
 
-The default of `visual-pr`. `effect-visual` compiles one JSON input into a page without scripts. Read [Look and words](../../show-me/references/look.md) before you write.
+The default of `visual-pr`. `effect-visual` compiles one JSON input into a page without scripts. Read [Look and words](../../show-me/references/look.md) before you write. Where the two differ, follow the steps here: this page shows no lines of code, and one figure holds before and now.
 
 ## 1. Write the starter
 
@@ -71,7 +71,7 @@ Done when the checks pass, every fact has its source, and the cold reader descri
 
 ## 6. Hand it over
 
-Link the file, and say in two or three sentences what changed and what the reader may want to question. To show the page inside T3 Code, compile it with `--mode t3` as well.
+Link the file, and say in two or three sentences what changed and what the reader may want to question. To show the page inside T3 Code, compile the same input with `--mode t3` to a different output path.
 
 When the user asks to attach it to the pull request on GitHub, upload it as an artifact. Everybody who can open the pull request can then read it. The same name replaces the earlier version.
 

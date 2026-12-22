@@ -244,6 +244,27 @@ describe("VisualKitTests", () => {
     expect(asRecord(series[0])["values"]).toEqual([2, 6, 3, 5, 6]);
   });
 
+  test("every link between the files of the skills leads to a file", () => {
+    const skills = path.join(PLUGIN_DIR, "skills");
+    const files = fs
+      .readdirSync(skills, { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".md"))
+      .map((name) => path.join(skills, name));
+    const links = files.flatMap((file) =>
+      Array.from(
+        fs.readFileSync(file, "utf8").matchAll(/\]\((?![a-z]+:|#)([^)#\s]+)/gu),
+        ([, target = ""]) => ({ file, target }),
+      ),
+    );
+    expect(links.length).toBeGreaterThan(10);
+    expect(
+      links.filter(
+        ({ file, target }) =>
+          !fs.existsSync(path.resolve(path.dirname(file), target)),
+      ),
+    ).toEqual([]);
+  });
+
   test("skills and references use effect-visual cli", () => {
     const showMe = fs.readFileSync(
       path.join(PLUGIN_DIR, "skills", "show-me", "SKILL.md"),
@@ -282,11 +303,16 @@ describe("VisualKitTests", () => {
     for (const command of commands(workbench) ?? [])
       expect(command).toContain("--workbench");
     expect(visualPr).toMatch(
-      /Explanation page \(default[^\n]*references\/explanation\.md/u,
+      /Explanation page \(default[^\n]*\]\(references\/explanation\.md\)/u,
     );
     expect(visualPr).toMatch(
-      /Diff workbench \(only when the user asks[^\n]*references\/workbench\.md/u,
+      /Diff workbench \(only when the user asks[^\n]*\]\(references\/workbench\.md\)/u,
     );
+    // Only visual-pr/SKILL.md chooses between the pages, so show-me must not skip it.
+    expect(showMe).toContain(
+      "For a pull request, follow `../visual-pr/SKILL.md` instead",
+    );
+    expect(showMe).not.toContain("visual-pr/references");
     for (const tag of [
       "Graph",
       "Sequence",
