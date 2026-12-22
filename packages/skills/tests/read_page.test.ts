@@ -1898,6 +1898,15 @@ const UNAVAILABLE = {
   effect: "refused",
 };
 const UNAVAILABLE_SAID = `background_unavailable: ${UNAVAILABLE.detail}`;
+// A long refusal, from the driver's source. macOS gives it no message, and what to do comes late in it.
+const LOCKED = {
+  code: "screen_locked",
+  effect: "refused",
+  pid: 50123,
+  reason:
+    "window 18874370 cannot receive input: the screen is locked or showing the screen saver, which also happens when the screen saver starts or the display sleeps with no password required. While it lasts, macOS hides every app's windows from accessibility and sends input to the lock screen, so Cua Driver refuses instead of acting; screenshots still work. Wake and unlock the Mac, then retry. Cua Driver keeps the display awake for 10 minutes after each tool call (CUA_DRIVER_KEEP_DISPLAY_AWAKE sets the seconds, 0 turns it off), so this usually means the Mac sat idle between agent turns; running `caffeinate -d` keeps it awake for longer",
+  window_id: 18874370,
+};
 
 describe("driver", () => {
   test("calls its own daemon", async () => {
@@ -1914,7 +1923,7 @@ describe("driver", () => {
     ]);
   });
 
-  // The forms of a refusal in cua-driver 0.84.1. The last two hold no message, so the whole answer has to do.
+  // The forms of a refusal in cua-driver 0.84.1. The last three hold no message, so the whole answer has to do.
   test("stops at a call the driver refused", async () => {
     const refusals: ReadonlyArray<readonly [Json, string]> = [
       [UNAVAILABLE, `click: ${UNAVAILABLE_SAID}`],
@@ -1927,6 +1936,7 @@ describe("driver", () => {
         { error: "LAUNCH_CALLBACK_TIMEOUT", launch_state: { requested: true } },
         'click: LAUNCH_CALLBACK_TIMEOUT: {"error":"LAUNCH_CALLBACK_TIMEOUT","launch_state":{"requested":true}}',
       ],
+      [LOCKED, `click: screen_locked: ${JSON.stringify(LOCKED)}`],
     ];
     for (const [answer, said] of refusals) {
       const { system } = fakeSystem({

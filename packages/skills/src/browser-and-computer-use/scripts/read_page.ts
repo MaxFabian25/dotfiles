@@ -361,7 +361,7 @@ const refusalText = (data: unknown) => {
   const code = str(field(details, "code") ?? field(details, "error"));
   const text =
     str(field(details, "message") ?? field(details, "detail")) ||
-    head(JSON.stringify(data), 400);
+    head(JSON.stringify(data), 1000);
   return code === "" ? text : `${code}: ${text}`;
 };
 
