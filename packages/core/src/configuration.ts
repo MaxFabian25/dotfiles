@@ -259,9 +259,9 @@ export function patchFields(
   syntax: "toml" | "json" | "npmrc" = "toml",
 ): Uint8Array {
   const hasBom = data !== null && stripBom(data).hasBom;
-  if (syntax !== "json" && fields.some(([, , op]) => op === "remove")) {
+  if (syntax === "npmrc" && fields.some(([, , op]) => op === "remove")) {
     throw new ConfigurationError({
-      message: "Only managed JSON fields support removal",
+      message: "Managed npmrc fields do not support removal",
     });
   }
 
