@@ -30,7 +30,7 @@ export const SPEC: ParserSpec = {
       flag: "--url-prefix",
       kind: "string",
       required: true,
-      help: "start of the tab's address, with its whole host, such as https://example.com/",
+      help: "start of the tab's web address, with its whole host, such as https://example.com/",
     },
     {
       flag: "--field",
@@ -100,10 +100,13 @@ export const main = (
       return parsed.code;
     }
     // Chrome reports a tab's address in this normal form. Its slash after the host keeps
-    // https://example.com from matching https://example.com.evil.test/.
-    const prefix = URL.parse(
-      stringValue(parsed.values, "--url-prefix") ?? "",
-    )?.href;
+    // https://example.com from matching https://example.com.evil.test/. Only web addresses
+    // get that slash, so blob:https://example.com would still match.
+    const address = URL.parse(stringValue(parsed.values, "--url-prefix") ?? "");
+    const prefix =
+      address?.protocol === "https:" || address?.protocol === "http:"
+        ? address.href
+        : undefined;
     const wanted = stringValue(parsed.values, "--field") ?? "";
     const profile = stringValue(parsed.values, "--profile") ?? "";
     const wait = numberValue(parsed.values, "--wait");
@@ -115,7 +118,7 @@ export const main = (
     }
     if (prefix === undefined) {
       yield* stdio.err(
-        "--url-prefix must be a whole address, such as https://example.com/\n",
+        "--url-prefix must be a whole web address, such as https://example.com/\n",
       );
       return 1;
     }
