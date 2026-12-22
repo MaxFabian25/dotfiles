@@ -140,7 +140,7 @@ describe("the Linux and macOS schedules", () => {
         "home = pathlib.Path('/Users/fixture')",
         "state = home / '.local/state/dotfiles'",
         `data = {'Label': 'dev.dotfiles.pull', 'ProgramArguments': ${JSON.stringify(argv)}, 'RunAtLoad': True,`,
-        "        'StartInterval': 1800, 'ProcessType': 'Background', 'StandardOutPath': str(state / 'pull.log'),",
+        "        'StartInterval': 1800, 'Nice': 10, 'StandardOutPath': str(state / 'pull.log'),",
         "        'StandardErrorPath': str(state / 'pull-error.log'), 'EnvironmentVariables': {'PATH': ':'.join([",
         "        str(home / '.local/bin'), str(home / '.local/share/mise/shims'), '/opt/homebrew/bin',",
         "        '/usr/local/bin', '/usr/bin', '/bin'])}}",
