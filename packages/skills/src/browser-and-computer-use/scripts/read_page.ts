@@ -50,7 +50,8 @@ bot check, closes only its own window, and ends its cua-driver session. Requires
 running, except on a Hyprland desktop as below, and cua-driver on PATH. A Chrome that automation started, such
 as agent-browser's, is never used. On WSL, pass --cua cua-driver.exe to drive Chrome on the Windows desktop.
 It reads each page again every 2 seconds until its text stops growing or --wait seconds pass. It exits 3 when it
-stops, 4 at a bot check, 5 when it skipped a page, and 6 when a page showed no text within --wait.
+stops, such as when cua-driver refuses a click, 4 at a bot check, 5 when it skipped a page, and 6 when a page
+showed no text within --wait.
 
 On a Hyprland desktop, such as the Omarchy laptop, it runs unattended: it starts a cua-driver daemon of its own
 with the desktop's environment, opens each page in a window on a hidden workspace without taking focus, starts the
@@ -352,6 +353,18 @@ export interface Driver {
   ) => Effect.Effect<Json, ReadPageError, ReadPageSystem>;
 }
 
+// What a call the driver refused says: its code, then its text. The driver puts both at the top of its answer or
+// under "refusal", and the whole answer stands in where it has no text.
+const refusalText = (data: unknown) => {
+  const refused = field(data, "refusal");
+  const details = Predicate.isObject(refused) ? refused : data;
+  const code = str(field(details, "code") ?? field(details, "error"));
+  const text =
+    str(field(details, "message") ?? field(details, "detail")) ||
+    head(JSON.stringify(data), 1000);
+  return code === "" ? text : `${code}: ${text}`;
+};
+
 export const makeDriver = (
   command: string,
   session: string,
@@ -374,22 +387,22 @@ export const makeDriver = (
         });
         const parsed = parseJson(result.stdout, true);
         if (Option.isNone(parsed)) {
+          const said = tail(pyStrip(result.stdout + result.stderr), 400);
           return yield* fail(
-            `${tool}: ${tail(result.stdout + result.stderr, 400)}`,
+            `${tool}: ${said || `cua-driver printed nothing and exited ${String(result.returncode)}`}`,
           );
         }
         const data = parsed.value;
-        if (Predicate.isObject(data) && !Array.isArray(data)) {
-          const refused = field(data, "refusal");
-          const error = field(data, "error");
-          if (truthy(refused) || truthy(error)) {
-            return yield* fail(
-              `${tool}: ${pyStr(truthy(refused) ? refused : error)}`,
-            );
-          }
-          return Object.fromEntries(Object.entries(data));
+        if (
+          result.returncode !== 0 ||
+          truthy(field(data, "refusal")) ||
+          truthy(field(data, "error"))
+        ) {
+          return yield* fail(`${tool}: ${refusalText(data)}`);
         }
-        return {};
+        return Predicate.isObject(data) && !Array.isArray(data)
+          ? Object.fromEntries(Object.entries(data))
+          : {};
       }),
     windows: (pid) =>
       Effect.map(driver.call("list_windows", { pid }), (data) => {

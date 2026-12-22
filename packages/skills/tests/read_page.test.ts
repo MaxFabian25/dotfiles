@@ -14,9 +14,14 @@ import {
   Exit,
   Fiber,
   Layer,
+  Option,
   Result,
 } from "effect";
 import { recordingStdio, Stdio } from "../src/lib/cli.ts";
+import {
+  field,
+  parseJson,
+} from "../src/browser-and-computer-use/lib/page-format.ts";
 import {
   addressBar,
   chrome,
@@ -1877,6 +1882,32 @@ describe("atspi_do", () => {
   );
 });
 
+// What cua-driver 0.84.1 printed on 22 December 2026 for a click with an old element_token, shortened.
+const STALE_TEXT =
+  "element_token is stale; call get_window_state again to refresh";
+const STALE_TOKEN = {
+  hint: "That element_token comes from an older read.",
+  refusal: { code: "stale_element_token", message: STALE_TEXT },
+  status: "refused",
+};
+// The other form a refusal takes, as the driver printed it that day for a key it could not send. Until then
+// read_page took it for an answer, although the driver exited 1.
+const UNAVAILABLE = {
+  code: "background_unavailable",
+  detail: "Chromium drops events sent to a window without the input focus",
+  effect: "refused",
+};
+const UNAVAILABLE_SAID = `background_unavailable: ${UNAVAILABLE.detail}`;
+// A long refusal, from the driver's source. macOS gives it no message, and what to do comes late in it.
+const LOCKED = {
+  code: "screen_locked",
+  effect: "refused",
+  pid: 50123,
+  reason:
+    "window 18874370 cannot receive input: the screen is locked or showing the screen saver, which also happens when the screen saver starts or the display sleeps with no password required. While it lasts, macOS hides every app's windows from accessibility and sends input to the lock screen, so Cua Driver refuses instead of acting; screenshots still work. Wake and unlock the Mac, then retry. Cua Driver keeps the display awake for 10 minutes after each tool call (CUA_DRIVER_KEEP_DISPLAY_AWAKE sets the seconds, 0 turns it off), so this usually means the Mac sat idle between agent turns; running `caffeinate -d` keeps it awake for longer",
+  window_id: 18874370,
+};
+
 describe("driver", () => {
   test("calls its own daemon", async () => {
     const { system, runs } = fakeSystem({ answer: () => done("{}") });
@@ -1890,6 +1921,136 @@ describe("driver", () => {
       "/tmp/x/s",
       "list_apps",
     ]);
+  });
+
+  // The forms of a refusal in cua-driver 0.84.1. The last three hold no message, so the whole answer has to do.
+  test("stops at a call the driver refused", async () => {
+    const refusals: ReadonlyArray<readonly [Json, string]> = [
+      [UNAVAILABLE, `click: ${UNAVAILABLE_SAID}`],
+      [STALE_TOKEN, `click: stale_element_token: ${STALE_TEXT}`],
+      [
+        { code: "window_id_not_found", suggestion: "Call list_windows." },
+        'click: window_id_not_found: {"code":"window_id_not_found","suggestion":"Call list_windows."}',
+      ],
+      [
+        { error: "LAUNCH_CALLBACK_TIMEOUT", launch_state: { requested: true } },
+        'click: LAUNCH_CALLBACK_TIMEOUT: {"error":"LAUNCH_CALLBACK_TIMEOUT","launch_state":{"requested":true}}',
+      ],
+      [LOCKED, `click: screen_locked: ${JSON.stringify(LOCKED)}`],
+    ];
+    for (const [answer, said] of refusals) {
+      const { system } = fakeSystem({
+        answer: () => done(JSON.stringify(answer), 1),
+      });
+      expect(
+        await failure(makeDriver("cua-driver", "s").call("click"), { system }),
+      ).toBe(said);
+    }
+  });
+
+  test("stops at a refusal the driver ended without an error", async () => {
+    for (const answer of [STALE_TOKEN, { error: "LAUNCH_FAILED" }]) {
+      const { system } = fakeSystem({
+        answer: () => done(JSON.stringify(answer)),
+      });
+      expect(
+        await failure(makeDriver("cua-driver", "s").call("click"), { system }),
+      ).toStartWith(
+        answer === STALE_TOKEN
+          ? "click: stale_element_token: "
+          : "click: LAUNCH_FAILED: ",
+      );
+    }
+  });
+
+  test("says how a driver without a word ended", async () => {
+    const { system } = fakeSystem({ answer: () => done("", 137) });
+    expect(
+      await failure(makeDriver("cua-driver", "s").call("click"), { system }),
+    ).toBe("click: cua-driver printed nothing and exited 137");
+  });
+});
+
+// main() against a stand-in for the cua-driver command, which answers each call and ends as `click` says for a
+// click on the collapsed question.
+describe("expand", () => {
+  const read = async (click: Completed) => {
+    const opened = TREE.replace(
+      '"Is there a free trial?" [actions=[press]]',
+      '"Is there a free trial?" [actions=[press]]\n      - [50] AXStaticText = "Yes, for a month."',
+    );
+    let asked = false;
+    let launched = false;
+    const closed: Array<unknown> = [];
+    const answers: Record<string, (args: unknown) => Completed> = {
+      list_apps: () => done(JSON.stringify(appsOf([7]))),
+      list_windows: () =>
+        done(
+          JSON.stringify({
+            windows: (launched ? [1, 2] : [1]).map((id) => ({
+              window_id: id,
+              title: "Plans",
+              bounds: { height: 900 },
+            })),
+          }),
+        ),
+      launch_app: () => {
+        launched = true;
+        return done("{}");
+      },
+      get_window_state: (args) =>
+        done(
+          JSON.stringify({
+            snapshot_id: "s1",
+            tree_markdown: asked && click.returncode === 0 ? opened : TREE,
+            elements:
+              field(args, "tree_format") === "elements"
+                ? [{ depth: 1, role: "AXButton", element_token: "s1:close" }]
+                : [],
+          }),
+        ),
+      click: (args) => {
+        if (field(args, "element_token") === "s1:close") {
+          closed.push(field(args, "window_id"));
+          return done("{}");
+        }
+        asked = true;
+        return click;
+      },
+      // Nothing is left to do for the page when the session's end fails.
+      end_session: () => done(JSON.stringify(UNAVAILABLE), 1),
+    };
+    const { system } = fakeSystem({
+      platform: "darwin",
+      answer: (argv, options) =>
+        argv[0] === "ps"
+          ? done(OWN)
+          : (answers[argv.at(-1) ?? ""]?.(
+              Option.getOrUndefined(parseJson(options.input ?? "")),
+            ) ?? done("", 64, `no stand-in for ${argv.join(" ")}`)),
+    });
+    const result = await runMain(
+      ["--expand", "https://example.com/plans"],
+      {},
+      { system },
+    );
+    return { ...result, asked, closed };
+  };
+
+  test("opens the collapsed answer", async () => {
+    const result = await read(done('{"effect":"unverifiable"}'));
+    expect([result.code, result.err]).toEqual([0, ""]);
+    expect(result.out).toContain("Yes, for a month.");
+    expect(result.closed).toEqual([2]);
+  });
+
+  test("stops when the driver refuses the click", async () => {
+    const result = await read(done(JSON.stringify(UNAVAILABLE), 1));
+    expect(result.asked).toBe(true);
+    expect(result.code).toBe(3);
+    expect(result.err).toBe(`read_page stopped: click: ${UNAVAILABLE_SAID}\n`);
+    expect(result.out).toBe("");
+    expect(result.closed).toEqual([2]);
   });
 });
 
