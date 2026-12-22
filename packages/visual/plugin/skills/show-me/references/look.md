@@ -13,7 +13,7 @@ These rules hold for every picture you draw yourself and for the words around it
 | How do the parts connect? | Named parts from top to bottom, few lines, one direction |
 | What did the code change do? | The result on top, then the changed lines, then one sentence with the reason |
 | What happens while it runs? | The code beside the thing it controls, with only the current part lit |
-| When does each thing happen, and in how many places? | One row per place on a shared clock, the time on each bar, and one strong line across the rows at the moment that decides |
+| When does each thing happen, and in how many places? | One row per place, or per group in the same state, on a shared clock, the time on each bar, and one strong line across the rows at the moment that decides |
 
 - **One idea per figure.** When a figure needs a paragraph to decode, split it.
 - **Labels sit on the thing they name.** A legend is for cases where a label can't fit.

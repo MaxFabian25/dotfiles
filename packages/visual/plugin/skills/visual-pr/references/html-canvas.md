@@ -33,15 +33,15 @@ effect-visual compile \
   --input /abs/path/pr.json \
   --output /abs/path/pr-walkthrough.html \
   --style vega \
-  --mode t3 \
+  --mode standalone \
   --check
 
 effect-visual check --browser /abs/path/pr-walkthrough.html
 ```
 
 - Use `--style vega` for quieter monochrome chrome on dense code (or `nova` default).
-- If `effect-visual compile` warns that `t3` mode exceeds 512 KB on a very large PR, collapse mechanical/generated patches in `pr.json` or pass `--mode standalone` to open in a full desktop browser.
-- In T3 Code, verify with `html_preview` (if it times out twice, inspect with headless Chromium screenshots via `agent-browser` at 728 px and 390 px) and display inline with `html_render` using the returned `contentHeight` (capped at 2000 px). Outside T3 Code, open `pr-walkthrough.html` in a browser.
+- On a very large PR, collapse mechanical and generated patches in `pr.json`.
+- Look at it in a browser at 1280, 728 and 390 px. In the thread, say in a few sentences what the change does and which part deserves a close look, and link the file. The workbench is a page: it needs the width and height of a browser window.
 
 ## Workbench capabilities
 
