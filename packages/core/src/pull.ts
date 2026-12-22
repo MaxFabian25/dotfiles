@@ -49,7 +49,7 @@ import {
   syncAgentBunStep,
   writeAppliedReceipt,
 } from "./pull/post-sync.ts";
-import { SyncStep } from "./pull/sync-step.ts";
+import { SyncStep, syncTimeoutSeconds } from "./pull/sync-step.ts";
 import type { SyncEnding } from "./pull/sync-step.ts";
 
 export { pruneStaleIsolatedNodeModules } from "./pull/bun-deps.ts";
@@ -72,7 +72,11 @@ export {
   listenForPullStopSignals,
   withPullLock,
 } from "./pull/lock-signals.ts";
-export { SyncStep, SyncStepError } from "./pull/sync-step.ts";
+export {
+  SyncStep,
+  SyncStepError,
+  syncTimeoutSeconds,
+} from "./pull/sync-step.ts";
 export type { SyncEnding, SyncRequest } from "./pull/sync-step.ts";
 
 /** Pull reviewed dotfiles releases and reconcile this device, in pull.py's order: the lock, the update, the clean
@@ -250,7 +254,6 @@ export const pull = (options: PullOptions) =>
                 }),
             }));
           const sync = yield* SyncStep;
-          // Windows gets an hour: there the first open of each of the sync's 15,400 files waits on Defender's scan.
           syncEnding = yield* sync.run({
             installRoot: options.root,
             root: sources.root,
@@ -261,7 +264,7 @@ export const pull = (options: PullOptions) =>
             state,
             apply: options.apply,
             notes: options.notes,
-            timeoutSeconds: options.platform === "win32" ? 3600 : 1200,
+            timeoutSeconds: syncTimeoutSeconds(options.platform),
             stdout: options.syncStdout,
           });
           const { status } = syncEnding;
