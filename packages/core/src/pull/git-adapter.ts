@@ -114,7 +114,7 @@ function checkouts(
 /** Whether descendant holds ancestor. Any exit but 0 says it does not; a run that ran out of time or did not start says
  * nothing of the commits, so it stops with its own words, as subprocess.run's TimeoutExpired and OSError do in
  * pull.py. */
-const isAncestor = Effect.fn("isAncestor")(function* (
+export const isAncestor = Effect.fn("isAncestor")(function* (
   tree: string,
   ancestor: string,
   descendant: string,
@@ -315,11 +315,20 @@ const isAheadOnMain = Effect.fnUntraced(function* (
   );
 });
 
-/** Fast-forward clean checkouts that trail origin/tested and keep checkouts already ahead on origin/main. */
+/** Fast-forward clean checkouts that trail origin/tested and keep checkouts already ahead on origin/main. When wait
+ * names an installed pair, that pair is the release, and no checkout moves past it. */
 export const update = Effect.fn("update")(function* (
   root: string,
   privateRoot: string | null,
-  options: GitOptions & { readonly fetch?: typeof fetchOrigin | undefined },
+  options: GitOptions & {
+    readonly fetch?: typeof fetchOrigin | undefined;
+    readonly wait?:
+      | ((selected: ReleaseCommits) => Effect.Effect<{
+          readonly release: ReleaseCommits;
+          readonly note: string;
+        } | null>)
+      | undefined;
+  },
 ) {
   const roots = checkouts(root, privateRoot);
   const heads = new Map<string, string>();
@@ -337,17 +346,20 @@ export const update = Effect.fn("update")(function* (
     }
     heads.set(tree, yield* mainHead(tree, options));
   }
-  const selected = yield* releases(
+  const newest = yield* releases(
     root,
     privateRoot,
     options,
     options.fetch ?? fetchOrigin,
   );
+  const waiting =
+    options.wait === undefined ? null : yield* options.wait(newest);
+  const selected = waiting?.release ?? newest;
   const targets: Array<readonly [string, string]> = [[root, selected.public]];
   if (privateRoot !== null && selected.private !== null) {
     targets.push([privateRoot, selected.private]);
   }
-  const notes: Array<string> = [];
+  const notes: Array<string> = waiting === null ? [] : [waiting.note];
   for (const [tree, release] of targets) {
     const name = path.basename(tree);
     const head = heads.get(tree) ?? "";
@@ -359,6 +371,7 @@ export const update = Effect.fn("update")(function* (
         message: `${tree}: selected release would discard local commits; no checkout was advanced`,
       });
     }
+    if (waiting !== null) continue;
     const held = Number(
       yield* git(tree, ["rev-list", "--count", `${release}..${MAIN}`], options),
     );
