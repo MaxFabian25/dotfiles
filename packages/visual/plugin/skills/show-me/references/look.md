@@ -69,7 +69,7 @@ Write as a colleague who knows both tools and sells neither.
 - **Connect the sentences** with "so", "because", "but" and "by then". A row of very short ones reads like an advert.
 - **Name the real thing before its code name,** and explain a term in the sentence where it first appears.
 - **Give both sides their fair case.** When the other tool can do it by hand, say so.
-- **Stop after the limits.** The explanation is complete without advice on how to retell it.
+- **Stop after the limits,** or after the one recommendation that follows them. The explanation is complete without advice on how to retell it.
 - **Back each claim** with a run, a source or the word "expected".
 
 ## A page
