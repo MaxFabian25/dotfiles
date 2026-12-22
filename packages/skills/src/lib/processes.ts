@@ -34,6 +34,12 @@ export class StartError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("StartError", { program: Schema.String, message: Schema.String }) {}
 
+// Turns a program that could not start into a failure, for a caller that has its own words for it.
+export const failStart = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.catchDefect(effect, (defect): Effect.Effect<never, StartError> =>
+    defect instanceof StartError ? Effect.fail(defect) : Effect.die(defect),
+  );
+
 const spawn = (request: Request, stdout: "pipe" | "ignore") =>
   Effect.try({
     try: () =>
@@ -73,21 +79,26 @@ export class Processes extends Context.Service<
       run: (request, limit) =>
         Effect.gen(function* () {
           const child = yield* spawn(request, "pipe");
-          const output = Promise.all([
+          // The end of both streams counts towards the limit too, because a program that this one started can hold
+          // them open after it has ended.
+          const ended = Promise.all([
+            child.exited,
             new Response(child.stdout).bytes(),
             new Response(child.stderr).bytes(),
           ]);
-          const exited = Effect.promise(() => child.exited);
-          const status = yield* limit === undefined
-            ? Effect.asSome(exited)
-            : Effect.timeoutOption(exited, limit);
-          if (Option.isNone(status)) {
+          const finished = Effect.map(
+            Effect.promise(() => ended),
+            ([status, stdout, stderr]) => ({ status, stdout, stderr }),
+          );
+          if (limit === undefined) {
+            return Option.some(yield* finished);
+          }
+          const outcome = yield* Effect.timeoutOption(finished, limit);
+          if (Option.isNone(outcome)) {
             child.kill("SIGKILL");
             yield* Effect.promise(() => child.exited);
-            return Option.none();
           }
-          const [stdout, stderr] = yield* Effect.promise(() => output);
-          return Option.some({ status: status.value, stdout, stderr });
+          return outcome;
         }),
       start: (request) =>
         Effect.map(spawn(request, "ignore"), (child) => {
