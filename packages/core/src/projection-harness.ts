@@ -219,7 +219,11 @@ function resolveCuaExecutable(
   platform: Platform,
   kind: ProjectionKind,
   profile?: HostProfile,
-): { readonly command: string; readonly environment: Record<string, string> } {
+): {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly environment: Record<string, string>;
+} {
   const label = kind === "opencode" ? "OpenCode" : "Antigravity";
   let command: string | null = which("cua-driver");
   if (command === null && platform === "windows") {
@@ -264,10 +268,16 @@ function resolveCuaExecutable(
       environment["CUA_DRIVER_RS_ENABLE_WAYLAND"] = "1";
     }
   }
-  if (platform !== "windows") {
-    command = cuaDefaults(roots, command, environment);
+  if (platform === "windows") {
+    // Newer drivers pack their tools into four, which the tool filters don't name. Elsewhere the wrapper asks for the
+    // full list, because drivers up to 0.73.7 refuse the option on Linux. On Windows 0.44.0 ignores it.
+    return { command, args: ["mcp", "--legacy-mcp"], environment };
   }
-  return { command, environment };
+  return {
+    command: cuaDefaults(roots, command, environment),
+    args: ["mcp"],
+    environment,
+  };
 }
 
 function collectReservedSkillNames(dirs: ReadonlyArray<string>): Set<string> {
@@ -1139,7 +1149,7 @@ export function planProjection(options: {
         ["mcp", "cua-driver"],
         {
           type: "local",
-          command: [cua.command, "mcp"],
+          command: [cua.command, ...cua.args],
           environment: cua.environment,
         },
       ]);
@@ -1596,7 +1606,7 @@ export function planProjection(options: {
     }
     const mcpObj = {
       command: cua.command,
-      args: ["mcp"],
+      args: [...cua.args],
       env: cua.environment,
       disabledTools: [...excluded],
     };

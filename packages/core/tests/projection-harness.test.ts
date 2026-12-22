@@ -206,11 +206,12 @@ function validateJsonSchema(
   return errors;
 }
 
-/** The cua-driver servers a pull plans for OpenCode and Antigravity, in that order, on a machine under `tmp`. */
+/** How a pull makes OpenCode and Antigravity start cua-driver, in that order, on a machine under `tmp`: the command
+ * line, and the driver its environment names. */
 function plannedCuaServers(
   tmp: string,
   platform: Platform,
-): ReadonlyArray<Record<string, unknown>> {
+): ReadonlyArray<{ readonly start: unknown; readonly driver: unknown }> {
   const config = path.join(tmp, "priv", "config");
   fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
   fs.mkdirSync(path.join(config, "mcp-tool-filters"), { recursive: true });
@@ -262,7 +263,14 @@ function plannedCuaServers(
       .find(
         ([key]) => fieldPathKey(key) === fieldPathKey([servers, "cua-driver"]),
       )?.[1];
-    return isPlainRecord(server) ? server : {};
+    if (!isPlainRecord(server)) throw new Error(`no ${kind} server planned`);
+    const environment = server["environment"] ?? server["env"];
+    return {
+      start: [server["command"], server["args"] ?? []].flat(),
+      driver: isPlainRecord(environment)
+        ? environment["CUA_DRIVER_BIN"]
+        : undefined,
+    };
   });
 }
 
@@ -1613,20 +1621,8 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         fs.mkdirSync(path.dirname(driver), { recursive: true });
         fs.writeFileSync(driver, "#!/bin/sh\n", { mode: 0o755 });
         process.env["PATH"] = path.dirname(driver);
-        const started = () =>
-          plannedCuaServers(tmp, platform).map((server) => {
-            const environment = server["environment"] ?? server["env"];
-            return [
-              server["command"],
-              isPlainRecord(environment)
-                ? environment["CUA_DRIVER_BIN"]
-                : "no environment",
-            ];
-          });
-        expect(started()).toEqual([
-          [[driver, "mcp"], undefined],
-          [driver, undefined],
-        ]);
+        const bare = { start: [driver, "mcp"], driver: undefined };
+        expect(plannedCuaServers(tmp, platform)).toEqual([bare, bare]);
 
         const wrapper = path.join(
           tmp,
@@ -1637,10 +1633,8 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         );
         fs.mkdirSync(path.dirname(wrapper), { recursive: true });
         fs.writeFileSync(wrapper, "#!/bin/sh\n", { mode: 0o755 });
-        expect(started()).toEqual([
-          [[wrapper, "mcp"], driver],
-          [wrapper, driver],
-        ]);
+        const wrapped = { start: [wrapper, "mcp"], driver };
+        expect(plannedCuaServers(tmp, platform)).toEqual([wrapped, wrapped]);
       } finally {
         if (saved === undefined) delete process.env["PATH"];
         else process.env["PATH"] = saved;
@@ -1652,7 +1646,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
   // Python's shutil.which spells the extension as PATHEXT does, and the receipts on Windows devices hold
   // that spelling, so the plan must too.
   test.skipIf(process.platform !== "win32")(
-    "the planned cua-driver command keeps the PATHEXT spelling on Windows",
+    "the planned cua-driver command keeps the PATHEXT spelling on Windows and asks for the full tool list",
     () => {
       const tmp = makeTempDir("dotfiles-cua-which-");
       const saved = Object.entries(process.env).filter(([key]) =>
@@ -1667,11 +1661,11 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         }
         process.env["PATH"] = bin;
         process.env["PATHEXT"] = ".EXE";
-        const commands = plannedCuaServers(tmp, "windows").map(
-          (server) => server["command"],
-        );
-        const expected = path.join(bin, "cua-driver.EXE");
-        expect(commands).toEqual([[expected, "mcp"], expected]);
+        const expected = {
+          start: [path.join(bin, "cua-driver.EXE"), "mcp", "--legacy-mcp"],
+          driver: undefined,
+        };
+        expect(plannedCuaServers(tmp, "windows")).toEqual([expected, expected]);
       } finally {
         for (const key of Object.keys(process.env)) {
           if (/^(PATH|PATHEXT)$/iu.test(key)) {
