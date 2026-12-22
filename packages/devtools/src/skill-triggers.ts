@@ -366,24 +366,23 @@ export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
     }
 
     const runner = options.runOne ?? runSkillTriggerOnce;
-    const tempFolder = fs.mkdtempSync(
-      path.join(os.tmpdir(), "skill-triggers-"),
-    );
-
-    const results = yield* Effect.ensuring(
-      Effect.forEach(
-        jobs,
-        (job) =>
-          runner(job.item.query, tempFolder, {
-            ...options,
-            permissionMode,
-            model,
-          }).pipe(Effect.map((result) => ({ job, result }))),
-        { concurrency: workers },
+    const results = yield* tempFolder("skill-triggers-").pipe(
+      Effect.flatMap((folder) =>
+        Effect.forEach(
+          jobs,
+          (job) =>
+            runner(job.item.query, folder, {
+              ...options,
+              permissionMode,
+              model,
+            }).pipe(Effect.map((result) => ({ job, result }))),
+          { concurrency: workers },
+        ),
       ),
-      Effect.sync(() => {
-        fs.rmSync(tempFolder, { recursive: true, force: true });
-      }),
+      Effect.scoped,
+      Effect.catchTag("ChildError", ({ message }) =>
+        Effect.fail(new SessionFailedError({ message })),
+      ),
     );
 
     const rows: Array<SkillTriggerRow> = results.map(({ job, result }) => ({

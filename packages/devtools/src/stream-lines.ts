@@ -162,6 +162,8 @@ export const tempFolder = (prefix: string) =>
       }).pipe(Effect.ignore),
   );
 
+type AnyChild = Pick<Bun.Subprocess, "exited" | "exitCode" | "kill">;
+
 export type Child<In extends "ignore" | "pipe"> = Bun.Subprocess<
   In,
   "pipe",
@@ -169,7 +171,7 @@ export type Child<In extends "ignore" | "pipe"> = Bun.Subprocess<
 >;
 
 /** Whether the child ends within the wait. */
-export const endsWithin = (proc: Child<"ignore" | "pipe">, waitMs: number) =>
+export const endsWithin = (proc: AnyChild, waitMs: number) =>
   Effect.promise(() => proc.exited).pipe(
     Effect.timeoutOption(waitMs),
     Effect.map(Option.isSome),
@@ -177,7 +179,7 @@ export const endsWithin = (proc: Child<"ignore" | "pipe">, waitMs: number) =>
 
 /** End a child that still runs, by SIGTERM when it gets a grace period and by SIGKILL without one or after it. */
 export const stopChild = Effect.fnUntraced(function* (
-  proc: Child<"ignore" | "pipe">,
+  proc: AnyChild,
   graceMs: number = 0,
 ) {
   if (proc.exitCode !== null) {
@@ -240,7 +242,7 @@ export const parseEvent = (line: string): Readonly<Record<string, unknown>> => {
 
 /** Run a tool's program and exit with its status. SIGHUP, SIGINT and SIGTERM first stop the children it started. */
 export const runTool = async (
-  program: Effect.Effect<number | null>,
+  program: Effect.Effect<number>,
 ): Promise<never> => {
   const exit = await Effect.runPromiseExit(interruptOnStopSignals(program));
   if (Exit.isSuccess(exit)) {

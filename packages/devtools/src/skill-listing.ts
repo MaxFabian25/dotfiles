@@ -103,7 +103,7 @@ export const checkSkillListing = Effect.fn("checkSkillListing")(function* (
         env,
         stdin: "ignore",
         stderrPath: path.join(dir, "stderr.log"),
-        stop: stopChild,
+        stop: (child) => stopChild(child),
       },
     );
     if (!(yield* endsWithin(proc, timeoutMs))) {
