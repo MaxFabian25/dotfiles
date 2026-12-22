@@ -1,9 +1,17 @@
 import * as path from "node:path";
 import { decodeJson } from "@dotfiles/platform";
-import { Schema } from "effect";
-import { isPlainRecord, toPosixPath } from "./host-state.ts";
+import { configUpsert, hooksList } from "@dotfiles/platform/codex";
+import type { Codex } from "@dotfiles/platform/codex";
+import { Effect, Schema } from "effect";
+import {
+  errorMessage,
+  isPlainRecord,
+  nativeCliEnvironment,
+  toPosixPath,
+} from "./host-state.ts";
 import type { Platform } from "./host-state.ts";
-import { runCodexAppServerRpc } from "./pstack-runtime.ts";
+import { withCodex } from "./codex-session.ts";
+import { resolveCodexCli } from "./pstack-runtime.ts";
 
 export class HookReconcileError extends Schema.TaggedError<
   HookReconcileError,
@@ -693,146 +701,127 @@ export interface CodexHookTrustReport {
   readonly allTrustedAndEnabled: boolean;
 }
 
-function parseCodexHooksListResponse(
-  response: unknown,
+/** The managed hooks among those Codex reports for the folder cwd. */
+const listManagedHooks = Effect.fnUntraced(function* (
+  codex: Codex,
+  cwd: string,
   hooksPath: string,
   managedCommands: ReadonlySet<string>,
-): ReadonlyArray<CodexHookTrustEntry> {
-  if (!isPlainRecord(response) || !Array.isArray(response["data"])) {
-    throw new HookReconcileError({
-      message: `Unexpected hooks/list response: ${JSON.stringify(response)}`,
-    });
-  }
-  const data: ReadonlyArray<unknown> = response["data"];
-  const first: unknown = data[0];
-  if (data.length !== 1 || !isPlainRecord(first)) {
-    throw new HookReconcileError({
+) {
+  const { data } = yield* codex.ask(hooksList([cwd]));
+  const [entry] = data;
+  if (entry === undefined || data.length !== 1) {
+    return yield* new HookReconcileError({
       message: `hooks/list reported unexpected entry count (${String(data.length)})`,
     });
   }
-  const errors = Array.isArray(first["errors"]) ? first["errors"] : [];
-  const warnings = Array.isArray(first["warnings"]) ? first["warnings"] : [];
+  const { errors, warnings } = entry;
   if (errors.length > 0 || warnings.length > 0) {
-    throw new HookReconcileError({
+    return yield* new HookReconcileError({
       message: `hooks/list reported diagnostics: ${JSON.stringify({ errors, warnings })}`,
     });
   }
-  const rawHooks = Array.isArray(first["hooks"]) ? first["hooks"] : [];
-  const resolvedHooksPath = path.resolve(hooksPath);
-  const found: Array<CodexHookTrustEntry> = [];
-  for (const item of rawHooks) {
-    if (!isPlainRecord(item)) {
-      continue;
-    }
-    const source = item["source"];
-    const sourcePath = item["sourcePath"];
-    const command = item["command"];
-    if (
-      source !== "user" ||
-      typeof sourcePath !== "string" ||
-      path.resolve(sourcePath) !== resolvedHooksPath ||
-      typeof command !== "string" ||
-      !managedCommands.has(command)
-    ) {
-      continue;
-    }
-    found.push({
-      key: typeof item["key"] === "string" ? item["key"] : "",
-      command,
-      enabled: item["enabled"] === true,
-      trustStatus:
-        typeof item["trustStatus"] === "string" ? item["trustStatus"] : "",
-      currentHash:
-        typeof item["currentHash"] === "string" ? item["currentHash"] : null,
-    });
-  }
-  return found;
-}
+  return entry.hooks.flatMap((hook): ReadonlyArray<CodexHookTrustEntry> =>
+    hook.source === "user" &&
+    hook.sourcePath !== undefined &&
+    path.resolve(hook.sourcePath) === path.resolve(hooksPath) &&
+    typeof hook.command === "string" &&
+    managedCommands.has(hook.command)
+      ? [
+          {
+            key: hook.key,
+            command: hook.command,
+            enabled: hook.enabled,
+            trustStatus: hook.trustStatus,
+            currentHash: hook.currentHash ?? null,
+          },
+        ]
+      : [],
+  );
+});
 
-/**
- * Automate Codex `app-server` `hooks/list` -> `hooks.state` approval for only
- * the managed hooks in `hooks.json` (replacing `install-codex-hooks.py`'s RPC
- * trust dance).
- */
-export async function reconcileCodexHookTrust(options: {
+/** Have Codex list the hooks in `hooks.json` and, with apply, approve the managed ones through `hooks.state`. */
+export const reconcileCodexHookTrust = (options: {
   readonly codexHome: string;
   readonly cwd: string;
   readonly managedCommands: ReadonlyArray<string>;
   readonly apply: boolean;
   readonly codexCli?: string | undefined;
-}): Promise<CodexHookTrustReport> {
+}): Effect.Effect<CodexHookTrustReport, HookReconcileError> => {
   const { codexHome, cwd, managedCommands, apply, codexCli } = options;
   const hooksPath = path.join(codexHome, "hooks.json");
-  const configPath = path.join(codexHome, "config.toml");
   const commandSet = new Set(managedCommands);
 
-  const [listResp] = await runCodexAppServerRpc({
-    codexHome,
-    codexCli,
-    experimentalApi: true,
-    clientName: "dotfiles-hook-reconciler",
-    requests: [{ method: "hooks/list", params: { cwds: [cwd] } }],
-  });
-  const found = parseCodexHooksListResponse(listResp, hooksPath, commandSet);
+  const reconcile = Effect.fnUntraced(function* (codex: Codex) {
+    const found = yield* listManagedHooks(codex, cwd, hooksPath, commandSet);
 
-  const foundCmds = found.map((h) => h.command).sort();
-  const expectedCmds = [...managedCommands].sort();
-  if (JSON.stringify(foundCmds) !== JSON.stringify(expectedCmds)) {
-    throw new HookReconcileError({
-      message: `${codexHome}: hooks/list does not show each managed hook exactly once`,
-    });
-  }
-
-  const pending = found.filter((h) => h.trustStatus !== "trusted");
-  if (pending.length === 0 || !apply) {
-    return {
-      hooks: found,
-      approvedKeys: [],
-      allTrustedAndEnabled:
-        pending.length === 0 && found.every((h) => h.enabled),
-    };
-  }
-
-  const valueMap: Record<string, { readonly trusted_hash: string }> = {};
-  for (const hook of pending) {
-    if (
-      hook.currentHash === null ||
-      hook.currentHash.length === 0 ||
-      (hook.trustStatus !== "untrusted" && hook.trustStatus !== "modified")
-    ) {
-      throw new HookReconcileError({
-        message: `${codexHome}: unexpected hook state (${hook.key}: ${hook.trustStatus}); approving nothing`,
+    const foundCmds = found.map((h) => h.command).sort();
+    const expectedCmds = [...managedCommands].sort();
+    if (JSON.stringify(foundCmds) !== JSON.stringify(expectedCmds)) {
+      return yield* new HookReconcileError({
+        message: `${codexHome}: hooks/list does not show each managed hook exactly once`,
       });
     }
-    valueMap[hook.key] = { trusted_hash: hook.currentHash };
-  }
 
-  const [, afterResp] = await runCodexAppServerRpc({
-    codexHome,
-    codexCli,
-    experimentalApi: true,
-    clientName: "dotfiles-hook-reconciler",
-    requests: [
-      {
-        method: "config/value/write",
-        params: {
-          keyPath: "hooks.state",
-          mergeStrategy: "upsert",
-          filePath: configPath,
-          value: valueMap,
-        },
-      },
-      { method: "hooks/list", params: { cwds: [cwd] } },
-    ],
+    const pending = found.filter((h) => h.trustStatus !== "trusted");
+    if (pending.length === 0 || !apply) {
+      return {
+        hooks: found,
+        approvedKeys: [],
+        allTrustedAndEnabled:
+          pending.length === 0 && found.every((h) => h.enabled),
+      };
+    }
+
+    const valueMap: Record<string, { readonly trusted_hash: string }> = {};
+    for (const hook of pending) {
+      if (
+        hook.currentHash === null ||
+        hook.currentHash.length === 0 ||
+        (hook.trustStatus !== "untrusted" && hook.trustStatus !== "modified")
+      ) {
+        return yield* new HookReconcileError({
+          message: `${codexHome}: unexpected hook state (${hook.key}: ${hook.trustStatus}); approving nothing`,
+        });
+      }
+      valueMap[hook.key] = { trusted_hash: hook.currentHash };
+    }
+
+    yield* codex.ask(
+      configUpsert({
+        filePath: path.join(codexHome, "config.toml"),
+        keyPath: "hooks.state",
+        value: valueMap,
+      }),
+    );
+    const after = yield* listManagedHooks(codex, cwd, hooksPath, commandSet);
+    return {
+      hooks: after,
+      approvedKeys: pending.map((h) => h.key),
+      allTrustedAndEnabled:
+        after.length === managedCommands.length &&
+        after.every((h) => h.trustStatus === "trusted" && h.enabled),
+    };
   });
-  const after = parseCodexHooksListResponse(afterResp, hooksPath, commandSet);
-  const allTrustedAndEnabled =
-    after.length === managedCommands.length &&
-    after.every((h) => h.trustStatus === "trusted" && h.enabled);
 
-  return {
-    hooks: after,
-    approvedKeys: pending.map((h) => h.key),
-    allTrustedAndEnabled,
-  };
-}
+  return Effect.try({
+    try: () => resolveCodexCli(codexCli, nativeCliEnvironment()),
+    catch: (error) => new HookReconcileError({ message: errorMessage(error) }),
+  }).pipe(
+    Effect.flatMap((cli) =>
+      withCodex(
+        {
+          cli: [cli],
+          codexHome,
+          clientName: "dotfiles-hook-reconciler",
+          experimentalApi: true,
+          limit: "30 seconds",
+        },
+        reconcile,
+      ),
+    ),
+    Effect.catchTag(["CodexGone", "CodexRefused"], ({ message }) =>
+      Effect.fail(new HookReconcileError({ message })),
+    ),
+  );
+};

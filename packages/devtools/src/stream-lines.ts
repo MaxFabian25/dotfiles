@@ -8,6 +8,7 @@ import {
   which,
 } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
+import { quoteCmdArg } from "@dotfiles/platform/codex";
 import { Cause, Effect, Exit, Option, Runtime, Schema, Stream } from "effect";
 
 export interface CliIo {
@@ -43,13 +44,6 @@ export function stringifyUnknown(value: unknown): string {
   } catch {
     return Object.prototype.toString.call(value);
   }
-}
-
-export function quoteCmdArg(arg: string): string {
-  if (!/[\s"&|<>^()]/u.test(arg) && arg.length > 0) {
-    return arg;
-  }
-  return `"${arg.replaceAll('"', '\\"')}"`;
 }
 
 export function wrapWindowsCmd(
@@ -164,11 +158,7 @@ export const tempFolder = (prefix: string) =>
 
 type AnyChild = Pick<Bun.Subprocess, "exited" | "exitCode" | "kill">;
 
-export type Child<In extends "ignore" | "pipe"> = Bun.Subprocess<
-  In,
-  "pipe",
-  Bun.BunFile
->;
+export type Child = Bun.Subprocess<"ignore", "pipe", Bun.BunFile>;
 
 /** Whether the child ends within the wait. */
 export const endsWithin = (proc: AnyChild, waitMs: number) =>
@@ -196,14 +186,13 @@ export const stopChild = Effect.fnUntraced(function* (
 });
 
 /** Start a command for as long as the scope lasts, with its stderr in a file. `stop` has to end it. */
-export const startChild = <In extends "ignore" | "pipe">(
+export const startChild = (
   rawCommand: ReadonlyArray<string>,
   options: {
     readonly cwd?: string | undefined;
     readonly env: Readonly<Record<string, string | undefined>>;
-    readonly stdin: In;
     readonly stderrPath: string;
-    readonly stop: (proc: Child<In>) => Effect.Effect<void>;
+    readonly stop: (proc: Child) => Effect.Effect<void>;
   },
 ) =>
   Effect.acquireRelease(
@@ -213,7 +202,7 @@ export const startChild = <In extends "ignore" | "pipe">(
       return Bun.spawn(command, {
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         env: options.env,
-        stdin: options.stdin,
+        stdin: "ignore",
         stdout: "pipe",
         stderr: Bun.file(options.stderrPath),
         ...(isWindowsCmd ? { windowsVerbatimArguments: true } : {}),
@@ -223,7 +212,7 @@ export const startChild = <In extends "ignore" | "pipe">(
   );
 
 /** The lines a child prints. The pipe stays open when the reading stops, so that a child told to end can still write. */
-export const childLines = (proc: Child<"ignore" | "pipe">) =>
+export const childLines = (proc: Child) =>
   Stream.fromReadableStream({
     evaluate: () => proc.stdout,
     onError: (error) => new ChildError({ message: String(error) }),

@@ -117,7 +117,7 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
         workDir,
         entry.query,
       ],
-      { env, stdin: "ignore", stderrPath, stop: (child) => stopChild(child) },
+      { env, stderrPath, stop: (child) => stopChild(child) },
     );
     let tools = 0;
     // Whether the line settles the run: true for a call that names the skill, false for the last call in the budget.

@@ -23,7 +23,7 @@ import type {
   ObserveRequest,
   SkillMode,
 } from "../host-state.ts";
-import { readApprovedHooksRpcEffect } from "./app-server.ts";
+import { readApprovedHooks } from "./app-server.ts";
 import {
   isLooseDir,
   listLooseChildren,
@@ -395,7 +395,7 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     .filter(([, keys]) => keys.size > 0)
     .map(([id]) => id);
   if (pluginsWithHooks.length > 0) {
-    const approvedResult = yield* readApprovedHooksRpcEffect(
+    const approvedResult = yield* readApprovedHooks(
       cli,
       roots.home,
       roots.codexHome,

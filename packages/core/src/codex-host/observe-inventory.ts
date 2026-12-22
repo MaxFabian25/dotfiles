@@ -24,7 +24,7 @@ import {
   upstreamVersion,
 } from "../host-state.ts";
 import type { Commit, DeviceRoots, ObserveRequest } from "../host-state.ts";
-import { readRemoteCatalogRpcEffect } from "./app-server.ts";
+import { readRemoteCatalog } from "./app-server.ts";
 import type { RemoteCatalogObservation } from "./app-server.ts";
 import {
   checkStagedSourcePath,
@@ -188,24 +188,23 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
     if (listed && !remotePluginDisabled) {
       const rpcTimeoutMs =
         params.remoteRpcTimeoutMs ?? REMOTE_PLUGIN_RPC_TIMEOUT_MS;
-      const remoteResult: RemoteCatalogObservation =
-        yield* readRemoteCatalogRpcEffect({
-          cli,
-          codexHome: roots.codexHome,
-          timeoutMs: rpcTimeoutMs,
-          wantedRemotePlugins,
-          remoteCatalogPlugins,
-          configuredRemotePlugins,
-          everything: request.everything,
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.succeed<RemoteCatalogObservation>({
-              status: "failed",
-              source: "codex app-server plugin/installed",
-              error,
-            }),
-          ),
-        );
+      const remoteResult: RemoteCatalogObservation = yield* readRemoteCatalog({
+        cli,
+        codexHome: roots.codexHome,
+        timeoutMs: rpcTimeoutMs,
+        wantedRemotePlugins,
+        remoteCatalogPlugins,
+        configuredRemotePlugins,
+        everything: request.everything,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.succeed<RemoteCatalogObservation>({
+            status: "failed",
+            source: "codex app-server plugin/installed",
+            error,
+          }),
+        ),
+      );
 
       if (remoteResult.status === "active") {
         const mergedIds = new Set(remoteResult.plugins.map((p) => p.pluginId));

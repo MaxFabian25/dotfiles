@@ -258,7 +258,6 @@ export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(
         {
           cwd: folder,
           env: cleanEnvRecord(baseEnv, (key) => key !== "CLAUDECODE"),
-          stdin: "ignore",
           stderrPath,
           // SIGTERM lets Claude remove its plugin-cache lease markers; SIGKILL leaves them behind.
           stop: (child) => stopChild(child, terminateWaitMs),

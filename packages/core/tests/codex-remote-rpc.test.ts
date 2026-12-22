@@ -1212,9 +1212,8 @@ describe("Codex split listing and remote app-server RPC", () => {
               cli,
               requestOf(projectCodex(setup)),
               undefined,
-              {
-                remoteRpcTimeoutMs: 150,
-              },
+              // Long enough for the stand-in to start and ignore SIGTERM.
+              { remoteRpcTimeoutMs: 1_500 },
             );
             expect(obs.unknown).toHaveLength(1);
             expect(obs.unknown[0]?.reason).toContain("timed out");
