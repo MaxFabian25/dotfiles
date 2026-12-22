@@ -43,8 +43,10 @@ faults go, and each test is a check.
   some of the tests, add `-- -k NAME` for unittest or `-- -t NAME` for Bun and Vitest. To run several
   unittest files, give a Python file that calls
   `unittest.main(module=None, argv=["", "discover", "-s", "tests"])`. A script that starts unittest as
-  another process has to print those `FAIL` lines itself, or each failure counts as CRASHED. It
-  doesn't run pytest. It runs each plant without a sandbox of its own.
+  another process has to print those `FAIL` lines itself, or each failure counts as CRASHED. When a
+  test starts a command of a Python project that is installed in editable mode, set `PYTHONPATH` to
+  the folder that holds its code, or the command runs the original code and each plant is MISSED. The
+  tool doesn't run pytest. It runs each plant without a sandbox of its own.
 
 ## Prove that the checker saw the file
 
