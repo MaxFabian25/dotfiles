@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Result } from "effect";
+import { Effect, Fiber, Result } from "effect";
+import { TestClock } from "effect/testing";
 import type { AccountSkillEntry, CliIo } from "../src/index.ts";
 import {
   ACCOUNT_SKILL_EXITED,
   ACCOUNT_SKILL_WITHHELD,
-  AccountSkillClient,
   checkAccountSkillName,
+  openAccountSkillClient,
   runReadAccountSkillCli,
   sanitizeStderrLines,
   selectAccountSkillSource,
@@ -386,7 +387,7 @@ describe("sanitizeStderrLines", () => {
   });
 });
 
-describe("AccountSkillClient", () => {
+describe("openAccountSkillClient", () => {
   test("runs app-server on profile without CODEX_SQLITE_HOME and lists skills", async () => {
     const tempDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "account-skill-client-"),
@@ -418,24 +419,23 @@ for await (const line of rl) {
 }
 `,
       );
-      const client = await AccountSkillClient.open({
+      const skills = await openAccountSkillClient({
         profile: profileDir,
         codexCli,
         env: { ...process.env, CODEX_SQLITE_HOME: path.join(tempDir, "sq") },
-      });
-      try {
-        const skills = await client.skills();
-        expect(skills).toEqual([
-          {
-            name: "example:task",
-            pluginId: undefined,
-            path: undefined,
-            enabled: undefined,
-          },
-        ]);
-      } finally {
-        await client.close();
-      }
+      }).pipe(
+        Effect.flatMap((client) => client.skills()),
+        Effect.scoped,
+        Effect.runPromise,
+      );
+      expect(skills).toEqual([
+        {
+          name: "example:task",
+          pluginId: undefined,
+          path: undefined,
+          enabled: undefined,
+        },
+      ]);
       expect(JSON.parse(fs.readFileSync(seenPath, "utf-8"))).toEqual({
         CODEX_HOME: profileDir,
         CODEX_SQLITE_HOME: null,
@@ -493,25 +493,34 @@ for await (const line of rl) {
         expectedSleeps,
         expectPublisher,
       ] of cases) {
-        let now = 0;
-        const slept: Array<number> = [];
-        const client = await AccountSkillClient.open({
-          codexCli,
-          env: { ...process.env, APPEARS_AT: String(appearsAt) },
-          nowMs: () => now,
-          sleepMs: async (ms) => {
-            slept.push(ms);
-            now += ms;
-          },
-        });
-        try {
-          const skills = await client.skills(wanted);
-          expect(slept.length).toBe(expectedSleeps);
-          const hasPublisher = skills.some((s) => Boolean(s.pluginId));
-          expect(hasPublisher).toBe(expectPublisher);
-        } finally {
-          await client.close();
-        }
+        let sleeps = 0;
+        const skills = await Effect.gen(function* () {
+          const client = yield* openAccountSkillClient({
+            codexCli,
+            env: { ...process.env, APPEARS_AT: String(appearsAt) },
+          });
+          const polling = yield* Effect.forkChild(client.skills(wanted));
+          // Each time the client sleeps between two polls, half a second passes on the test clock.
+          while (polling.pollUnsafe() === undefined) {
+            yield* TestClock.testClockWith((clock) => {
+              const { sleeps: pending, timestamp } = clock.stateUnsafe();
+              if (pending.some(([at]) => at - timestamp <= 500)) {
+                sleeps += 1;
+                return clock.adjust(500);
+              }
+              return clock.withLive(Effect.sleep("1 millis"));
+            });
+          }
+          return yield* Fiber.join(polling);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(TestClock.layer()),
+          Effect.runPromise,
+        );
+        expect(sleeps).toBe(expectedSleeps);
+        expect(skills.some((skill) => Boolean(skill.pluginId))).toBe(
+          expectPublisher,
+        );
       }
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -535,13 +544,11 @@ process.stderr.write(Buffer.from(${JSON.stringify(STDERR_BYTES.toString("base64"
 process.exit(0);
 `,
       );
-      let caught: unknown;
-      try {
-        await AccountSkillClient.open({ codexCli });
-      } catch (err) {
-        caught = err;
-      }
-      const message = caught instanceof Error ? caught.message : String(caught);
+      const { message } = await openAccountSkillClient({ codexCli }).pipe(
+        Effect.scoped,
+        Effect.flip,
+        Effect.runPromise,
+      );
       expect(message.split("\n")).toEqual([
         ACCOUNT_SKILL_EXITED,
         ...EXPECTED_SHOWN.map((line) => `app-server stderr: ${line}`),

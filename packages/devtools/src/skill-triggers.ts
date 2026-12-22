@@ -3,23 +3,27 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Option, Result, Schema, Stream } from "effect";
 import type { TriggerQuery } from "./codex-triggers.ts";
 import { TriggerQueryListSchema } from "./codex-triggers.ts";
 import type { CliIo } from "./stream-lines.ts";
 import {
-  AsyncLineReader,
+  childLines,
   cleanEnvRecord,
   defaultCliIo,
-  raceTimeout,
+  endsWithin,
+  parseEvent,
   resolveClaudeCli,
+  runTool,
+  startChild,
+  stopChild,
   stringifyUnknown,
-  wrapWindowsCmd,
+  tempFolder,
 } from "./stream-lines.ts";
 
 export const SKILL_TRIGGER_MAX_TOOLS = 5;
 export const SKILL_TRIGGER_TIMEOUT_MS = 180_000;
-const DEFAULT_POLL_MS = 1_000;
+const DEFAULT_EXITED_WAIT_MS = 1_000;
 const DEFAULT_TERMINATE_WAIT_MS = 20_000;
 
 export class SessionFailedError extends Schema.TaggedError<
@@ -70,9 +74,8 @@ export interface SkillTriggerRunOptions {
   readonly homeDir?: string | undefined;
   readonly maxTools?: number | undefined;
   readonly timeoutMs?: number | undefined;
-  readonly pollMs?: number | undefined;
+  readonly exitedWaitMs?: number | undefined;
   readonly terminateWaitMs?: number | undefined;
-  readonly nowMs?: (() => number) | undefined;
 }
 
 export interface MeasureSkillTriggersOptions extends SkillTriggerRunOptions {
@@ -128,44 +131,120 @@ function formatPyRepr(value: string): string {
   return `'${escaped}'`;
 }
 
+/** What a session has shown so far, one line of its output at a time. */
+class SessionLog {
+  readonly tools: Array<string> = [];
+  readonly skills: Array<string> = [];
+  answered = false;
+  retry: Readonly<Record<string, unknown>> | undefined;
+  result: Readonly<Record<string, unknown>> | undefined;
+  private currentTool: string | undefined;
+  private partialJson = "";
+
+  add(line: string): void {
+    const event = parseEvent(line);
+    if (event["type"] === "result") {
+      this.result = event;
+    } else if (event["type"] === "system" && event["subtype"] === "api_retry") {
+      this.retry = event;
+    } else if (event["type"] === "stream_event") {
+      this.answered = true;
+      if (isPlainRecord(event["event"])) {
+        this.addBlock(event["event"]);
+      }
+    }
+  }
+
+  private addBlock(event: Readonly<Record<string, unknown>>): void {
+    const { type, content_block: block, delta } = event;
+    if (type === "content_block_start") {
+      if (isPlainRecord(block) && block["type"] === "tool_use") {
+        this.currentTool =
+          typeof block["name"] === "string" ? block["name"] : "";
+        this.partialJson = "";
+        this.tools.push(this.currentTool);
+      }
+    } else if (type === "content_block_delta") {
+      if (isPlainRecord(delta) && typeof delta["partial_json"] === "string") {
+        this.partialJson += delta["partial_json"];
+      }
+    } else if (type === "content_block_stop") {
+      if (this.currentTool === "Skill") {
+        this.skills.push(loadedSkill(this.partialJson));
+      }
+      this.currentTool = undefined;
+    }
+  }
+}
+
+function loadedSkill(json: string): string {
+  try {
+    const input: unknown = decodeJson(json);
+    return isPlainRecord(input) && typeof input["skill"] === "string"
+      ? input["skill"]
+      : "";
+  } catch {
+    return json.slice(0, 80);
+  }
+}
+
+function failureReason(
+  result: Readonly<Record<string, unknown>>,
+  stderr: string,
+): string {
+  const { result: text, errors, subtype } = result;
+  return (
+    (typeof text === "string" ? text : "") ||
+    (Array.isArray(errors)
+      ? errors.map((item) => stringifyUnknown(item)).join("; ")
+      : "") ||
+    stderr ||
+    (typeof subtype === "string" ? subtype : "")
+  );
+}
+
+function lastRetry(retry: Readonly<Record<string, unknown>>): string {
+  const status = retry["error_status"] ?? undefined;
+  const cause =
+    status === undefined
+      ? "a connection error"
+      : `status ${stringifyUnknown(status)}`;
+  return ` Its last retry followed ${cause}: ${stringifyUnknown(retry["error"])}.`;
+}
+
 /**
  * Run `claude -p` once for a single prompt in `folder`, streaming tool calls and
  * Skill invocations up to the tool or time budget.
  */
-export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(function* (
-  query: string,
-  folder: string,
-  options: SkillTriggerRunOptions = {},
-) {
-  const permissionMode = options.permissionMode ?? "bypassPermissions";
-  const model = options.model ?? "opus";
-  const baseEnv = options.env ?? process.env;
-  const env = cleanEnvRecord(baseEnv, (key) => key !== "CLAUDECODE");
-  const cli =
-    resolveClaudeCli(options.claudeCli, baseEnv, options.homeDir) ?? "claude";
-  const maxTools = options.maxTools ?? SKILL_TRIGGER_MAX_TOOLS;
-  const timeoutMs = options.timeoutMs ?? SKILL_TRIGGER_TIMEOUT_MS;
-  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
-  const terminateWaitMs = options.terminateWaitMs ?? DEFAULT_TERMINATE_WAIT_MS;
-  const nowMs = options.nowMs ?? (() => performance.now());
+export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(
+  function* (
+    query: string,
+    folder: string,
+    options: SkillTriggerRunOptions = {},
+  ) {
+    const baseEnv = options.env ?? process.env;
+    const cli =
+      resolveClaudeCli(options.claudeCli, baseEnv, options.homeDir) ?? "claude";
+    const maxTools = options.maxTools ?? SKILL_TRIGGER_MAX_TOOLS;
+    const timeoutMs = options.timeoutMs ?? SKILL_TRIGGER_TIMEOUT_MS;
+    const terminateWaitMs =
+      options.terminateWaitMs ?? DEFAULT_TERMINATE_WAIT_MS;
+    const stderrPath = path.join(
+      yield* tempFolder("skill-trigger-err-"),
+      "stderr.log",
+    );
+    const log = new SessionLog();
 
-  return yield* Effect.tryPromise({
-    try: async (signal): Promise<SkillTriggerRunResult> => {
-      const stderrDir = fs.mkdtempSync(
-        path.join(os.tmpdir(), "skill-trigger-err-"),
-      );
-      const stderrPath = path.join(stderrDir, "stderr.log");
-      fs.writeFileSync(stderrPath, "");
-
-      try {
-        const rawCommand = [
+    const { timedOut, proc } = yield* Effect.gen(function* () {
+      const proc = yield* startChild(
+        [
           cli,
           "-p",
           query,
           "--model",
-          model,
+          options.model ?? "opus",
           "--permission-mode",
-          permissionMode,
+          options.permissionMode ?? "bypassPermissions",
           "--disallowedTools",
           "Bash,Edit,Write,NotebookEdit",
           "--no-session-persistence",
@@ -175,206 +254,69 @@ export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(function* (
           "stream-json",
           "--verbose",
           "--include-partial-messages",
-        ];
-        const { command, isWindowsCmd } = wrapWindowsCmd(rawCommand, env);
-        const proc = Bun.spawn(command, {
+        ],
+        {
           cwd: folder,
-          env,
+          env: cleanEnvRecord(baseEnv, (key) => key !== "CLAUDECODE"),
           stdin: "ignore",
-          stdout: "pipe",
-          stderr: Bun.file(stderrPath),
-          ...(isWindowsCmd ? { windowsVerbatimArguments: true } : {}),
-        });
-
-        const onAbort = (): void => {
-          try {
-            proc.kill("SIGTERM");
-          } catch {
-            // already exited
-          }
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-
-        const lineReader = new AsyncLineReader(proc.stdout);
-        const tools: Array<string> = [];
-        const skills: Array<string> = [];
-        let currentTool: string | null = null;
-        let partialJson = "";
-        let failed: Record<string, unknown> | null = null;
-        let answered = false;
-        let retry: Record<string, unknown> | null = null;
-        let unanswered = false;
-        let brokeOut = false;
-
-        const startMs = nowMs();
-
-        try {
-          while (nowMs() - startMs < timeoutMs && tools.length < maxTools) {
-            const next = await lineReader.nextLine(pollMs);
-            if (next.kind === "timeout") {
-              if (proc.exitCode !== null) {
-                brokeOut = true;
-                break;
-              }
-              continue;
-            }
-            if (next.kind === "eof") {
-              brokeOut = true;
-              break;
-            }
-            let event: unknown;
-            try {
-              event = decodeJson(next.value);
-            } catch {
-              continue;
-            }
-            if (!isPlainRecord(event)) {
-              continue;
-            }
-            if (event["type"] === "result") {
-              if (event["is_error"] === true) {
-                failed = event;
-                brokeOut = true;
-                break;
-              }
-              const text = stringifyUnknown(event["result"]).slice(0, 160);
-              return { tools, skills, end: "result", text };
-            }
-            if (
-              event["type"] === "system" &&
-              event["subtype"] === "api_retry"
-            ) {
-              retry = event;
-            }
-            if (event["type"] !== "stream_event") {
-              continue;
-            }
-            answered = true;
-            const inner = event["event"];
-            if (!isPlainRecord(inner)) {
-              continue;
-            }
-            const kind = inner["type"];
-            const contentBlock = inner["content_block"];
-            if (
-              kind === "content_block_start" &&
-              isPlainRecord(contentBlock) &&
-              contentBlock["type"] === "tool_use"
-            ) {
-              currentTool =
-                typeof contentBlock["name"] === "string"
-                  ? contentBlock["name"]
-                  : "";
-              partialJson = "";
-              tools.push(currentTool);
-            } else if (kind === "content_block_delta" && currentTool !== null) {
-              const delta = inner["delta"];
-              if (
-                isPlainRecord(delta) &&
-                typeof delta["partial_json"] === "string"
-              ) {
-                partialJson += delta["partial_json"];
-              }
-            } else if (kind === "content_block_stop" && currentTool !== null) {
-              if (currentTool === "Skill") {
-                try {
-                  const decoded: unknown = decodeJson(partialJson);
-                  const skillName =
-                    isPlainRecord(decoded) &&
-                    typeof decoded["skill"] === "string"
-                      ? decoded["skill"]
-                      : "";
-                  skills.push(skillName);
-                } catch {
-                  skills.push(partialJson.slice(0, 80));
-                }
-              }
-              currentTool = null;
-            }
-          }
-
-          if (!brokeOut) {
-            if (answered) {
-              return { tools, skills, end: "limit" };
-            }
-            unanswered = true;
-          }
-        } finally {
-          signal.removeEventListener("abort", onAbort);
+          stderrPath,
           // SIGTERM lets Claude remove its plugin-cache lease markers; SIGKILL leaves them behind.
-          if (proc.exitCode === null) {
-            onAbort();
-            const waited = await raceTimeout(proc.exited, terminateWaitMs);
-            if (waited.timedOut) {
-              try {
-                proc.kill("SIGKILL");
-              } catch {
-                // already exited
-              }
-              await proc.exited;
-            }
-          }
-          await lineReader.close();
-        }
-
-        const stderrText = fs.existsSync(stderrPath)
-          ? new TextDecoder("utf-8").decode(fs.readFileSync(stderrPath)).trim()
-          : "";
-
-        const queryRepr = formatPyRepr(query);
-        if (failed !== null) {
-          const resultField = failed["result"];
-          const errorsField = failed["errors"];
-          const joinedErrors = Array.isArray(errorsField)
-            ? errorsField.map((item) => stringifyUnknown(item)).join("; ")
-            : "";
-          const subtypeField = failed["subtype"];
-          const reason =
-            (typeof resultField === "string" && resultField.length > 0
-              ? resultField
-              : "") ||
-            joinedErrors ||
-            stderrText ||
-            (typeof subtypeField === "string" ? subtypeField : "");
-          throw new SessionFailedError({
-            message: `The session for ${queryRepr} failed: ${reason}`,
-          });
-        }
-
-        if (unanswered) {
-          let last = "";
-          if (retry !== null) {
-            const status = retry["error_status"];
-            const cause =
-              status === null || status === undefined
-                ? "a connection error"
-                : `status ${stringifyUnknown(status)}`;
-            last = ` Its last retry followed ${cause}: ${stringifyUnknown(retry["error"])}.`;
-          }
-          const timeoutSeconds = Math.round(timeoutMs / 1000);
-          throw new SessionFailedError({
-            message:
-              `The session for ${queryRepr} had no answer from the model within ${String(timeoutSeconds)} seconds.` +
-              last +
-              (stderrText.length > 0 ? ` ${stderrText}` : ""),
-          });
-        }
-
-        throw new SessionFailedError({
-          message: `claude exited with status ${String(proc.exitCode)} on ${queryRepr} before its result: ${stderrText}`,
-        });
-      } finally {
-        fs.rmSync(stderrDir, { recursive: true, force: true });
-      }
-    },
-    catch: (error) =>
-      error instanceof SessionFailedError
-        ? error
-        : new SessionFailedError({
-            message: error instanceof Error ? error.message : String(error),
+          stop: (child) => stopChild(child, terminateWaitMs),
+        },
+      );
+      // A program that the session started can hold its output open after the session itself has ended.
+      const exitedWaitMs = options.exitedWaitMs ?? DEFAULT_EXITED_WAIT_MS;
+      const ended = Effect.promise(() => proc.exited).pipe(
+        Effect.andThen(Effect.sleep(exitedWaitMs)),
+      );
+      const unsettled = () =>
+        log.result === undefined && log.tools.length < maxTools;
+      const read = yield* childLines(proc).pipe(
+        Stream.interruptWhen(ended),
+        Stream.runForEachWhile((line) =>
+          Effect.sync(() => {
+            log.add(line);
+            return unsettled();
           }),
-  });
-});
+        ),
+        Effect.timeoutOption(timeoutMs),
+      );
+      if (Option.isSome(read) && unsettled()) {
+        // Let the session end by itself, so that its own status is reported and not the stop's.
+        yield* endsWithin(proc, exitedWaitMs);
+      }
+      return { timedOut: Option.isNone(read), proc };
+    }).pipe(Effect.scoped);
+
+    const { tools, skills, result, retry } = log;
+    if (result !== undefined && result["is_error"] !== true) {
+      const text = stringifyUnknown(result["result"]).slice(0, 160);
+      return { tools, skills, end: "result", text } as const;
+    }
+    if (
+      result === undefined &&
+      (tools.length >= maxTools || (timedOut && log.answered))
+    ) {
+      return { tools, skills, end: "limit" } as const;
+    }
+    const stderr = fs.readFileSync(stderrPath, "utf-8").trim();
+    const session = formatPyRepr(query);
+    if (result !== undefined) {
+      return yield* new SessionFailedError({
+        message: `The session for ${session} failed: ${failureReason(result, stderr)}`,
+      });
+    }
+    return yield* new SessionFailedError({
+      message: timedOut
+        ? `The session for ${session} had no answer from the model within ${String(Math.round(timeoutMs / 1000))} seconds.${retry === undefined ? "" : lastRetry(retry)}${stderr === "" ? "" : ` ${stderr}`}`
+        : `claude exited with status ${String(proc.exitCode)} on ${session} before its result: ${stderr}`,
+    });
+  },
+  Effect.scoped,
+  Effect.catchTag("ChildError", ({ message }) =>
+    Effect.fail(new SessionFailedError({ message })),
+  ),
+);
 
 export function formatSkillTriggerSummary(
   measurement: SkillTriggerMeasurement,
@@ -608,8 +550,5 @@ export const runSkillTriggersCli = Effect.fn("runSkillTriggersCli")(function* (
 });
 
 if (import.meta.main) {
-  const code = await Effect.runPromise(
-    runSkillTriggersCli(process.argv.slice(2)),
-  );
-  process.exit(code);
+  await runTool(runSkillTriggersCli(process.argv.slice(2)));
 }

@@ -4,7 +4,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
-import { Effect, Result } from "effect";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
+import { Effect, Fiber, Result } from "effect";
+import { TestClock } from "effect/testing";
 import type { CliIo, SkillTriggerRunResult } from "../src/index.ts";
 import {
   SessionFailedError,
@@ -77,62 +79,56 @@ process.stderr.write("Invalid API key · Please run /login\\n");
 process.exit(3);
 `;
 
+// With a limit, the test clock reaches it once the session has written the file "printed".
 async function runWithStandIn(
   source: string,
   limitOncePrintedSec?: number,
 ): Promise<SkillTriggerRunResult> {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "skill-trig-test-"));
+  const tempDir = makeTempDir("skill-trig-test-");
   try {
     const binDir = path.join(tempDir, "bin");
     const probeDir = path.join(tempDir, "probe");
     fs.mkdirSync(binDir);
     fs.mkdirSync(probeDir);
     const claudeCli = makeStandInClaude(binDir, source);
-
+    const options = { claudeCli, permissionMode: "default", model: "fable" };
     if (limitOncePrintedSec === undefined) {
       return await Effect.runPromise(
         runSkillTriggerOnce("Proofread this paragraph", probeDir, {
-          claudeCli,
-          permissionMode: "default",
-          model: "fable",
+          ...options,
           terminateWaitMs: 500,
         }),
       );
     }
-
-    const marker = path.join(probeDir, "printed");
-    const seen: Array<boolean> = [];
-    const nowMs = (): number => {
-      seen.push(fs.existsSync(marker));
-      return seen.length > 2 && seen[seen.length - 2]
-        ? limitOncePrintedSec * 1000
-        : 0;
-    };
-
-    return await Effect.runPromise(
-      runSkillTriggerOnce("Proofread this paragraph", probeDir, {
-        claudeCli,
-        permissionMode: "default",
-        model: "fable",
-        timeoutMs: limitOncePrintedSec * 1000,
-        pollMs: 100,
-        terminateWaitMs: 500,
-        nowMs,
-      }),
-    );
-  } finally {
-    try {
-      fs.rmSync(tempDir, {
-        recursive: true,
-        force: true,
-        maxRetries: 10,
-        retryDelay: 50,
+    return await Effect.gen(function* () {
+      const running = yield* Effect.forkChild(
+        runSkillTriggerOnce("Proofread this paragraph", probeDir, {
+          ...options,
+          timeoutMs: limitOncePrintedSec * 1000,
+        }),
+      );
+      yield* Effect.promise(async () => {
+        while (!fs.existsSync(path.join(probeDir, "printed"))) {
+          await Bun.sleep(10);
+        }
       });
-    } catch {
-      // Windows may briefly hold the stand-in directory open after process exit.
-    }
+      yield* TestClock.adjust(limitOncePrintedSec * 1000);
+      return yield* Fiber.join(running);
+    }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+  } finally {
+    removeTempDir(tempDir);
   }
 }
+
+// Prints an event, and writes the file "printed" once a line too long for the pipe has gone too, so that the event has
+// been read by then.
+const printsAndWaits = (event: Readonly<Record<string, unknown>>) => `
+import * as fs from "node:fs";
+process.stdout.write(${JSON.stringify(`${JSON.stringify(event)}\n`)} + "x".repeat(8_000_000) + "\\n", () => {
+  fs.writeFileSync("printed", "");
+});
+await new Promise((resolve) => setTimeout(resolve, 60000));
+`;
 
 describe("runSkillTriggerOnce", () => {
   test("records the skills a session loads", async () => {
@@ -206,20 +202,15 @@ await new Promise((resolve) => setTimeout(resolve, 60000));
     ];
 
     for (const [status, error, cause] of cases) {
-      const script = `
-import * as fs from "node:fs";
-process.stdout.write(JSON.stringify({
-  type: "system",
-  subtype: "api_retry",
-  attempt: 3,
-  max_retries: 10,
-  retry_delay_ms: 8000,
-  error_status: ${JSON.stringify(status)},
-  error: ${JSON.stringify(error)},
-}) + "\\n");
-fs.writeFileSync("printed", "");
-await new Promise((resolve) => setTimeout(resolve, 60000));
-`;
+      const script = printsAndWaits({
+        type: "system",
+        subtype: "api_retry",
+        attempt: 3,
+        max_retries: 10,
+        retry_delay_ms: 8000,
+        error_status: status,
+        error,
+      });
       let caught: unknown;
       try {
         await runWithStandIn(script, 2);
@@ -233,15 +224,10 @@ await new Promise((resolve) => setTimeout(resolve, 60000));
   });
 
   test("a session stopped at the time limit after an answer counts", async () => {
-    const script = `
-import * as fs from "node:fs";
-process.stdout.write(JSON.stringify({
-  type: "stream_event",
-  event: { type: "content_block_start", content_block: { type: "text" } },
-}) + "\\n");
-fs.writeFileSync("printed", "");
-await new Promise((resolve) => setTimeout(resolve, 60000));
-`;
+    const script = printsAndWaits({
+      type: "stream_event",
+      event: { type: "content_block_start", content_block: { type: "text" } },
+    });
     const result = await runWithStandIn(script, 2);
     expect(result).toEqual({ tools: [], skills: [], end: "limit" });
   });

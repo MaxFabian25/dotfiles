@@ -79,10 +79,10 @@ export {
   ACCOUNT_SKILL_STDERR_LINES,
   ACCOUNT_SKILL_STDERR_WIDTH,
   ACCOUNT_SKILL_WITHHELD,
-  AccountSkillClient,
   AccountSkillError,
   checkAccountSkillName,
   formatAccountSkillOutput,
+  openAccountSkillClient,
   parseReadAccountSkillArgs,
   publisherSkills,
   readAccountSkill,
@@ -92,6 +92,7 @@ export {
   windowsAccountSkillHandoff,
 } from "./read-account-skill.ts";
 export type {
+  AccountSkillClient,
   AccountSkillClientOptions,
   AccountSkillEntry,
   AccountSkillResult,

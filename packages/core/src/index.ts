@@ -671,3 +671,5 @@ export const hashDeviceDescriptor = Effect.fn("hashDeviceDescriptor")(
     };
   },
 );
+
+export { interruptOnStopSignals } from "./pull/lock-signals.ts";

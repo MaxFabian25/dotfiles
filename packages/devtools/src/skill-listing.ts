@@ -1,14 +1,16 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Result, Schema } from "effect";
 import type { CliIo } from "./stream-lines.ts";
 import {
   cleanEnvRecord,
   defaultCliIo,
-  raceTimeout,
+  endsWithin,
   resolveClaudeCli,
-  wrapWindowsCmd,
+  runTool,
+  startChild,
+  stopChild,
+  tempFolder,
 } from "./stream-lines.ts";
 
 const OVER_BUDGET_RE = /Skill listing over budget[^\n]*/u;
@@ -80,68 +82,44 @@ export const checkSkillListing = Effect.fn("checkSkillListing")(function* (
   }
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  return yield* Effect.tryPromise({
-    try: async (signal) => {
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "skill-listing-"));
-      try {
-        const logPath = path.join(tempDir, "debug.log");
-        const rawCmd = [
-          cli,
-          "-p",
-          "--model",
-          "opus",
-          "--permission-mode",
-          "bypassPermissions",
-          "--no-session-persistence",
-          "--debug-file",
-          logPath,
-          "Reply OK.",
-        ];
-        const { command, isWindowsCmd } = wrapWindowsCmd(rawCmd, env);
-        const proc = Bun.spawn(command, {
-          cwd: tempDir,
-          env,
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-          ...(isWindowsCmd ? { windowsVerbatimArguments: true } : {}),
-        });
-        const onAbort = (): void => {
-          try {
-            proc.kill("SIGKILL");
-          } catch {
-            // already exited
-          }
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-        try {
-          const raced = await raceTimeout(proc.exited, timeoutMs);
-          if (raced.timedOut) {
-            onAbort();
-            await proc.exited;
-            throw new SkillListingError({
-              message: `claude timed out after ${String(Math.round(timeoutMs / 1000))} seconds`,
-            });
-          }
-        } finally {
-          signal.removeEventListener("abort", onAbort);
-        }
-        const text =
-          fs.existsSync(logPath) && fs.statSync(logPath).isFile()
-            ? new TextDecoder("utf-8").decode(fs.readFileSync(logPath))
-            : "";
-        return skillListingVerdict(text);
-      } finally {
-        fs.rmSync(tempDir, { recursive: true, force: true });
-      }
-    },
-    catch: (error) =>
-      error instanceof SkillListingError
-        ? error
-        : new SkillListingError({
-            message: error instanceof Error ? error.message : String(error),
-          }),
-  });
+  return yield* Effect.gen(function* () {
+    const dir = yield* tempFolder("skill-listing-");
+    const logPath = path.join(dir, "debug.log");
+    const proc = yield* startChild(
+      [
+        cli,
+        "-p",
+        "--model",
+        "opus",
+        "--permission-mode",
+        "bypassPermissions",
+        "--no-session-persistence",
+        "--debug-file",
+        logPath,
+        "Reply OK.",
+      ],
+      {
+        cwd: dir,
+        env,
+        stdin: "ignore",
+        stderrPath: path.join(dir, "stderr.log"),
+        stop: stopChild,
+      },
+    );
+    if (!(yield* endsWithin(proc, timeoutMs))) {
+      return yield* new SkillListingError({
+        message: `claude timed out after ${String(Math.round(timeoutMs / 1000))} seconds`,
+      });
+    }
+    return skillListingVerdict(
+      fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf-8") : "",
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.catchTag("ChildError", ({ message }) =>
+      Effect.fail(new SkillListingError({ message })),
+    ),
+  );
 });
 
 export const runSkillListingCli = Effect.fn("runSkillListingCli")(function* (
@@ -163,6 +141,5 @@ export const runSkillListingCli = Effect.fn("runSkillListingCli")(function* (
 });
 
 if (import.meta.main) {
-  const code = await Effect.runPromise(runSkillListingCli());
-  process.exit(code);
+  await runTool(runSkillListingCli());
 }

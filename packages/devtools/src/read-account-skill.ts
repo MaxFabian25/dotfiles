@@ -6,15 +6,18 @@ import {
   nativeCliEnvironment,
   readUtf8Strict,
 } from "@dotfiles/core";
-import { decodeJson } from "@dotfiles/platform";
-import { Effect, Result, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema, Stream } from "effect";
 import type { CliIo } from "./stream-lines.ts";
 import {
-  AsyncLineReader,
+  childLines,
   defaultCliIo,
-  raceTimeout,
+  endsWithin,
+  parseEvent,
   resolveCodexCli,
-  wrapWindowsCmd,
+  runTool,
+  startChild,
+  stopChild,
+  tempFolder,
 } from "./stream-lines.ts";
 
 export const ACCOUNT_SKILL_EXITED = "Native app-server exited before replying";
@@ -24,6 +27,7 @@ export const ACCOUNT_SKILL_EXIT_WAIT_MS = 5_000;
 export const ACCOUNT_SKILL_SOURCE_WAIT_MS = 20_000;
 export const ACCOUNT_SKILL_SOURCE_POLL_MS = 500;
 export const ACCOUNT_SKILL_CALL_TIMEOUT_MS = 60_000;
+const STOP_WAIT_MS = 5_000;
 export const ACCOUNT_SKILL_STDERR_LINES = 10;
 export const ACCOUNT_SKILL_STDERR_WIDTH = 400;
 
@@ -90,8 +94,6 @@ export interface AccountSkillClientOptions {
   readonly exitWaitMs?: number | undefined;
   readonly sourceWaitMs?: number | undefined;
   readonly sourcePollMs?: number | undefined;
-  readonly nowMs?: (() => number) | undefined;
-  readonly sleepMs?: ((ms: number) => Promise<void>) | undefined;
 }
 
 export interface ReadAccountSkillOptions extends AccountSkillClientOptions {
@@ -295,212 +297,125 @@ export const windowsAccountSkillHandoff = Effect.fn(
   return command;
 });
 
-export class AccountSkillClient {
-  private readonly proc: Bun.Subprocess<"pipe", "pipe", Bun.BunFile>;
-  private readonly lineReader: AsyncLineReader;
-  private readonly encoder = new TextEncoder();
-  private readonly stderrDir: string;
-  private readonly stderrPath: string;
-  private readonly homeDir: string;
-  private readonly callTimeoutMs: number;
-  private readonly exitWaitMs: number;
-  private readonly sourceWaitMs: number;
-  private readonly sourcePollMs: number;
-  private readonly nowMs: () => number;
-  private readonly sleepMs: (ms: number) => Promise<void>;
-  private nextId = 0;
-  private closed = false;
+const unavailable = (message: string) =>
+  new AccountSkillError({ kind: "runtime", message });
 
-  private constructor(
-    proc: Bun.Subprocess<"pipe", "pipe", Bun.BunFile>,
-    stderrDir: string,
-    stderrPath: string,
-    homeDir: string,
-    options: AccountSkillClientOptions,
-  ) {
-    this.proc = proc;
-    this.lineReader = new AsyncLineReader(proc.stdout);
-    this.stderrDir = stderrDir;
-    this.stderrPath = stderrPath;
-    this.homeDir = homeDir;
-    this.callTimeoutMs = options.callTimeoutMs ?? ACCOUNT_SKILL_CALL_TIMEOUT_MS;
-    this.exitWaitMs = options.exitWaitMs ?? ACCOUNT_SKILL_EXIT_WAIT_MS;
-    this.sourceWaitMs = options.sourceWaitMs ?? ACCOUNT_SKILL_SOURCE_WAIT_MS;
-    this.sourcePollMs = options.sourcePollMs ?? ACCOUNT_SKILL_SOURCE_POLL_MS;
-    this.nowMs = options.nowMs ?? (() => performance.now());
-    this.sleepMs = options.sleepMs ?? ((ms) => Bun.sleep(ms));
-  }
+export interface AccountSkillClient {
+  /** The installed skills, once the wanted publisher skills are among them or the wait for them is over. */
+  readonly skills: (
+    wanted?: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<AccountSkillEntry>, AccountSkillError>;
+}
 
-  static async open(
-    options: AccountSkillClientOptions = {},
-  ): Promise<AccountSkillClient> {
+/** Start `codex app-server` for as long as the scope lasts. */
+export const openAccountSkillClient = Effect.fn("openAccountSkillClient")(
+  function* (options: AccountSkillClientOptions) {
     const baseEnv = options.env ?? process.env;
     const env = nativeCliEnvironment(baseEnv);
     if (options.profile !== undefined && options.profile.length > 0) {
       env["CODEX_HOME"] = options.profile;
     }
     delete env["CODEX_SQLITE_HOME"];
-
     const homeDir = options.homeDir ?? os.homedir();
     const cli = resolveCodexCli(options.codexCli, baseEnv);
     if (cli === undefined) {
-      throw new AccountSkillError({
-        kind: "runtime",
-        message: "codex CLI not found; install it or set CODEX_CLI",
-      });
-    }
-
-    const stderrDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), "account-skill-err-"),
-    );
-    const stderrPath = path.join(stderrDir, "stderr.log");
-    fs.writeFileSync(stderrPath, "");
-
-    const { command, isWindowsCmd } = wrapWindowsCmd(
-      [cli, "app-server", "--stdio"],
-      env,
-    );
-
-    let proc: Bun.Subprocess<"pipe", "pipe", Bun.BunFile>;
-    try {
-      proc = Bun.spawn(command, {
-        cwd: homeDir,
-        env,
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: Bun.file(stderrPath),
-        ...(isWindowsCmd ? { windowsVerbatimArguments: true } : {}),
-      });
-    } catch (error) {
-      fs.rmSync(stderrDir, { recursive: true, force: true });
-      throw new AccountSkillError({
-        kind: "io",
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    const client = new AccountSkillClient(
-      proc,
-      stderrDir,
-      stderrPath,
-      homeDir,
-      options,
-    );
-    try {
-      await client.call("initialize", {
-        clientInfo: { name: "dotfiles-account-skills", version: "1.0" },
-        capabilities: { experimentalApi: true },
-      });
-      await client.send({ method: "initialized" });
-      return client;
-    } catch (error) {
-      await client.close();
-      throw error;
-    }
-  }
-
-  private async exitedError(): Promise<AccountSkillError> {
-    const raced = await raceTimeout(this.proc.exited, this.exitWaitMs);
-    if (raced.timedOut) {
-      return new AccountSkillError({
-        kind: "runtime",
-        message: ACCOUNT_SKILL_EXITED,
-      });
-    }
-    let lines: ReadonlyArray<string>;
-    try {
-      const bytes = fs.readFileSync(this.stderrPath);
-      lines = sanitizeStderrLines(bytes);
-    } catch (error) {
-      lines = [
-        `could not be read: ${error instanceof Error ? error.message : String(error)}`,
-      ];
-    }
-    const body = [
-      ACCOUNT_SKILL_EXITED,
-      ...lines.map((line) => `app-server stderr: ${line}`),
-    ].join("\n");
-    return new AccountSkillError({
-      kind: "runtime",
-      message: body,
-    });
-  }
-
-  private async send(payload: unknown): Promise<void> {
-    try {
-      await this.proc.stdin.write(
-        this.encoder.encode(`${JSON.stringify(payload)}\n`),
+      return yield* unavailable(
+        "codex CLI not found; install it or set CODEX_CLI",
       );
-      await this.proc.stdin.flush();
-    } catch {
-      throw await this.exitedError();
     }
-  }
+    const stderrPath = path.join(
+      yield* tempFolder("account-skill-err-"),
+      "stderr.log",
+    );
+    const proc = yield* startChild([cli, "app-server", "--stdio"], {
+      cwd: homeDir,
+      env,
+      stdin: "pipe",
+      stderrPath,
+      stop: (child) =>
+        Effect.promise(async () => child.stdin.end()).pipe(
+          Effect.ignoreCause,
+          Effect.andThen(endsWithin(child, STOP_WAIT_MS)),
+          Effect.andThen(stopChild(child, STOP_WAIT_MS)),
+        ),
+    });
+    const nextLine = yield* childLines(proc).pipe(
+      Stream.rechunk(1),
+      Stream.toPull,
+    );
 
-  async call(
-    method: string,
-    params: Record<string, unknown>,
-  ): Promise<unknown> {
-    this.nextId += 1;
-    const id = this.nextId;
-    await this.send({ id, method, params });
-    const deadline = this.nowMs() + this.callTimeoutMs;
+    const exited = Effect.gen(function* () {
+      const ended = yield* endsWithin(
+        proc,
+        options.exitWaitMs ?? ACCOUNT_SKILL_EXIT_WAIT_MS,
+      );
+      const lines = ended
+        ? sanitizeStderrLines(fs.readFileSync(stderrPath))
+        : [];
+      return yield* unavailable(
+        [
+          ACCOUNT_SKILL_EXITED,
+          ...lines.map((line) => `app-server stderr: ${line}`),
+        ].join("\n"),
+      );
+    });
 
-    while (true) {
-      const remaining = deadline - this.nowMs();
-      if (remaining <= 0) {
-        throw new AccountSkillError({
-          kind: "runtime",
-          message: `Native app-server timed out: ${method}`,
-        });
-      }
-      const next = await this.lineReader.nextLine(remaining);
-      if (next.kind === "timeout") {
-        throw new AccountSkillError({
-          kind: "runtime",
-          message: `Native app-server timed out: ${method}`,
-        });
-      }
-      if (next.kind === "eof") {
-        throw await this.exitedError();
-      }
-      const trimmed = next.value.trim();
-      if (trimmed.length === 0) {
-        continue;
-      }
-      let parsed: unknown;
-      try {
-        parsed = decodeJson(trimmed);
-      } catch {
-        continue;
-      }
-      if (!isPlainRecord(parsed) || parsed["id"] !== id) {
-        continue;
-      }
-      if ("error" in parsed) {
-        throw new AccountSkillError({
-          kind: "runtime",
-          message: `${method}: ${JSON.stringify(parsed["error"])}`,
-        });
-      }
-      return parsed["result"];
-    }
-  }
+    const send = (payload: unknown) =>
+      Effect.callback<void, AccountSkillError>((resume) => {
+        const write = async () => {
+          await proc.stdin.write(`${JSON.stringify(payload)}\n`);
+          await proc.stdin.flush();
+        };
+        write().then(
+          () => {
+            resume(Effect.void);
+          },
+          () => {
+            resume(exited);
+          },
+        );
+      });
 
-  async skills(
-    wanted: ReadonlyArray<string> = [],
-  ): Promise<ReadonlyArray<AccountSkillEntry>> {
-    const deadline = this.nowMs() + this.sourceWaitMs;
-    while (true) {
-      const listing = await this.call("skills/list", {
-        cwds: [this.homeDir],
+    let nextId = 0;
+    const call = Effect.fnUntraced(function* (
+      method: string,
+      params: Readonly<Record<string, unknown>>,
+    ) {
+      nextId += 1;
+      const id = nextId;
+      yield* send({ id, method, params });
+      const reply = yield* nextLine.pipe(
+        Effect.map(([line]) => parseEvent(line)),
+        Effect.repeat({ until: (event) => event["id"] === id }),
+        // Pull ends with a Done once the server has closed its output.
+        Effect.asSome,
+        Effect.catch(() => Effect.succeedNone),
+        Effect.timeoutOrElse({
+          duration: options.callTimeoutMs ?? ACCOUNT_SKILL_CALL_TIMEOUT_MS,
+          orElse: () =>
+            Effect.fail(unavailable(`Native app-server timed out: ${method}`)),
+        }),
+      );
+      if (Option.isNone(reply)) {
+        return yield* exited;
+      }
+      if ("error" in reply.value) {
+        return yield* unavailable(
+          `${method}: ${JSON.stringify(reply.value["error"])}`,
+        );
+      }
+      return reply.value["result"];
+    });
+
+    const listSkills = Effect.gen(function* () {
+      const listing = yield* call("skills/list", {
+        cwds: [homeDir],
         forceReload: true,
       });
       if (!isPlainRecord(listing) || !Array.isArray(listing["data"])) {
-        throw new AccountSkillError({
-          kind: "runtime",
-          message: "Native skill discovery returned an unexpected payload",
-        });
+        return yield* unavailable(
+          "Native skill discovery returned an unexpected payload",
+        );
       }
       const groups = listing["data"];
       const collected: Array<AccountSkillEntry> = [];
@@ -510,10 +425,7 @@ export class AccountSkillClient {
         }
         const errors = group["errors"];
         if (Array.isArray(errors) && errors.length > 0) {
-          throw new AccountSkillError({
-            kind: "runtime",
-            message: "Native skill discovery reported errors",
-          });
+          return yield* unavailable("Native skill discovery reported errors");
         }
         const groupSkills = group["skills"];
         if (Array.isArray(groupSkills)) {
@@ -538,47 +450,41 @@ export class AccountSkillClient {
         }
       }
 
-      const allFound = wanted.every(
-        (name) => publisherSkills(collected, name).length > 0,
-      );
-      if (allFound || this.nowMs() >= deadline) {
-        return collected;
-      }
-      await this.sleepMs(this.sourcePollMs);
-    }
-  }
+      return collected;
+    });
 
-  async close(): Promise<void> {
-    if (this.closed) {
-      return;
-    }
-    this.closed = true;
-    try {
-      await this.proc.stdin.end();
-    } catch {
-      // ignore closed pipe
-    }
-    const graceful = await raceTimeout(this.proc.exited, 5_000);
-    if (graceful.timedOut) {
-      try {
-        this.proc.kill("SIGTERM");
-      } catch {
-        // already exited
-      }
-      const terminated = await raceTimeout(this.proc.exited, 5_000);
-      if (terminated.timedOut) {
-        try {
-          this.proc.kill("SIGKILL");
-        } catch {
-          // already exited
-        }
-        await this.proc.exited;
-      }
-    }
-    await this.lineReader.close();
-    fs.rmSync(this.stderrDir, { recursive: true, force: true });
-  }
-}
+    yield* call("initialize", {
+      clientInfo: { name: "dotfiles-account-skills", version: "1.0" },
+      capabilities: { experimentalApi: true },
+    });
+    yield* send({ method: "initialized" });
+
+    const client: AccountSkillClient = {
+      skills: (wanted = []) =>
+        Effect.gen(function* () {
+          const deadline =
+            (yield* Clock.currentTimeMillis) +
+            (options.sourceWaitMs ?? ACCOUNT_SKILL_SOURCE_WAIT_MS);
+          while (true) {
+            const skills = yield* listSkills;
+            const found = wanted.every(
+              (name) => publisherSkills(skills, name).length > 0,
+            );
+            if (found || (yield* Clock.currentTimeMillis) >= deadline) {
+              return skills;
+            }
+            yield* Effect.sleep(
+              options.sourcePollMs ?? ACCOUNT_SKILL_SOURCE_POLL_MS,
+            );
+          }
+        }),
+    };
+    return client;
+  },
+  Effect.catchTag("ChildError", ({ message }) =>
+    Effect.fail(new AccountSkillError({ kind: "io", message })),
+  ),
+);
 
 export const readAccountSkill = Effect.fn("readAccountSkill")(function* (
   name: string,
@@ -588,29 +494,10 @@ export const readAccountSkill = Effect.fn("readAccountSkill")(function* (
   const skills =
     options.listSkills !== undefined
       ? yield* options.listSkills([name])
-      : yield* Effect.tryPromise({
-          try: async (signal) => {
-            const client = await AccountSkillClient.open(options);
-            const onAbort = (): void => {
-              void client.close();
-            };
-            signal.addEventListener("abort", onAbort, { once: true });
-            try {
-              return await client.skills([name]);
-            } finally {
-              signal.removeEventListener("abort", onAbort);
-              await client.close();
-            }
-          },
-          catch: (error) =>
-            error instanceof AccountSkillError
-              ? error
-              : new AccountSkillError({
-                  kind: "runtime",
-                  message:
-                    error instanceof Error ? error.message : String(error),
-                }),
-        });
+      : yield* openAccountSkillClient(options).pipe(
+          Effect.flatMap((client) => client.skills([name])),
+          Effect.scoped,
+        );
 
   const sourcePath = yield* selectAccountSkillSource(skills, name);
   const content = yield* Effect.try({
@@ -735,8 +622,5 @@ export const runReadAccountSkillCli = Effect.fn("runReadAccountSkillCli")(
 );
 
 if (import.meta.main) {
-  const code = await Effect.runPromise(
-    runReadAccountSkillCli(process.argv.slice(2)),
-  );
-  process.exit(code);
+  await runTool(runReadAccountSkillCli(process.argv.slice(2)));
 }
