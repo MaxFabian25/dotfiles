@@ -64,7 +64,9 @@ describe("VisualKitTests", () => {
     }
     visit(path.join(root, "SKILL.md"));
     const references = path.join(root, "references");
-    expect(files.has(path.join(references, "design-sources.md"))).toBe(true);
+    for (const guide of ["thread.md", "look.md", "design-sources.md"]) {
+      expect(files.has(path.join(references, guide)), guide).toBe(true);
+    }
     for (const [name, tag] of Object.entries({
       braking: "Braking",
       counter: "Timeout",

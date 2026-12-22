@@ -6,7 +6,16 @@ disable-model-invocation: false
 
 # Show me
 
-Give the reader the whole explanation on the first read. **If they printed the entire page, could they still learn everything you set out to teach?** Ordinary scrolling is fine. Put the answer, the evidence and each step of the reasoning on the page before any optional experiment.
+Give the reader the whole explanation on the first read. **If they printed it, could they still learn everything you set out to teach?** Put the answer, the evidence and each step of the reasoning in view before any optional experiment.
+
+## In the thread, or as a page
+
+Decide this first.
+
+- **In the thread, by default.** Someone asked a question in a chat. Your reply carries the words, with one or two small pictures between the paragraphs. Follow [Pictures in a thread](references/thread.md) for how to write, draw and send them.
+- **As a page,** to share, to keep, for a pull request, or when they ask for a page or something to try out. [Make an HTML page](#make-an-html-page), and give the short version with a link to it in the thread. A finished page inside a thread is too tall and too airy to read there.
+
+Read [Look and words](references/look.md) before you draw either one.
 
 ## Find the picture
 
@@ -27,13 +36,13 @@ Keep a single cutaway when the question is where a part fits. Keep a sequence wh
 
 When a design needs work, find the matching question in [Design sources](references/design-sources.md). Study an example and try its failure case with your own inputs. Use the relevant design skill for the weak point, such as typography for a crowded table or accessibility for a choice that is hard to discover.
 
-## Make an HTML explanation
+## Make an HTML page
 
 1. Read the [spec guide](references/html-kit.md). Give `effect-visual` one JSON input. Use a [model](references/comparisons.md) when its assumptions fit. Otherwise write a `VisualDocument`. Derive positions, numbers, units, equations, labels, and accessible descriptions from the same facts. Distinguish observations, estimates, and hypothetical changes.
 2. Aim for an illustrated textbook page. Draw the actual parts and connections. Set labels next to the features they explain. Use Geist text, Geist Mono quantities, alignment, space and fine rules. Reserve outlines for controls, focus and meaningful boundaries.
-3. Run `effect-visual compile --input spec.json --mode t3 --output inline.html --check`. For a saved file, compile the same input with `--mode standalone` and a different output path. Include the question, conclusion, source, date, and limits. Verify the claim against an original record or a separate calculation. Change one input and check that the picture and the words follow.
+3. Run `effect-visual compile --input spec.json --mode standalone --output page.html --check`. When someone wants to try the controls in the thread itself, compile the same input with `--mode t3` and a different output path. Include the question, conclusion, source, date, and limits. Verify the claim against an original record or a separate calculation. Change one input and check that the picture and the words follow.
 4. Run `effect-visual check --browser` on the outputs when `agent-browser` is available. Read each requested format at 390 and 728 px without clicking, hovering, changing tabs or playing anything. Check the printed page for lost labels, split illustrations and missing steps. If controls add value, try a case that could disprove the claim with both keyboard and pointer. Check the changed evidence against the source, then verify reset and focus. Correct failures and check again.
-5. In T3 Code, use `html_preview` on the inline file, then `html_render` with its measured `contentHeight` (up to 2000 px). If preview times out twice, inspect with local Chromium at both widths. Outside T3, use a browser to view the standalone file. Link the file directly when requested. Keep it self-contained and private unless the user asks to share it.
+5. View the page in a browser and link the file. Keep it self-contained and private unless the user asks to share it. For a `--mode t3` file in T3 Code, use `html_preview`, then `html_render` with its measured `contentHeight` (up to 2000 px). If preview times out twice, inspect with local Chromium at both widths.
 
 For a follow-up about a trial, have the reader [copy the current scenario](references/html-kit.md#bring-a-trial-back-to-chat) and paste it with the question. The figure never sends edits to chat on its own.
 

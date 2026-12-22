@@ -61,8 +61,8 @@
     "pstack:codex:replace:skills/poteto-help/SKILL.md#d5242042b07b36b0": {
       "reason": "The setup introduction says ordinary requests can load only setup-pstack. Both managed apps allow other workflows and use the local maintain-dotfiles guide to find their selection policy."
     },
-    "pstack:codex:replace:skills/teach/SKILL.md#3c521a7877601056": {
-      "reason": "Ordinary lessons use How and Why in the current session and route diagrams to the separately installed show-me skill. They allow the one explorer that How starts for a large subsystem. Naming Teach still runs its original lesson."
+    "pstack:codex:replace:skills/teach/SKILL.md#e4e5b8fd22f28a07": {
+      "reason": "Ordinary lessons use How and Why in the current session and route diagrams to the separately installed show-me skill. They allow the one explorer that How starts for a large subsystem. Naming Teach still runs its original lesson. Pictures in a thread follow show-me's thread form, which the user accepted on 2026-12-22."
     },
     "pstack:codex:replace:skills/teach/SKILL.md#4ae98c1b60ae376b": {
       "reason": "A skill's description cannot carry an additive note. With upstream's text, Claude Code answered lessons without Teach on two of three machines, and the user chose automatic Teach."

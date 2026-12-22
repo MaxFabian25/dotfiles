@@ -1,6 +1,6 @@
 {
   "name": "visual",
-  "version": "0.7.0+dotfiles.20261218",
+  "version": "0.8.0+dotfiles.20261222",
   "description": "Owned visual comprehension and pull-request workbench skills powered by the MaxFabian25/effect-visual Effect 4 and @effect/ui CLI.",
   "author": {
     "name": "MaxFabian25",
