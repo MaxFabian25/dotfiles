@@ -263,6 +263,8 @@ function resolveCuaExecutable(
     } else if (profileHasCapability(profile, "wayland", true)) {
       environment["CUA_DRIVER_RS_ENABLE_WAYLAND"] = "1";
     }
+  }
+  if (platform !== "windows") {
     command = cuaDefaults(roots, command, environment);
   }
   return { command, environment };

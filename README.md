@@ -397,7 +397,8 @@ server by hand, so the pull writes only its command and `CUA_DRIVER_BIN`, and on
 the wrapper with that driver in `CUA_DRIVER_BIN`, and back. It writes `~/.claude.json` under Claude Code's own lock
 folder, `~/.claude.json.lock`, and saves each file under `~/.local/state/dotfiles/mcp-server-backups/` before its first
 change. A server in another shape, or a file a Claude process holds locked, stays as it is: the pull prints
-`MCP server left as it is` and exits 1. Without `--apply` it prints `MCP server to point` and exits 1.
+`MCP server left as it is` and exits 1. Without `--apply` it prints `MCP server to point` and exits 1. A pull writes
+the whole `cua-driver` entry of OpenCode and Antigravity, which runs that wrapper on Linux and macOS once it is there.
 
 A private test file runs by itself, as `python -I -B FILE`, so it needs its own `sys.path` line for a module
 beside it, and `unittest.main()` at its end.
