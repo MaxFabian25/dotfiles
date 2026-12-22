@@ -332,12 +332,19 @@ test.each([
   ["https://example.com", "https://example.com/login"],
   ["https://EXAMPLE.com:443/log", "https://example.com/login"],
   ["https://example.com/login?next=", "https://example.com/login?next=/a"],
+  ["http://localhost:3000", "http://localhost:3000/login"],
 ])("%s still reaches %s", async (prefix, url) => {
   expect((await insertAt(prefix, url)).code).toBe(0);
 });
 
-test("refuses a prefix that is no address", async () => {
-  const run = await insertAt("example.com", TAB.url);
-  expect(run).toMatchObject({ code: 1, received: [] });
-  expect(run.err).toContain("--url-prefix");
+test.each([
+  ["example.com", TAB.url],
+  ["localhost:3000", "http://localhost:3000/login"],
+  ["blob:https://example.com", "blob:https://example.com.evil.test/1f0c"],
+  ["file:///home/me/", "file:///home/me/form.html"],
+  ["chrome://settings", "chrome://settings/passwords"],
+])("refuses %s, which is no whole web address", async (prefix, url) => {
+  const run = await insertAt(prefix, url);
+  expect(run).toMatchObject({ code: 1, out: "", received: [] });
+  expect(run.err).toContain("--url-prefix must be a whole web address");
 });

@@ -4,7 +4,7 @@ Thin owned skill pack for Codex, Claude Code, and Antigravity backed by the stan
 
 ## Skills
 
-- **`show-me`** (model-invoked): Explains how things work with concise sketches, annotated figures, worked examples and charts. The reader can follow the full explanation on paper and use optional controls to explore a different case.
+- **`show-me`** (model-invoked): Explains how things work with concise sketches, annotated figures, worked examples and charts. In a thread, [one or two small pictures sit between the paragraphs of the reply](plugin/skills/show-me/references/thread.md). A page to share holds the full explanation, which also works on paper, with optional controls to explore a different case.
 - **`visual-pr`** (explicit-only): Generates either an interactive Effect UI pull-request workbench via `effect-visual pr` or a concise GitHub Markdown pull-request description.
 
 ## Runtime dependency

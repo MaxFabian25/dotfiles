@@ -137,6 +137,7 @@ export interface PullOptions {
   readonly hooksReconcileTimeoutSeconds?: number | undefined;
   readonly clientRecordRefreshTimeoutSeconds?: number | undefined;
   readonly installedCheckTimeoutSeconds?: number | undefined;
+  readonly pairCheckTimeoutSeconds?: number | undefined;
   readonly agentBunInstall?:
     ((targetDir: string) => Effect.Effect<void, AgentBunError>) | undefined;
   readonly agentBunInstallCommand?: ReadonlyArray<string> | undefined;

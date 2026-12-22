@@ -23,9 +23,15 @@ import { BaseRuntimeLayer, resolvePublicOnlyFlag } from "../runtime.ts";
 
 const LOCK_SPEC: OptionSpec = {
   values: ["--public", "--private", "--output", "--entry", "--seed"],
-  booleans: ["--refresh-owned", "--write", "--check", "--public-only"],
+  booleans: [
+    "--refresh-owned",
+    "--write",
+    "--check",
+    "--json",
+    "--public-only",
+  ],
   help: [
-    "usage: dotfiles lock [-h] --public SETUP [--private SETUP | --public-only] [--output DIR] [--entry NAME ...] [--seed DIR ...] [--refresh-owned] [--write | --check]",
+    "usage: dotfiles lock [-h] --public SETUP [--private SETUP | --public-only] [--output DIR] [--entry NAME ...] [--seed DIR ...] [--refresh-owned] [--write | --check [--json]]",
     "",
     "Preview or write setup lock digests.",
     "",
@@ -40,6 +46,7 @@ const LOCK_SPEC: OptionSpec = {
     "  --refresh-owned  refresh owned local entries",
     "  --write          write updated lock files",
     "  --check          check for stale or edited entries without writing",
+    '  --json           with --check, also write {"stale": [NAME, ...]}, the entries without a matching lock, to stdout',
   ].join("\n"),
 };
 
@@ -78,6 +85,11 @@ export const runLock = Effect.fn("runLock")(function* (
     );
     return 2;
   }
+  const json = parsedRes.parsed.booleans.has("--json");
+  if (json && !checkOnly) {
+    yield* Console.error("Lock stopped: --json needs --check");
+    return 2;
+  }
   if (checkOnly) {
     if (publicArg === undefined) {
       yield* Console.error("Lock stopped: --public is required for --check");
@@ -112,6 +124,10 @@ export const runLock = Effect.fn("runLock")(function* (
         setup,
         DeviceRoots.current(),
       )).filter((item) => selected.size === 0 || selected.has(item.name));
+      if (json) {
+        const stale = findings.filter((f) => f.stale).map((f) => f.name);
+        yield* Console.log(JSON.stringify({ stale }));
+      }
       if (findings.length > 0) {
         for (const finding of findings) {
           yield* Console.error(

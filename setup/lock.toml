@@ -5,8 +5,8 @@ intent = "sha256:8febe8d239fa56cc409cbb07c9a280d9168f0b08794c45dcd59f5173ba4598f
 placements = { agents = "sha256:b4a4b8478c666d001246f27e1fc21af85ea08f764634a6a6a7b5450e3e4efda7", claude = "sha256:b4a4b8478c666d001246f27e1fc21af85ea08f764634a6a6a7b5450e3e4efda7" }
 
 [browser-and-computer-use]
-intent = "sha256:0e0a4b9d1fa99749defa74155cec1757cca30fa8decdfacb241392309f0402ce"
-placements = { agents = "sha256:7eb5b92f31fab9cb8b24726af3b2126df38fe2f6f11b2a4b247597be51adb03c", claude = "sha256:7eb5b92f31fab9cb8b24726af3b2126df38fe2f6f11b2a4b247597be51adb03c" }
+intent = "sha256:fb3832e8af7f3eebb951b1e9b5c452d596fe576edf0129bb55353d49b2475f15"
+placements = { agents = "sha256:62238b82a6f41519d2b008515d486037ecfb027a8a8696139382195f38996997", claude = "sha256:62238b82a6f41519d2b008515d486037ecfb027a8a8696139382195f38996997" }
 
 [cli-creator]
 intent = "sha256:d458fa7d3734e35516d263bdbbb87596ef2160676856de5de01e70ffb16f5af7"
@@ -50,12 +50,12 @@ codex = { version = "0.4.9+dotfiles.20261221.explicit.ee5f1ec27278f142", tree = 
 claude = { version = "0.4.9+codex-aligned.136015b8433d", tree = "sha256:c151ed1a37480e43d62c5ab384c3ceff59e9a56049b2f0449f2d13b9fe91fd01" }
 
 [pstack]
-intent = "sha256:b38fb90d163624ab891f5915e6f3c1f8bda4e6bf74c129585a60279f88922276"
+intent = "sha256:90ad733d2e653fedec9a251ad907b67e58b7350eef77387a95f8d275d631225f"
 codex = { version = "0.15.51+upstream.ecaecf2a4bcd.codex3.explicit.a9c0d0746a9d19de", tree = "sha256:d78a0c187102f3810c8183d754f0eeb5713cfedf6cc6bd551649f19e0258cfdd" }
-claude = { version = "0.15.51+codex-aligned.7cf50efdaf41", tree = "sha256:97e2e76a49c9092ced4cce0e5d69ee78bc9852ce5e80d1933b85b5c3d6b7e51c" }
+claude = { version = "0.15.51+codex-aligned.60ee1567d738", tree = "sha256:5ad6f27020e3f3783ac46a76d16821fb055ea7a6fd6b720ef339d899d3135333" }
 roles = { "comment-sicko.toml" = "sha256:48e7d91b0420f7b04a8ea378a4bd01cc2233d6ca5b6569e444fed27490fabf0a", "poteto-agent.toml" = "sha256:7693b7e8153d0e9f33b9b81a4491a0211d98cdf316b36af09eb861a4cd0a5688" }
 
 [visual]
-intent = "sha256:7ed56750303b9762ede2683570ebd9c53e24d71a62a4574f0c9dcf61798c8653"
-codex = { version = "0.7.0+dotfiles.20261218", tree = "sha256:2a62baea55f188ec9d3e78b425e3b15f6f3dbb26bca09d4fad320a56fdcadfd2" }
-claude = { version = "0.7.0+codex-aligned.0e00aff0678e", tree = "sha256:ac62824a21fe7c20cdf5a985b19f363d247be92d940dbabb9593cdd135d3f578" }
+intent = "sha256:edebff54a92ac5e04072b46c88602b8ebb667552278a8a4c688b973c4991e118"
+codex = { version = "0.8.1+dotfiles.20261222", tree = "sha256:278d9ef71a2351cfd42dc4033d965dadc20f32956757f99d32f42bf6865e76b7" }
+claude = { version = "0.8.1+codex-aligned.6eefb0725c6e", tree = "sha256:cfb9ca4e738a97e9440131d810aef472d3f447b9f0be22d3b86a721e420e803c" }

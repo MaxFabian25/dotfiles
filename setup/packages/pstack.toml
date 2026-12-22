@@ -202,7 +202,7 @@ path = 'skills/teach/SKILL.md'
 find = '''# Teach'''
 replace = '''# Teach
 
-When the user names this skill, follow the original lesson below. For an ordinary request, use the following shorter path instead.
+When the user names this skill, follow the original lesson below. For an ordinary request, use the following shorter path instead. On either path, pictures in a thread are small, hold only the drawing and sit between the paragraphs they belong to, as show-me's thread form describes. A named lesson may send one picture per step.
 
 Use a lesson when someone wants to understand both the behavior of a system and the decisions behind it in depth. For a definition or a one-sentence answer, respond directly. Use how for a walkthrough, why for a rationale and show-me for a diagram alone. Respect the requested length and format.
 
