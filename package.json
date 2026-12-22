@@ -42,7 +42,7 @@
     "exceljs": "4.4.0",
     "markdown-it": "15.1.0",
     "markdownlint-cli2": "0.24.2",
-    "planted-errors": "github:MaxFabian25/planted-errors#8218d93cecd171227477c5dceabfa492111d9146"
+    "planted-errors": "github:MaxFabian25/planted-errors#5334f346f9849f66b9f7795e4ca82fabd8d0069b"
   },
   "packageManager": "bun@1.5.0",
   "overrides": {
