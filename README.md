@@ -28,7 +28,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | Path | Purpose |
 | --- | --- |
 | `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
-| `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities, harnesses, and tool tiers |
+| `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities and harnesses |
 | `setup/codex-runtime.toml` | The pin for Codex's workspace runtime archive. Pulls on Linux and WSL install the pinned archive, and `codex-runtime review --write` updates the pin |
 | `packages/prose/` | Owned Prose source and its release checks |
 | `skills/` | Owned portable skills |

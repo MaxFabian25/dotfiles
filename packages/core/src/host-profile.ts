@@ -44,13 +44,6 @@ export const ProfileHarnessSchema = Schema.Literals([
 ]);
 export type ProfileHarness = typeof ProfileHarnessSchema.Type;
 
-export const MiseTierSchema = Schema.Literals([
-  "minimal",
-  "workstation",
-  "full",
-]);
-export type MiseTier = typeof MiseTierSchema.Type;
-
 export const DEFAULT_PROFILE_HARNESSES: ReadonlyArray<ProfileHarness> = [
   "claude",
   "codex",
@@ -77,7 +70,6 @@ export const RawHostProfileSchema = Schema.Struct({
   extends: Schema.optional(ProfileIdSchema),
   capabilities: Schema.optional(Schema.Array(CapabilitySchema)),
   harnesses: Schema.optional(Schema.Array(ProfileHarnessSchema)),
-  mise_tier: Schema.optional(MiseTierSchema),
   home_layers: Schema.optional(Schema.Array(Schema.String)),
   rule_layers: Schema.optional(Schema.Array(Schema.String)),
   vault: Schema.optional(Schema.NullOr(Schema.String)),
@@ -111,7 +103,6 @@ export interface HostProfile {
   readonly extends?: string | undefined;
   readonly capabilities: ReadonlyArray<Capability>;
   readonly harnesses: ReadonlyArray<ProfileHarness>;
-  readonly miseTier: MiseTier;
   readonly homeLayers: ReadonlyArray<string>;
   readonly ruleLayers: ReadonlyArray<string>;
   readonly vault: string | null;
@@ -292,7 +283,6 @@ export function resolveProfileDefinitions(
       );
     const harnesses =
       entry.raw.harnesses ?? parent?.harnesses ?? DEFAULT_PROFILE_HARNESSES;
-    const miseTier = entry.raw.mise_tier ?? parent?.miseTier ?? "full";
     const homeLayers = entry.raw.home_layers ?? parent?.homeLayers ?? [];
     const ruleLayers = entry.raw.rule_layers ?? parent?.ruleLayers ?? [];
     const vault =
@@ -312,7 +302,6 @@ export function resolveProfileDefinitions(
       ...(parentId !== undefined ? { extends: parentId } : {}),
       capabilities,
       harnesses,
-      miseTier,
       homeLayers,
       ruleLayers,
       vault,
@@ -347,7 +336,6 @@ export function defaultHostProfile(
     platform,
     capabilities: defaultCapabilitiesFor(platform, wsl),
     harnesses: DEFAULT_PROFILE_HARNESSES,
-    miseTier: "full",
     homeLayers: [],
     ruleLayers: [],
     vault: null,
