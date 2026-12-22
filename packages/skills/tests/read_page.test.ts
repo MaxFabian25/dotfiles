@@ -670,11 +670,14 @@ describe("hyprland", () => {
     const { system } = instances([
       { instance: "abc_1", wl_socket: "wayland-1" },
     ]);
-    const desktop = await run(findDesktop, { system });
+    const environment = { ...RUNTIME, DISPLAY: ":0" };
+    const desktop = await run(findDesktop, {
+      system: { ...system, environment },
+    });
     expect(desktop?.env["HYPRLAND_INSTANCE_SIGNATURE"]).toBe("abc_1");
     expect(desktop?.env["WAYLAND_DISPLAY"]).toBe("wayland-1");
     expect(desktop?.env["CUA_DRIVER_RS_ENABLE_WAYLAND"]).toBe("1");
-    expect(desktop?.env["DISPLAY"]).toBe(":0");
+    expect(desktop?.env).not.toHaveProperty("DISPLAY");
     expect(desktop?.env["DBUS_SESSION_BUS_ADDRESS"]).toBe(
       "unix:path=/run/user/1000/bus",
     );

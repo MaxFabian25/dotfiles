@@ -535,9 +535,8 @@ export const hyprland = (
   if (!("DBUS_SESSION_BUS_ADDRESS" in env)) {
     env["DBUS_SESSION_BUS_ADDRESS"] = `unix:path=${runtime}/bus`;
   }
-  if (!("DISPLAY" in env)) {
-    env["DISPLAY"] = ":0";
-  }
+  // With XWayland's display, cua-driver 0.84.0 refuses clicks in Wayland windows (trycua/cua#10004).
+  delete env["DISPLAY"];
   const desktop: Desktop = {
     env,
     why: "",
