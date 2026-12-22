@@ -37,6 +37,32 @@ const writeAll = (fd: number, text: string) => {
   }
 };
 
+// Drops what a closed pipe can no longer take.
+const writeWhileRead = (fd: number, text: string) => {
+  try {
+    writeAll(fd, text);
+  } catch (error) {
+    if (!(
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "EPIPE"
+    )) {
+      throw error;
+    }
+  }
+};
+
+const writingWith = (write: (fd: number, text: string) => void) => ({
+  out: (text: string) =>
+    Effect.sync(() => {
+      write(1, text);
+    }),
+  err: (text: string) =>
+    Effect.sync(() => {
+      write(2, text);
+    }),
+});
+
 export class Stdio extends Context.Service<
   Stdio,
   {
@@ -44,18 +70,11 @@ export class Stdio extends Context.Service<
     readonly err: (text: string) => Effect.Effect<void>;
   }
 >()("agent-dotfiles/packages/skills/src/lib/cli/Stdio") {
-  static readonly layer = Layer.succeed(
+  static readonly layer = Layer.succeed(Stdio, writingWith(writeAll));
+  // For a script whose steps act on something: they all have to run, also once `head` has stopped reading.
+  static readonly layerOutlivingReader = Layer.succeed(
     Stdio,
-    Stdio.of({
-      out: (text) =>
-        Effect.sync(() => {
-          writeAll(1, text);
-        }),
-      err: (text) =>
-        Effect.sync(() => {
-          writeAll(2, text);
-        }),
-    }),
+    writingWith(writeWhileRead),
   );
 }
 

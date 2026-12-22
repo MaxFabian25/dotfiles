@@ -148,4 +148,41 @@ describe("CdpClient", () => {
       silent.stop(true);
     }
   });
+
+  test("stops waiting for a call without an answer within callTimeout", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req, srv) =>
+        srv.upgrade(req)
+          ? undefined
+          : new Response("upgrade required", { status: 426 }),
+      websocket: {
+        message(ws, raw) {
+          const parsed: unknown = JSON.parse(String(raw));
+          if (Predicate.isObject(parsed) && parsed["method"] === "Page.quick") {
+            ws.send(JSON.stringify({ id: parsed["id"], result: {} }));
+          }
+        },
+      },
+    });
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          const cdp = yield* CdpClient;
+          const session = yield* cdp.openSession(
+            `ws://127.0.0.1:${String(server.port)}/devtools/page/1`,
+            { callTimeout: "100 millis" },
+          );
+          const silent = yield* Effect.result(session.send("Page.silent"));
+          return { silent, quick: yield* session.send("Page.quick") };
+        }).pipe(Effect.scoped, Effect.provide(CdpClient.layer)),
+      );
+      expect(outcome.silent).toMatchObject({
+        failure: { method: "Page.silent", message: "no answer within 100ms" },
+      });
+      expect(outcome.quick).toEqual({});
+    } finally {
+      await server.stop(true);
+    }
+  });
 });

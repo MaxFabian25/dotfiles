@@ -28,6 +28,7 @@ export const ACCOUNT_SKILL_SOURCE_WAIT_MS = 20_000;
 export const ACCOUNT_SKILL_SOURCE_POLL_MS = 500;
 export const ACCOUNT_SKILL_CALL_TIMEOUT_MS = 60_000;
 const STOP_WAIT_MS = 5_000;
+const HANDOFF_LIMIT_MS = 120_000;
 export const ACCOUNT_SKILL_STDERR_LINES = 10;
 export const ACCOUNT_SKILL_STDERR_WIDTH = 400;
 
@@ -557,6 +558,30 @@ export function parseReadAccountSkillArgs(
   return { name, profile };
 }
 
+/** Run the Windows program on this tool's own streams, and give its exit status. */
+const runHandoff = (command: ReadonlyArray<string>) =>
+  Effect.acquireRelease(
+    Effect.try({
+      try: () =>
+        Bun.spawn([...command], { stdio: ["inherit", "inherit", "inherit"] }),
+      catch: (error) =>
+        unavailable(error instanceof Error ? error.message : String(error)),
+    }),
+    (proc) => stopChild(proc, STOP_WAIT_MS),
+  ).pipe(
+    Effect.flatMap((proc) => Effect.promise(() => proc.exited)),
+    Effect.timeoutOrElse({
+      duration: HANDOFF_LIMIT_MS,
+      orElse: () =>
+        Effect.fail(
+          unavailable(
+            `The Windows program did not answer within ${String(HANDOFF_LIMIT_MS / 1000)} seconds`,
+          ),
+        ),
+    }),
+    Effect.scoped,
+  );
+
 export const runReadAccountSkillCli = Effect.fn("runReadAccountSkillCli")(
   function* (
     argv: ReadonlyArray<string>,
@@ -588,25 +613,12 @@ export const runReadAccountSkillCli = Effect.fn("runReadAccountSkillCli")(
     }
     if (handoffResult.success !== null) {
       const handoffCmd = [...handoffResult.success, parsed.name];
-      const ran = yield* Effect.try({
-        try: () =>
-          Bun.spawnSync(handoffCmd, {
-            stdin: "inherit",
-            stdout: "inherit",
-            stderr: "inherit",
-            timeout: 120_000,
-          }),
-        catch: (error) =>
-          new AccountSkillError({
-            kind: "runtime",
-            message: error instanceof Error ? error.message : String(error),
-          }),
-      }).pipe(Effect.result);
+      const ran = yield* Effect.result(runHandoff(handoffCmd));
       if (Result.isFailure(ran)) {
         io.stderr(`Account skill unavailable: ${ran.failure.message}\n`);
         return 1;
       }
-      return ran.success.exitCode;
+      return ran.success;
     }
 
     const readResult = yield* Effect.result(

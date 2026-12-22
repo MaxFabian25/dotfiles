@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { bunScript } from "../src/lib/cli.ts";
 
 // On every system the tests run on, Windows included, where Bun refuses --config=/dev/null.
@@ -36,6 +37,43 @@ test("bunScript runs a script with no .env or bunfig.toml from the folder it sta
     ]);
   } finally {
     fs.rmSync(box, { recursive: true, force: true });
+  }
+});
+
+test("layerOutlivingReader lets a script go on after its reader has gone", async () => {
+  const box = makeTempDir("outliving-");
+  try {
+    const script = path.join(box, "script.ts");
+    const cli = path.resolve(import.meta.dir, "../src/lib/cli.ts");
+    fs.writeFileSync(
+      script,
+      `import * as fs from "node:fs";
+import { Effect } from ${JSON.stringify(Bun.resolveSync("effect", import.meta.dir))};
+import { Stdio } from ${JSON.stringify(cli)};
+const program = Effect.gen(function* () {
+  const stdio = yield* Stdio;
+  yield* stdio.out("ready\\n");
+  while (!fs.existsSync("gone")) yield* Effect.sleep(10);
+  for (let i = 0; i < 3; i += 1) yield* stdio.out("x".repeat(300_000));
+  fs.writeFileSync("done", "");
+});
+await Effect.runPromise(program.pipe(Effect.provide(Stdio.layerOutlivingReader)));
+`,
+    );
+    const child = Bun.spawn(bunScript(script), {
+      cwd: box,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const reader = child.stdout.getReader();
+    await reader.read();
+    await reader.cancel();
+    fs.writeFileSync(path.join(box, "gone"), "");
+    expect(await new Response(child.stderr).text()).toBe("");
+    expect(await child.exited).toBe(0);
+    expect(fs.existsSync(path.join(box, "done"))).toBe(true);
+  } finally {
+    removeTempDir(box);
   }
 });
 
