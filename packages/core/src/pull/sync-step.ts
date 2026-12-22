@@ -10,6 +10,12 @@ import { Status, quoteCommandArg } from "./ending.ts";
 const LEFTOVER_AGE_MS = 86_400_000;
 const LOOK = "its own output above, if any, says why";
 
+/** How long a sync may run. Windows gets an hour because there the first open of each of the sync's 15,400 files waits
+ * on Defender's scan, and macOS because a Mac busy with other work took over 20 minutes for a sync that was still
+ * going. */
+export const syncTimeoutSeconds = (platform: NodeJS.Platform): number =>
+  platform === "win32" || platform === "darwin" ? 3600 : 1200;
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The sync step: runs the release checkout's own Bun/Effect TS sync CLI in a subprocess, so a self-updating
 // pull runs the newly fast-forwarded release's engine.
