@@ -8,7 +8,7 @@ note = "Tracks academic paper audit and English LaTeX rewrite-contract mechanics
 id = "paper-audit"
 path = "academic-writing-skills/paper-audit"
 targets = ["packages/prose/plugin/skills/prose"]
-reviewed_commit = "08a7b34a3575cbd7de9cfd442e01e38dfd9719d6"
+reviewed_commit = "b387eeac88ccf2edb5ddd349f9db2aa029f6ca96"
 mode = "distill"
 notes = "Tracks script-vs-LLM provenance separation, claim-evidence contracts, and quote verification."
 
@@ -16,7 +16,7 @@ notes = "Tracks script-vs-LLM provenance separation, claim-evidence contracts, a
 id = "latex-paper-en"
 path = "academic-writing-skills/latex-paper-en"
 targets = ["packages/prose/plugin/skills/prose"]
-reviewed_commit = "3f908f9866b9d086909494c3acdb46fd61a66054"
+reviewed_commit = "b387eeac88ccf2edb5ddd349f9db2aa029f6ca96"
 mode = "distill"
 notes = "Tracks claim-forward framing and 4-field Rewrite Contract checks."
 

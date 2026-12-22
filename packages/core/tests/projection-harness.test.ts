@@ -31,7 +31,7 @@ import {
   replaceOnce,
   toPosixPath,
 } from "../src/index.ts";
-import type { LooseSkill, Package, Setup } from "../src/index.ts";
+import type { LooseSkill, Package, Platform, Setup } from "../src/index.ts";
 
 interface JsonSchemaNode {
   readonly "x-source"?: string | undefined;
@@ -204,6 +204,74 @@ function validateJsonSchema(
     }
   }
   return errors;
+}
+
+/** How a pull makes OpenCode and Antigravity start cua-driver, in that order, on a machine under `tmp`: the command
+ * line, and the driver its environment names. */
+function plannedCuaServers(
+  tmp: string,
+  platform: Platform,
+): ReadonlyArray<{ readonly start: unknown; readonly driver: unknown }> {
+  const config = path.join(tmp, "priv", "config");
+  fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
+  fs.mkdirSync(path.join(config, "mcp-tool-filters"), { recursive: true });
+  fs.writeFileSync(
+    path.join(config, "mcp-tool-filters", "filters.json"),
+    JSON.stringify({ claude_deny_rules: [], cua_browser_tools: [] }),
+  );
+  const setup: Setup = {
+    roots: {
+      publicRoot: path.join(tmp, "pub", "setup"),
+      privateRoot: path.join(tmp, "priv", "setup"),
+    },
+    packages: {},
+    repos: {},
+    loose: {},
+    hostSkills: { codex: {}, claude: {} },
+    rules: null,
+    runtime: null,
+    noteRules: [],
+    publicRepositories: new Set(),
+    expectedUnmanaged: {},
+    accountHomes: {},
+    lock: {},
+  };
+  const roots = DeviceRoots.current({
+    home: path.join(tmp, "home"),
+    engine: path.join(tmp, "engine"),
+  });
+  return (
+    [
+      ["opencode", "mcp"],
+      ["antigravity", "mcpServers"],
+    ] as const
+  ).map(([kind, servers]) => {
+    fs.mkdirSync(path.join(config, kind), { recursive: true });
+    fs.writeFileSync(
+      path.join(config, kind, "setup.toml"),
+      `enabled = true\nbaseline = "codex"\nmcp = ["cua-driver"]\nhooks = false\n`,
+    );
+    const plan = planProjection({
+      kind,
+      setup,
+      roots,
+      platform,
+      adopted: true,
+    });
+    const server = plan?.configurations
+      .flatMap((item) => ("fields" in item ? item.fields : []))
+      .find(
+        ([key]) => fieldPathKey(key) === fieldPathKey([servers, "cua-driver"]),
+      )?.[1];
+    if (!isPlainRecord(server)) throw new Error(`no ${kind} server planned`);
+    const environment = server["environment"] ?? server["env"];
+    return {
+      start: [server["command"], server["args"] ?? []].flat(),
+      driver: isPlainRecord(environment)
+        ? environment["CUA_DRIVER_BIN"]
+        : undefined,
+    };
+  });
 }
 
 function hookProjectionFixture(tmp: string, command: unknown, matcher = "*") {
@@ -1543,10 +1611,42 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     }
   });
 
+  test.skipIf(process.platform === "win32").each(["linux", "macos"] as const)(
+    "OpenCode and Antigravity start cua-driver through its wrapper on %s once a pull put it there",
+    (platform) => {
+      const tmp = makeTempDir("dotfiles-cua-wrapper-");
+      const saved = process.env["PATH"];
+      try {
+        const driver = path.join(tmp, "bin", "cua-driver");
+        fs.mkdirSync(path.dirname(driver), { recursive: true });
+        fs.writeFileSync(driver, "#!/bin/sh\n", { mode: 0o755 });
+        process.env["PATH"] = path.dirname(driver);
+        const bare = { start: [driver, "mcp"], driver: undefined };
+        expect(plannedCuaServers(tmp, platform)).toEqual([bare, bare]);
+
+        const wrapper = path.join(
+          tmp,
+          "home",
+          ".local",
+          "bin",
+          "cua-driver-defaults",
+        );
+        fs.mkdirSync(path.dirname(wrapper), { recursive: true });
+        fs.writeFileSync(wrapper, "#!/bin/sh\n", { mode: 0o755 });
+        const wrapped = { start: [wrapper, "mcp"], driver };
+        expect(plannedCuaServers(tmp, platform)).toEqual([wrapped, wrapped]);
+      } finally {
+        if (saved === undefined) delete process.env["PATH"];
+        else process.env["PATH"] = saved;
+        removeTempDir(tmp);
+      }
+    },
+  );
+
   // Python's shutil.which spells the extension as PATHEXT does, and the receipts on Windows devices hold
   // that spelling, so the plan must too.
   test.skipIf(process.platform !== "win32")(
-    "the planned cua-driver command keeps the PATHEXT spelling on Windows",
+    "the planned cua-driver command keeps the PATHEXT spelling on Windows and asks for the full tool list",
     () => {
       const tmp = makeTempDir("dotfiles-cua-which-");
       const saved = Object.entries(process.env).filter(([key]) =>
@@ -1556,70 +1656,16 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         const bin = path.join(tmp, "bin");
         fs.mkdirSync(bin, { recursive: true });
         fs.writeFileSync(path.join(bin, "cua-driver.exe"), "");
-        const config = path.join(tmp, "priv", "config");
-        fs.mkdirSync(path.join(tmp, "priv", "setup"), { recursive: true });
-        fs.mkdirSync(path.join(config, "mcp-tool-filters"), {
-          recursive: true,
-        });
-        fs.writeFileSync(
-          path.join(config, "mcp-tool-filters", "filters.json"),
-          JSON.stringify({ claude_deny_rules: [], cua_browser_tools: [] }),
-        );
-        for (const kind of ["opencode", "antigravity"]) {
-          fs.mkdirSync(path.join(config, kind), { recursive: true });
-          fs.writeFileSync(
-            path.join(config, kind, "setup.toml"),
-            `enabled = true\nbaseline = "codex"\nmcp = ["cua-driver"]\nhooks = false\n`,
-          );
-        }
-        const setup: Setup = {
-          roots: {
-            publicRoot: path.join(tmp, "pub", "setup"),
-            privateRoot: path.join(tmp, "priv", "setup"),
-          },
-          packages: {},
-          repos: {},
-          loose: {},
-          hostSkills: { codex: {}, claude: {} },
-          rules: null,
-          runtime: null,
-          noteRules: [],
-          publicRepositories: new Set(),
-          expectedUnmanaged: {},
-          accountHomes: {},
-          lock: {},
-        };
         for (const [key] of saved) {
           delete process.env[key];
         }
         process.env["PATH"] = bin;
         process.env["PATHEXT"] = ".EXE";
-        const roots = DeviceRoots.current({
-          home: path.join(tmp, "home"),
-          engine: path.join(tmp, "engine"),
-        });
-        const commands = (["opencode", "antigravity"] as const).map((kind) => {
-          const plan = planProjection({
-            kind,
-            setup,
-            roots,
-            platform: "windows",
-            adopted: true,
-          });
-          const fields = plan?.configurations.flatMap((item) =>
-            "fields" in item ? item.fields : [],
-          );
-          const expectedKey =
-            kind === "opencode"
-              ? ["mcp", "cua-driver"]
-              : ["mcpServers", "cua-driver"];
-          const server = fields?.find(
-            ([key]) => fieldPathKey(key) === fieldPathKey(expectedKey),
-          )?.[1];
-          return isPlainRecord(server) ? server["command"] : undefined;
-        });
-        const expected = path.join(bin, "cua-driver.EXE");
-        expect(commands).toEqual([[expected, "mcp"], expected]);
+        const expected = {
+          start: [path.join(bin, "cua-driver.EXE"), "mcp", "--legacy-mcp"],
+          driver: undefined,
+        };
+        expect(plannedCuaServers(tmp, "windows")).toEqual([expected, expected]);
       } finally {
         for (const key of Object.keys(process.env)) {
           if (/^(PATH|PATHEXT)$/iu.test(key)) {
