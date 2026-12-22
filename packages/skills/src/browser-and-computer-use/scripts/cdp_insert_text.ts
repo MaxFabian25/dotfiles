@@ -30,7 +30,7 @@ export const SPEC: ParserSpec = {
       flag: "--url-prefix",
       kind: "string",
       required: true,
-      help: "start of the tab's address",
+      help: "start of the tab's address, with its whole host, such as https://example.com/",
     },
     {
       flag: "--field",
@@ -99,7 +99,11 @@ export const main = (
       yield* stdio.err(parsed.stderr);
       return parsed.code;
     }
-    const prefix = stringValue(parsed.values, "--url-prefix") ?? "";
+    // Chrome reports a tab's address in this normal form. Its slash after the host keeps
+    // https://example.com from matching https://example.com.evil.test/.
+    const prefix = URL.parse(
+      stringValue(parsed.values, "--url-prefix") ?? "",
+    )?.href;
     const wanted = stringValue(parsed.values, "--field") ?? "";
     const profile = stringValue(parsed.values, "--profile") ?? "";
     const wait = numberValue(parsed.values, "--wait");
@@ -107,6 +111,12 @@ export const main = (
     const text = (yield* stdin).replace(/\r\n?/g, "\n").replace(/[\r\n]+$/, "");
     if (text === "") {
       yield* stdio.err("no text on standard input\n");
+      return 1;
+    }
+    if (prefix === undefined) {
+      yield* stdio.err(
+        "--url-prefix must be a whole address, such as https://example.com/\n",
+      );
       return 1;
     }
     const portFile = path.join(expandUser(profile), "DevToolsActivePort");
