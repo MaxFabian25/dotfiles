@@ -40,8 +40,13 @@ export type ClaimError =
   | ProcessLockError
   | CanonicalJsonError;
 
+// A claim with a field this version does not know is still held. Refusing the field would show the claim as free.
 const decodeClaimRecord = Schema.decodeEffect(
-  Schema.fromJsonString(ClaimRecordSchema),
+  Schema.fromJsonString(
+    Schema.StructWithRest(ClaimRecordSchema, [
+      Schema.Record(Schema.String, Schema.Unknown),
+    ]),
+  ),
   { onExcessProperty: "error" },
 );
 

@@ -112,6 +112,40 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
       }).pipe(Effect.provide(ClaimsLayer)),
     ));
 
+  test("a claim with a field this version does not know is still held", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = makeTempDir("dotfiles-claims-newer-");
+        try {
+          yield* TestClock.setTime(Date.parse("2026-11-29T12:00:00Z"));
+          fs.writeFileSync(
+            path.join(dir, "windows-pull.json"),
+            JSON.stringify({
+              who: "thread-a",
+              since: "2026-11-29T11:00:00Z",
+              until: "2026-11-29T13:00:00Z",
+              machine: "laptop",
+            }),
+          );
+          const taken = yield* Effect.result(
+            takeClaim({
+              claimsDir: dir,
+              name: "windows-pull",
+              who: "thread-b",
+            }),
+          );
+          expect(
+            Result.isFailure(taken) ? taken.failure._tag : "taken by thread-b",
+          ).toBe("ClaimConflictError");
+          expect(
+            (yield* listActiveClaims(dir)).map(({ record }) => record.who),
+          ).toEqual(["thread-a"]);
+        } finally {
+          removeTempDir(dir);
+        }
+      }).pipe(Effect.provide(ClaimsLayer)),
+    ));
+
   test("waitClaim returns free on release, free on expiry, follows a new owner, and times out at deadline", () =>
     Effect.runPromise(
       Effect.gen(function* () {
