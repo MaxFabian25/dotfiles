@@ -1093,8 +1093,12 @@ export class TomlDocument {
     this.tableAt(tablePath)[leaf] = plainValue(value);
   }
 
-  // del table[key] for a plain value.
+  // del table[key] for a value on a line of its table, or for a table that has a header of its own.
   delete(path: ReadonlyArray<string>): void {
+    if (this.tableSection(path) !== undefined) {
+      this.deleteTable(path);
+      return;
+    }
     const tablePath = path.slice(0, -1);
     const leaf = must(path.at(-1), "an empty key path");
     const body = must(

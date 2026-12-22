@@ -96,7 +96,7 @@ describe("HostProfile loading and inheritance", () => {
       platform: "linux",
       capabilities: [],
       harnesses: [],
-      miseTier: "minimal",
+      miseTier: "full",
       homeLayers: [],
       ruleLayers: [],
       vault: null,

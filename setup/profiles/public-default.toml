@@ -1,4 +1,3 @@
 # General desktop profile for standalone public-only setups (macOS, Linux, or WSL).
 capabilities = ["desktop", "browser", "cua"]
 harnesses = ["claude", "codex"]
-mise_tier = "full"
