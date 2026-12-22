@@ -31,7 +31,8 @@ faults go, and each test is a check.
 - For the faults you choose yourself, run this skill's `scripts/plant.mjs`, by its absolute path, as
   `bun --no-env-file --config=/dev/null .../scripts/plant.mjs SOURCE TEST PLANTS_JSON [ROOT] ...`. Start
   it in the folder you run the tests from: TEST runs in the copy of that folder, with its `.env` and
-  `bunfig.toml`, or in the copy of ROOT when you start it outside ROOT. Start it as a
+  `bunfig.toml`, or in the copy of ROOT when you start it outside ROOT. If your own tests run with
+  `--no-env-file`, put `BUN_OPTIONS=--no-env-file` before the command. Start it as a
   job that outlives the agent app, as the skill's "Run" section says, because a restart of the app
   cancels any other run. With no arguments or with
   `--help`, `bun --no-env-file --config=/dev/null scripts/plant.mjs` prints its usage, the plant
@@ -41,12 +42,21 @@ faults go, and each test is a check.
   that imports Vitest or `@effect/vitest`, or a script of its own that prints `FAIL`, two spaces and
   the check's name. For a Vitest file, give a ROOT whose `node_modules` holds Vitest or Vite+. To run
   some of the tests, add `-- -k NAME` for unittest or `-- -t NAME` for Bun and Vitest. To run several
-  unittest files, give a Python file that calls
-  `unittest.main(module=None, argv=["", "discover", "-s", "tests"])`. A script that starts unittest as
-  another process has to print those `FAIL` lines itself, or each failure counts as CRASHED. When a
-  test starts a command of a Python project that is installed in editable mode, set `PYTHONPATH` to
-  the folder that holds its code, or the command runs the original code and each plant is MISSED. The
-  tool doesn't run pytest. It runs each plant without a sandbox of its own.
+  unittest files, put this in a Python file beside your `tests` folder and give it as TEST:
+
+  ```python
+  import sys, unittest
+  from pathlib import Path
+
+  sys.path.insert(0, str(Path(__file__).parent))
+  unittest.main(module=None, argv=["", "discover", "-s", "tests", *sys.argv[1:]])
+  ```
+
+  A script that starts unittest as another process has to print those `FAIL` lines itself, or each
+  failure counts as CRASHED. When a test starts a command of a Python project that is installed in
+  editable mode, set `PYTHONPATH` to the folder that holds its code, or the command runs the original
+  code and each plant is MISSED. The tool doesn't run pytest. It runs each plant without a sandbox of
+  its own.
 
 ## Prove that the checker saw the file
 
