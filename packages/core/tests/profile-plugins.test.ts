@@ -441,6 +441,32 @@ describe("inspectProfilePlugins", () => {
       expect(kinds(unknown)).toEqual(["local-edit"]);
     }));
 
+  test("a copy receipt that cannot be read leaves the home's copy alone and reports it", () =>
+    withKit("off", async (kit) => {
+      kit.install("1.0.0");
+      kit.placeCopies((await kit.inspect()).mirrors);
+      write(
+        path.join(kit.canonical, "skills", "publish", "SKILL.md"),
+        "---\nname: publish\ndescription: Readapted.\n---\nBody.\n",
+      );
+      kit.record = kit.accept(kit.canonical);
+      const receipts = path.join(
+        kit.roots.codexHome,
+        "dotfiles",
+        "account-homes",
+      );
+      const before = image(kit.target);
+      for (const text of ["{", '{"schema":2}']) {
+        for (const name of fs.readdirSync(receipts)) {
+          fs.writeFileSync(path.join(receipts, name), text);
+        }
+        const planned = await kit.inspect();
+        expect(planned.mirrors).toEqual([]);
+        expect(kinds(planned)).toEqual(["local-edit"]);
+        expect(image(kit.target)).toEqual(before);
+      }
+    }));
+
   test.each(["unchanged", "edited", "no backup"])(
     "test_a_copy_that_already_matched_is_replaced_when_a_release_replaces_the_accepted_copy_in_place: %s",
     (variant) =>

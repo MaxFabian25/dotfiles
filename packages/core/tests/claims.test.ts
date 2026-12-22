@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { AtomicFs, ProcessLock } from "@dotfiles/platform";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Fiber, Layer, Result } from "effect";
@@ -81,6 +83,63 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
             true,
           );
           expect(yield* listActiveClaims(dir)).toEqual([]);
+        } finally {
+          removeTempDir(dir);
+        }
+      }).pipe(Effect.provide(ClaimsLayer)),
+    ));
+
+  test("a claim file that holds no claim counts as free", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = makeTempDir("dotfiles-claims-unreadable-");
+        try {
+          yield* TestClock.setTime(Date.parse("2026-11-29T12:00:00Z"));
+          for (const text of ["{", "null", '{"who":"thread-a"}']) {
+            fs.writeFileSync(path.join(dir, "windows-pull.json"), text);
+            expect(yield* listActiveClaims(dir)).toEqual([]);
+            const taken = yield* takeClaim({
+              claimsDir: dir,
+              name: "windows-pull",
+              who: "thread-b",
+              hours: 1,
+            });
+            expect(taken.who).toBe("thread-b");
+          }
+        } finally {
+          removeTempDir(dir);
+        }
+      }).pipe(Effect.provide(ClaimsLayer)),
+    ));
+
+  test("a claim with a field this version does not know is still held", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = makeTempDir("dotfiles-claims-newer-");
+        try {
+          yield* TestClock.setTime(Date.parse("2026-11-29T12:00:00Z"));
+          fs.writeFileSync(
+            path.join(dir, "windows-pull.json"),
+            JSON.stringify({
+              who: "thread-a",
+              since: "2026-11-29T11:00:00Z",
+              until: "2026-11-29T13:00:00Z",
+              machine: "laptop",
+            }),
+          );
+          const taken = yield* Effect.result(
+            takeClaim({
+              claimsDir: dir,
+              name: "windows-pull",
+              who: "thread-b",
+            }),
+          );
+          expect(
+            Result.isFailure(taken) ? taken.failure._tag : "taken by thread-b",
+          ).toBe("ClaimConflictError");
+          expect(
+            (yield* listActiveClaims(dir)).map(({ record }) => record.who),
+          ).toEqual(["thread-a"]);
         } finally {
           removeTempDir(dir);
         }

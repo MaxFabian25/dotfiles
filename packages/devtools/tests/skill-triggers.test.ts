@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Result } from "effect";
 import type { CliIo, SkillTriggerRunResult } from "../src/index.ts";
 import {
@@ -333,7 +334,7 @@ describe("readSessionModel and measureSkillTriggers", () => {
             neg_hit: 1,
             neg_n: 2,
           });
-          const rawRows: unknown = JSON.parse(
+          const rawRows: unknown = decodeJson(
             fs.readFileSync(outPath, "utf-8"),
           );
           expect(Array.isArray(rawRows)).toBe(true);

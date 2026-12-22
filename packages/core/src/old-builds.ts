@@ -41,13 +41,15 @@ const InstallRecordSchema = Schema.StructWithRest(
 
 const NotesSchema = Schema.Record(Schema.String, Schema.Unknown);
 
-const decodeCatalog = Schema.decodeUnknownOption(CatalogSchema, {
-  onExcessProperty: "error",
-});
-const decodeInstallRecord = Schema.decodeUnknownOption(InstallRecordSchema, {
-  onExcessProperty: "error",
-});
-const decodeNotes = Schema.decodeUnknownOption(NotesSchema, {
+const decodeCatalog = Schema.decodeOption(
+  Schema.fromJsonString(CatalogSchema),
+  { onExcessProperty: "error" },
+);
+const decodeInstallRecord = Schema.decodeOption(
+  Schema.fromJsonString(InstallRecordSchema),
+  { onExcessProperty: "error" },
+);
+const decodeNotes = Schema.decodeOption(Schema.fromJsonString(NotesSchema), {
   onExcessProperty: "error",
 });
 
@@ -116,18 +118,15 @@ export function builds(claudeHome: string): Array<string> {
   return found;
 }
 
-function readJson(file: string): unknown {
-  return JSON.parse(fs.readFileSync(file, "utf8"));
-}
-
 /** The builds a new session can load: each one the catalog offers, in both trees' spelling of its version, and each
  * one Claude Code's install record names at any scope. Null when either file cannot be read as expected. */
 function current(claudeHome: string): ReadonlySet<string> | null {
   try {
     const catalog = Option.getOrNull(
       decodeCatalog(
-        readJson(
+        fs.readFileSync(
           path.join(claudeHome, CATALOG, ".claude-plugin", "marketplace.json"),
+          "utf8",
         ),
       ),
     );
@@ -138,7 +137,9 @@ function current(claudeHome: string): ReadonlySet<string> | null {
     );
     const record = Option.getOrNull(
       decodeInstallRecord(
-        fs.existsSync(recordPath) ? readJson(recordPath) : { plugins: {} },
+        fs.existsSync(recordPath)
+          ? fs.readFileSync(recordPath, "utf8")
+          : '{"plugins":{}}',
       ),
     );
     if (catalog === null || record === null) {
@@ -200,7 +201,10 @@ function sweep(
   }
   let noted: Readonly<Record<string, unknown>> = {};
   try {
-    noted = Option.getOrElse(decodeNotes(readJson(notes)), () => ({}));
+    noted = Option.getOrElse(
+      decodeNotes(fs.readFileSync(notes, "utf8")),
+      () => ({}),
+    );
   } catch {
     // A missing or unreadable note file notes each build anew.
   }

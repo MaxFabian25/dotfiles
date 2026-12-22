@@ -6,6 +6,7 @@ import {
   nativeCliEnvironment,
   readUtf8Strict,
 } from "@dotfiles/core";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
 import type { CliIo } from "./stream-lines.ts";
 import {
@@ -469,7 +470,7 @@ export class AccountSkillClient {
       }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(trimmed);
+        parsed = decodeJson(trimmed);
       } catch {
         continue;
       }

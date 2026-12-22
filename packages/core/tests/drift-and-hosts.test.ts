@@ -1069,7 +1069,7 @@ process.exit(1);
               { key: wildcard, kind: "incomplete" },
             ]);
             expect(malformed.blocked[0]?.cause?.reason).toContain(
-              "JSON Parse error",
+              "Expected a valid JSON string",
             );
           }),
         ),

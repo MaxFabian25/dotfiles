@@ -2,7 +2,11 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as posixPath from "node:path/posix";
-import { encodeCanonicalJson, extractTar } from "@dotfiles/platform";
+import {
+  decodeJson,
+  encodeCanonicalJson,
+  extractTar,
+} from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import {
   EntrySource,
@@ -168,7 +172,7 @@ function readUtf8(filePath: string): string {
 }
 
 function readJsonRecord(filePath: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(readUtf8(filePath));
+  const parsed: unknown = decodeJson(readUtf8(filePath));
   if (!isPlainRecord(parsed)) {
     throw new BuildError({ message: `Expected JSON object in ${filePath}` });
   }

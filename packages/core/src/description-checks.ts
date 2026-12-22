@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Result, Schema } from "effect";
 import {
   ALL_HOSTS,
@@ -823,7 +824,7 @@ export function collectReplacementIdentities(
 export function loadOverlayExceptions(
   filePath: string,
 ): Readonly<Record<string, OverlayException>> {
-  const raw: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const raw: unknown = decodeJson(fs.readFileSync(filePath, "utf8"));
   const decoded = decodeOverlayExceptionsFile(raw);
   if (Result.isFailure(decoded)) {
     throw new Error(

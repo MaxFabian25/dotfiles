@@ -151,6 +151,10 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
           );
           expect(fs.existsSync(`${lockPath}.holder`)).toBe(false);
           expect(yield* lock.holder(lockPath)).toBeNull();
+          for (const note of ["{", "null", '{"pid":1}']) {
+            fs.writeFileSync(`${lockPath}.holder`, note);
+            expect(yield* lock.holder(lockPath)).toBeNull();
+          }
           fs.writeFileSync(
             `${lockPath}.holder`,
             JSON.stringify({

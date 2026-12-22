@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import {
   ConfigurationItem,
@@ -331,7 +332,7 @@ function scanOpencodeSkillIds(root: string): Set<string> {
 function readHiddenMcpTools(
   filtersPath: string,
 ): Record<string, Array<string>> {
-  const parsed: unknown = JSON.parse(fs.readFileSync(filtersPath, "utf8"));
+  const parsed: unknown = decodeJson(fs.readFileSync(filtersPath, "utf8"));
   const rules = isPlainRecord(parsed) ? parsed["claude_deny_rules"] : null;
   if (!Array.isArray(rules)) {
     throw new ProjectionError({
@@ -401,7 +402,7 @@ function loadHookTableFromPrivateRepo(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(tablePath, "utf8"));
+    parsed = decodeJson(fs.readFileSync(tablePath, "utf8"));
   } catch (error) {
     throw new ProjectionError({
       message: `Cannot parse ${tablePath}: ${errorMessage(error)}`,
@@ -808,7 +809,7 @@ function buildOpencodeGuards(
     }
   } else {
     const hooksPath = path.join(antigravitySource, "hooks.json");
-    const rawHooks: unknown = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+    const rawHooks: unknown = decodeJson(fs.readFileSync(hooksPath, "utf8"));
     if (!isPlainRecord(rawHooks)) {
       throw new ProjectionError({
         message:
@@ -1579,7 +1580,7 @@ export function planProjection(options: {
       "mcp-tool-filters",
       "filters.json",
     );
-    const filtersParsed: unknown = JSON.parse(
+    const filtersParsed: unknown = decodeJson(
       fs.readFileSync(filtersPath, "utf8"),
     );
     const excluded = isPlainRecord(filtersParsed)
@@ -1647,7 +1648,7 @@ export function planProjection(options: {
             "Antigravity hooks require config/agent-env/hooks-table.json or config/antigravity/hooks.json",
         });
       }
-      const rawHooks: unknown = JSON.parse(
+      const rawHooks: unknown = decodeJson(
         fs.readFileSync(legacyHooksPath, "utf8"),
       );
       if (

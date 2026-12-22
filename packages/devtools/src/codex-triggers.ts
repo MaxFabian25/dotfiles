@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
 import type { CliIo } from "./stream-lines.ts";
 import {
@@ -151,7 +152,7 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
           }
           let parsed: unknown;
           try {
-            parsed = JSON.parse(next.value);
+            parsed = decodeJson(next.value);
           } catch {
             continue;
           }
@@ -229,7 +230,7 @@ export const measureCodexTriggers = Effect.fn("measureCodexTriggers")(
     const workers = options.workers ?? 4;
     const rawJson: unknown = yield* Effect.try({
       try: (): unknown =>
-        JSON.parse(fs.readFileSync(options.queriesPath, "utf-8")),
+        decodeJson(fs.readFileSync(options.queriesPath, "utf-8")),
       catch: (error) =>
         new CodexTriggerError({
           message: `Cannot read queries ${options.queriesPath}: ${error instanceof Error ? error.message : String(error)}`,

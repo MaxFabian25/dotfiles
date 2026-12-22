@@ -1,7 +1,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { writeAtomicFileSync } from "@dotfiles/platform";
+import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
 import { compareCodeUnits, escapeJsonNonAscii } from "./host-state.ts";
 import {
@@ -128,7 +128,7 @@ type Known = Readonly<Record<string, ReadonlyArray<string>>>;
 function readRecord(record: string): Known {
   let raw: unknown;
   try {
-    raw = JSON.parse(utf8(new Uint8Array(fs.readFileSync(record))));
+    raw = decodeJson(utf8(new Uint8Array(fs.readFileSync(record))));
   } catch (error) {
     if (errorCodeOf(error) === "ENOENT") {
       return {};

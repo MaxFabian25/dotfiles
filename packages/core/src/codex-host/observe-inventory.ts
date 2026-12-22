@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect } from "effect";
 import {
   UnreadError,
@@ -96,7 +97,7 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
       Effect.tap((stdout) =>
         Effect.try({
           try: () => {
-            const parsed: unknown = JSON.parse(stdout);
+            const parsed: unknown = decodeJson(stdout);
             if (
               !isPlainRecord(parsed) ||
               !Array.isArray(parsed["installed"]) ||

@@ -40,9 +40,15 @@ export type ClaimError =
   | ProcessLockError
   | CanonicalJsonError;
 
-const decodeClaimRecord = Schema.decodeUnknownEffect(ClaimRecordSchema, {
-  onExcessProperty: "error",
-});
+// A claim with a field this version does not know is still held. Refusing the field would show the claim as free.
+const decodeClaimRecord = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.StructWithRest(ClaimRecordSchema, [
+      Schema.Record(Schema.String, Schema.Unknown),
+    ]),
+  ),
+  { onExcessProperty: "error" },
+);
 
 function validateClaimName(
   name: string,
@@ -97,15 +103,7 @@ const readActiveClaim = Effect.fn("readActiveClaim")(function* (
     return null;
   }
   const nowMs = yield* Clock.currentTimeMillis;
-  const text = new TextDecoder().decode(raw);
-  const parsed = yield* Effect.try({
-    try: (): unknown => JSON.parse(text),
-    catch: () => null,
-  }).pipe(Effect.orElseSucceed(() => null));
-  if (parsed === null) {
-    return null;
-  }
-  const record = yield* decodeClaimRecord(parsed).pipe(
+  const record = yield* decodeClaimRecord(new TextDecoder().decode(raw)).pipe(
     Effect.orElseSucceed(() => null),
   );
   if (record === null || isExpired(record, nowMs)) {

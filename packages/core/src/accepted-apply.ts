@@ -6,7 +6,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { writeAtomicFileSync } from "@dotfiles/platform";
+import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
 import { Schema } from "effect";
 import {
   digestOf,
@@ -1780,7 +1780,7 @@ export class AcceptedApply {
       "marketplaces",
       "codex-aligned",
     );
-    const parsed: unknown = JSON.parse(
+    const parsed: unknown = decodeJson(
       fs.readFileSync(
         path.join(directory, ".claude-plugin", "marketplace.json"),
         "utf8",

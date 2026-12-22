@@ -1,4 +1,5 @@
 import { Context, Duration, Effect, Layer, Predicate, Schema } from "effect";
+import { decodeJson } from "./json-text.ts";
 
 export class CdpError extends Schema.TaggedError<
   CdpError,
@@ -119,7 +120,7 @@ const connectWebSocket = (wsUrl: string): Effect.Effect<CdpSession, CdpError> =>
       }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(event.data);
+        parsed = decodeJson(event.data);
       } catch {
         return;
       }

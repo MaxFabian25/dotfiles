@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Schema } from "effect";
 import { isPlainRecord, toPosixPath } from "./host-state.ts";
 import type { Platform } from "./host-state.ts";
@@ -570,7 +571,7 @@ export function mergeHookSettings(options: {
       message: "Existing hook settings document has invalid hooks shape",
     });
   }
-  const clonedRaw: unknown = JSON.parse(JSON.stringify(current));
+  const clonedRaw: unknown = decodeJson(JSON.stringify(current));
   const result: Record<string, unknown> = isPlainRecord(clonedRaw)
     ? clonedRaw
     : {};
@@ -642,7 +643,7 @@ export function mergeHookSettings(options: {
       const wJson = wantedJson[i];
       const wGroup = wantedGroups[i];
       if (wJson !== undefined && wGroup !== undefined && !keptJson.has(wJson)) {
-        const parsedRaw: unknown = JSON.parse(wJson);
+        const parsedRaw: unknown = decodeJson(wJson);
         if (isPlainRecord(parsedRaw)) {
           kept.push(parsedRaw);
           keptJson.add(wJson);

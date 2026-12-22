@@ -394,9 +394,10 @@ const LockHolderSchema = Schema.Struct({
  * module's withLock(..., { record }) write the same note, so either engine names the other. */
 export type LockHolder = typeof LockHolderSchema.Type;
 
-const decodeLockHolder = Schema.decodeUnknownOption(LockHolderSchema, {
-  onExcessProperty: "error",
-});
+const decodeLockHolder = Schema.decodeOption(
+  Schema.fromJsonString(LockHolderSchema),
+  { onExcessProperty: "error" },
+);
 
 function holderNote(lockPath: string): string {
   return `${path.resolve(lockPath)}.holder`;
@@ -481,13 +482,13 @@ export function lockFree(rawLockPath: string): boolean {
 }
 
 function lockHolder(lockPath: string): LockHolder | null {
-  let raw: unknown;
+  let note: string;
   try {
-    raw = JSON.parse(fs.readFileSync(holderNote(lockPath), "utf8"));
+    note = fs.readFileSync(holderNote(lockPath), "utf8");
   } catch {
     return null;
   }
-  const holder = Option.getOrNull(decodeLockHolder(raw));
+  const holder = Option.getOrNull(decodeLockHolder(note));
   return holder !== null && processRunning(holder.pid, holder.procStart)
     ? holder
     : null;

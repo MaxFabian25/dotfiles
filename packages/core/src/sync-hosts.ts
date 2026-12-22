@@ -4,7 +4,7 @@
 // so a --candidate run meets what a pull would meet.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { LockHeldError } from "@dotfiles/platform";
+import { decodeJson, LockHeldError } from "@dotfiles/platform";
 import type { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { AcceptedApply, ApplyError, HeldMoveError } from "./accepted-apply.ts";
@@ -181,7 +181,7 @@ function claudeUpdateOutcome(output: string): string | null {
   }
   for (const candidate of candidates) {
     try {
-      const parsed: unknown = JSON.parse(candidate);
+      const parsed: unknown = decodeJson(candidate);
       if (
         isPlainRecord(parsed) &&
         typeof parsed["updateOutcome"] === "string"
@@ -475,7 +475,7 @@ class HostSteps {
     }
     const text = utf8(fs.readFileSync(file));
     const parsed: unknown =
-      host === "codex" ? Bun.TOML.parse(text) : JSON.parse(text);
+      host === "codex" ? Bun.TOML.parse(text) : decodeJson(text);
     const table = isPlainRecord(parsed)
       ? parsed[host === "codex" ? "plugins" : "enabledPlugins"]
       : undefined;

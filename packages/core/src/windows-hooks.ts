@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { isPlainRecord } from "./host-state.ts";
 import { deliverHomeFiles, HomeFilesError } from "./home-files.ts";
@@ -98,7 +99,7 @@ export function renderRegistrations(source: Json, home: string): Json {
     drive === null
       ? native
       : `/mnt/${(drive[1] ?? "").toLowerCase()}/${(drive[2] ?? "").replace(/\/+$/u, "")}`;
-  const parsed: unknown = JSON.parse(
+  const parsed: unknown = decodeJson(
     JSON.stringify(source)
       .replaceAll("{home}", native)
       .replaceAll("{wsl_home}", wsl),
@@ -171,7 +172,7 @@ export function mergeHooks(
 
 function parseJson(text: string, where: string): Json {
   try {
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = decodeJson(text);
     return parsed;
   } catch (error) {
     throw new HomeFilesError({

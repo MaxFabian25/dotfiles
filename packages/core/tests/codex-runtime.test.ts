@@ -794,6 +794,10 @@ function pack(members: ReadonlyArray<Member>): Uint8Array {
     }
   }
   parts.push(new Uint8Array(1024));
+  return compress(parts);
+}
+
+function compress(parts: ReadonlyArray<Uint8Array>): Uint8Array {
   const compressed = Bun.spawnSync(["xz", "--compress", "--stdout"], {
     stdin: Buffer.concat(parts),
   });
@@ -942,7 +946,10 @@ class Server {
 
   // A pin to an archive whose tree no review could derive, as Python's test pins one with a tree of zeros.
   archive(version: string, members: ReadonlyArray<Member>): RuntimePin {
-    const data = pack(members);
+    return this.bytes(version, pack(members));
+  }
+
+  bytes(version: string, data: Uint8Array): RuntimePin {
     const url = `${ORIGIN}${version}/codex-primary-runtime-linux-x64-${version}.tar.xz`;
     this.files.set(url, data);
     return {
@@ -1503,6 +1510,48 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
       expect(await refused(home, pin, server)).toEqual({
         tag: "CodexRuntimeError",
         message: reason(home),
+      });
+      expect(exists(home.bundle)).toBe(false);
+      expect(exists(home.work)).toBe(false);
+    }
+  });
+
+  test("a damaged archive is refused with tarfile's reason, and nothing is swapped in", async () => {
+    const file = `${ROOT}/runtime.json`;
+    const header = tarHeader(file, "0", 1000, 0o644, "");
+    const flipped = Uint8Array.from(header);
+    flipped[0] = 0x21;
+    const noRecord = Buffer.from("not a record");
+    const cases: ReadonlyArray<readonly [Uint8Array, string]> = [
+      [Buffer.from("not xz"), "invalid compressed data"],
+      [compress([]), "empty file"],
+      [compress([header.subarray(0, 100)]), "truncated header"],
+      [compress([flipped]), "bad checksum"],
+      [
+        compress([
+          tarHeader("pax", "x", noRecord.length, 0o644, ""),
+          padded(noRecord),
+        ]),
+        "invalid header",
+      ],
+      // The member that a long name belongs to is cut off.
+      [
+        compress([
+          tarHeader("long", "L", file.length, 0o644, ""),
+          padded(Buffer.from(file)),
+          header.subarray(0, 100),
+        ]),
+        "truncated header",
+      ],
+      [compress([header, new Uint8Array(100)]), "unexpected end of data"],
+    ];
+    for (const [data, reason] of cases) {
+      const home = makeHome();
+      const server = new Server();
+      const pin = server.bytes("26.1.1", data);
+      expect(await refused(home, pin, server)).toEqual({
+        tag: "CodexRuntimeError",
+        message: `archive.tar.xz: ${reason}`,
       });
       expect(exists(home.bundle)).toBe(false);
       expect(exists(home.work)).toBe(false);
