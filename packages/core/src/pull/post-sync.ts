@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { runTree, writeAtomicFileSync } from "@dotfiles/platform";
+import { decodeJson, runTree, writeAtomicFileSync } from "@dotfiles/platform";
 import { DateTime, Effect, Result, Schema } from "effect";
 import { syncAgentBun } from "../agent-bun.ts";
 import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
@@ -564,7 +564,7 @@ export const writeAppliedReceipt = Effect.fn("writeAppliedReceipt")(function* (
   const receipt = path.join(state, "last-applied.json");
   const before = yield* contents(receipt);
   const previous = yield* Effect.try({
-    try: (): unknown => (before === null ? {} : JSON.parse(utf8(before))),
+    try: (): unknown => (before === null ? {} : decodeJson(utf8(before))),
     catch: (error) =>
       new PullError({ message: `${receipt}: ${osErrorText(error)}` }),
   });

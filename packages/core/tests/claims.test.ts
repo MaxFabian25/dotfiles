@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { AtomicFs, ProcessLock } from "@dotfiles/platform";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Fiber, Layer, Result } from "effect";
@@ -81,6 +83,29 @@ describe("claims (kernel ProcessLock + TestClock)", () => {
             true,
           );
           expect(yield* listActiveClaims(dir)).toEqual([]);
+        } finally {
+          removeTempDir(dir);
+        }
+      }).pipe(Effect.provide(ClaimsLayer)),
+    ));
+
+  test("a claim file that holds no claim counts as free", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dir = makeTempDir("dotfiles-claims-unreadable-");
+        try {
+          yield* TestClock.setTime(Date.parse("2026-11-29T12:00:00Z"));
+          for (const text of ["{", "null", '{"who":"thread-a"}']) {
+            fs.writeFileSync(path.join(dir, "windows-pull.json"), text);
+            expect(yield* listActiveClaims(dir)).toEqual([]);
+            const taken = yield* takeClaim({
+              claimsDir: dir,
+              name: "windows-pull",
+              who: "thread-b",
+              hours: 1,
+            });
+            expect(taken.who).toBe("thread-b");
+          }
         } finally {
           removeTempDir(dir);
         }

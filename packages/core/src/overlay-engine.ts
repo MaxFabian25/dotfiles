@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as posixPath from "node:path/posix";
+import { decodeJson } from "@dotfiles/platform";
 import { Schema } from "effect";
 import { compileForbidRegex } from "./description-toml.ts";
 import {
@@ -310,7 +311,7 @@ export function transformPolicyText(
   allow = true,
 ): string | null {
   const before = parseYamlRecord(text ?? "", "Skill sidecar must be a mapping");
-  const clonedRaw: unknown = JSON.parse(JSON.stringify(before));
+  const clonedRaw: unknown = decodeJson(JSON.stringify(before));
   const expected: Record<string, unknown> = isPlainRecord(clonedRaw)
     ? clonedRaw
     : {};
@@ -646,7 +647,7 @@ export function discoverOverlaySkillPaths(
   ]) {
     const manifestPath = path.join(resolvedRoot, ...rel.split("/"));
     if (fs.existsSync(manifestPath) && fs.statSync(manifestPath).isFile()) {
-      const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      const parsed: unknown = decodeJson(fs.readFileSync(manifestPath, "utf8"));
       if (isPlainRecord(parsed) && parsed["skills"] !== undefined) {
         const rawSkills = parsed["skills"];
         if (typeof rawSkills === "string") {
@@ -852,7 +853,7 @@ function exportedPolicies(
   if (!fs.existsSync(receiptPath) || !fs.statSync(receiptPath).isFile()) {
     return {};
   }
-  const parsed: unknown = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+  const parsed: unknown = decodeJson(fs.readFileSync(receiptPath, "utf8"));
   if (!isPlainRecord(parsed)) {
     return {};
   }

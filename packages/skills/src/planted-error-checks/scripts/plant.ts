@@ -12,6 +12,7 @@ import {
   Schema,
 } from "effect";
 import { runScript, splitLines, Stdio } from "../../lib/cli.ts";
+import { decodeJson } from "../../lib/json.ts";
 import type { GroupMemory } from "./memory.ts";
 import { groupMemory } from "./memory.ts";
 
@@ -264,7 +265,7 @@ export const load = (file: string) =>
         new PlantError({ message: `${file}: ${message(error)}` }),
     });
     const parsed = yield* Effect.try({
-      try: (): unknown => JSON.parse(text),
+      try: (): unknown => decodeJson(text),
       catch: (error) =>
         new PlantError({ message: `${file}: ${message(error)}` }),
     });

@@ -433,7 +433,9 @@ export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
     if (exists(report)) {
       const found = loads(decodeUtf8Sig(fs.readFileSync(report)));
       if (!isDict(found)) {
-        throw new TypeError("result.json holds no object");
+        return yield* new ScriptExit({
+          message: `${PROG}: result.json holds no object`,
+        });
       }
       result = found;
     } else {

@@ -9,7 +9,7 @@
 // them.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { writeAtomicFileSync } from "@dotfiles/platform";
+import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect } from "effect";
 import { copyTree, failureText } from "./sync-files.ts";
 import type { AcceptedRecord } from "./accepted-installations.ts";
@@ -135,7 +135,7 @@ function copied(
   if (data === null) {
     return null;
   }
-  const record: unknown = JSON.parse(new TextDecoder().decode(data));
+  const record: unknown = decodeJson(new TextDecoder().decode(data));
   if (
     !isPlainRecord(record) ||
     record["schema"] !== 1 ||
@@ -221,7 +221,7 @@ function nativeTree(
     if (data === null) {
       return null;
     }
-    const catalog: unknown = JSON.parse(new TextDecoder().decode(data));
+    const catalog: unknown = decodeJson(new TextDecoder().decode(data));
     const plugins =
       isPlainRecord(catalog) && Array.isArray(catalog["plugins"])
         ? catalog["plugins"]

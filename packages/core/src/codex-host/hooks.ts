@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { readUtf8Strict } from "../host-observation.ts";
 import { errorMessage, isPlainRecord } from "../host-state.ts";
 
@@ -41,7 +42,7 @@ export function pluginHookKeys(
   if (!fs.existsSync(hooksFile) || !fs.statSync(hooksFile).isFile()) {
     return new Set();
   }
-  const parsed: unknown = JSON.parse(readUtf8Strict(hooksFile));
+  const parsed: unknown = decodeJson(readUtf8Strict(hooksFile));
   if (!isPlainRecord(parsed)) {
     throw new TypeError("hooks.json must be a JSON object");
   }
@@ -56,7 +57,7 @@ function fileHookKeys(source: string): Set<string> | string | null {
     return null;
   }
   try {
-    const parsed: unknown = JSON.parse(readUtf8Strict(source));
+    const parsed: unknown = decodeJson(readUtf8Strict(source));
     if (!isPlainRecord(parsed)) {
       throw new TypeError("hooks.json must be a JSON object");
     }

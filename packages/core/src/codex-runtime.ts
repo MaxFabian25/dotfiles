@@ -177,18 +177,26 @@ const decodeRuntimeJson = Schema.decodeUnknownResult(RuntimeJson, {
 });
 
 const INTEGER = /^-?\d+$/u;
-
-// JSON as Python's json.loads reads it: integers keep every digit, and a UTF-8 BOM is dropped.
-function parsePythonJson(data: Uint8Array): unknown {
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
-  return JSON.parse(
-    text,
-    (_key: string, value: unknown, context?: { readonly source?: string }) =>
+const decodePythonJson = Schema.decodeSync(
+  Schema.fromJsonString(Schema.Unknown, {
+    reviver: (
+      _key: string,
+      value: unknown,
+      context?: { readonly source?: string },
+    ) =>
       typeof value === "number" &&
       context?.source !== undefined &&
       INTEGER.test(context.source)
         ? BigInt(context.source)
         : value,
+  }),
+  { onExcessProperty: "error" },
+);
+
+// JSON as Python's json.loads reads it: integers keep every digit, and a UTF-8 BOM is dropped.
+function parsePythonJson(data: Uint8Array): unknown {
+  return decodePythonJson(
+    new TextDecoder("utf-8", { fatal: true }).decode(data),
   );
 }
 
@@ -942,7 +950,10 @@ function sayToStdout(line: string): void {
   process.stdout.write(`${line}\n`);
 }
 
-class Interrupted extends Data.TaggedError("Interrupted")<{}> {}
+class Interrupted extends Schema.TaggedError<
+  Interrupted,
+  { readonly brand: unique symbol }
+>()("Interrupted", {}) {}
 
 function checkSignal(signal: AbortSignal): void {
   if (signal.aborted) {
@@ -1838,16 +1849,24 @@ function blocks(size: number): number {
 }
 
 // tarfile's ReadError and HeaderError, which _extract reports as `archive.tar.xz: <text>`.
-class TarError extends Data.TaggedError("TarError")<{
-  readonly message: string;
-}> {}
+class TarError extends Schema.TaggedError<
+  TarError,
+  { readonly brand: unique symbol }
+>()("TarError", { message: Schema.String }) {}
 
-type HeaderProblem = "empty" | "truncated" | "end" | "invalid" | "subsequent";
-
-class HeaderError extends Data.TaggedError("HeaderError")<{
-  readonly problem: HeaderProblem;
-  readonly message: string;
-}> {}
+class HeaderError extends Schema.TaggedError<
+  HeaderError,
+  { readonly brand: unique symbol }
+>()("HeaderError", {
+  problem: Schema.Literals([
+    "empty",
+    "truncated",
+    "end",
+    "invalid",
+    "subsequent",
+  ]),
+  message: Schema.String,
+}) {}
 
 // Bytes from a stream, taken in exact counts.
 class ByteStream {
@@ -2372,9 +2391,10 @@ function within(target: string, root: string): boolean {
   return target === root || target.startsWith(`${root}/`);
 }
 
-class FilterError extends Data.TaggedError("FilterError")<{
-  readonly message: string;
-}> {}
+class FilterError extends Schema.TaggedError<
+  FilterError,
+  { readonly brand: unique symbol }
+>()("FilterError", { message: Schema.String }) {}
 
 // tarfile.data_filter for a file, folder or link member: the name in the destination, the link's normalised
 // target, and a file's mode with no high bits, no group or other write, and owner read and write.

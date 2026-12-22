@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { CommandRunner } from "@dotfiles/platform";
+import { CommandRunner, decodeJson } from "@dotfiles/platform";
 import type { DigestCache, SnapshotOptions } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import {
@@ -117,7 +117,7 @@ export function skillPaths(rootDir: string): ReadonlyMap<string, string> {
   ]) {
     const manifestPath = path.join(rootDir, manifestRel);
     if (fs.existsSync(manifestPath) && fs.statSync(manifestPath).isFile()) {
-      const data: unknown = JSON.parse(readUtf8Strict(manifestPath));
+      const data: unknown = decodeJson(readUtf8Strict(manifestPath));
       if (isPlainRecord(data)) {
         const rawSkills = data["skills"];
         if (typeof rawSkills === "string" && rawSkills.length > 0) {

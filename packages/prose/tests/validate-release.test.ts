@@ -118,19 +118,21 @@ const run = (args: ReadonlyArray<string>) => {
   };
 };
 
-const decodeReport = Schema.decodeUnknownSync(
-  Schema.Struct({
-    schema_version: Schema.Literal(1),
-    checks_passed: Schema.Boolean,
-    findings: Schema.Array(
-      Schema.Struct({
-        code: Schema.String,
-        path: Schema.String,
-        message: Schema.String,
-        line: Schema.optionalKey(Schema.Int),
-      }),
-    ),
-  }),
+const decodeReport = Schema.decodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      schema_version: Schema.Literal(1),
+      checks_passed: Schema.Boolean,
+      findings: Schema.Array(
+        Schema.Struct({
+          code: Schema.String,
+          path: Schema.String,
+          message: Schema.String,
+          line: Schema.optionalKey(Schema.Int),
+        }),
+      ),
+    }),
+  ),
   { onExcessProperty: "error" },
 );
 
@@ -502,7 +504,7 @@ describe("validate-release", () => {
     Effect.sync(() => {
       const completed = run(["--source", path.join(ROOT, "plugin"), "--json"]);
       expect(completed.exitCode).toBe(0);
-      expect(JSON.parse(completed.stdout)).toEqual({
+      expect(decodeReport(completed.stdout)).toEqual({
         schema_version: 1,
         checks_passed: true,
         findings: [],
@@ -638,7 +640,7 @@ describe("validate-release", () => {
         const relative = ".codex-plugin/plugin.json";
         writeText(path.join(root, relative), contents);
         const completed = run(["--source", root, "--json"]);
-        const payload = decodeReport(JSON.parse(completed.stdout));
+        const payload = decodeReport(completed.stdout);
         expect(completed.exitCode).not.toBe(0);
         expect(payload.checks_passed).toBe(false);
         expect(

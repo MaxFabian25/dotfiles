@@ -12,6 +12,7 @@ import {
   Schema,
 } from "effect";
 import { runScript, Stdio, splitLines } from "../../lib/cli.ts";
+import { decodeJson } from "../../lib/json.ts";
 import {
   numberValue,
   parseArgs,
@@ -55,7 +56,7 @@ const parse = (text: unknown): unknown => {
   if (!Predicate.isString(text)) {
     throw new TypeError("the JSON object must be str");
   }
-  return JSON.parse(text);
+  return decodeJson(text);
 };
 
 // The value an eval returned, from plain output or one JSON response, or undefined when it holds none.

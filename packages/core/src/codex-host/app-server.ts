@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { UnreadError } from "../host-observation.ts";
 import {
@@ -226,7 +227,7 @@ export function withCodexAppServerSessionEffect<T>(options: {
               }
               let msg: unknown;
               try {
-                msg = JSON.parse(line);
+                msg = decodeJson(line);
               } catch {
                 continue;
               }

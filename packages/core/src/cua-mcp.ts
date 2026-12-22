@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { CUA_WRAPPER } from "./configuration.ts";
 import { DeviceRoots, isPlainRecord } from "./host-state.ts";
@@ -151,7 +152,7 @@ function rewritten(
   const text = utf8(data);
   let document: unknown;
   if (syntax === "json") {
-    document = text.trim() === "" ? {} : JSON.parse(text);
+    document = text.trim() === "" ? {} : decodeJson(text);
   } else {
     document = Bun.TOML.parse(text);
   }

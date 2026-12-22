@@ -89,19 +89,27 @@ export function encodeStrictUtf8(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
 
-/** Parse JSON natively while preserving integers outside Number.isSafeInteger as bigint. */
+const decodeExactJson = Schema.decodeSync(
+  Schema.fromJsonString(Schema.Unknown, {
+    reviver: (
+      _key: string,
+      value: unknown,
+      context?: { readonly source?: string },
+    ) =>
+      typeof value === "number" &&
+      !Number.isSafeInteger(value) &&
+      context?.source !== undefined &&
+      INTEGER_RE.test(context.source)
+        ? BigInt(context.source)
+        : value,
+  }),
+  { onExcessProperty: "error" },
+);
+
+/** Parse JSON while preserving integers outside Number.isSafeInteger as bigint. */
 export function parseJson(text: string): unknown {
   try {
-    return JSON.parse(
-      text,
-      (_key: string, value: unknown, context?: { readonly source?: string }) =>
-        typeof value === "number" &&
-        !Number.isSafeInteger(value) &&
-        context?.source !== undefined &&
-        INTEGER_RE.test(context.source)
-          ? BigInt(context.source)
-          : value,
-    );
+    return decodeExactJson(text);
   } catch (error) {
     throw new JsonParseError({
       message: error instanceof Error ? error.message : String(error),

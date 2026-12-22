@@ -1,5 +1,6 @@
 // Python's ways of writing values as text, so that the ported scripts print the lines their Python versions did.
 import { Option, Predicate } from "effect";
+import { decodeJson } from "../../lib/json.ts";
 
 // json.loads that gives none for text it cannot read, and with loose for json.loads(text, strict=False).
 export const parseJson = (
@@ -7,7 +8,7 @@ export const parseJson = (
   loose = false,
 ): Option.Option<unknown> => {
   try {
-    const value: unknown = loose ? parseJsonLoose(text) : JSON.parse(text);
+    const value: unknown = loose ? parseJsonLoose(text) : decodeJson(text);
     return Option.some(value);
   } catch {
     return Option.none();
@@ -192,7 +193,7 @@ export const pyJsonDumps = (value: unknown): string => {
 // json.loads(text, strict=False): control characters may stand raw inside strings.
 export const parseJsonLoose = (text: string): unknown => {
   try {
-    return JSON.parse(text);
+    return decodeJson(text);
   } catch (error) {
     let inString = false;
     let escaped = false;
@@ -218,6 +219,6 @@ export const parseJsonLoose = (text: string): unknown => {
     if (out === text) {
       throw error;
     }
-    return JSON.parse(out);
+    return decodeJson(out);
   }
 };

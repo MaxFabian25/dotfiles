@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Option, Schema } from "effect";
 import { ConfigurationItem, desiredConfigurations } from "./configuration.ts";
 import type { FieldEntry, FieldPath } from "./configuration.ts";
@@ -1868,7 +1869,7 @@ export function digestOf(value: FactValue | null): string {
 
 function parseJson(text: string, where: string): unknown {
   try {
-    return JSON.parse(text);
+    return decodeJson(text);
   } catch (error) {
     throw new ReadError({ message: `${where}: ${errorMessage(error)}` });
   }

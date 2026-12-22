@@ -508,6 +508,18 @@ test("Windows that reports no temp folder ends the run with exit 1", async () =>
   expect(done.calls).toHaveLength(1);
 });
 
+test("a result that is no object ends the run with exit 1, saves nothing and leaves no job folder", async () => {
+  const saved = path.join(base, "saved.xlsx");
+  const done = await excel([book, "--save", saved], {
+    script: job({ "out.xlsx": "PK", "result.json": "[1]" }),
+  });
+  expect(done.status).toBe(1);
+  expect(done.out).toBe("");
+  expect(done.err).toBe("excel.mjs: result.json holds no object\n");
+  expect(fs.existsSync(saved)).toBe(false);
+  expect(fs.existsSync(path.join(done.temp, jobName(done.calls)))).toBe(false);
+});
+
 test("abbreviations and --name=value reach the job as their options", async () => {
   let spec = "";
   const done = await excel(

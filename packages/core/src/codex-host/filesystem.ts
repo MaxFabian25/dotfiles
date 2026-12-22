@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
 import {
   UnreadError,
   readUtf8Strict,
@@ -111,7 +112,7 @@ export function readJsonRecordSafe(filePath: string):
       readonly error: unknown;
     } {
   try {
-    const parsed: unknown = JSON.parse(readUtf8Strict(filePath));
+    const parsed: unknown = decodeJson(readUtf8Strict(filePath));
     return { ok: true, data: isPlainRecord(parsed) ? parsed : {} };
   } catch (error) {
     return { ok: false, error };
@@ -152,7 +153,7 @@ export function readFetchedRevision(recordPath: string):
       readonly error: string;
     } {
   try {
-    const raw: unknown = JSON.parse(readUtf8Strict(recordPath));
+    const raw: unknown = decodeJson(readUtf8Strict(recordPath));
     const parsed = isPlainRecord(raw)
       ? parseCommit(raw["revision"])
       : undefined;

@@ -19,6 +19,7 @@ import {
   compareCodePoints,
   decodeJsonBytes,
   equalJson,
+  parseJson,
 } from "../src/json-io.ts";
 import { TomlEditError, TomlFloat, editToml } from "../src/toml-edit.ts";
 import {
@@ -580,6 +581,36 @@ describe("Files edits", () => {
     expect(equalJson(9007199254740992, 9007199254740993n)).toBe(false);
     expect(equalJson(1.5, 1n)).toBe(false);
     expect(equalJson({ a: 1, b: undefined }, { a: 1 })).toBe(true);
+  });
+
+  test("parseJson keeps every digit of an unsafe integer at any depth, and leaves other numbers alone", () => {
+    expect(
+      parseJson(
+        '{"a":-9007199254740993,"b":[12345678901234567891,9007199254740991,1.5,1e20,-0],"__proto__":{"c":1}}',
+      ),
+    ).toEqual(
+      Object.fromEntries([
+        ["a", -9007199254740993n],
+        ["b", [12345678901234567891n, 9007199254740991, 1.5, 1e20, -0]],
+        ["__proto__", { c: 1 }],
+      ]),
+    );
+  });
+
+  test("a settings file that holds no JSON is refused and stays as it is", () => {
+    const dir = root();
+    const target = path.join(dir, "settings.json");
+    for (const text of ['{"kept": secret}', '{"kept":', ""]) {
+      fs.writeFileSync(target, text);
+      const files = new Files(path.join(dir, "backups"));
+      expect(() =>
+        files.jsonSync(target, (data) => {
+          data["flag"] = true;
+        }),
+      ).toThrow(JsonParseError);
+      expect(fs.readFileSync(target, "utf8")).toBe(text);
+    }
+    expect(fs.existsSync(path.join(dir, "backups"))).toBe(false);
   });
 
   test("JSON settings writes accept UTF-8 BOM and UTF-16LE BOM inputs", () => {
