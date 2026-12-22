@@ -28,27 +28,46 @@ faults go, and each test is a check.
   sensitive value leaked to output.
 - Map claimed behaviors to faults. Vary spelling and normalization, break set construction, test
   both directions separately, and remove cleanup. Name claims left untested.
-- For the faults you choose yourself, run `scripts/plant.mjs` from this skill's folder, as
-  `bun --no-env-file --config=/dev/null scripts/plant.mjs SOURCE TEST PLANTS_JSON ...`. Start it as a
+- For the faults you choose yourself, run this skill's `scripts/plant.mjs`, by its absolute path, as
+  `bun --no-env-file --config=/dev/null .../scripts/plant.mjs SOURCE TEST PLANTS_JSON [ROOT] ...`. Start
+  it in the folder you run the tests from: TEST runs in the copy of that folder, with its `.env` and
+  `bunfig.toml`, or in the copy of ROOT when you start it outside ROOT. If your own tests run with
+  `--no-env-file`, put `BUN_OPTIONS=--no-env-file` before the command. Start it as a
   job that outlives the agent app, as the skill's "Run" section says, because a restart of the app
   cancels any other run. With no arguments or with
   `--help`, `bun --no-env-file --config=/dev/null scripts/plant.mjs` prints its usage, the plant
   file's format and its outcomes. `--config=/dev/null` keeps Bun from running a `bunfig.toml` preload
   from the current folder; on Windows, write `--config=NUL`, because Bun there refuses `/dev/null`.
-  TEST may be a Python file that uses unittest, a Bun test file (`*.test.ts`) or a script of its own
-  that prints `FAIL`, two spaces and the check's name. It doesn't run pytest. It runs each plant
-  without a sandbox of its own.
+  TEST may be a Python file that ends with `unittest.main()`, a Bun test file (`*.test.ts`), a file
+  that imports Vitest or `@effect/vitest`, or a script of its own that prints `FAIL`, two spaces and
+  the check's name. For a Vitest file, give a ROOT whose `node_modules` holds Vitest or Vite+. To run
+  some of the tests, add `-- -k NAME` for unittest or `-- -t NAME` for Bun and Vitest. To run several
+  unittest files, put this in a Python file beside your `tests` folder and give it as TEST:
+
+  ```python
+  import sys, unittest
+  from pathlib import Path
+
+  sys.path.insert(0, str(Path(__file__).parent))
+  unittest.main(module=None, argv=["", "discover", "-s", "tests", *sys.argv[1:]])
+  ```
+
+  A script that starts unittest as another process has to print those `FAIL` lines itself, or each
+  failure counts as CRASHED. When a test starts a command of a Python project that is installed in
+  editable mode, set `PYTHONPATH` to the folder that holds its code, or the command runs the original
+  code and each plant is MISSED. The tool doesn't run pytest. It runs each plant without a sandbox of
+  its own.
 
 ## Prove that the checker saw the file
 
-An empty Bun or unittest selection stops the run before scoring. A custom test script can
+An empty Bun, Vitest or unittest selection stops the run before scoring. A custom test script can
 still report results without printing a count. For lint checks, pass `--lint-control=no-debugger`
 before SOURCE and add a separate known violation to the list, for example
 `["no-debugger", "return 42;", "debugger; return 42;"]`. Include the plants to score as usual.
 
 Have TEST translate the linter's diagnostic for that rule and file to
 `FAIL  no-debugger  src/value.ts` (two spaces between fields) and exit 1. Use the actual path
-relative to TEST's directory with forward slashes. Reserve exit 2 for checker errors.
+relative to the folder TEST runs in, with forward slashes. Reserve exit 2 for checker errors.
 The clean copy must pass and the control must produce that new diagnostic before scoring.
 For each scored change, report the rule that fired on the same path. A checker error or
 a diagnostic on another file alone counts as a crash and earns no credit.
