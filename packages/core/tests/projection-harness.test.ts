@@ -6,6 +6,7 @@ import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
 import { stringifyCanonicalJson } from "../src/host-state.ts";
 import { desiredFieldsImage, fieldsImageOf } from "../src/installed-image.ts";
+import { TomlEditError } from "../src/toml-edit.ts";
 import {
   ConfigurationItem,
   DeviceRoots,
@@ -266,11 +267,28 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         { path: ["retire"], present: false },
       ],
     });
-    for (const syntax of ["toml", "npmrc"] as const) {
-      expect(() => patchFields(null, fields, syntax)).toThrow(
-        "Only managed JSON fields",
+    expect(() => patchFields(null, fields, "npmrc")).toThrow(
+      "Managed npmrc fields do not support removal",
+    );
+  });
+
+  test("a removed TOML field goes with its line or its own table, and a missing one changes nothing", () => {
+    const remove = (key: string) => [["tools", key], null, "remove"] as const;
+    const patch = (text: string, ...keys: ReadonlyArray<string>) =>
+      new TextDecoder().decode(
+        patchFields(new TextEncoder().encode(text), keys.map(remove), "toml"),
       );
-    }
+    const text =
+      '[tools]\ngo = "1" # keep\nstripe = "2"\n\n[tools.powershell]\nversion = "7"\n\n[env]\nA = "b"\n';
+    expect(patch(text, "stripe", "powershell", "absent")).toBe(
+      '[tools]\ngo = "1" # keep\n\n[env]\nA = "b"\n',
+    );
+    expect(patch(text, "absent")).toBe(text);
+    expect(patch('[env]\nA = "b"\n', "stripe")).toBe('[env]\nA = "b"\n');
+    // A key spelled in a way that the editor cannot take out alone is refused, not half removed.
+    expect(() =>
+      patch('[tools]\npowershell.version = "7"\n', "powershell"),
+    ).toThrow(TomlEditError);
   });
 
   test("readFields and patchFields handle JSON, TOML, and npmrc cleanly", () => {

@@ -171,12 +171,12 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 // The TOML half of configuration.patch_fields: each managed key set where it differs, with the tables on
-// its way created.
+// its way created, or removed where a release dropped it.
 export function patchTomlFields(
   document: TomlDocument,
   fields: ReadonlyArray<FieldEntry>,
 ): void {
-  for (const [path, desired] of fields) {
+  for (const [path, desired, operation] of fields) {
     for (const [i] of path.slice(0, -1).entries()) {
       const next = document.get(path.slice(0, i + 1));
       if (
@@ -191,7 +191,12 @@ export function patchTomlFields(
         break;
       }
     }
-    if (!sameValue(document.get(path), desired)) {
+    const current = document.get(path);
+    if (operation === "remove") {
+      if (current !== undefined) {
+        document.delete(path);
+      }
+    } else if (!sameValue(current, desired)) {
       document.set(path, tomlValueOf(desired, path.join(".")));
     }
   }

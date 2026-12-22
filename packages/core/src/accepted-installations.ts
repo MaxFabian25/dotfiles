@@ -443,22 +443,20 @@ export class AcceptedInstallations {
     readonly receipt: Receipt | null;
   } {
     const receipt = this.receipt(artifact);
-    if (
-      artifact.identity !== "configuration:opencode" ||
-      artifact.fields === null ||
-      receipt === null
-    ) {
+    if (artifact.fields === null || receipt === null) {
       return { artifact, receipt };
     }
     const fields = [...artifact.fields];
     for (const record of [receipt.accepted, receipt.pending?.target]) {
       if (!record || !samePath(record.path, artifact.destination)) continue;
-      for (const key of treeFields(record.image)) {
+      for (const recorded of recordedFields(record.image)) {
         if (
-          isOpencodeAgentField(key) &&
-          !fields.some(([planned]) => compareFieldPaths(planned, key) === 0)
+          leavesWhenDropped(artifact.identity, recorded) &&
+          !fields.some(
+            ([planned]) => compareFieldPaths(planned, recorded.path) === 0,
+          )
         ) {
-          fields.push([key, null, "remove"]);
+          fields.push([recorded.path, null, "remove"]);
         }
       }
     }
@@ -801,7 +799,8 @@ export class AcceptedInstallations {
 
   // Whether what is installed still is what the receipt accepted. A release that adds or drops a
   // managed key changes the field set, so every key either side names is read: the receipt's keys must
-  // still hold their accepted values and a newly managed key must still be absent.
+  // still hold their accepted values and a newly managed key must still be absent. A key that an earlier
+  // release took out, and this one does not name, is the machine's own.
   private unchanged(
     artifact: Artifact,
     actual: unknown,
@@ -818,19 +817,19 @@ export class AcceptedInstallations {
     ) {
       return false;
     }
-    const recordedFields = Array.isArray(accepted["fields"])
-      ? accepted["fields"]
-      : [];
+    const planned = artifact.fields.map(([fieldPath]) => fieldPath);
     const recorded = new Map<string, unknown>();
     const paths: Array<FieldPath> = [];
-    for (const field of recordedFields) {
-      if (isPlainRecord(field) && Array.isArray(field["path"])) {
-        const fieldPath = field["path"].map(String);
-        recorded.set(fieldPath.join("\0"), field);
-        paths.push(fieldPath);
+    for (const field of recordedFields(accepted)) {
+      if (
+        field.present ||
+        planned.some((key) => compareFieldPaths(key, field.path) === 0)
+      ) {
+        recorded.set(field.path.join("\0"), field.image);
+        paths.push(field.path);
       }
     }
-    paths.push(...artifact.fields.map(([fieldPath]) => fieldPath));
+    paths.push(...planned);
     const current = readFieldsImage(artifact.current, paths, artifact.syntax);
     return (
       current.kind === accepted["kind"] &&
@@ -855,8 +854,12 @@ export class AcceptedInstallations {
     if (artifact.fields === null) {
       return this.read(artifact, target);
     }
-    const recorded = treeFields(pending.target.image);
-    return readFieldsImage(target, recorded, artifact.syntax);
+    const recorded = recordedFields(pending.target.image);
+    return readFieldsImage(
+      target,
+      recorded.map((field) => field.path),
+      artifact.syntax,
+    );
   }
 
   knownPending(artifact: Artifact, pending: PendingRecord): Image {
@@ -1820,6 +1823,14 @@ function rebind(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {
   );
 }
 
+// Whether a key that a receipt records and the release no longer names is taken out of the file. OpenCode's
+// generated agents stay out. A mise key goes once, and what a machine adds under it later is its own.
+function leavesWhenDropped(identity: string, field: RecordedField): boolean {
+  return identity === "configuration:opencode"
+    ? isOpencodeAgentField(field.path)
+    : identity === "configuration:mise-tools" && field.present;
+}
+
 function isOpencodeAgentField(key: FieldPath): boolean {
   const [section, name, field] = key;
   if (section !== "agents") return false;
@@ -1830,14 +1841,27 @@ function isOpencodeAgentField(key: FieldPath): boolean {
         field === "model";
 }
 
-function treeFields(value: unknown): ReadonlyArray<FieldPath> {
+interface RecordedField {
+  readonly path: FieldPath;
+  readonly present: boolean;
+  /** The field as the receipt holds it. */
+  readonly image: Readonly<Record<string, unknown>>;
+}
+
+function recordedFields(value: unknown): ReadonlyArray<RecordedField> {
   const fields =
     isPlainRecord(value) && Array.isArray(value["fields"])
       ? value["fields"]
       : [];
   return fields.flatMap((field: unknown) =>
     isPlainRecord(field) && Array.isArray(field["path"])
-      ? [field["path"].map(String)]
+      ? [
+          {
+            path: field["path"].map(String),
+            present: field["present"] === true,
+            image: field,
+          },
+        ]
       : [],
   );
 }

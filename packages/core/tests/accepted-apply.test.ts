@@ -299,6 +299,115 @@ test("OpenCode retires an unneeded reviewer only while it matches the receipt", 
   expect(apply(worker).agents).toEqual(initial.agents);
 });
 
+// A device that takes its mise file from the public repository, and the pull of one release of that file.
+function misePins() {
+  const base = fixture({ plugin: false });
+  const f = {
+    ...base,
+    device: { ...base.device, hosts: [] },
+    configurations: true,
+  };
+  f.setup = { ...f.setup, loose: {}, rules: null };
+  const file = path.join(f.roots.home, ".config", "mise", "config.toml");
+  const release = (tools: ReadonlyArray<string>) => {
+    write(
+      path.join(f.dir, "public", "config", "mise", "config.toml"),
+      ["[tools]", ...tools, ""].join("\n"),
+    );
+  };
+  const apply = () => {
+    const files = new Files(path.join(f.dir, "backup"));
+    applyOwned(f, { files });
+    return files;
+  };
+  return { f, file, release, apply };
+}
+
+const MISE_BEFORE = [
+  'go = "1.27.4"',
+  'stripe = "1.57.0"',
+  'powershell = { version = "7.6.9", os = ["macos"] }',
+  'actionlint = { version = "1.7.12", os = ["linux", "macos"] }',
+];
+
+test("a tool pin that a release drops leaves the mise file, written as a line or as a table, and the machine's own keys stay", async () => {
+  const { f, file, release, apply } = misePins();
+  release(MISE_BEFORE);
+  apply();
+  // The same pins as mise itself rewrites them, beside a tool and a setting that only this machine has.
+  write(
+    file,
+    [
+      "[tools]",
+      'go = "1.27.4" # keep',
+      'stripe = "1.57.0"',
+      'mine = "2.0.0"',
+      "",
+      "[tools.powershell]",
+      'version = "7.6.9"',
+      'os = ["macos"]',
+      "",
+      "[tools.actionlint]",
+      'version = "1.7.12"',
+      'os = ["linux", "macos"]',
+      "",
+      "[settings]",
+      "lockfile = true",
+      "",
+    ].join("\n"),
+  );
+  expect(await check(f)).toEqual([]);
+
+  release([MISE_BEFORE[0] ?? "", MISE_BEFORE[3] ?? ""]);
+  expect(await check(f)).toEqual([
+    "changed configuration:mise-tools: Prepare the reviewed desired image",
+  ]);
+  apply();
+  const pulled = [
+    "[tools]",
+    'go = "1.27.4" # keep',
+    'mine = "2.0.0"',
+    "",
+    "[tools.actionlint]",
+    'version = "1.7.12"',
+    'os = ["linux", "macos"]',
+    "",
+    "[settings]",
+    "lockfile = true",
+    "",
+  ].join("\n");
+  expect(read(file)).toBe(pulled);
+  expect(await check(f)).toEqual([]);
+  expect(apply().changed).toEqual([]);
+
+  // The dropped key is the machine's own from here on, at any version, and later releases leave it alone.
+  const own = pulled.replace("mine =", 'stripe = "9.0.0"\nmine =');
+  write(file, own);
+  expect(await check(f)).toEqual([]);
+  release(['go = "1.27.5"', MISE_BEFORE[3] ?? ""]);
+  apply();
+  expect(read(file)).toBe(own.replace("1.27.4", "1.27.5"));
+  expect(await check(f)).toEqual([]);
+});
+
+test("a dropped tool pin that this machine changed stops the sync and stays", async () => {
+  const { f, file, release, apply } = misePins();
+  release(MISE_BEFORE);
+  apply();
+  const original = read(file);
+  const edited = original.replace('"1.57.0"', '"1.40.0"');
+  write(file, edited);
+  release(MISE_BEFORE.slice(0, 1));
+  expect(await check(f)).toEqual([
+    "local-edit configuration:mise-tools: Unverified existing content preserved: configuration:mise-tools; an independently pinned baseline is required",
+  ]);
+  expect(apply).toThrow(/Unverified existing content/);
+  expect(read(file)).toBe(edited);
+  write(file, original);
+  apply();
+  expect(read(file)).toBe('[tools]\ngo = "1.27.4"\n');
+});
+
 function projectionRetirementFixture() {
   const f = fixture({ plugin: false });
   const privateRoot = path.join(f.dir, "private", "setup");
