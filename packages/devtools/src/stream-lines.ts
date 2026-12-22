@@ -151,14 +151,15 @@ const attempt = <A>(run: () => A) =>
       }),
   });
 
-/** A temporary folder that lasts as long as the scope. */
+/** A temporary folder that lasts as long as the scope. Windows refuses to remove one that a leftover program still uses;
+ * the folder then stays, and the tool's own result still counts. */
 export const tempFolder = (prefix: string) =>
   Effect.acquireRelease(
     attempt(() => fs.mkdtempSync(path.join(os.tmpdir(), prefix))),
     (dir) =>
-      Effect.sync(() => {
+      attempt(() => {
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-      }),
+      }).pipe(Effect.ignore),
   );
 
 export type Child<In extends "ignore" | "pipe"> = Bun.Subprocess<

@@ -116,7 +116,11 @@ async function runWithStandIn(
       return yield* Fiber.join(running);
     }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
   } finally {
-    removeTempDir(tempDir);
+    try {
+      removeTempDir(tempDir);
+    } catch {
+      // Windows may briefly hold the stand-in directory open after process exit.
+    }
   }
 }
 
