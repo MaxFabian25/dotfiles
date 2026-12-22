@@ -186,7 +186,8 @@ export function renderSchedule(
       ProgramArguments: argv,
       RunAtLoad: true,
       StartInterval: 1800,
-      ProcessType: "Background",
+      // Not ProcessType Background: on a busy Mac that starves the pull until Codex and git hit their time limits.
+      Nice: 10,
       StandardOutPath: path.join(state, "pull.log"),
       StandardErrorPath: path.join(state, "pull-error.log"),
       EnvironmentVariables: {
