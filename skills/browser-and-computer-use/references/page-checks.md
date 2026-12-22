@@ -7,9 +7,9 @@
 
 ## Slow first screenshots on WSL
 
-- When a project's own Playwright check stalls at its first screenshot on WSL, launch its Chromium with the GPU off: `chromium.launch(process.env.WSL_DISTRO_NAME ? { args: ['--disable-gpu', '--disable-software-rasterizer'] } : {})`. The condition keeps CI on Chromium's default rendering. Leave the flags out of a check that tests graphics. The stall comes and goes, so keep them after a fast run.
+- On WSL, launch a project's own Playwright Chromium with the GPU off, `chromium.launch(process.env.WSL_DISTRO_NAME ? { args: ['--disable-gpu', '--disable-software-rasterizer'] } : {})`, for screenshot checks and temporary browser stand-ins that do not test graphics. Before a headed stand-in, verify the display works. For an unavailable display, follow the approved hidden-display guidance in SKILL.md. Stop on repeated resource failures. The condition keeps CI on Chromium's default rendering. The stall comes and goes, so keep the flags after a fast run.
 - On 2026-11-23, in one site's rendered-page check, the first full-page screenshot at 390 px took 4.7 s, 70.2 s, 98.5 s and 99.2 s in four of five runs with the default launch, and the other run failed with "Unable to capture screenshot". With the GPU off it took 55 to 67 ms in five runs. On 2026-11-22, `--in-process-gpu` (94 s) and `--use-angle=swiftshader` (93 s) did not help.
-- No stall has been seen with `agent-browser`. Its first screenshot took 81 to 356 ms in six runs on 2026-11-23, and 173 to 225 ms in three full-page runs at 390 px on 2026-12-22 with 0.45.1. If one stalls, pass the same flags with `--args "--disable-gpu,--disable-software-rasterizer"` on `open`.
+- No stall has been seen with `agent-browser`. Its first screenshot took 81 to 356 ms in six runs on 2026-11-23, and 173 to 225 ms in three full-page runs at 390 px on 2026-12-22 with 0.45.1. If one stalls, pass the same flags with `--args "--disable-gpu,--disable-software-rasterizer"` on `open` and every later command, as the launch-flag bullet in SKILL.md says.
 
 ## Hover styles
 
