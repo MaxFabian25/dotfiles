@@ -2,4 +2,3 @@
 platform = "linux"
 capabilities = []
 harnesses = []
-mise_tier = "minimal"
