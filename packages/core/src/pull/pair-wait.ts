@@ -5,7 +5,7 @@ import { Clock, Effect, Schema } from "effect";
 import { osErrorText } from "../portable.ts";
 import { decodeTrimmedText } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
-import { git, isAncestor, releaseSources } from "./git-adapter.ts";
+import { git, releaseSources } from "./git-adapter.ts";
 import type { GitOptions } from "./git-adapter.ts";
 
 const CHECK_TIMEOUT_SECONDS = 300;
@@ -25,7 +25,7 @@ const decodeLockCheck = Schema.decodeEffect(Schema.fromJsonString(LockCheck), {
 
 const Applied = Schema.Struct({
   public: Schema.String,
-  private: Schema.String,
+  private: Schema.NullOr(Schema.String),
 });
 // oxlint-disable-next-line anti-slop/require-excess-property-error -- The receipt also holds the date and the tools.
 const decodeApplied = Schema.decodeEffect(Schema.fromJsonString(Applied), {
@@ -122,12 +122,14 @@ const waitedSeconds = Effect.fnUntraced(function* (
 });
 
 /** The pair this device already has, and why it stays, when the two selected releases don't match yet. Null when the
- * selected pair can go in. A check that fails also gives null, so that it can't keep a device from the release that
+ * selected pair can go in, and also unless both checkouts stand at the pair that was last installed in full: a pull that
+ * stopped halfway leaves them past it, and installing the older pair again would take the device back. A check that fails also gives null, so that it can't keep a device from the release that
  * repairs it: the pull then goes on and the sync judges the pair. */
 export const waitForPair = Effect.fn("waitForPair")(
   function* (
     options: PullOptions,
     selected: ReleaseCommits,
+    heads: ReleaseCommits,
     state: string,
     gitOptions: GitOptions,
   ) {
@@ -135,19 +137,10 @@ export const waitForPair = Effect.fn("waitForPair")(
     const installed = yield* appliedPair(state);
     if (
       installed === null ||
-      installed.public === selected.public ||
-      !(yield* isAncestor(
-        options.root,
-        installed.public,
-        selected.public,
-        gitOptions,
-      )) ||
-      !(yield* isAncestor(
-        options.privateRoot,
-        installed.private,
-        selected.private,
-        gitOptions,
-      ))
+      installed.private === null ||
+      installed.public !== heads.public ||
+      installed.private !== heads.private ||
+      installed.public === selected.public
     ) {
       return null;
     }

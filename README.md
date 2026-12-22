@@ -363,7 +363,8 @@ commit it needs, though it can install a public commit before the private commit
 that removes something waits until the private `tested` branch no longer uses it.
 
 If a private lock does not match the new public commit yet, `pull --update` keeps the pair that the device already has,
-moves neither checkout and says which entries wait. The new public commit's own `lock --check --json` decides that. The
+moves neither checkout and says which entries wait. It does so only when both checkouts are at the pair that was last
+installed in full, so a device never goes back to an older one. The new public commit's own `lock --check --json` decides that. The
 wait ends when the private half reaches `tested`. A device that has missed a public commit for more than a day goes on
 instead, so that the sync stops and names a forgotten private half. It also goes on when the check itself fails.
 [A model](packages/core/tests/tested-release.test.ts) walks the orders of a few merges, test runs and pulls.

@@ -149,7 +149,8 @@ export const pull = (options: PullOptions) =>
           if (options.update) {
             const updated = yield* update(options.root, options.privateRoot, {
               ...gitOptions,
-              wait: (newest) => waitForPair(options, newest, state, gitOptions),
+              wait: (newest, heads) =>
+                waitForPair(options, newest, heads, state, gitOptions),
             });
             selected = updated.selected;
             const { notes } = updated;

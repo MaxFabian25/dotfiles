@@ -67,6 +67,23 @@ async function pullAgain(p: Pair, options: RunOptions = {}) {
   };
 }
 
+/** The public pins that the next pull hands to the sync. */
+async function pinsInstalled(p: Pair) {
+  const pins: Array<string> = [];
+  const sync = Layer.succeed(
+    SyncStep,
+    SyncStep.of({
+      run: ({ root }) =>
+        Effect.sync(() => {
+          pins.push(fs.readFileSync(path.join(root, "setup/pin"), "utf8"));
+          return { status: 0 };
+        }),
+    }),
+  );
+  await pullAgain(p, { sync });
+  return pins;
+}
+
 const receiptOf = (p: Pair): unknown =>
   JSON.parse(fs.readFileSync(p.receipt, "utf8"));
 
@@ -151,15 +168,15 @@ describe("a paired change of which only the public half is tested", () => {
     expect(unreadable.heads.public).toBe(publicHalf);
     expect(unreadable.err).toContain("last-applied.json");
 
-    // A commit that is not on the way to the release can't be kept.
-    for (const side of ["public", "private"]) {
-      gitIn(p.public, "reset", "-q", "--hard", installed.public);
-      const receipt = { ...installed, [side]: "0".repeat(40) };
-      fs.writeFileSync(p.receipt, JSON.stringify(receipt));
-      const gone = await pullAgain(p, { apply: false });
-      expect(gone.heads.public).toBe(publicHalf);
-      expect([gone.ending.exitCode, gone.err]).toEqual([0, ""]);
-    }
+    // A public-only installation has no pair to keep, and says nothing.
+    gitIn(p.public, "reset", "-q", "--hard", installed.public);
+    fs.writeFileSync(
+      p.receipt,
+      JSON.stringify({ public: installed.public, private: null }),
+    );
+    const publicOnly = await pullAgain(p, { apply: false });
+    expect(publicOnly.heads.public).toBe(publicHalf);
+    expect(publicOnly.err).toBe("");
 
     gitIn(p.public, "reset", "-q", "--hard", p.initial);
     fs.rmSync(p.receipt);
@@ -168,24 +185,40 @@ describe("a paired change of which only the public half is tested", () => {
     expect(missing.err).toBe("");
   });
 
-  test("keeps a checkout that is already ahead where it is, and still installs the pair it had", async () => {
-    const { p, installed, publicHalf } = await halfway();
-    gitIn(p.public, "pull", "-q", "--ff-only");
-    const pins: Array<string> = [];
-    const sync = Layer.succeed(
-      SyncStep,
-      SyncStep.of({
-        run: ({ root }) =>
-          Effect.sync(() => {
-            pins.push(fs.readFileSync(path.join(root, "setup/pin"), "utf8"));
-            return { status: 0 };
-          }),
-      }),
+  test("never takes a device back to the older pair after a pull that ended halfway", async () => {
+    // The first pull can't run the new check, moves the public checkout and then stops. The next one can.
+    const crashed = await halfway();
+    const once = path.join(crashed.p.root, "ran-once");
+    const publicHalf = commit(
+      crashed.p.publicOrigin,
+      CLI,
+      `import { existsSync, writeFileSync } from "node:fs";
+if (!existsSync(${JSON.stringify(once)})) {
+  writeFileSync(${JSON.stringify(once)}, "");
+  throw new Error("Cannot find package");
+}
+${LOCK_CHECK}`,
     );
-    const waiting = await pullAgain(p, { sync });
-    expect(pins).toEqual(["1"]);
-    expect(waiting.ending.exitCode).toBe(0);
-    expect(waiting.heads).toEqual({ ...installed, public: publicHalf });
-    expect(receiptOf(p)).toMatchObject(installed);
+    const first = await pullAgain(crashed.p, { sync: fakeSync("stop").layer });
+    expect(first.err).toContain("Cannot find package");
+    expect(first.heads.public).toBe(publicHalf);
+    expect(await pinsInstalled(crashed.p)).toEqual(["2"]);
+
+    // Both halves went in, but a later step failed, so the receipt still names the pair before.
+    const { p } = await halfway();
+    commit(p.privateOrigin, "setup/lock", "2");
+    const partly = await pullAgain(p, { sync: fakeSync(1).layer });
+    expect(partly.ending.exitCode).toBe(1);
+    commit(p.publicOrigin, "setup/pin", "3");
+    expect(await pinsInstalled(p)).toEqual(["3"]);
+  });
+
+  test("goes on when only one checkout is past the installed pair", async () => {
+    for (const side of ["public", "private"] as const) {
+      const { p } = await halfway();
+      if (side === "private") commit(p.privateOrigin, "note", "unrelated");
+      gitIn(p[side], "pull", "-q", "--ff-only");
+      expect(await pinsInstalled(p)).toEqual(["2"]);
+    }
   });
 });

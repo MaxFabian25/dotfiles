@@ -114,7 +114,7 @@ function checkouts(
 /** Whether descendant holds ancestor. Any exit but 0 says it does not; a run that ran out of time or did not start says
  * nothing of the commits, so it stops with its own words, as subprocess.run's TimeoutExpired and OSError do in
  * pull.py. */
-export const isAncestor = Effect.fn("isAncestor")(function* (
+const isAncestor = Effect.fn("isAncestor")(function* (
   tree: string,
   ancestor: string,
   descendant: string,
@@ -323,7 +323,10 @@ export const update = Effect.fn("update")(function* (
   options: GitOptions & {
     readonly fetch?: typeof fetchOrigin | undefined;
     readonly wait?:
-      | ((selected: ReleaseCommits) => Effect.Effect<{
+      | ((
+          selected: ReleaseCommits,
+          heads: ReleaseCommits,
+        ) => Effect.Effect<{
           readonly release: ReleaseCommits;
           readonly note: string;
         } | null>)
@@ -353,7 +356,12 @@ export const update = Effect.fn("update")(function* (
     options.fetch ?? fetchOrigin,
   );
   const waiting =
-    options.wait === undefined ? null : yield* options.wait(newest);
+    options.wait === undefined
+      ? null
+      : yield* options.wait(newest, {
+          public: heads.get(root) ?? "",
+          private: privateRoot === null ? null : (heads.get(privateRoot) ?? ""),
+        });
   const selected = waiting?.release ?? newest;
   const targets: Array<readonly [string, string]> = [[root, selected.public]];
   if (privateRoot !== null && selected.private !== null) {
