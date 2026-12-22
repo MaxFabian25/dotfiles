@@ -520,6 +520,9 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     expect(description).toContain("Load it before reading the code");
     expect(description).toContain("Skip for a definition");
     expect(ordinary).toContain("names this skill, follow the original lesson");
+    expect(ordinary).toContain(
+      "On either path, pictures in a thread are small",
+    );
     expect(ordinary).toContain("one-sentence answer, respond directly");
     expect(ordinary).toContain("how for a walkthrough, why for a rationale");
     expect(ordinary).toContain("show-me for a diagram alone");

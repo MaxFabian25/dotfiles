@@ -17,9 +17,9 @@ For plans, rates, paired changes, uneven dates, missing data, uncertainty, linke
 In the commands below, `spec.json` is your input file. Compile the destinations you need. The first run of the compiler may install its dependencies. The resulting pages work offline.
 
 ```bash
-effect-visual compile --input spec.json --mode t3 --output inline.html --check
 effect-visual compile --input spec.json --mode standalone --output report.html --check
-effect-visual check --browser inline.html report.html
+effect-visual compile --input spec.json --mode t3 --output inline.html --check
+effect-visual check --browser report.html inline.html
 ```
 
 - **T3** is transparent. The compiler warns above 512,000 bytes. Keep the smallest example that still demonstrates the distinction.
