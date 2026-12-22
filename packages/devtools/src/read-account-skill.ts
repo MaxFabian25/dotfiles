@@ -1,73 +1,23 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  isPlainRecord,
-  nativeCliEnvironment,
-  readUtf8Strict,
-} from "@dotfiles/core";
-import { Clock, Effect, Option, Result, Schema, Stream } from "effect";
+import { readUtf8Strict, withCodex } from "@dotfiles/core";
+import { skillsList } from "@dotfiles/platform/codex";
+import type { Codex, CodexGone, CodexRefused } from "@dotfiles/platform/codex";
+import { Clock, Effect, Match, Result, Schema } from "effect";
 import type { CliIo } from "./stream-lines.ts";
 import {
-  childLines,
   defaultCliIo,
-  endsWithin,
-  parseEvent,
   resolveCodexCli,
   runTool,
-  startChild,
   stopChild,
-  tempFolder,
 } from "./stream-lines.ts";
 
-export const ACCOUNT_SKILL_EXITED = "Native app-server exited before replying";
-export const ACCOUNT_SKILL_WITHHELD =
-  "[withheld: the line may hold a credential]";
-export const ACCOUNT_SKILL_EXIT_WAIT_MS = 5_000;
-export const ACCOUNT_SKILL_SOURCE_WAIT_MS = 20_000;
-export const ACCOUNT_SKILL_SOURCE_POLL_MS = 500;
-export const ACCOUNT_SKILL_CALL_TIMEOUT_MS = 60_000;
+const SOURCE_WAIT_MS = 20_000;
+const SOURCE_POLL_MS = 500;
+const ANSWER_LIMIT = "60 seconds";
 const STOP_WAIT_MS = 5_000;
 const HANDOFF_LIMIT_MS = 120_000;
-export const ACCOUNT_SKILL_STDERR_LINES = 10;
-export const ACCOUNT_SKILL_STDERR_WIDTH = 400;
-
-const ESC = String.fromCharCode(0x1b);
-const BEL = String.fromCharCode(0x07);
-const ST_C1 = String.fromCharCode(0x9c);
-
-const SEQUENCE_RE = new RegExp(
-  `${ESC}[\\]P_^X][^${BEL}${ESC}${ST_C1}]*(?:${BEL}|${ESC}\\\\)|${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}[ -/]+[0-~]`,
-  "gu",
-);
-const CONTROL_RE = new RegExp(
-  `[${String.fromCharCode(0x00)}-${String.fromCharCode(0x08)}${String.fromCharCode(0x0a)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}-${String.fromCharCode(0x9f)}]`,
-  "gu",
-);
-const KEY_MARKER_RE = /-----(BEGIN|END) [A-Z ]*-----/gu;
-
-const SECRET_NAME =
-  "(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|cookie)";
-
-const CREDENTIAL_PATTERNS: ReadonlyArray<RegExp> = [
-  new RegExp(`${SECRET_NAME}[\\w.-]*["']?\\s*[:=]\\s*\\S`, "iu"),
-  new RegExp(
-    `(?<![\\w-])(?=[\\w-]*[_-])[\\w-]*${SECRET_NAME}[\\w-]*\\s+\\S`,
-    "iu",
-  ),
-  new RegExp(
-    `(?<![\\w-])[A-Z0-9_]*${SECRET_NAME.toUpperCase()}[A-Z0-9_]*\\s+\\S`,
-    "u",
-  ),
-  /[a-z][\w+.-]*:\/\/[^\s/:@]*:[^\s/@]+@/iu,
-  /bearer\s+\S/iu,
-  /[bB][aA][sS][iI][cC]\s+(?=[A-Za-z0-9+/]*[A-Z0-9+/])[A-Za-z0-9+/]{8,}/u,
-  /gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}/u,
-  /(?:AKIA|ASIA)[0-9A-Z]{16}/u,
-  /xox[abposr]-[A-Za-z0-9-]+/u,
-  /sk-[\w-]{16,}/u,
-  /eyJ[\w-]{8,}\.[\w-]{8,}/u,
-];
 
 const QUALIFIED_NAME_RE = /^[a-z0-9-]+:[a-z0-9-]+$/u;
 
@@ -91,10 +41,6 @@ export interface AccountSkillClientOptions {
   readonly codexCli?: string | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly homeDir?: string | undefined;
-  readonly callTimeoutMs?: number | undefined;
-  readonly exitWaitMs?: number | undefined;
-  readonly sourceWaitMs?: number | undefined;
-  readonly sourcePollMs?: number | undefined;
 }
 
 export interface ReadAccountSkillOptions extends AccountSkillClientOptions {
@@ -112,54 +58,6 @@ export interface AccountSkillResult {
   readonly name: string;
   readonly sourcePath: string;
   readonly content: string;
-}
-
-/**
- * Clean ANSI escape sequences and control characters from raw stderr bytes,
- * keeping the last 10 non-empty lines, withholding credential-bearing lines
- * and PEM key blocks, and truncating lines longer than 400 characters.
- */
-export function sanitizeStderrLines(bytes: Uint8Array): ReadonlyArray<string> {
-  const decoder = new TextDecoder("utf-8");
-  const rawText = decoder.decode(bytes);
-  const rawLines = rawText.split("\n");
-  const kept: Array<{ readonly text: string; readonly inKey: boolean }> = [];
-  let inKey = false;
-
-  for (const rawLine of rawLines) {
-    const cleaned = rawLine
-      .replace(SEQUENCE_RE, "")
-      .replace(CONTROL_RE, " ")
-      .trim();
-    if (cleaned.length === 0) {
-      continue;
-    }
-    const markers: Array<string> = [];
-    for (const match of cleaned.matchAll(KEY_MARKER_RE)) {
-      if (match[1] !== undefined) {
-        markers.push(match[1]);
-      }
-    }
-    kept.push({ text: cleaned, inKey: inKey || markers.length > 0 });
-    if (kept.length > ACCOUNT_SKILL_STDERR_LINES) {
-      kept.shift();
-    }
-    if (markers.length > 0) {
-      inKey = markers[markers.length - 1] === "BEGIN";
-    }
-  }
-
-  return kept.map(({ text, inKey: lineInKey }) => {
-    if (
-      lineInKey ||
-      CREDENTIAL_PATTERNS.some((pattern) => pattern.test(text))
-    ) {
-      return ACCOUNT_SKILL_WITHHELD;
-    }
-    return text.length > ACCOUNT_SKILL_STDERR_WIDTH
-      ? `${text.slice(0, ACCOUNT_SKILL_STDERR_WIDTH)}...`
-      : text;
-  });
 }
 
 export function checkAccountSkillName(
@@ -301,191 +199,70 @@ export const windowsAccountSkillHandoff = Effect.fn(
 const unavailable = (message: string) =>
   new AccountSkillError({ kind: "runtime", message });
 
-export interface AccountSkillClient {
-  /** The installed skills, once the wanted publisher skills are among them or the wait for them is over. */
-  readonly skills: (
-    wanted?: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<AccountSkillEntry>, AccountSkillError>;
-}
+/** Codex's own error lines tell why it ended, such as a missing profile, so all that were kept are shown. */
+const explain = Match.typeTags<CodexGone | CodexRefused>()({
+  CodexRefused: ({ message }) => unavailable(message),
+  CodexGone: ({ reason, errorLines }) =>
+    unavailable(
+      [reason, ...errorLines.map((line) => `app-server stderr: ${line}`)].join(
+        "\n",
+      ),
+    ),
+});
 
-/** Start `codex app-server` for as long as the scope lasts. */
-export const openAccountSkillClient = Effect.fn("openAccountSkillClient")(
-  function* (options: AccountSkillClientOptions) {
-    const baseEnv = options.env ?? process.env;
-    const env = nativeCliEnvironment(baseEnv);
-    if (options.profile !== undefined && options.profile.length > 0) {
-      env["CODEX_HOME"] = options.profile;
+const waitForPublisherSkills = Effect.fnUntraced(function* (
+  codex: Codex,
+  homeDir: string,
+  wanted: ReadonlyArray<string>,
+) {
+  const deadline = (yield* Clock.currentTimeMillis) + SOURCE_WAIT_MS;
+  for (;;) {
+    const { data } = yield* codex.ask(skillsList([homeDir]));
+    if (data.some(({ errors }) => errors.length > 0)) {
+      return yield* unavailable("Native skill discovery reported errors");
     }
-    delete env["CODEX_SQLITE_HOME"];
-    const homeDir = options.homeDir ?? os.homedir();
-    const cli = resolveCodexCli(options.codexCli, baseEnv);
-    if (cli === undefined) {
-      return yield* unavailable(
-        "codex CLI not found; install it or set CODEX_CLI",
-      );
-    }
-    const stderrPath = path.join(
-      yield* tempFolder("account-skill-err-"),
-      "stderr.log",
-    );
-    const proc = yield* startChild([cli, "app-server", "--stdio"], {
-      cwd: homeDir,
-      env,
-      stdin: "pipe",
-      stderrPath,
-      stop: (child) =>
-        Effect.promise(async () => child.stdin.end()).pipe(
-          Effect.ignoreCause,
-          Effect.andThen(endsWithin(child, STOP_WAIT_MS)),
-          Effect.andThen(stopChild(child, STOP_WAIT_MS)),
-        ),
-    });
-    const nextLine = yield* childLines(proc).pipe(
-      Stream.rechunk(1),
-      Stream.toPull,
-    );
-
-    const exited = Effect.gen(function* () {
-      const ended = yield* endsWithin(
-        proc,
-        options.exitWaitMs ?? ACCOUNT_SKILL_EXIT_WAIT_MS,
-      );
-      const lines = ended
-        ? sanitizeStderrLines(fs.readFileSync(stderrPath))
-        : [];
-      return yield* unavailable(
-        [
-          ACCOUNT_SKILL_EXITED,
-          ...lines.map((line) => `app-server stderr: ${line}`),
-        ].join("\n"),
-      );
-    });
-
-    const send = (payload: unknown) =>
-      Effect.callback<void, AccountSkillError>((resume) => {
-        const write = async () => {
-          await proc.stdin.write(`${JSON.stringify(payload)}\n`);
-          await proc.stdin.flush();
-        };
-        write().then(
-          () => {
-            resume(Effect.void);
-          },
-          () => {
-            resume(exited);
-          },
-        );
-      });
-
-    let nextId = 0;
-    const call = Effect.fnUntraced(function* (
-      method: string,
-      params: Readonly<Record<string, unknown>>,
+    const skills = data.flatMap((group) => group.skills);
+    if (
+      wanted.every((name) => publisherSkills(skills, name).length > 0) ||
+      (yield* Clock.currentTimeMillis) >= deadline
     ) {
-      nextId += 1;
-      const id = nextId;
-      yield* send({ id, method, params });
-      const reply = yield* nextLine.pipe(
-        Effect.map(([line]) => parseEvent(line)),
-        Effect.repeat({ until: (event) => event["id"] === id }),
-        // Pull ends with a Done once the server has closed its output.
-        Effect.asSome,
-        Effect.catch(() => Effect.succeedNone),
-        Effect.timeoutOrElse({
-          duration: options.callTimeoutMs ?? ACCOUNT_SKILL_CALL_TIMEOUT_MS,
-          orElse: () =>
-            Effect.fail(unavailable(`Native app-server timed out: ${method}`)),
-        }),
+      return skills;
+    }
+    yield* Effect.sleep(SOURCE_POLL_MS);
+  }
+});
+
+/** The skills Codex finds for a profile, once the wanted publisher skills are among them or the wait for them is over. */
+export const listAccountSkills = (
+  options: AccountSkillClientOptions,
+  wanted: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<AccountSkillEntry>, AccountSkillError> =>
+  Effect.suspend(() => {
+    const env = options.env ?? process.env;
+    const homeDir = options.homeDir ?? os.homedir();
+    const cli = resolveCodexCli(options.codexCli, env);
+    if (cli === undefined) {
+      return Effect.fail(
+        unavailable("codex CLI not found; install it or set CODEX_CLI"),
       );
-      if (Option.isNone(reply)) {
-        return yield* exited;
-      }
-      if ("error" in reply.value) {
-        return yield* unavailable(
-          `${method}: ${JSON.stringify(reply.value["error"])}`,
-        );
-      }
-      return reply.value["result"];
-    });
-
-    const listSkills = Effect.gen(function* () {
-      const listing = yield* call("skills/list", {
-        cwds: [homeDir],
-        forceReload: true,
-      });
-      if (!isPlainRecord(listing) || !Array.isArray(listing["data"])) {
-        return yield* unavailable(
-          "Native skill discovery returned an unexpected payload",
-        );
-      }
-      const groups = listing["data"];
-      const collected: Array<AccountSkillEntry> = [];
-      for (const group of groups) {
-        if (!isPlainRecord(group)) {
-          continue;
-        }
-        const errors = group["errors"];
-        if (Array.isArray(errors) && errors.length > 0) {
-          return yield* unavailable("Native skill discovery reported errors");
-        }
-        const groupSkills = group["skills"];
-        if (Array.isArray(groupSkills)) {
-          for (const item of groupSkills) {
-            if (isPlainRecord(item) && typeof item["name"] === "string") {
-              collected.push({
-                name: item["name"],
-                pluginId:
-                  typeof item["pluginId"] === "string" ||
-                  item["pluginId"] === null
-                    ? item["pluginId"]
-                    : undefined,
-                path:
-                  typeof item["path"] === "string" ? item["path"] : undefined,
-                enabled:
-                  typeof item["enabled"] === "boolean"
-                    ? item["enabled"]
-                    : undefined,
-              });
-            }
-          }
-        }
-      }
-
-      return collected;
-    });
-
-    yield* call("initialize", {
-      clientInfo: { name: "dotfiles-account-skills", version: "1.0" },
-      capabilities: { experimentalApi: true },
-    });
-    yield* send({ method: "initialized" });
-
-    const client: AccountSkillClient = {
-      skills: (wanted = []) =>
-        Effect.gen(function* () {
-          const deadline =
-            (yield* Clock.currentTimeMillis) +
-            (options.sourceWaitMs ?? ACCOUNT_SKILL_SOURCE_WAIT_MS);
-          while (true) {
-            const skills = yield* listSkills;
-            const found = wanted.every(
-              (name) => publisherSkills(skills, name).length > 0,
-            );
-            if (found || (yield* Clock.currentTimeMillis) >= deadline) {
-              return skills;
-            }
-            yield* Effect.sleep(
-              options.sourcePollMs ?? ACCOUNT_SKILL_SOURCE_POLL_MS,
-            );
-          }
-        }),
-    };
-    return client;
-  },
-  Effect.catchTag("ChildError", ({ message }) =>
-    Effect.fail(new AccountSkillError({ kind: "io", message })),
-  ),
-);
+    }
+    return withCodex(
+      {
+        cli: [cli],
+        codexHome: options.profile || undefined,
+        env: { ...env, CODEX_SQLITE_HOME: undefined },
+        cwd: homeDir,
+        clientName: "dotfiles-account-skills",
+        experimentalApi: true,
+        limit: ANSWER_LIMIT,
+      },
+      (codex) => waitForPublisherSkills(codex, homeDir, wanted),
+    ).pipe(
+      Effect.catchTag(["CodexGone", "CodexRefused"], (error) =>
+        Effect.fail(explain(error)),
+      ),
+    );
+  });
 
 export const readAccountSkill = Effect.fn("readAccountSkill")(function* (
   name: string,
@@ -495,10 +272,7 @@ export const readAccountSkill = Effect.fn("readAccountSkill")(function* (
   const skills =
     options.listSkills !== undefined
       ? yield* options.listSkills([name])
-      : yield* openAccountSkillClient(options).pipe(
-          Effect.flatMap((client) => client.skills([name])),
-          Effect.scoped,
-        );
+      : yield* listAccountSkills(options, [name]);
 
   const sourcePath = yield* selectAccountSkillSource(skills, name);
   const content = yield* Effect.try({

@@ -1,7 +1,8 @@
 // configuration.validate_runtime: whether this device's Codex accepts the pstack models file and resolves
 // the spawn override setting the pstack runtime configuration names.
 import * as path from "node:path";
-import { Effect, Option, Schema } from "effect";
+import type { Codex, CodexRequest } from "@dotfiles/platform/codex";
+import { Effect, Schema } from "effect";
 import { ConfigurationItem } from "./configuration.ts";
 import { fieldPathKey } from "./configuration.ts";
 import {
@@ -12,9 +13,9 @@ import {
   parseModelEntries,
   resolveCodexCliSource,
   resolveModelTarget,
-  runCodexAppServerRpc,
 } from "./pstack-runtime.ts";
-import type { CodexLauncherCategory } from "./pstack-runtime.ts";
+import type { ResolvedCodexCli } from "./pstack-runtime.ts";
+import { withCodex } from "./codex-session.ts";
 import {
   errorMessage,
   isPlainRecord,
@@ -45,27 +46,49 @@ const ModelPage = Schema.Struct({
       ),
     }),
   ),
-  nextCursor: Schema.NullOr(Schema.Unknown),
+  nextCursor: Schema.NullOr(Schema.String),
 });
+const modelList = (
+  cursor: string | null,
+): CodexRequest<typeof ModelPage.Type> => ({
+  method: "model/list",
+  params: { limit: 100, cursor },
+  answer: ModelPage,
+});
+
+const ConfigRead = Schema.Struct({
+  config: Schema.Struct({
+    features: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct({ multi_agent_v2: Schema.optional(Schema.Unknown) }),
+      ),
+    ),
+  }),
+});
+const configRead: CodexRequest<typeof ConfigRead.Type> = {
+  method: "config/read",
+  params: { includeLayers: false },
+  answer: ConfigRead,
+};
+
+const CLIENT_NAME = "pstack-runtime-validation";
+const ANSWER_LIMIT = "30 seconds";
 
 export interface ValidateRuntimeOptions {
   readonly proposed: boolean;
-  readonly rpc?: typeof runCodexAppServerRpc | undefined;
   readonly resolveCodexLauncher?:
-    | ((explicitCli: string | undefined) => {
-        readonly cli: string | undefined;
-        readonly category: CodexLauncherCategory;
-      })
-    | undefined;
+    ((explicitCli: string | undefined) => ResolvedCodexCli) | undefined;
 }
 
-const rpc = (
-  callRpc: typeof runCodexAppServerRpc,
-  options: Parameters<typeof runCodexAppServerRpc>[0],
+const resolveLauncher = (
+  explicitCli: string | undefined,
+  options: ValidateRuntimeOptions,
 ) =>
-  Effect.tryPromise({
-    // oxlint-disable-next-line anti-slop/require-try-promise-abort-signal -- runCodexAppServerRpc has no AbortSignal parameter; its own deadline stops the app server
-    try: () => callRpc(options),
+  Effect.try({
+    try: () =>
+      options.resolveCodexLauncher !== undefined
+        ? options.resolveCodexLauncher(explicitCli)
+        : resolveCodexCliSource(explicitCli, nativeCliEnvironment()),
     catch: (error) => fail(errorMessage(error)),
   });
 
@@ -96,7 +119,6 @@ const validateModels = Effect.fn("validateModels")(function* (
   data: Uint8Array,
   options: ValidateRuntimeOptions,
 ) {
-  const callRpc = options.rpc ?? runCodexAppServerRpc;
   const models = new Map<string, ReadonlySet<string>>();
   const seen = new Set<string>();
   let explicitCodexCli: string | undefined;
@@ -113,63 +135,48 @@ const validateModels = Effect.fn("validateModels")(function* (
     }
     explicitCodexCli = path.join(roots.home, ".local", "bin", name);
   }
-  const resolvedLauncher =
-    options.resolveCodexLauncher !== undefined
-      ? options.resolveCodexLauncher(explicitCodexCli)
-      : explicitCodexCli !== undefined
-        ? {
-            cli: explicitCodexCli,
-            category: "standalone launcher" as const,
-          }
-        : options.rpc !== undefined
-          ? { cli: undefined, category: "PATH" as const }
-          : yield* Effect.try({
-              try: () =>
-                resolveCodexCliSource(undefined, nativeCliEnvironment()),
-              catch: (error) => fail(errorMessage(error)),
-            });
-  const codexCli = resolvedLauncher.cli;
-  const launcherCategory = resolvedLauncher.category;
+  const { cli, category: launcherCategory } = yield* resolveLauncher(
+    explicitCodexCli,
+    options,
+  );
   const configLabel = codexConfigLabel(roots, options.proposed);
-  let cursor: string | null = null;
-  for (;;) {
-    const [raw] = yield* rpc(callRpc, {
+  yield* withCodex(
+    {
+      cli: [cli],
       codexHome: roots.codexHome,
-      codexCli,
-      clientName: "pstack-runtime-validation",
-      requests: [{ method: "model/list", params: { limit: 100, cursor } }],
-    });
-    // oxlint-disable-next-line anti-slop/require-excess-property-error -- Codex lists more about each model than the check reads
-    const page = Schema.decodeUnknownOption(ModelPage, {
-      onExcessProperty: "ignore",
-    })(raw);
-    if (Option.isNone(page)) {
-      return yield* fail("Codex model/list returned an invalid catalog");
-    }
-    for (const model of page.value.data) {
-      const existing = models.get(model.model);
-      const nextEfforts = model.supportedReasoningEfforts.map(
-        (e) => e.reasoningEffort,
-      );
-      models.set(
-        model.model,
-        new Set(
-          existing === undefined ? nextEfforts : [...existing, ...nextEfforts],
-        ),
-      );
-    }
-    const next = page.value.nextCursor;
-    if (next === null) {
-      break;
-    }
-    if (typeof next !== "string" || next.length === 0 || seen.has(next)) {
-      return yield* fail(
-        "Codex model/list returned an invalid or repeated cursor",
-      );
-    }
-    seen.add(next);
-    cursor = next;
-  }
+      clientName: CLIENT_NAME,
+      limit: ANSWER_LIMIT,
+    },
+    Effect.fnUntraced(function* (codex: Codex) {
+      let cursor: string | null = null;
+      for (;;) {
+        const page: typeof ModelPage.Type = yield* codex.ask(modelList(cursor));
+        for (const { model, supportedReasoningEfforts } of page.data) {
+          models.set(
+            model,
+            new Set([
+              ...(models.get(model) ?? []),
+              ...supportedReasoningEfforts.map((e) => e.reasoningEffort),
+            ]),
+          );
+        }
+        cursor = page.nextCursor;
+        if (cursor === null) {
+          return;
+        }
+        if (cursor.length === 0 || seen.has(cursor)) {
+          return yield* fail(
+            "Codex model/list returned an invalid or repeated cursor",
+          );
+        }
+        seen.add(cursor);
+      }
+    }),
+  ).pipe(
+    Effect.catchTag(["CodexGone", "CodexRefused"], ({ message }) =>
+      Effect.fail(fail(message)),
+    ),
+  );
   const entries = yield* Effect.try({
     try: () => parseModelEntries(data),
     catch: (error) => fail(errorMessage(error)),
@@ -220,23 +227,22 @@ const validateCodex = Effect.fn("validateCodex")(function* (
   enabled: unknown,
   options: ValidateRuntimeOptions,
 ) {
-  const callRpc = options.rpc ?? runCodexAppServerRpc;
-  const [raw] = yield* rpc(callRpc, {
-    codexHome: roots.codexHome,
-    clientName: "pstack-runtime-validation",
-    overrides: options.proposed
-      ? [
-          "-c",
-          `features.multi_agent_v2.${OVERRIDE_KEY}=${enabled === true ? "true" : "false"}`,
-        ]
-      : [],
-    requests: [{ method: "config/read", params: { includeLayers: false } }],
-  });
-  const config = isPlainRecord(raw) ? raw["config"] : undefined;
-  const features = isPlainRecord(config) ? config["features"] : undefined;
-  const agents = isPlainRecord(features)
-    ? features["multi_agent_v2"]
-    : undefined;
+  const { cli } = yield* resolveLauncher(undefined, options);
+  const { config } = yield* withCodex(
+    {
+      cli: [cli],
+      codexHome: roots.codexHome,
+      settings: options.proposed
+        ? [
+            `features.multi_agent_v2.${OVERRIDE_KEY}=${enabled === true ? "true" : "false"}`,
+          ]
+        : [],
+      clientName: CLIENT_NAME,
+      limit: ANSWER_LIMIT,
+    },
+    (codex) => codex.ask(configRead),
+  ).pipe(Effect.mapError(({ message }) => fail(message)));
+  const agents = config.features?.multi_agent_v2;
   const resolved = isPlainRecord(agents) ? agents[OVERRIDE_KEY] : undefined;
   if (resolved !== enabled) {
     return yield* fail(

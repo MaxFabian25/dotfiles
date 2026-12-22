@@ -1,0 +1,413 @@
+import * as path from "node:path";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Match,
+  Option,
+  Predicate,
+  Queue,
+  Schema,
+  SchemaGetter,
+  Stream,
+} from "effect";
+import { ChildProcess } from "effect/process";
+import { safeErrorLines, safeText } from "./error-lines.ts";
+
+export { HIDDEN, safeText } from "./error-lines.ts";
+
+/** Codex answered no. */
+export class CodexRefused extends Schema.TaggedError<
+  CodexRefused,
+  { readonly brand: unique symbol }
+>()("CodexRefused", {
+  method: Schema.String,
+  code: Schema.Finite,
+  /** Codex's own words, as safe text. */
+  reason: Schema.String,
+}) {
+  override get message() {
+    return `Codex refused ${this.method} (code ${String(this.code)}): ${this.reason}`;
+  }
+}
+
+/** Codex gave no answer that can be used. */
+export class CodexGone extends Schema.TaggedError<
+  CodexGone,
+  { readonly brand: unique symbol }
+>()("CodexGone", {
+  method: Schema.String,
+  why: Schema.Literals(["not-started", "ended", "timed-out", "unreadable"]),
+  reason: Schema.String,
+  /** The last lines Codex wrote to its error output, as safe text. */
+  errorLines: Schema.Array(Schema.String),
+}) {
+  override get message() {
+    const last =
+      this.errorLines.findLast((line) => /\berror\b/iu.test(line)) ??
+      this.errorLines.at(-1);
+    return last === undefined ? this.reason : `${this.reason}: ${last}`;
+  }
+}
+
+/** One question to Codex, with the shape of its answer. An answer may hold more fields than the shape names. */
+export interface CodexRequest<Answer> {
+  readonly method: string;
+  readonly params?: Readonly<Record<string, unknown>> | undefined;
+  readonly answer: Schema.ConstraintDecoder<Answer>;
+}
+
+export interface Codex {
+  readonly ask: <Answer>(
+    request: CodexRequest<Answer>,
+  ) => Effect.Effect<Answer, CodexRefused | CodexGone>;
+}
+
+export interface CodexSessionOptions {
+  /** The program and all its arguments, such as `codex app-server --stdio`. */
+  readonly command: readonly [string, ...Array<string>];
+  /** The whole environment of the child. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** The Codex home, which replaces CODEX_HOME in the environment. */
+  readonly home?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly clientName: string;
+  readonly experimentalApi?: boolean | undefined;
+  /** How long Codex may take for each answer. */
+  readonly limit: Duration.Input;
+}
+
+/** What Codex found wrong with a file, as safe text. It comes as text or with the path of the file. */
+const Problem = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.String, {
+    decode: SchemaGetter.transform((problem: unknown) =>
+      safeText(
+        Predicate.hasProperty(problem, "message")
+          ? `${Predicate.hasProperty(problem, "path") ? `${String(problem.path)}: ` : ""}${String(problem.message)}`
+          : String(problem),
+      ),
+    ),
+    encode: SchemaGetter.passthrough({ strict: false }),
+  }),
+);
+
+const CodexHook = Schema.Struct({
+  key: Schema.NonEmptyString,
+  source: Schema.String,
+  enabled: Schema.Boolean,
+  trustStatus: Schema.String,
+  pluginId: Schema.optional(Schema.NullOr(Schema.String)),
+  sourcePath: Schema.optional(Schema.String),
+  currentHash: Schema.optional(Schema.String),
+  /** Only a command hook has one. */
+  command: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type CodexHook = typeof CodexHook.Type;
+
+const HooksList = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      cwd: Schema.String,
+      hooks: Schema.Array(CodexHook),
+      warnings: Schema.Array(Problem),
+      errors: Schema.Array(Problem),
+    }),
+  ),
+});
+
+/** The hooks Codex finds from each folder, with whether it trusts them. */
+export const hooksList = (
+  cwds: ReadonlyArray<string>,
+): CodexRequest<typeof HooksList.Type> => ({
+  method: "hooks/list",
+  params: { cwds },
+  answer: HooksList,
+});
+
+const CodexSkill = Schema.Struct({
+  name: Schema.String,
+  path: Schema.String,
+  enabled: Schema.Boolean,
+  pluginId: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type CodexSkill = typeof CodexSkill.Type;
+
+const SkillsList = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      cwd: Schema.String,
+      skills: Schema.Array(CodexSkill),
+      errors: Schema.Array(Problem),
+    }),
+  ),
+});
+
+/** The skills Codex finds from each folder, read from disk again. */
+export const skillsList = (
+  cwds: ReadonlyArray<string>,
+): CodexRequest<typeof SkillsList.Type> => ({
+  method: "skills/list",
+  params: { cwds, forceReload: true },
+  answer: SkillsList,
+});
+
+/** Merge one value into a configuration file of Codex. */
+export const configUpsert = (edit: {
+  readonly filePath: string;
+  readonly keyPath: string;
+  readonly value: unknown;
+}): CodexRequest<unknown> => ({
+  method: "config/value/write",
+  params: { ...edit, mergeStrategy: "upsert" },
+  answer: Schema.Unknown,
+});
+
+/** Callers look for phrases in a refusal, so it keeps more than a line of error output does. */
+const REFUSAL_WIDTH = 4_000;
+/** How long a stopped Codex may take to end before it is killed. */
+const STOP_GRACE = "2 seconds";
+/** How long to wait for the exit code and the rest of the error output once Codex has closed its output. */
+const LAST_WORDS = "2 seconds";
+
+// Codex sends answers, and also notices and questions of its own. Only an answer has an id and no method.
+const Message = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.optional(
+      Schema.NullOr(Schema.Union([Schema.String, Schema.Finite])),
+    ),
+    method: Schema.optional(Schema.String),
+    result: Schema.optional(Schema.Unknown),
+    error: Schema.optional(Schema.Unknown),
+  }),
+);
+type Message = typeof Message.Type;
+
+const Refusal = Schema.Struct({
+  code: Schema.Finite,
+  message: Schema.optional(Schema.String),
+});
+
+/** Read a value that Codex wrote. A mismatch names the place, never the value, which can be private. */
+const read = <A>(
+  shape: Schema.ConstraintDecoder<A>,
+  value: unknown,
+): Effect.Effect<A, string> => {
+  const standard = Schema.toStandardSchemaV1(shape, {
+    parseOptions: { onExcessProperty: "ignore" },
+  });
+  return Effect.promise(async () => standard["~standard"].validate(value)).pipe(
+    Effect.flatMap((result) =>
+      result.issues === undefined
+        ? Effect.succeed(result.value)
+        : Effect.fail(
+            result.issues[0]?.path?.map(String).join(".") || "the whole answer",
+          ),
+    ),
+  );
+};
+
+/** Quote one argument for cmd.exe. */
+export function quoteCmdArg(arg: string): string {
+  if (!/[\s"&|<>^()]/u.test(arg) && arg.length > 0) {
+    return arg;
+  }
+  return `"${arg.replaceAll('"', '\\"')}"`;
+}
+
+/** Windows runs a .cmd or .bat file only through its command shell. */
+function childCommand(options: CodexSessionOptions) {
+  const [program, ...args] = options.command;
+  const batch =
+    process.platform === "win32" &&
+    [".cmd", ".bat"].includes(path.extname(program).toLowerCase());
+  return batch
+    ? {
+        program: options.command.map(quoteCmdArg).join(" "),
+        args: [],
+        shell: options.env["COMSPEC"] ?? "cmd.exe",
+      }
+    : { program, args, shell: false };
+}
+
+/** Start `codex app-server` and introduce this program to it. Closing the scope stops Codex and all it started. */
+export const codexSession = Effect.fn("codexSession")(function* (
+  options: CodexSessionOptions,
+) {
+  const { program, args, shell } = childCommand(options);
+  const outbox = yield* Queue.unbounded<string>();
+  const child = yield* ChildProcess.make(program, args, {
+    cwd: options.cwd,
+    env: {
+      ...options.env,
+      ...(options.home === undefined ? {} : { CODEX_HOME: options.home }),
+    },
+    shell,
+    stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText),
+    forceKillAfter: STOP_GRACE,
+  }).pipe(
+    Effect.mapError(
+      ({ reason }) =>
+        new CodexGone({
+          method: "initialize",
+          why: "not-started",
+          reason: `Codex did not start (${reason._tag}): ${options.command[0]}`,
+          errorLines: [],
+        }),
+    ),
+  );
+
+  const errorOutput: Array<Uint8Array> = [];
+  const errorOutputRead = yield* child.stderr.pipe(
+    Stream.runForEach((chunk) => Effect.sync(() => errorOutput.push(chunk))),
+    Effect.ignore,
+    Effect.forkScoped,
+  );
+  const errorLines = () => safeErrorLines(Buffer.concat(errorOutput));
+
+  const waiting = new Map<number, Deferred.Deferred<Message>>();
+  const ended = yield* Deferred.make<string>();
+  // A program in front of Codex, such as a launcher, can print a line of its own. Codex itself never did in our
+  // recordings, so such a line is only counted, and each question keeps its limit.
+  let strayLines = 0;
+  yield* child.stdout.pipe(
+    Stream.decodeText,
+    Stream.splitLines,
+    Stream.filter((line) => line.trim() !== ""),
+    Stream.runForEach((line) =>
+      read(Message, line).pipe(
+        Effect.match({
+          onFailure: () => {
+            strayLines += 1;
+          },
+          onSuccess: (message) => {
+            if (
+              typeof message.id === "number" &&
+              message.method === undefined
+            ) {
+              const answer = waiting.get(message.id);
+              if (answer !== undefined) {
+                Deferred.doneUnsafe(answer, Effect.succeed(message));
+              }
+            }
+          },
+        }),
+      ),
+    ),
+    Effect.ignore,
+    Effect.andThen(
+      child.exitStatus.pipe(
+        Effect.option,
+        Effect.timeoutOption(LAST_WORDS),
+        Effect.map(Option.flatten),
+      ),
+    ),
+    Effect.tap(
+      Fiber.await(errorOutputRead).pipe(Effect.timeoutOption(LAST_WORDS)),
+    ),
+    Effect.flatMap((status) =>
+      Deferred.succeed(
+        ended,
+        Option.match(status, {
+          onNone: () => "it closed its output",
+          onSome: Match.valueTags({
+            Exited: ({ code }) => `exit code ${String(code)}`,
+            Signaled: ({ signal }) => signal,
+          }),
+        }),
+      ),
+    ),
+    Effect.forkScoped,
+  );
+
+  const gone = (method: string, why: CodexGone["why"], reason: string) =>
+    new CodexGone({
+      method,
+      why,
+      reason:
+        strayLines === 0
+          ? reason
+          : `${reason}, after ${String(strayLines)} unreadable output line(s)`,
+      errorLines: why === "unreadable" ? [] : errorLines(),
+    });
+
+  const send = (message: Readonly<Record<string, unknown>>) =>
+    Queue.offer(outbox, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+
+  let nextId = 0;
+  const ask: Codex["ask"] = Effect.fnUntraced(function* ({
+    method,
+    params,
+    answer,
+  }) {
+    nextId += 1;
+    const id = nextId;
+    const unreadable = (place: string) =>
+      gone(
+        method,
+        "unreadable",
+        `Codex answered ${method} in an unknown shape, at ${place}`,
+      );
+    return yield* Effect.gen(function* () {
+      const answered = yield* Deferred.make<Message>();
+      waiting.set(id, answered);
+      yield* send({ id, method, params });
+      const message = yield* Effect.raceFirst(
+        Deferred.await(answered),
+        Deferred.await(ended).pipe(
+          Effect.flatMap((how) =>
+            Effect.fail(
+              gone(
+                method,
+                "ended",
+                `Codex ended before it answered ${method} (${how})`,
+              ),
+            ),
+          ),
+        ),
+      );
+      if (message.error !== undefined && message.error !== null) {
+        const refusal = yield* read(Refusal, message.error).pipe(
+          Effect.mapError((place) => unreadable(`error.${place}`)),
+        );
+        return yield* new CodexRefused({
+          method,
+          code: refusal.code,
+          reason:
+            refusal.message === undefined
+              ? "no reason given"
+              : safeText(refusal.message, REFUSAL_WIDTH),
+        });
+      }
+      return yield* read(answer, message.result).pipe(
+        Effect.mapError(unreadable),
+      );
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: options.limit,
+        orElse: () =>
+          Effect.fail(
+            gone(
+              method,
+              "timed-out",
+              `Codex timed out: no answer to ${method} within ${Duration.format(Duration.fromInputUnsafe(options.limit))}`,
+            ),
+          ),
+      }),
+      Effect.ensuring(Effect.sync(() => waiting.delete(id))),
+    );
+  });
+
+  yield* ask({
+    method: "initialize",
+    params: {
+      clientInfo: { name: options.clientName, version: "1.0.0" },
+      ...(options.experimentalApi === true
+        ? { capabilities: { experimentalApi: true } }
+        : {}),
+    },
+    answer: Schema.Unknown,
+  });
+  yield* send({ method: "initialized" });
+  return { ask } satisfies Codex;
+});

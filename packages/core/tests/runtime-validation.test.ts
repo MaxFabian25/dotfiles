@@ -7,6 +7,7 @@ import { ConfigurationItem } from "../src/configuration.ts";
 import { DeviceRoots } from "../src/host-state.ts";
 import { resolveCodexCliSource } from "../src/pstack-runtime.ts";
 import { validateRuntime } from "../src/runtime-validation.ts";
+import { writeStandInCodex } from "./stand-in-codex.ts";
 
 const tempDirs: Array<string> = [];
 
@@ -57,7 +58,68 @@ function makeModelsConfig(text: string): ReadonlyArray<ConfigurationItem> {
   ];
 }
 
+function emptyCatalog(home: string) {
+  const { cli } = writeStandInCodex(path.join(home, "stand-in"), {
+    "model/list": [{ data: [], nextCursor: null }],
+  });
+  return { cli, category: "PATH" as const };
+}
+
 describe("validateRuntime", () => {
+  test("Codex must resolve the spawn override to the proposed value", async () => {
+    const { home, roots } = makeTempRoots();
+    const key = "expose_spawn_agent_model_overrides";
+    const resolvedAs = (value: boolean) => ({
+      config: { model: null, features: { multi_agent_v2: { [key]: value } } },
+      origins: {},
+    });
+    const codex = writeStandInCodex(path.join(home, "stand-in"), {
+      "config/read": [resolvedAs(true)],
+    });
+    const validate = () =>
+      Effect.runPromise(
+        Effect.result(
+          validateRuntime(
+            [
+              ConfigurationItem.TomlConfiguration({
+                name: "pstack-runtime",
+                destination: path.join(roots.codexHome, "config.toml"),
+                fields: [[["features", "multi_agent_v2", key], true]],
+              }),
+            ],
+            roots,
+            {
+              proposed: true,
+              resolveCodexLauncher: () => ({
+                cli: codex.cli,
+                category: "PATH",
+              }),
+            },
+          ),
+        ),
+      );
+    expect(Result.isSuccess(await validate())).toBe(true);
+    expect(codex.asked()).toMatchObject([
+      {
+        params: { includeLayers: false },
+        args: [
+          "app-server",
+          "--stdio",
+          "-c",
+          `features.multi_agent_v2.${key}=true`,
+        ],
+      },
+    ]);
+
+    writeStandInCodex(path.join(home, "stand-in"), {
+      "config/read": [resolvedAs(false)],
+    });
+    const refused = await validate();
+    expect(Result.isFailure(refused) && refused.failure.message).toBe(
+      "Codex did not resolve the requested spawn override setting",
+    );
+  });
+
   test("reports a missing model on a limited catalog with launcher category, config label, and distinct paginated count while excluding paths and raw details", async () => {
     const { home, roots } = makeTempRoots({ customCodexHome: true });
     const configurations = makeModelsConfig(
@@ -69,51 +131,53 @@ describe("validateRuntime", () => {
         "reviewer: opus@high",
       ].join("\n"),
     );
-    const seenCursors: Array<unknown> = [];
+    const codex = writeStandInCodex(path.join(home, "stand-in"), {
+      "model/list": [
+        {
+          accountEmail: "private-user@example.com",
+          plan: "enterprise",
+          data: [
+            {
+              model: "gpt-5.2-mini",
+              supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+            },
+          ],
+          nextCursor: "page-2",
+        },
+        {
+          rawToken: "secret-response-token",
+          data: [
+            {
+              model: "gpt-5.2-mini",
+              supportedReasoningEfforts: [{ reasoningEffort: "medium" }],
+            },
+            {
+              model: "gpt-5.3-codex",
+              supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+    });
     const result = await Effect.runPromise(
       Effect.result(
         validateRuntime(configurations, roots, {
           proposed: true,
-          rpc: async (options) => {
-            const cursor = options.requests[0]?.params["cursor"] ?? null;
-            seenCursors.push(cursor);
-            if (cursor === null) {
-              return [
-                {
-                  accountEmail: "private-user@example.com",
-                  plan: "enterprise",
-                  data: [
-                    {
-                      model: "gpt-5.2-mini",
-                      supportedReasoningEfforts: [{ reasoningEffort: "low" }],
-                    },
-                  ],
-                  nextCursor: "page-2",
-                },
-              ];
-            }
-            return [
-              {
-                rawToken: "secret-response-token",
-                data: [
-                  {
-                    model: "gpt-5.2-mini",
-                    supportedReasoningEfforts: [{ reasoningEffort: "medium" }],
-                  },
-                  {
-                    model: "gpt-5.3-codex",
-                    supportedReasoningEfforts: [{ reasoningEffort: "high" }],
-                  },
-                ],
-                nextCursor: null,
-              },
-            ];
-          },
+          resolveCodexLauncher: (cli) => ({
+            ...resolveCodexCliSource(cli, {}),
+            cli: codex.cli,
+          }),
         }),
       ),
     );
 
-    expect(seenCursors).toEqual([null, "page-2"]);
+    const asked = codex.asked();
+    expect(asked.map(({ params }) => params)).toEqual([
+      { limit: 100, cursor: null },
+      { limit: 100, cursor: "page-2" },
+    ]);
+    expect(new Set(asked.map(({ pid }) => pid)).size).toBe(1);
     expect(Result.isFailure(result)).toBe(true);
     if (Result.isFailure(result)) {
       expect(result.failure._tag).toBe("RuntimeValidationError");
@@ -141,6 +205,19 @@ describe("validateRuntime", () => {
   test("asks the launcher that the models file names for its models", async () => {
     const { home, roots } = makeTempRoots();
     const launcher = path.join(home, ".local", "bin", "codex-pool");
+    const codex = writeStandInCodex(path.join(home, "stand-in"), {
+      "model/list": [
+        {
+          data: [
+            {
+              model: "gpt-5.4",
+              supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+    });
     const asked: Array<string | undefined> = [];
     const result = await Effect.runPromise(
       Effect.result(
@@ -157,24 +234,9 @@ describe("validateRuntime", () => {
           roots,
           {
             proposed: false,
-            rpc: async (options) => {
-              asked.push(options.codexCli);
-              return [
-                {
-                  data:
-                    options.codexCli === launcher
-                      ? [
-                          {
-                            model: "gpt-5.4",
-                            supportedReasoningEfforts: [
-                              { reasoningEffort: "high" },
-                            ],
-                          },
-                        ]
-                      : [],
-                  nextCursor: null,
-                },
-              ];
+            resolveCodexLauncher: (cli) => {
+              asked.push(cli);
+              return { cli: codex.cli, category: "standalone launcher" };
             },
           },
         ),
@@ -199,7 +261,9 @@ describe("validateRuntime", () => {
         Effect.result(
           validateRuntime(makeModelsConfig(lines.join("\n")), roots, {
             proposed: false,
-            rpc: async () => [{ data: [], nextCursor: null }],
+            resolveCodexLauncher: () => {
+              throw new Error("no launcher may be started");
+            },
           }),
         ),
       );
@@ -222,34 +286,36 @@ describe("validateRuntime", () => {
         "reviewer: opus@high",
       ].join("\n"),
     );
+    const codex = writeStandInCodex(path.join(home, "ChatGPT.app"), {
+      "model/list": [
+        {
+          accountId: "acct_12345",
+          data: [
+            {
+              model: "gpt-5.4",
+              supportedReasoningEfforts: [
+                { reasoningEffort: "low" },
+                { reasoningEffort: "medium" },
+                { reasoningEffort: "high" },
+              ],
+            },
+            {
+              model: "gpt-5.3-codex",
+              supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+    });
     const result = await Effect.runPromise(
       Effect.result(
         validateRuntime(configurations, roots, {
           proposed: false,
           resolveCodexLauncher: () => ({
-            cli: path.join(home, "ChatGPT.app", "codex"),
+            cli: codex.cli,
             category: "desktop app",
           }),
-          rpc: async () => [
-            {
-              accountId: "acct_12345",
-              data: [
-                {
-                  model: "gpt-5.4",
-                  supportedReasoningEfforts: [
-                    { reasoningEffort: "low" },
-                    { reasoningEffort: "medium" },
-                    { reasoningEffort: "high" },
-                  ],
-                },
-                {
-                  model: "gpt-5.3-codex",
-                  supportedReasoningEfforts: [{ reasoningEffort: "high" }],
-                },
-              ],
-              nextCursor: null,
-            },
-          ],
         }),
       ),
     );
@@ -275,7 +341,7 @@ describe("validateRuntime", () => {
   });
 
   test("accepts a model first listed on page two after pagination", async () => {
-    const { roots } = makeTempRoots();
+    const { home, roots } = makeTempRoots();
     const configurations = makeModelsConfig(
       [
         "## codex",
@@ -284,52 +350,46 @@ describe("validateRuntime", () => {
         "reviewer: opus@high",
       ].join("\n"),
     );
-    const seenCursors: Array<unknown> = [];
+    const codex = writeStandInCodex(path.join(home, "stand-in"), {
+      "model/list": [
+        {
+          data: [
+            {
+              model: "gpt-5.2-mini",
+              supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+            },
+          ],
+          nextCursor: "page-2",
+        },
+        {
+          data: [
+            {
+              model: "gpt-5.4",
+              supportedReasoningEfforts: [
+                { reasoningEffort: "high" },
+                { reasoningEffort: "xhigh" },
+              ],
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+    });
     const result = await Effect.runPromise(
       Effect.result(
         validateRuntime(configurations, roots, {
           proposed: true,
-          rpc: async (options) => {
-            const cursor = options.requests[0]?.params["cursor"] ?? null;
-            seenCursors.push(cursor);
-            if (cursor === null) {
-              return [
-                {
-                  data: [
-                    {
-                      model: "gpt-5.2-mini",
-                      supportedReasoningEfforts: [{ reasoningEffort: "low" }],
-                    },
-                  ],
-                  nextCursor: "page-2",
-                },
-              ];
-            }
-            return [
-              {
-                data: [
-                  {
-                    model: "gpt-5.4",
-                    supportedReasoningEfforts: [
-                      { reasoningEffort: "high" },
-                      { reasoningEffort: "xhigh" },
-                    ],
-                  },
-                ],
-                nextCursor: null,
-              },
-            ];
-          },
+          resolveCodexLauncher: () => ({ cli: codex.cli, category: "PATH" }),
         }),
       ),
     );
 
-    expect(seenCursors).toEqual([null, "page-2"]);
+    expect(codex.asked()).toHaveLength(2);
     expect(Result.isSuccess(result)).toBe(true);
   });
 
   test("accepts supported Antigravity models and efforts across every pstack section", async () => {
-    const { roots } = makeTempRoots();
+    const { home, roots } = makeTempRoots();
     const configurations = makeModelsConfig(
       [
         "## antigravity",
@@ -346,7 +406,7 @@ describe("validateRuntime", () => {
       Effect.result(
         validateRuntime(configurations, roots, {
           proposed: false,
-          rpc: async () => [{ data: [], nextCursor: null }],
+          resolveCodexLauncher: () => emptyCatalog(home),
         }),
       ),
     );
@@ -356,7 +416,7 @@ describe("validateRuntime", () => {
 
   test("rejects an unavailable Antigravity model or effort with a blocking validation error", async () => {
     for (const invalid of ["gemini-helim@high", "gemini-helium@max"] as const) {
-      const { roots } = makeTempRoots();
+      const { home, roots } = makeTempRoots();
       const configurations = makeModelsConfig(
         [
           "## antigravity",
@@ -371,7 +431,7 @@ describe("validateRuntime", () => {
         Effect.result(
           validateRuntime(configurations, roots, {
             proposed: false,
-            rpc: async () => [{ data: [], nextCursor: null }],
+            resolveCodexLauncher: () => emptyCatalog(home),
           }),
         ),
       );

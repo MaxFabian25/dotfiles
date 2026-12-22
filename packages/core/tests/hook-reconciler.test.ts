@@ -314,6 +314,7 @@ rl.on("line", (line) => {
       id: msg.id,
       result: {
         data: [{
+          cwd: msg.params.cwds[0],
           errors: [],
           warnings: [],
           hooks: [{
@@ -353,24 +354,33 @@ rl.on("line", (line) => {
         fs.chmodSync(fakeCli, 0o755);
       }
 
+      const trust = (
+        options: Pick<
+          Parameters<typeof reconcileCodexHookTrust>[0],
+          "managedCommands" | "apply"
+        >,
+      ) =>
+        Effect.runPromise(
+          reconcileCodexHookTrust({
+            codexHome,
+            cwd: tmp,
+            codexCli: fakeCli,
+            ...options,
+          }),
+        );
+
       // Check-only mode reports untrusted without writing
-      const checkOnly = await reconcileCodexHookTrust({
-        codexHome,
-        cwd: tmp,
+      const checkOnly = await trust({
         managedCommands: [managedCmd],
         apply: false,
-        codexCli: fakeCli,
       });
       expect(checkOnly.allTrustedAndEnabled).toBe(false);
       expect(fs.existsSync(stateFile)).toBe(false);
 
       // Apply mode writes hooks.state and verifies trusted on second list
-      const applied = await reconcileCodexHookTrust({
-        codexHome,
-        cwd: tmp,
+      const applied = await trust({
         managedCommands: [managedCmd],
         apply: true,
-        codexCli: fakeCli,
       });
       expect(applied.allTrustedAndEnabled).toBe(true);
       expect(applied.approvedKeys).toEqual(["user:PreToolUse:0"]);
@@ -384,13 +394,7 @@ rl.on("line", (line) => {
       // Missing command mismatch fails closed
       let threw = false;
       try {
-        await reconcileCodexHookTrust({
-          codexHome,
-          cwd: tmp,
-          managedCommands: ["different-cmd"],
-          apply: false,
-          codexCli: fakeCli,
-        });
+        await trust({ managedCommands: ["different-cmd"], apply: false });
       } catch (err) {
         threw = err instanceof HookReconcileError;
       }

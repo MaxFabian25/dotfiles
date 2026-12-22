@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { decodeJson } from "@dotfiles/platform";
-import { Effect, Option, Schema } from "effect";
-import { isPlainRecord, nativeCliEnvironment } from "./host-state.ts";
+import { Cause, Effect, Exit, Runtime, Schema } from "effect";
+import { withCodex } from "./codex-session.ts";
+import { nativeCliEnvironment } from "./host-state.ts";
 import { discoverWindowsCodexAppCli } from "./drift.ts";
 import { which } from "./which.ts";
 
@@ -154,11 +154,6 @@ export function formatOpencodeModel(model: string, effort: string): string {
   return `anthropic-api/${mapped}#${effort}`;
 }
 
-export interface CodexRpcRequest {
-  readonly method: string;
-  readonly params: Record<string, unknown>;
-}
-
 function existingExecutable(
   candidate: string | undefined,
   requireExec: boolean,
@@ -254,204 +249,37 @@ export function resolveCodexCli(
   return resolveCodexCliSource(explicitCli, env, platform).cli;
 }
 
-function quoteCmdArg(arg: string): string {
-  if (!/[\s"&|<>^()]/u.test(arg) && arg.length > 0) {
-    return arg;
-  }
-  return `"${arg.replaceAll('"', '\\"')}"`;
-}
-
-function buildSpawnCommand(
-  cli: string,
-  extraArgs: ReadonlyArray<string>,
-  env: Readonly<Record<string, string | undefined>>,
-): Array<string> {
-  const command = [cli, "app-server", "--stdio", ...extraArgs];
-  const ext = path.extname(cli).toLowerCase();
-  if (process.platform === "win32" && (ext === ".cmd" || ext === ".bat")) {
-    const comspec = env["COMSPEC"] ?? "cmd.exe";
-    return [comspec, "/d", "/s", "/c", command.map(quoteCmdArg).join(" ")];
-  }
-  return command;
-}
-
-class AsyncLineReader {
-  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
-  private readonly decoder = new TextDecoder("utf-8");
-  private buffer = "";
-  private eof = false;
-
-  constructor(stream: ReadableStream<Uint8Array>) {
-    this.reader = stream.getReader();
-  }
-
-  async nextLine(deadlineMs: number, method: string): Promise<string | null> {
-    while (true) {
-      const nl = this.buffer.indexOf("\n");
-      if (nl >= 0) {
-        const line = this.buffer.slice(0, nl).replace(/\r$/u, "");
-        this.buffer = this.buffer.slice(nl + 1);
-        return line;
-      }
-      if (this.eof) {
-        if (this.buffer.length > 0) {
-          const rest = this.buffer.replace(/\r$/u, "");
-          this.buffer = "";
-          return rest;
-        }
-        return null;
-      }
-      const remaining = deadlineMs - Date.now();
-      if (remaining <= 0) {
-        throw new PstackRuntimeError({
-          message: `Codex timed out waiting for ${method}`,
-        });
-      }
-      const result = await Effect.runPromise(
-        Effect.promise(() => this.reader.read()).pipe(
-          Effect.timeoutOption(remaining),
-        ),
-      );
-      if (Option.isNone(result)) {
-        throw new PstackRuntimeError({
-          message: `Codex timed out waiting for ${method}`,
-        });
-      }
-      const chunk = result.value;
-      if (chunk.done) {
-        this.eof = true;
-        this.buffer += this.decoder.decode();
-      } else {
-        this.buffer += this.decoder.decode(chunk.value, { stream: true });
-      }
-    }
-  }
-
-  async close(): Promise<void> {
-    try {
-      await this.reader.cancel();
-    } catch {
-      // ignore stream cancellation errors during teardown
-    }
-  }
-}
-
-/**
- * Run a bounded sequence of JSON-RPC requests against `codex app-server --stdio`
- * over a live stdin/stdout pipe: writes each request, waits for its matching
- * response id while keeping stdin open (real `codex-cli` exits on stdin EOF
- * before answering queued requests), and enforces a hard deadline.
- */
-export async function runCodexAppServerRpc(options: {
+/** For the private repository's check_daily_state.mjs, which imports this file from the installed checkout. New code uses
+ * `withCodex`. Delete this once that script does too. SIGHUP, SIGINT or SIGTERM stops Codex and then ends the program, so
+ * that a caller that catches every rejection cannot carry on. */
+export const runCodexAppServerRpc = async (options: {
   readonly codexHome?: string | undefined;
-  readonly codexCli?: string | undefined;
-  readonly overrides?: ReadonlyArray<string> | undefined;
-  readonly experimentalApi?: boolean | undefined;
-  readonly clientName?: string | undefined;
-  readonly requests: ReadonlyArray<CodexRpcRequest>;
-  readonly timeoutMs?: number | undefined;
-}): Promise<ReadonlyArray<unknown>> {
-  const env = nativeCliEnvironment();
-  if (options.codexHome !== undefined) {
-    env["CODEX_HOME"] = options.codexHome;
-  }
-  const cli = resolveCodexCli(options.codexCli, env);
-  const args = buildSpawnCommand(cli, options.overrides ?? [], env);
-  const perRequestTimeoutMs = options.timeoutMs ?? 30_000;
-
-  const isWindowsCmd =
-    process.platform === "win32" &&
-    (path.extname(cli).toLowerCase() === ".cmd" ||
-      path.extname(cli).toLowerCase() === ".bat");
-  const proc = Bun.spawn(args, {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "ignore",
-    env,
-    ...(isWindowsCmd ? { windowsVerbatimArguments: true } : {}),
-  });
-  const lineReader = new AsyncLineReader(proc.stdout);
-  const encoder = new TextEncoder();
-
-  const sendMessage = async (payload: unknown): Promise<void> => {
-    await proc.stdin.write(encoder.encode(`${JSON.stringify(payload)}\n`));
-    await proc.stdin.flush();
-  };
-
-  let nextId = 0;
-  const sendRequest = async (
-    method: string,
-    params: Record<string, unknown>,
-  ): Promise<unknown> => {
-    nextId += 1;
-    const id = nextId;
-    await sendMessage({ id, method, params });
-    const deadline = Date.now() + perRequestTimeoutMs;
-    while (true) {
-      const line = await lineReader.nextLine(deadline, method);
-      if (line === null) {
-        throw new PstackRuntimeError({
-          message: `Codex exited before replying to ${method}`,
-        });
-      }
-      const trimmed = line.trim();
-      if (trimmed.length === 0) {
-        continue;
-      }
-      let parsed: unknown;
-      try {
-        parsed = decodeJson(trimmed);
-      } catch {
-        continue;
-      }
-      if (isPlainRecord(parsed) && parsed["id"] === id) {
-        if ("error" in parsed) {
-          throw new PstackRuntimeError({
-            message: `Codex ${method} request was rejected: ${JSON.stringify(parsed["error"])}`,
-          });
-        }
-        return parsed["result"];
-      }
-    }
-  };
-
-  try {
-    const initParams: Record<string, unknown> = {
-      clientInfo: {
-        name: options.clientName ?? "dotfiles-engine",
-        version: "1.0.0",
+  readonly requests: ReadonlyArray<{
+    readonly method: string;
+    readonly params: Readonly<Record<string, unknown>>;
+  }>;
+}): Promise<ReadonlyArray<unknown>> => {
+  const exit = await Effect.runPromiseExit(
+    withCodex(
+      {
+        cli: [resolveCodexCli(undefined, nativeCliEnvironment())],
+        codexHome: options.codexHome,
+        clientName: "dotfiles-engine",
+        limit: "30 seconds",
       },
-    };
-    if (options.experimentalApi === true) {
-      initParams["capabilities"] = { experimentalApi: true };
-    }
-    await sendRequest("initialize", initParams);
-    await sendMessage({ method: "initialized" });
-
-    const results: Array<unknown> = [];
-    for (const req of options.requests) {
-      results.push(await sendRequest(req.method, req.params));
-    }
-    return results;
-  } finally {
-    try {
-      await proc.stdin.end();
-    } catch {
-      // ignore closed pipe
-    }
-    await lineReader.close();
-    const exited = Option.isSome(
-      await Effect.runPromise(
-        Effect.promise(() => proc.exited).pipe(Effect.timeoutOption(3_000)),
-      ),
-    );
-    if (!exited) {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // already exited
-      }
-      await proc.exited;
-    }
+      (codex) =>
+        Effect.forEach(
+          options.requests,
+          (request) => codex.ask({ ...request, answer: Schema.Unknown }),
+          { concurrency: 1 },
+        ),
+    ),
+  );
+  if (Exit.isSuccess(exit)) {
+    return exit.value;
   }
-}
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    Runtime.defaultTeardown(exit, (code) => process.exit(code));
+  }
+  throw Cause.squash(exit.cause);
+};

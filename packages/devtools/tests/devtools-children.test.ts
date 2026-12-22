@@ -100,46 +100,54 @@ process.exit(3);`,
     }
   }));
 
-const readSkill = async (
-  codexCli: string,
-  options: { readonly callTimeoutMs?: number } = {},
-) => {
+const ENV = { PATH: process.env["PATH"] };
+
+const readSkill = Effect.fnUntraced(function* (codexCli: string) {
   let out = "";
   let err = "";
-  const code = await Effect.runPromise(
-    runReadAccountSkillCli(
-      ["example:task"],
-      {
-        stdout: (text) => {
-          out += text;
-        },
-        stderr: (text) => {
-          err += text;
-        },
+  const code = yield* runReadAccountSkillCli(
+    ["example:task"],
+    {
+      stdout: (text) => {
+        out += text;
       },
-      { codexCli, env: { PATH: process.env["PATH"] }, ...options },
-    ),
+      stderr: (text) => {
+        err += text;
+      },
+    },
+    { codexCli, env: ENV },
   );
   return { code, out, err };
-};
+});
 
 test("an app-server that gives no answer or an error makes the skill unavailable", () =>
   withDir(async (dir) => {
-    const silent = standIn(dir, "codex", `process.stdin.resume();`);
-    expect(await readSkill(silent, { callTimeoutMs: 300 })).toEqual({
+    const asked = path.join(dir, "asked");
+    const silent = standIn(
+      dir,
+      "codex",
+      `process.stdin.on("data", () => require("node:fs").writeFileSync(${JSON.stringify(asked)}, ""));`,
+    );
+    const answer = await Effect.gen(function* () {
+      const reading = yield* Effect.forkChild(readSkill(silent));
+      yield* Effect.promise(() => exists(asked));
+      yield* TestClock.adjust("1 minute");
+      return yield* Fiber.join(reading);
+    }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+    expect(answer).toEqual({
       code: 1,
       out: "",
-      err: "Account skill unavailable: Native app-server timed out: initialize\n",
+      err: "Account skill unavailable: Codex timed out: no answer to initialize within 1m\n",
     });
     const refusing = standIn(
       dir,
       "codex",
       `process.stdin.once("data", () => console.log("\\nnoise\\n" + JSON.stringify({ id: 1, error: { code: 7 } })));`,
     );
-    expect(await readSkill(refusing)).toEqual({
+    expect(await Effect.runPromise(readSkill(refusing))).toEqual({
       code: 1,
       out: "",
-      err: 'Account skill unavailable: initialize: {"code":7}\n',
+      err: "Account skill unavailable: Codex refused initialize (code 7): no reason given\n",
     });
   }));
 
