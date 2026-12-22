@@ -40,8 +40,11 @@ faults go, and each test is a check.
   TEST may be a Python file that ends with `unittest.main()`, a Bun test file (`*.test.ts`), a file
   that imports Vitest or `@effect/vitest`, or a script of its own that prints `FAIL`, two spaces and
   the check's name. For a Vitest file, give a ROOT whose `node_modules` holds Vitest or Vite+. To run
-  some of the tests, add `-- -k NAME` for unittest or `-- -t NAME` for Bun and Vitest. It doesn't run
-  pytest. It runs each plant without a sandbox of its own.
+  some of the tests, add `-- -k NAME` for unittest or `-- -t NAME` for Bun and Vitest. To run several
+  unittest files, give a Python file that calls
+  `unittest.main(module=None, argv=["", "discover", "-s", "tests"])`. A script that starts unittest as
+  another process has to print those `FAIL` lines itself, or each failure counts as CRASHED. It
+  doesn't run pytest. It runs each plant without a sandbox of its own.
 
 ## Prove that the checker saw the file
 
