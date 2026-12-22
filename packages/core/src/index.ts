@@ -231,7 +231,6 @@ export {
   CapabilitySchema,
   DEFAULT_PROFILE_HARNESSES,
   HostProfileError,
-  MiseTierSchema,
   PROFILE_ID_PATTERN,
   ProfileHarnessSchema,
   ProfileIdSchema,
@@ -249,7 +248,6 @@ export {
 export type {
   Capability,
   HostProfile,
-  MiseTier,
   ParsedProfileEntry,
   ProfileHarness,
   ProfileId,
