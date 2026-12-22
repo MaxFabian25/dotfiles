@@ -24,6 +24,7 @@ import {
   upstreamVersion,
 } from "../host-state.ts";
 import type { Commit, DeviceRoots, ObserveRequest } from "../host-state.ts";
+import { safeText } from "@dotfiles/platform/codex";
 import { readRemoteCatalog } from "./app-server.ts";
 import type { RemoteCatalogObservation } from "./app-server.ts";
 import {
@@ -92,6 +93,7 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
       {
         timeoutMs: PLUGIN_LISTING_TIMEOUT_MS,
         env: homeEnv,
+        showError: safeText,
       },
     ).pipe(
       Effect.tap((stdout) =>

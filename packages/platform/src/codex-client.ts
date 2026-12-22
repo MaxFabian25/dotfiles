@@ -6,14 +6,16 @@ import {
   Fiber,
   Match,
   Option,
+  Predicate,
   Queue,
   Schema,
+  SchemaGetter,
   Stream,
 } from "effect";
 import { ChildProcess } from "effect/process";
-import { safeErrorLines } from "./error-lines.ts";
+import { safeErrorLines, safeText } from "./error-lines.ts";
 
-export { WITHHELD_LINE } from "./error-lines.ts";
+export { HIDDEN, safeText } from "./error-lines.ts";
 
 /** Codex answered no. */
 export class CodexRefused extends Schema.TaggedError<
@@ -22,7 +24,7 @@ export class CodexRefused extends Schema.TaggedError<
 >()("CodexRefused", {
   method: Schema.String,
   code: Schema.Finite,
-  /** Codex's own words. */
+  /** Codex's own words, as safe text. */
   reason: Schema.String,
 }) {
   override get message() {
@@ -38,11 +40,13 @@ export class CodexGone extends Schema.TaggedError<
   method: Schema.String,
   why: Schema.Literals(["not-started", "ended", "timed-out", "unreadable"]),
   reason: Schema.String,
-  /** The last lines Codex wrote to its error output, without those that may hold a credential. */
+  /** The last lines Codex wrote to its error output, as safe text. */
   errorLines: Schema.Array(Schema.String),
 }) {
   override get message() {
-    const last = this.errorLines.at(-1);
+    const last =
+      this.errorLines.findLast((line) => /\berror\b/iu.test(line)) ??
+      this.errorLines.at(-1);
     return last === undefined ? this.reason : `${this.reason}: ${last}`;
   }
 }
@@ -74,6 +78,20 @@ export interface CodexSessionOptions {
   readonly limit: Duration.Input;
 }
 
+/** What Codex found wrong with a file, as safe text. It comes as text or with the path of the file. */
+const Problem = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.String, {
+    decode: SchemaGetter.transform((problem: unknown) =>
+      safeText(
+        Predicate.hasProperty(problem, "message")
+          ? `${Predicate.hasProperty(problem, "path") ? `${String(problem.path)}: ` : ""}${String(problem.message)}`
+          : String(problem),
+      ),
+    ),
+    encode: SchemaGetter.passthrough({ strict: false }),
+  }),
+);
+
 const CodexHook = Schema.Struct({
   key: Schema.NonEmptyString,
   source: Schema.String,
@@ -92,8 +110,8 @@ const HooksList = Schema.Struct({
     Schema.Struct({
       cwd: Schema.String,
       hooks: Schema.Array(CodexHook),
-      warnings: Schema.Array(Schema.Unknown),
-      errors: Schema.Array(Schema.Unknown),
+      warnings: Schema.Array(Problem),
+      errors: Schema.Array(Problem),
     }),
   ),
 });
@@ -120,7 +138,7 @@ const SkillsList = Schema.Struct({
     Schema.Struct({
       cwd: Schema.String,
       skills: Schema.Array(CodexSkill),
-      errors: Schema.Array(Schema.Unknown),
+      errors: Schema.Array(Problem),
     }),
   ),
 });
@@ -145,6 +163,8 @@ export const configUpsert = (edit: {
   answer: Schema.Unknown,
 });
 
+/** Callers look for phrases in a refusal, so it keeps more than a line of error output does. */
+const REFUSAL_WIDTH = 4_000;
 /** How long a stopped Codex may take to end before it is killed. */
 const STOP_GRACE = "2 seconds";
 /** How long to wait for the exit code and the rest of the error output once Codex has closed its output. */
@@ -353,7 +373,10 @@ export const codexSession = Effect.fn("codexSession")(function* (
         return yield* new CodexRefused({
           method,
           code: refusal.code,
-          reason: refusal.message ?? "no reason given",
+          reason:
+            refusal.message === undefined
+              ? "no reason given"
+              : safeText(refusal.message, REFUSAL_WIDTH),
         });
       }
       return yield* read(answer, message.result).pipe(

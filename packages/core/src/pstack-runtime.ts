@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Exit, Runtime, Schema } from "effect";
 import { withCodex } from "./codex-session.ts";
 import { nativeCliEnvironment } from "./host-state.ts";
 import { discoverWindowsCodexAppCli } from "./drift.ts";
@@ -250,15 +250,16 @@ export function resolveCodexCli(
 }
 
 /** For the private repository's check_daily_state.mjs, which imports this file from the installed checkout. New code uses
- * `withCodex`. Delete this once that script does too. */
-export const runCodexAppServerRpc = (options: {
+ * `withCodex`. Delete this once that script does too. SIGHUP, SIGINT or SIGTERM stops Codex and then ends the program, so
+ * that a caller that catches every rejection cannot carry on. */
+export const runCodexAppServerRpc = async (options: {
   readonly codexHome?: string | undefined;
   readonly requests: ReadonlyArray<{
     readonly method: string;
     readonly params: Readonly<Record<string, unknown>>;
   }>;
-}): Promise<ReadonlyArray<unknown>> =>
-  Effect.runPromise(
+}): Promise<ReadonlyArray<unknown>> => {
+  const exit = await Effect.runPromiseExit(
     withCodex(
       {
         cli: [resolveCodexCli(undefined, nativeCliEnvironment())],
@@ -274,3 +275,11 @@ export const runCodexAppServerRpc = (options: {
         ),
     ),
   );
+  if (Exit.isSuccess(exit)) {
+    return exit.value;
+  }
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    Runtime.defaultTeardown(exit, (code) => process.exit(code));
+  }
+  throw Cause.squash(exit.cause);
+};

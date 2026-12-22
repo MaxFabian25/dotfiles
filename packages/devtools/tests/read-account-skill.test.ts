@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { WITHHELD_LINE } from "@dotfiles/platform/codex";
+import { HIDDEN } from "@dotfiles/platform/codex";
 import { Effect, Fiber, Result } from "effect";
 import { TestClock } from "effect/testing";
 import type { AccountSkillEntry, CliIo } from "../src/index.ts";
@@ -428,7 +428,7 @@ process.exit(4);
       expect(message.split("\n")).toEqual([
         "Codex ended before it answered initialize (exit code 4)",
         "app-server stderr: first line",
-        `app-server stderr: ${WITHHELD_LINE}`,
+        `app-server stderr: refresh_token=${HIDDEN}`,
         "app-server stderr: Error: no such profile",
       ]);
     } finally {

@@ -10,9 +10,9 @@ import {
   CodexGone,
   CodexRefused,
   codexSession,
+  HIDDEN,
   hooksList,
   skillsList,
-  WITHHELD_LINE,
 } from "../src/codex-client.ts";
 import type { CodexSessionOptions } from "../src/codex-client.ts";
 import { decodeJson } from "../src/index.ts";
@@ -234,8 +234,32 @@ describe("codexSession", () => {
         Effect.gen(function* () {
           const codex = yield* codexSession(options);
           const error = yield* Effect.flip(codex.ask(hooksList(["/w"])));
-          expect(error.message).toContain(WITHHELD_LINE);
+          expect(error.message).toContain(`refresh_token=${HIDDEN}`);
           expect(JSON.stringify(error)).not.toContain("made-up");
+        }).pipe(Effect.scoped),
+    ));
+
+  // Codex repeats a value that stands where a table belongs, in a refusal and beside a normal answer.
+  test("a value from the configuration stays out of refusals and of the problems beside an answer", () =>
+    run(
+      `  const text = 'invalid type: string "made-up", expected a map';
+  say(msg.method === "hooks/list"
+    ? { id: msg.id, result: { data: [{ cwd: "/w", hooks: [], warnings: [text], errors: [{ path: "/made-up/config.toml", message: text }] }] } }
+    : { id: msg.id, error: { code: -32603, message: "failed to reload config: " + text } });`,
+      (options) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession(options);
+          const { data } = yield* codex.ask(hooksList(["/w"]));
+          expect(data[0]).toMatchObject({
+            warnings: ['invalid type: string "***", expected a map'],
+            errors: [
+              '/***/config.toml: invalid type: string "***", expected a map',
+            ],
+          });
+          const refusal = yield* Effect.flip(codex.ask(skillsList(["/w"])));
+          expect(refusal.message).toBe(
+            'Codex refused skills/list (code -32603): failed to reload config: invalid type: string "***", expected a map',
+          );
         }).pipe(Effect.scoped),
     ));
 

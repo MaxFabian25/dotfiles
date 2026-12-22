@@ -47,6 +47,8 @@ function withTempDir<A, E, R>(
 interface FakeCodexBehavior {
   readonly localInstalled?: ReadonlyArray<Record<string, unknown>>;
   readonly localAvailable?: ReadonlyArray<{ readonly pluginId: string }>;
+  /** What `plugin list` prints to its error output before it fails. */
+  readonly pluginListError?: string;
   readonly failOnAppServer?: boolean;
   readonly hangAppServer?: boolean;
   readonly ignoreSigterm?: boolean;
@@ -101,6 +103,10 @@ if (
   args[4] === "--available" &&
   args[5] === "--json"
 ) {
+  if (cfg.pluginListError) {
+    console.error(cfg.pluginListError);
+    process.exit(1);
+  }
   console.log(JSON.stringify({
     installed: cfg.localInstalled ?? [],
     available: cfg.localAvailable ?? [],
@@ -1186,6 +1192,38 @@ describe("Codex split listing and remote app-server RPC", () => {
             (d) => d.key?.surface === "skill" && d.key.subject === "broken:run",
           );
           expect(skillDiff?.kind).toBe("incomplete");
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
+  test("a value from the configuration stays out of what the inventory could not read", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-hidden-", (dir) =>
+        Effect.gen(function* () {
+          const text = 'invalid type: string "made-up", expected a map';
+          const request = requestOf(
+            projectCodex(makeSetup(dir, { alpha: remotePkg("alpha", true) })),
+          );
+          for (const behavior of [
+            { pluginListError: text },
+            { pluginInstalledError: { code: -32603, message: text } },
+            {
+              marketplaceLoadErrors: [
+                { name: "openai-curated-remote", message: text },
+              ],
+            },
+          ]) {
+            const { unknown } = yield* observeCodex(
+              makeRoots(dir),
+              writeFakeCodex(dir, { localInstalled: [], ...behavior }).cli,
+              request,
+            );
+            const reasons = unknown.map(({ reason }) => reason).join("\n");
+            expect(reasons).toContain(
+              'invalid type: string "***", expected a map',
+            );
+            expect(reasons).not.toContain("made-up");
+          }
         }),
       ).pipe(Effect.provide(CommandRunner.layer)),
     ));

@@ -168,6 +168,8 @@ export const runCliOutput = Effect.fn("runCliOutput")(function* (
     readonly timeoutMs?: number | undefined;
     readonly env?: Readonly<Record<string, string | undefined>> | undefined;
     readonly cwd?: string | undefined;
+    /** How to show the last line of the command's error output. As it is by default. */
+    readonly showError?: ((line: string) => string) | undefined;
   },
 ) {
   const runner = yield* CommandRunner;
@@ -194,9 +196,10 @@ export const runCliOutput = Effect.fn("runCliOutput")(function* (
       .split(/\r?\n/u)
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
+    const last = lines.at(-1);
     const summary =
-      lines.length > 0
-        ? `${lines[lines.length - 1] ?? ""} (exit ${String(result.exitCode)} from ${cmd.join(" ")})`
+      last !== undefined
+        ? `${options?.showError?.(last) ?? last} (exit ${String(result.exitCode)} from ${cmd.join(" ")})`
         : `exit ${String(result.exitCode)} from ${cmd.join(" ")}`;
     return yield* new UnreadError({ message: summary });
   }
