@@ -1,16 +1,19 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Option, Result, Schema, Stream } from "effect";
 import type { CliIo } from "./stream-lines.ts";
 import {
-  AsyncLineReader,
+  childLines,
   cleanEnvRecord,
   defaultCliIo,
+  parseEvent,
   resolveCodexCli,
-  wrapWindowsCmd,
+  runTool,
+  startChild,
+  stopChild,
+  tempFolder,
 } from "./stream-lines.ts";
 
 export const CODEX_TRIGGER_MAX_TOOLS = 5;
@@ -93,16 +96,14 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
   const timeoutMs = options.timeoutMs ?? CODEX_TRIGGER_TIMEOUT_MS;
   const namesSkill = buildSkillPathPattern(entry.target);
 
-  return yield* Effect.tryPromise({
-    try: async (signal) => {
-      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-trigger-"));
-      const stderrDir = fs.mkdtempSync(
-        path.join(os.tmpdir(), "codex-trigger-err-"),
-      );
-      const stderrPath = path.join(stderrDir, "stderr.log");
-      fs.writeFileSync(stderrPath, "");
-
-      const rawCommand = [
+  return yield* Effect.gen(function* () {
+    const workDir = yield* tempFolder("codex-trigger-");
+    const stderrPath = path.join(
+      yield* tempFolder("codex-trigger-err-"),
+      "stderr.log",
+    );
+    const proc = yield* startChild(
+      [
         cli,
         "exec",
         "--ephemeral",
@@ -115,108 +116,60 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
         "-C",
         workDir,
         entry.query,
-      ];
-      const { command, isWindowsCmd } = wrapWindowsCmd(rawCommand, env);
-      const proc = Bun.spawn(command, {
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: Bun.file(stderrPath),
-        env,
-        ...(isWindowsCmd ? { windowsVerbatimArguments: true } : {}),
-      });
-
-      const onAbort = (): void => {
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // already exited
-        }
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-
-      const lineReader = new AsyncLineReader(proc.stdout);
-      const deadlineMs = performance.now() + timeoutMs;
-      let timedOut = false;
-      let tools = 0;
-
-      try {
-        while (true) {
-          const remaining = deadlineMs - performance.now();
-          const next = await lineReader.nextLine(remaining);
-          if (next.kind === "timeout") {
-            timedOut = true;
-            return false;
-          }
-          if (next.kind === "eof") {
-            break;
-          }
-          let parsed: unknown;
-          try {
-            parsed = decodeJson(next.value);
-          } catch {
-            continue;
-          }
-          if (!isPlainRecord(parsed)) {
-            continue;
-          }
-          if (parsed["type"] === "turn.failed") {
-            const errField = parsed["error"];
-            const errMessage =
-              isPlainRecord(errField) && typeof errField["message"] === "string"
-                ? errField["message"]
-                : JSON.stringify(errField);
-            throw new CodexTriggerError({
-              message: `Codex run failed: ${errMessage}`,
-            });
-          }
-          const item = parsed["item"];
-          if (!isPlainRecord(item)) {
-            continue;
-          }
-          const itemType = item["type"];
-          if (
-            typeof itemType === "string" &&
-            IGNORED_ITEM_TYPES.has(itemType)
-          ) {
-            continue;
-          }
-          if (namesSkill.test(JSON.stringify(item))) {
-            return true;
-          }
-          tools += 1;
-          if (tools >= maxTools * 2) {
-            return false;
-          }
-        }
-
-        const exitCode = await proc.exited;
-        if (!timedOut && exitCode > 0) {
-          const stderrText = fs.existsSync(stderrPath)
-            ? new TextDecoder("utf-8")
-                .decode(fs.readFileSync(stderrPath))
-                .trim()
-            : "";
-          throw new CodexTriggerError({
-            message: `codex exited with status ${String(exitCode)}: ${stderrText}`,
+      ],
+      { env, stdin: "ignore", stderrPath, stop: stopChild },
+    );
+    let tools = 0;
+    // Whether the line settles the run: true for a call that names the skill, false for the last call in the budget.
+    const verdict = (line: string) =>
+      Effect.gen(function* () {
+        const event = parseEvent(line);
+        if (event["type"] === "turn.failed") {
+          const error = event["error"];
+          const message = isPlainRecord(error) ? error["message"] : undefined;
+          return yield* new CodexTriggerError({
+            message: `Codex run failed: ${typeof message === "string" ? message : JSON.stringify(error)}`,
           });
         }
-        return false;
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-        await lineReader.close();
-        onAbort();
-        await proc.exited;
-        fs.rmSync(workDir, { recursive: true, force: true });
-        fs.rmSync(stderrDir, { recursive: true, force: true });
-      }
-    },
-    catch: (error) =>
-      error instanceof CodexTriggerError
-        ? error
-        : new CodexTriggerError({
-            message: error instanceof Error ? error.message : String(error),
-          }),
-  });
+        const item = event["item"];
+        if (
+          !isPlainRecord(item) ||
+          (typeof item["type"] === "string" &&
+            IGNORED_ITEM_TYPES.has(item["type"]))
+        ) {
+          return Option.none();
+        }
+        if (namesSkill.test(JSON.stringify(item))) {
+          return Option.some(true);
+        }
+        tools += 1;
+        return tools >= maxTools * 2 ? Option.some(false) : Option.none();
+      });
+    const settled = yield* childLines(proc).pipe(
+      Stream.mapEffect(verdict),
+      Stream.filter(Option.isSome),
+      Stream.runHead,
+    );
+    if (Option.isSome(settled)) {
+      return settled.value.value;
+    }
+    const exitCode = yield* Effect.promise(() => proc.exited);
+    if (exitCode > 0) {
+      return yield* new CodexTriggerError({
+        message: `codex exited with status ${String(exitCode)}: ${fs.readFileSync(stderrPath, "utf-8").trim()}`,
+      });
+    }
+    return false;
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () => Effect.succeed(false),
+    }),
+    Effect.scoped,
+    Effect.catchTag("ChildError", ({ message }) =>
+      Effect.fail(new CodexTriggerError({ message })),
+    ),
+  );
 });
 
 export function formatCodexTriggerRow(row: CodexTriggerRow): string {
@@ -385,8 +338,5 @@ export const runCodexTriggersCli = Effect.fn("runCodexTriggersCli")(function* (
 });
 
 if (import.meta.main) {
-  const code = await Effect.runPromise(
-    runCodexTriggersCli(process.argv.slice(2)),
-  );
-  process.exit(code);
+  await runTool(runCodexTriggersCli(process.argv.slice(2)));
 }

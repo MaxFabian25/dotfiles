@@ -1,6 +1,14 @@
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { locateCli, which } from "@dotfiles/core";
+import {
+  interruptOnStopSignals,
+  isPlainRecord,
+  locateCli,
+  which,
+} from "@dotfiles/core";
+import { decodeJson } from "@dotfiles/platform";
+import { Cause, Effect, Exit, Option, Runtime, Schema, Stream } from "effect";
 
 export interface CliIo {
   readonly stdout: (text: string) => void;
@@ -35,21 +43,6 @@ export function stringifyUnknown(value: unknown): string {
   } catch {
     return Object.prototype.toString.call(value);
   }
-}
-
-export async function raceTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-): Promise<
-  { readonly timedOut: false; readonly value: T } | { readonly timedOut: true }
-> {
-  if (timeoutMs <= 0) {
-    return { timedOut: true };
-  }
-  return Promise.race([
-    promise.then((value) => ({ timedOut: false as const, value })),
-    Bun.sleep(timeoutMs).then(() => ({ timedOut: true as const })),
-  ]);
 }
 
 export function quoteCmdArg(arg: string): string {
@@ -143,68 +136,125 @@ export function resolveClaudeCli(
   );
 }
 
-export type LineReadResult =
-  | { readonly kind: "line"; readonly value: string }
-  | { readonly kind: "eof" }
-  | { readonly kind: "timeout" };
+/** A child process that could not be started or read. */
+export class ChildError extends Schema.TaggedError<
+  ChildError,
+  { readonly brand: unique symbol }
+>()("ChildError", { message: Schema.String }) {}
 
-export class AsyncLineReader {
-  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
-  private readonly decoder = new TextDecoder("utf-8");
-  private buffer = "";
-  private eof = false;
-  private pendingRead: ReturnType<
-    ReadableStreamDefaultReader<Uint8Array>["read"]
-  > | null = null;
+const attempt = <A>(run: () => A) =>
+  Effect.try({
+    try: run,
+    catch: (error) =>
+      new ChildError({
+        message: error instanceof Error ? error.message : String(error),
+      }),
+  });
 
-  constructor(stream: ReadableStream<Uint8Array>) {
-    this.reader = stream.getReader();
+/** A temporary folder that lasts as long as the scope. Windows refuses to remove one that a leftover program still uses;
+ * the folder then stays, and the tool's own result still counts. */
+export const tempFolder = (prefix: string) =>
+  Effect.acquireRelease(
+    attempt(() => fs.mkdtempSync(path.join(os.tmpdir(), prefix))),
+    (dir) =>
+      attempt(() => {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+      }).pipe(Effect.ignore),
+  );
+
+export type Child<In extends "ignore" | "pipe"> = Bun.Subprocess<
+  In,
+  "pipe",
+  Bun.BunFile
+>;
+
+/** Whether the child ends within the wait. */
+export const endsWithin = (proc: Child<"ignore" | "pipe">, waitMs: number) =>
+  Effect.promise(() => proc.exited).pipe(
+    Effect.timeoutOption(waitMs),
+    Effect.map(Option.isSome),
+  );
+
+/** End a child that still runs, by SIGTERM when it gets a grace period and by SIGKILL without one or after it. */
+export const stopChild = Effect.fnUntraced(function* (
+  proc: Child<"ignore" | "pipe">,
+  graceMs: number = 0,
+) {
+  if (proc.exitCode !== null) {
+    return;
   }
-
-  async nextLine(timeoutMs: number): Promise<LineReadResult> {
-    while (true) {
-      const nl = this.buffer.indexOf("\n");
-      if (nl >= 0) {
-        const line = this.buffer.slice(0, nl).replace(/\r$/u, "");
-        this.buffer = this.buffer.slice(nl + 1);
-        return { kind: "line", value: line };
-      }
-      if (this.eof) {
-        if (this.buffer.length > 0) {
-          const rest = this.buffer.replace(/\r$/u, "");
-          this.buffer = "";
-          return { kind: "line", value: rest };
-        }
-        return { kind: "eof" };
-      }
-      if (timeoutMs <= 0) {
-        return { kind: "timeout" };
-      }
-      const readPromise = this.pendingRead ?? this.reader.read();
-      this.pendingRead = readPromise;
-      const raced = await raceTimeout(readPromise, timeoutMs);
-      if (raced.timedOut) {
-        return { kind: "timeout" };
-      }
-      this.pendingRead = null;
-      const chunk = raced.value;
-      if (chunk.done) {
-        this.eof = true;
-        this.buffer += this.decoder.decode();
-      } else {
-        this.buffer += this.decoder.decode(chunk.value, { stream: true });
-      }
+  if (graceMs > 0) {
+    proc.kill("SIGTERM");
+    if (yield* endsWithin(proc, graceMs)) {
+      return;
     }
   }
+  proc.kill("SIGKILL");
+  yield* Effect.promise(() => proc.exited);
+});
 
-  async close(): Promise<void> {
-    try {
-      await this.reader.cancel();
-    } catch {
-      // ignore cancellation errors during teardown
-    }
+/** Start a command for as long as the scope lasts, with its stderr in a file. `stop` has to end it. */
+export const startChild = <In extends "ignore" | "pipe">(
+  rawCommand: ReadonlyArray<string>,
+  options: {
+    readonly cwd?: string | undefined;
+    readonly env: Readonly<Record<string, string | undefined>>;
+    readonly stdin: In;
+    readonly stderrPath: string;
+    readonly stop: (proc: Child<In>) => Effect.Effect<void>;
+  },
+) =>
+  Effect.acquireRelease(
+    attempt(() => {
+      const { command, isWindowsCmd } = wrapWindowsCmd(rawCommand, options.env);
+      fs.writeFileSync(options.stderrPath, "");
+      return Bun.spawn(command, {
+        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+        env: options.env,
+        stdin: options.stdin,
+        stdout: "pipe",
+        stderr: Bun.file(options.stderrPath),
+        ...(isWindowsCmd ? { windowsVerbatimArguments: true } : {}),
+      });
+    }),
+    options.stop,
+  );
+
+/** The lines a child prints. The pipe stays open when the reading stops, so that a child told to end can still write. */
+export const childLines = (proc: Child<"ignore" | "pipe">) =>
+  Stream.fromReadableStream({
+    evaluate: () => proc.stdout,
+    onError: (error) => new ChildError({ message: String(error) }),
+    releaseLockOnEnd: true,
+  }).pipe(Stream.decodeText, Stream.splitLines);
+
+/** The JSON object on a line of output, or an empty one for a line that holds none. */
+export const parseEvent = (line: string): Readonly<Record<string, unknown>> => {
+  try {
+    const event: unknown = decodeJson(line);
+    return isPlainRecord(event) ? event : {};
+  } catch {
+    return {};
   }
-}
+};
+
+/** Run a tool's program and exit with its status. SIGHUP, SIGINT and SIGTERM first stop the children it started. */
+export const runTool = async (
+  program: Effect.Effect<number | null>,
+): Promise<never> => {
+  const exit = await Effect.runPromiseExit(interruptOnStopSignals(program));
+  if (Exit.isSuccess(exit)) {
+    process.exit(exit.value);
+  }
+  if (!Cause.hasInterruptsOnly(exit.cause)) {
+    process.stderr.write(`${Cause.pretty(exit.cause)}\n`);
+  }
+  let status = 1;
+  Runtime.defaultTeardown(exit, (code) => {
+    status = code;
+  });
+  process.exit(status);
+};
 
 export function cleanEnvRecord(
   source: Readonly<Record<string, string | undefined>>,
