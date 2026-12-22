@@ -93,6 +93,48 @@ const SUMMARY =
 // Each run starts the CLI in a fresh Bun process, which takes seconds on a busy machine.
 const CHILD_RUNS = { timeout: 60_000 };
 
+test(
+  "lock --check --json names the entries without a matching lock, and only those",
+  () => {
+    const d = device();
+    const skill = write(
+      path.join(d.engine, "skills", "loose", "SKILL.md"),
+      "Released skill.\n",
+    );
+    write(
+      path.join(d.publicRoot, "skills", "loose.toml"),
+      `public = true
+[source]
+local = "skills/loose"
+tree = "sha256:${"0".repeat(64)}"
+[place]
+agents = true
+`,
+    );
+    const check = () => {
+      const { code, stdout } = d.command("lock", ["--check", "--json"]);
+      const answer: unknown = JSON.parse(stdout);
+      return [code, answer];
+    };
+    expect(check()).toEqual([1, { stale: ["loose"] }]);
+    const lock = d.command("lock", [
+      "--refresh-owned",
+      "--write",
+      "--entry",
+      "loose",
+      "--output",
+      path.join(d.home, "build"),
+    ]);
+    expect([lock.code, lock.stderr]).toEqual([0, ""]);
+    expect(check()).toEqual([0, { stale: [] }]);
+    // An edited skill fails the check too, but its lock still matches the entry.
+    write(skill, "Edited skill.\n");
+    expect(check()).toEqual([1, { stale: [] }]);
+    expect(d.command("lock", ["--json"]).code).toBe(2);
+  },
+  CHILD_RUNS,
+);
+
 test.skipIf(process.platform === "win32")(
   "sync --apply leaves edits while a host is absent, then installs and reports file and folder backups",
   () => {

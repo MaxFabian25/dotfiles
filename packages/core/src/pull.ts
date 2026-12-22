@@ -37,6 +37,7 @@ import {
 } from "./pull/git-adapter.ts";
 import type { GitOptions } from "./pull/git-adapter.ts";
 import { interruptOnStopSignals, withPullLock } from "./pull/lock-signals.ts";
+import { waitForPair } from "./pull/pair-wait.ts";
 import {
   checkInstalledTools,
   deliverAgent,
@@ -146,11 +147,11 @@ export const pull = (options: PullOptions) =>
           record("lock", "done");
           let selected: ReleaseCommits | undefined;
           if (options.update) {
-            const updated = yield* update(
-              options.root,
-              options.privateRoot,
-              gitOptions,
-            );
+            const updated = yield* update(options.root, options.privateRoot, {
+              ...gitOptions,
+              wait: (newest, heads) =>
+                waitForPair(options, newest, heads, state, gitOptions),
+            });
             selected = updated.selected;
             const { notes } = updated;
             for (const note of notes) {
