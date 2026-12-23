@@ -2145,7 +2145,8 @@ function claudeKit(
   native?: () => void,
   recorded = true,
 ): {
-  readonly apply: () => void;
+  // Gives how many installations the sync wrote.
+  readonly apply: () => number;
   readonly loaded: string;
   readonly record: string;
   // The folders a sync of a release with other notes would move to its backup.
@@ -2333,6 +2334,7 @@ function claudeKit(
       for (const token of prepared.artifacts) {
         writes.apply(token, new Files(path.join(f.dir, "backup")), native);
       }
+      return prepared.artifacts.length;
     } finally {
       writes.close();
     }
@@ -2508,7 +2510,7 @@ describe("a Claude Code plugin", () => {
     expect(fs.existsSync(path.join(next, "hand.txt"))).toBe(false);
     expect(read(path.join(accepted, "hand.txt"))).toBe("Mine.\n");
     expect(read(path.join(copied(f, accepted), "hand.txt"))).toBe("Mine.\n");
-    apply();
+    expect(apply()).toBe(0);
     expect(installPath(record)).toBe(next);
     expect(fs.readdirSync(path.dirname(next))).toHaveLength(3);
   });
@@ -2573,6 +2575,193 @@ describe("a Claude Code plugin", () => {
     expect(read(path.join(copied(f, kit.loaded), "older.txt"))).toBe(
       "Another release.\n",
     );
+  });
+
+  // What `claude plugin install` writes into Claude Code's record.
+  const recordKit = (kit: { loaded: string; record: string }) => {
+    fs.writeFileSync(
+      kit.record,
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          "kit@personal-collections": [
+            {
+              scope: "user",
+              installPath: kit.loaded,
+              version: path.basename(kit.loaded),
+            },
+          ],
+        },
+      }),
+    );
+  };
+
+  // The kit after an edit in the folder that Claude Code ran it from and an uninstall by hand. Claude Code installs it
+  // into `folder` again.
+  const uninstalled = (folder: string, notes = false) => {
+    const f = fixture({ plugin: false });
+    if (!notes) {
+      f.setup = { ...f.setup, noteRules: [] };
+    }
+    const first = claudeKit(f, folder, () => {});
+    first.apply();
+    const edited = installPath(first.record);
+    write(path.join(edited, "hand.txt"), "Mine.\n");
+    const kit = claudeKit(
+      f,
+      folder,
+      () => {
+        fs.rmSync(kit.loaded, { recursive: true });
+        fs.cpSync(f.kitSource, kit.loaded, { recursive: true });
+        recordKit(kit);
+      },
+      false,
+    );
+    return { f, kit, edited };
+  };
+
+  // The lock says 1.0.0. Claude Code can take another version from the plugin or its marketplace, or use the commit.
+  test.each(["1.0.0", "2.3.0", "0a025ec878cf"])(
+    "that was uninstalled is installed over its edited folder %s, which goes to the backup",
+    (folder) => {
+      const { f, kit, edited } = uninstalled(folder);
+      expect(edited).toBe(kit.loaded);
+      const beside = path.dirname(kit.loaded);
+      for (const other of ["0.8.0", "0123456789ab"]) {
+        write(path.join(beside, other, "node_modules", "x.js"), "x\n");
+        fs.symlinkSync(beside, path.join(beside, other, "link"), "junction");
+      }
+      kit.apply();
+      expect(fs.existsSync(path.join(edited, "hand.txt"))).toBe(false);
+      expect(installPath(kit.record)).toBe(edited);
+      expect(read(path.join(copied(f, edited), "hand.txt"))).toBe("Mine.\n");
+      expect(f.warnings).toHaveLength(1);
+    },
+  );
+
+  test("that was uninstalled gets an edit in the sync's own build into the backup", () => {
+    const { f, kit, edited } = uninstalled("1.0.0", true);
+    expect(edited).not.toBe(kit.loaded);
+    kit.apply();
+    expect(read(path.join(copied(f, edited), "hand.txt"))).toBe("Mine.\n");
+    const now = installPath(kit.record);
+    expect(fs.existsSync(path.join(now, "hand.txt"))).toBe(false);
+  });
+
+  test("that was uninstalled gets an edit in its version folder into the backup when the sync's own build has none", () => {
+    const { f, kit, edited } = uninstalled("1.0.0", true);
+    fs.renameSync(
+      path.join(edited, "hand.txt"),
+      path.join(kit.loaded, "hand.txt"),
+    );
+    kit.apply();
+    expect(read(path.join(copied(f, kit.loaded), "hand.txt"))).toBe("Mine.\n");
+    expect(f.warnings).toHaveLength(1);
+  });
+
+  test("that was uninstalled gets the edits in both of its folders into the backup", () => {
+    const { f, kit, edited } = uninstalled("1.0.0", true);
+    write(path.join(kit.loaded, "hand.txt"), "Mine too.\n");
+    kit.apply();
+    const copies = path.join(
+      f.dir,
+      "backup",
+      "copied",
+      "kit@personal-collections",
+    );
+    expect(
+      [kit.loaded, edited].map((folder) =>
+        read(path.join(copies, path.basename(folder), "hand.txt")),
+      ),
+    ).toEqual(["Mine too.\n", "Mine.\n"]);
+    expect(f.warnings).toHaveLength(2);
+  });
+
+  test("that was uninstalled stops the sync when its version folder holds a node_modules folder beside the edited one", () => {
+    const { f, kit, edited } = uninstalled("1.0.0", true);
+    const module = path.join(kit.loaded, "node_modules", "x.js");
+    write(module, "x\n");
+    expect(kit.apply).toThrow("Unverified existing content preserved");
+    expect(fs.existsSync(module)).toBe(true);
+    expect(read(path.join(edited, "hand.txt"))).toBe("Mine.\n");
+    expect(f.warnings).toEqual([]);
+  });
+
+  test("that was uninstalled is installed when the folder that its receipt names is gone", () => {
+    const { f, kit, edited } = uninstalled("1.0.0", true);
+    fs.rmSync(edited, { recursive: true });
+    kit.apply();
+    expect(fs.existsSync(installPath(kit.record))).toBe(true);
+    expect(f.warnings).toEqual([]);
+  });
+
+  test("that was uninstalled is installed when its receipt names an edited folder outside its cache", () => {
+    const { f, kit, edited } = uninstalled("1.0.0");
+    const elsewhere = path.join(f.dir, "elsewhere", "1.0.0");
+    fs.mkdirSync(path.dirname(elsewhere));
+    fs.renameSync(edited, elsewhere);
+    const receipts = path.join(f.roots.codexHome, "dotfiles", "accepted");
+    for (const name of fs.readdirSync(receipts)) {
+      const receipt = path.join(receipts, name);
+      fs.writeFileSync(
+        receipt,
+        read(receipt).replaceAll(
+          JSON.stringify(edited),
+          JSON.stringify(elsewhere),
+        ),
+      );
+    }
+    fs.cpSync(f.kitSource, kit.loaded, { recursive: true });
+    kit.apply();
+    expect(installPath(kit.record)).toBe(kit.loaded);
+    expect(read(path.join(elsewhere, "hand.txt"))).toBe("Mine.\n");
+    expect(f.warnings).toEqual([]);
+  });
+
+  test.each([
+    [
+      "a node_modules folder",
+      "Unowned tree content preserved",
+      (folder: string) => {
+        write(path.join(folder, "node_modules", "x.js"), "x\n");
+      },
+    ],
+    [
+      "a link",
+      "Refusing a linked working copy",
+      (folder: string) => {
+        fs.symlinkSync(folder, path.join(folder, "link"), "junction");
+      },
+    ],
+  ])(
+    "that was uninstalled stops the sync when its edited folder holds %s",
+    (_name, why, add) => {
+      const { f, kit, edited } = uninstalled("2.3.0");
+      add(edited);
+      expect(kit.apply).toThrow(why);
+      expect(read(path.join(edited, "hand.txt"))).toBe("Mine.\n");
+      expect(f.warnings).toEqual([]);
+    },
+  );
+
+  test("that was uninstalled is installed again when its folder still holds the release", () => {
+    const f = fixture({ plugin: false });
+    f.setup = { ...f.setup, noteRules: [] };
+    claudeKit(f).apply();
+    let installs = 0;
+    const again = claudeKit(
+      f,
+      "1.0.0",
+      () => {
+        installs += 1;
+        recordKit(again);
+      },
+      false,
+    );
+    again.apply();
+    expect(installs).toBe(1);
+    expect(installPath(again.record)).toBe(again.loaded);
+    expect(f.warnings).toEqual([]);
   });
 
   test("stops the sync when its folder holds a node_modules folder", () => {

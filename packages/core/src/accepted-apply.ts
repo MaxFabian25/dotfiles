@@ -165,8 +165,8 @@ export interface PreparedArtifact {
   // The receipt and earlier folders prepare verified for an aligned build or a Codex cache.
   readonly receipt: Receipt | null;
   readonly retained: ReadonlyArray<readonly [string, Image]>;
-  // Whether the loaded folder holds something the engine can't account for, which apply copies aside.
-  readonly unaccounted: boolean;
+  // Claude Code's folders of the plugin that hold something the engine can't account for, which apply copies aside.
+  readonly aside: ReadonlyArray<readonly [string, unknown]>;
 }
 
 /** What only the AcceptedApply that prepared it can apply. */
@@ -826,7 +826,7 @@ export class AcceptedApply {
       takenOver: null,
       receipt: null,
       retained: [],
-      unaccounted: false,
+      aside: [],
     };
     const current = bindings([...artifact.aliases, artifact.current]);
     if (artifact.kind === "directory") {
@@ -869,17 +869,20 @@ export class AcceptedApply {
           : [];
       known.push(...retained);
       const before = this.owner.baseline(artifact, accepted, read, known);
+      const aside: Array<readonly [string, unknown]> = [];
+      if (!this.owner.accountedFor(artifact, accepted, before, known)) {
+        aside.push([artifact.current, before]);
+      }
+      const beside = this.owner.besideCurrent(artifact);
+      if (beside !== null) {
+        aside.push(beside);
+      }
       return {
         ...base,
         receipt,
         retained,
         before,
-        unaccounted: !this.owner.accountedFor(
-          artifact,
-          accepted,
-          before,
-          known,
-        ),
+        aside,
         beforePath: artifact.current,
         bindings: current,
         destinationBefore: read(artifact.destination),
@@ -1860,7 +1863,9 @@ export class AcceptedApply {
         message: `Catalog writer required: ${artifact.identity}`,
       });
     }
-    if (prepared.unaccounted) this.copyAside(prepared, files);
+    for (const [folder, held] of prepared.aside) {
+      this.copyAside(artifact, folder, held, files);
+    }
     let loaded = artifact.current;
     let retained = prepared.retained;
     if (artifact.native) {
@@ -2039,21 +2044,24 @@ export class AcceptedApply {
     }
   }
 
-  private copyAside(prepared: PreparedArtifact, files: Files): void {
-    const { artifact, before } = prepared;
-    const { current } = artifact;
+  private copyAside(
+    artifact: Artifact,
+    folder: string,
+    held: unknown,
+    files: Files,
+  ): void {
     const copy = files.copyFolderSync(
-      current,
-      path.join(artifact.key?.subject ?? "", path.basename(current)),
+      folder,
+      path.join(artifact.key?.subject ?? "", path.basename(folder)),
       (name) => !CLAUDE_RUNTIME_MARKERS.has(name),
     );
-    if (!same(this.read(artifact, copy), before)) {
+    if (!same(this.read(artifact, copy), held)) {
       throw new ConcurrentEditError({
         message: `Content changed before backup: ${artifact.identity}`,
       });
     }
     this.warn(
-      `Plugin folder backed up before the release replaces it: ${copy} holds what ${current} holds`,
+      `Plugin folder backed up before the release replaces it: ${copy} holds what ${folder} holds`,
       "edited-backup",
     );
   }

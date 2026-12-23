@@ -108,7 +108,9 @@ describe("Files", () => {
     const dir = root();
     const source = path.join(dir, "1.0.0");
     fs.mkdirSync(source);
-    fs.writeFileSync(path.join(source, "hand.txt"), "Mine.\n");
+    fs.writeFileSync(path.join(source, "hand.txt"), "Mine.\n", {
+      mode: 0o700,
+    });
     fs.writeFileSync(path.join(source, "marker"), "");
     const files = new Files(path.join(dir, "backups", "stamp"));
     const copied = () =>
@@ -117,9 +119,12 @@ describe("Files", () => {
     expect(copy).toBe(path.join(dir, "backups", "stamp", "copied", "kit"));
     expect(fs.readdirSync(copy)).toEqual(["hand.txt"]);
     if (process.platform !== "win32") {
-      expect(fs.statSync(path.join(dir, "backups", "stamp")).mode & 0o777).toBe(
-        0o700,
-      );
+      for (const kept of [
+        path.join(dir, "backups", "stamp"),
+        path.join(copy, "hand.txt"),
+      ]) {
+        expect(fs.statSync(kept).mode & 0o777).toBe(0o700);
+      }
     }
     fs.writeFileSync(path.join(source, "hand.txt"), "Something else.\n");
     expect(copied).toThrow();
