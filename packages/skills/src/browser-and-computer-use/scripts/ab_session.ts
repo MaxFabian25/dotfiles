@@ -32,6 +32,7 @@ import {
   PRESS,
   profileAt,
   sentence,
+  STOPS,
 } from "../lib/remote-debugging.ts";
 import type { Connection, Outcome, Profile } from "../lib/remote-debugging.ts";
 
@@ -63,8 +64,8 @@ the browser skill exempts from that yes.
 close of an attached session first switches off "Allow remote debugging" in the browser it was attached to, over
 the connection the session holds, reads the setting back and says so on stderr. It leaves the setting on, and names
 the program, while another connection is open, because switching off would cut it. It exits 5 when the session is
-closed and the setting is still on, or when it can't tell which browser the session was attached to. While another of
-the skill's scripts switches the setting off, close waits for it, up to 60 seconds.
+closed and the setting is still on or can't be read, or when it can't tell which browser the session was attached to.
+While another of the skill's scripts switches the setting off, close waits for it, up to 60 seconds.
 
 An attach that fails, or that a signal or Ctrl+C stops, holds no approved connection to switch the setting off with.
 With --approve it switches off over a new one, and without it, or on exit 4, it says that the setting is still on.
@@ -317,8 +318,6 @@ const after = (
     stop("SIGTERM");
   }, Duration.toMillis(limit)).unref();
 };
-
-const STOPS = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
 
 // Runs a command that a stop signal ends early without ending this process, so that what follows can clean up. Gives
 // the signal too.
@@ -594,6 +593,12 @@ const pidIn = (file: string) =>
     () => undefined,
   );
 
+// Whether a connection is the session's own. Without a pid file, or for a client the system hides, it is another's.
+export const ownedBy =
+  (daemon: number | undefined) =>
+  ({ pid }: Connection) =>
+    pid !== undefined && pid === daemon;
+
 // A connection as the report names it, with the session when it belongs to agent-browser.
 export const describeClient = (
   { name, pid }: Connection,
@@ -716,7 +721,7 @@ export const closing = (machine: Host): Closing => {
         .find((pid) => pid !== undefined);
       return finish<Processes | Stdio>({
         profile: browser,
-        own: ({ pid }) => pid !== undefined && pid === daemon,
+        own: ownedBy(daemon),
         press: approved
           ? pressThrough(asking(name, flags, environment))
           : undefined,
@@ -819,13 +824,16 @@ export const close = (
       }),
     );
     const status = yield* Effect.suspend(() => Effect.fromResult(ended));
-    yield* stdio.err(`ab_session: ${sentence(outcome)}\n`);
+    yield* stdio.err(`ab_session: ${sentence(outcome, browser.folder)}\n`);
     if (outcome.state === "on") {
       yield* stdio.err(
         `ab_session: switch it off with \`remote_debugging.mjs --profile '${browser.folder}' off\`, which raises a prompt while the browser runs. If the user pressed Cancel, tell them that it is on instead\n`,
       );
     }
-    return status === 0 && outcome.state === "on" ? STILL_ON : status;
+    return status === 0 &&
+      (outcome.state === "on" || outcome.state === "unknown")
+      ? STILL_ON
+      : status;
   });
 
 // Python's == on the values json.loads gives: dicts whatever their order, and 1 == 1.0 == True.
@@ -904,8 +912,16 @@ const program = (args: ReadonlyArray<string>, machine: Host, using: Closing) =>
       if (status === REFUSED && !fs.existsSync(file)) {
         return REFUSED;
       }
-      // The attach closed its session, so it failed, and its prompt can be pressed (4 says it can't).
-      if (status !== 0 && status !== 4 && !fs.existsSync(file)) {
+      // A failed attach has closed its session. 4 says that no prompt can be pressed, so there is only the setting to
+      // read, and any other failure is switched off over a new connection.
+      if (status === 4 && !fs.existsSync(file)) {
+        const outcome = yield* finish({
+          profile,
+          own: () => false,
+          end: Effect.void,
+        }).pipe(Effect.provide(Processes.layer));
+        yield* stdio.err(`ab_session: ${sentence(outcome, profile.folder)}\n`);
+      } else if (status !== 0 && !fs.existsSync(file)) {
         yield* runCommand(
           [
             ...approving(pid),

@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { Clock, Duration, Effect, Option, Result, Schema } from "effect";
-import { ProcessLock } from "@dotfiles/platform";
+import { CdpError, ProcessLock } from "@dotfiles/platform";
 import type { CdpSession } from "@dotfiles/platform";
 import { failStart, Processes } from "../../lib/processes.ts";
 
@@ -60,7 +60,7 @@ export type Outcome =
       // Whether an approved connection is all that was missing.
       readonly unconnected: boolean;
     }
-  // Nothing was read, because the browser is not known.
+  // Nothing was read, because the browser is not known or its folder holds no settings.
   | { readonly state: "unknown"; readonly reason: string };
 
 export class DebuggingError extends Schema.TaggedError<
@@ -180,13 +180,17 @@ const reading = <A>(what: string, read: () => A, missing: A) =>
 
 const localState = (folder: string) => path.join(folder, "Local State");
 
-// Whether Chrome's saved settings switch remote debugging on. Absent means it was never switched on.
+// Whether Chrome's saved settings switch remote debugging on. A file without the setting means it was never switched
+// on, and no file that nothing is known.
 export const stored = Effect.fnUntraced(function* (folder: string) {
   const text = yield* reading(
     "Chrome's Local State",
     () => fs.readFileSync(localState(folder), "utf8"),
-    "{}",
+    undefined,
   );
+  if (text === undefined) {
+    return undefined;
+  }
   const state = decodeLocalState(text);
   if (Result.isFailure(state)) {
     return yield* failed("Chrome's Local State is not the JSON it should be");
@@ -468,7 +472,7 @@ const editClosed = Effect.fnUntraced(function* (profile: Profile) {
   if (
     !edited ||
     holder(profile) !== undefined ||
-    (yield* stored(profile.folder))
+    (yield* stored(profile.folder)) !== false
   ) {
     return yield* failed(
       "Chrome's saved setting could not be changed while it was closed, or Chrome started meanwhile; run this again",
@@ -502,6 +506,12 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
   Effect.gen(function* () {
     const { profile } = using;
     const seen = yield* look(profile);
+    if (seen.stored === undefined && !seen.serving) {
+      return {
+        state: "unknown",
+        reason: "it holds no Local State, so nothing was read",
+      } satisfies Outcome;
+    }
     if (!seen.stored && !seen.serving) {
       return off("it was off already");
     }
@@ -538,7 +548,7 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
       (yield* Clock.currentTimeMillis) +
       (unpressed ? 0 : Duration.toMillis(READ_BACK_LIMIT));
     for (;;) {
-      const now = yield* stored(profile.folder);
+      const now = (yield* stored(profile.folder)) !== false;
       const open = seen.at !== undefined && (yield* accepts(seen.at.port));
       if (!now && !open) {
         return off("read back as off, and the port refuses connections");
@@ -720,6 +730,35 @@ export const pressOver = Effect.fnUntraced(function* (call: Call) {
   );
 });
 
+export const STOPS = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
+
+// Gives body an effect that fails once a stop signal comes, to race with what the signal should end. No such signal
+// ends this process while body runs, so that it can still switch off, or say what state the setting is in.
+export const stoppable = <A, E, R>(
+  body: (stopped: Effect.Effect<never, CdpError>) => Effect.Effect<A, E, R>,
+) =>
+  Effect.suspend(() => {
+    const { promise, resolve } = Promise.withResolvers<NodeJS.Signals>();
+    for (const name of STOPS) {
+      process.on(name, resolve);
+    }
+    const stopped = Effect.flatMap(
+      Effect.promise(() => promise),
+      (signal) =>
+        Effect.fail(
+          new CdpError({ method: "signal", message: `stopped by ${signal}` }),
+        ),
+    );
+    return Effect.ensuring(
+      body(stopped),
+      Effect.sync(() => {
+        for (const name of STOPS) {
+          process.removeListener(name, resolve);
+        }
+      }),
+    );
+  });
+
 // A connection that this process holds.
 export const mine = ({ pid }: Connection) => pid === process.pid;
 
@@ -735,16 +774,17 @@ export const holding = (profile: Profile, session: CdpSession): Leaving => ({
   end: session.close,
 });
 
-// The sentence a script prints about an outcome.
-export const sentence = (outcome: Outcome) => {
+// The sentence a script prints about an outcome, naming the folder where the caller can have the wrong one.
+export const sentence = (outcome: Outcome, folder?: string) => {
+  const where = folder === undefined ? "" : ` in ${folder}`;
   switch (outcome.state) {
     case "off":
-      return `remote debugging is off: ${outcome.note}`;
+      return `remote debugging is off${where}: ${outcome.note}`;
     case "in-use":
-      return `remote debugging stays on, because another connection is open: ${outcome.by.join(", ")}. Name that task in your report; the last one to finish switches it off`;
+      return `remote debugging stays on${where}, because another connection is open: ${outcome.by.join(", ")}. Name that task in your report; only these scripts switch it off as they finish, and another program leaves it on`;
     case "on":
-      return `remote debugging is STILL ON: ${outcome.reason}`;
+      return `remote debugging is STILL ON${where}: ${outcome.reason}`;
     case "unknown":
-      return `remote debugging may still be on: ${outcome.reason}`;
+      return `remote debugging may still be on${where}: ${outcome.reason}`;
   }
 };

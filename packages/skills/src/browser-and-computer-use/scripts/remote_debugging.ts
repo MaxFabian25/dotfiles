@@ -19,6 +19,7 @@ import {
   pressOver,
   profileAt,
   sentence,
+  stoppable,
   switchOff,
 } from "../lib/remote-debugging.ts";
 import type { Outcome, Profile } from "../lib/remote-debugging.ts";
@@ -39,7 +40,7 @@ prompt as the browser skill says. It leaves the setting on while another program
 switching off would cut it, and names that program. While another of the skill's scripts switches the setting off,
 off waits for it, up to 60 seconds.
 
-Exit status: 0 it is off, 3 it stays on for another connection, 1 it is still on.`;
+Exit status: 0 it is off, 3 it stays on for another connection, 1 it is or may be still on.`;
 
 const USAGE =
   "usage: remote_debugging.mjs [-h] [--profile FOLDER] [--windows] {status,off}\n";
@@ -100,21 +101,28 @@ const offAlone = Effect.fnUntraced(
     yield* stdio.err(
       'remote_debugging: Chrome now shows one "Allow remote debugging?" prompt; press Allow on it\n',
     );
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const session = yield* cdp.openSession(endpoint(at), {
-          openTimeout: APPROVAL_LIMIT,
-          callTimeout: CALL_LIMIT,
-        });
-        return yield* leave(holding(profile, session));
-      }),
-    ).pipe(
-      Effect.catchTag("CdpError", (error) =>
-        Effect.as(ended({ profile, own: mine }), {
-          state: "on",
-          reason: error.message,
-          unconnected: true,
-        } satisfies Outcome),
+    return yield* stoppable((stopped) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* Effect.raceFirst(
+            cdp.openSession(endpoint(at), {
+              openTimeout: APPROVAL_LIMIT,
+              callTimeout: CALL_LIMIT,
+            }),
+            stopped,
+          );
+          return yield* leave(holding(profile, session));
+        }),
+      ).pipe(
+        Effect.catchTag("CdpError", (error) =>
+          Effect.gen(function* () {
+            yield* ended({ profile, own: mine });
+            const now = yield* switchOff({ profile, own: mine });
+            return now.state === "on"
+              ? ({ ...now, reason: error.message } satisfies Outcome)
+              : now;
+          }),
+        ),
       ),
     );
   },
@@ -153,19 +161,20 @@ export const main = (
             );
     if (command === "off") {
       const outcome = yield* offAlone(profile);
-      yield* stdio.out(`${sentence(outcome)}\n`);
+      yield* stdio.out(`${sentence(outcome, profile.folder)}\n`);
       return STATUS[outcome.state];
     }
     const seen = yield* look(profile);
     yield* stdio.out(
       `${JSON.stringify({
-        saved: seen.stored ? "on" : "off",
+        saved:
+          seen.stored === undefined ? "unknown" : seen.stored ? "on" : "off",
         chrome: seen.running ? "running" : "closed",
         port: seen.serving ? "accepts connections" : "refuses connections",
         connections: seen.connections,
       })}\n`,
     );
-    return !seen.stored && !seen.serving
+    return seen.stored === false && !seen.serving
       ? 0
       : seen.connections.length > 0
         ? 3

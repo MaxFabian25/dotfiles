@@ -14,6 +14,7 @@ import {
   mine,
   profileAt,
   sentence,
+  stoppable,
 } from "../lib/remote-debugging.ts";
 
 export const DESCRIPTION = `Put text from standard input into one field of an open tab in the user's own Chrome, over DevTools.
@@ -31,7 +32,7 @@ ab_session.mjs that you hold while you fill several fields.
 
   bun --no-env-file --config=/dev/null cdp_insert_text.mjs --url-prefix https://example.com/ --field '^Email' < value
 Exit status 1 means no single tab or field, 2 that the field does not hold the text afterwards, and 5 that it does and
-remote debugging is still on.
+remote debugging is or may be still on.
 `;
 
 export const SPEC: ParserSpec = {
@@ -151,10 +152,18 @@ export const main = (
     }
     const [port = "", socketPath = ""] = active.success;
     const chrome = profileAt(path.dirname(portFile));
-    const outcome = yield* Effect.result(
-      cdp.withSession(
-        `ws://127.0.0.1:${port}${socketPath}`,
-        (session) => {
+    let connected = false;
+    return yield* stoppable((stopped) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* Effect.raceFirst(
+            cdp.openSession(`ws://127.0.0.1:${port}${socketPath}`, {
+              openTimeout: Duration.seconds(wait),
+              callTimeout: Duration.seconds(30),
+            }),
+            stopped,
+          );
+          connected = true;
           const insert = Effect.gen(function* () {
             const targets = field(
               yield* session.send("Target.getTargets"),
@@ -202,35 +211,36 @@ export const main = (
             yield* session.send("Target.detachFromTarget", { sessionId });
             return holds ? 0 : 2;
           });
-          return Effect.gen(function* () {
-            const inserted = yield* Effect.result(insert);
-            const setting = yield* finish(holding(chrome, session));
-            yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
-            const status = yield* Effect.fromResult(inserted);
-            return status === 0 && setting.state === "on" ? 5 : status;
-          });
-        },
-        {
-          openTimeout: Duration.seconds(wait),
-          callTimeout: Duration.seconds(30),
-        },
+          const inserted = yield* Effect.result(
+            Effect.raceFirst(insert, stopped),
+          );
+          const setting = yield* finish(holding(chrome, session));
+          yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
+          const status = yield* Effect.fromResult(inserted);
+          return status === 0 &&
+            (setting.state === "on" || setting.state === "unknown")
+            ? 5
+            : status;
+        }),
+      ).pipe(
+        Effect.catchTag("CdpError", (error) =>
+          Effect.gen(function* () {
+            yield* stdio.err(
+              `cdp_insert_text: ${error.method}: ${error.message}\n`,
+            );
+            if (!connected) {
+              const setting = yield* finish({
+                profile: chrome,
+                own: mine,
+                end: Effect.void,
+              });
+              yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
+            }
+            return 1;
+          }),
+        ),
       ),
     );
-    if (Result.isFailure(outcome)) {
-      yield* stdio.err(
-        `cdp_insert_text: ${outcome.failure.method}: ${outcome.failure.message}\n`,
-      );
-      if (outcome.failure.method === "connect") {
-        const setting = yield* finish({
-          profile: chrome,
-          own: mine,
-          end: Effect.void,
-        });
-        yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
-      }
-      return 1;
-    }
-    return outcome.success;
   });
 
 if (import.meta.main) {
