@@ -28,7 +28,9 @@ and bibliography policy before drafting.
 - With a full bibliography covering every cited work, a shortened note may appear at first mention.
 - With no bibliography or only a selected bibliography, give a full note at first mention.
 - When no bibliography exists, prefer a full note at its first appearance in each chapter.
-- After full details exist, use surname, distinctive short title, and locator.
+- After full details exist, use the surname or other lead element, a distinctive short title, and
+  the locator. Repeat the applicable locator in every shortened note.
+- Omit role abbreviations. Preserve the source title's word order and type treatment.
 - In successive notes to the same source, an author-only or title-only short form with the locator
   may replace the fuller short form. Prefer the fuller form unless the text already names the
   author or title.
@@ -68,29 +70,23 @@ and bibliography policy before drafting.
 - Prefer a full bibliography for a book-length work.
 - Include every substantially used and cited work in a full bibliography.
 - Exclude works merely mentioned but not relied on. Exclude personal communications by default, as
-  [Personal communications](chicago-web-and-personal-sources.md#personal-communications) sets out.
+  [Citation forms](chicago-web-and-personal-sources.md#citation-forms) sets out.
 - Add uncited consulted works only when they are especially relevant.
 - Label a selected bibliography and explain its selection principle in a headnote.
 - Segment only when meaningful categories make sources easier to find.
 - Introduce each segment with an explanatory subheading.
 - List each source in only one segment.
-- Use word-by-word alphabetisation unless governing instructions select letter-by-letter.
-- For repeated authorship, alphabetise works by title and ignore initial *A*, *An*, or *The*.
+- Alphabetise entries under the [list order for both
+  systems](chicago-source-forms.md#citation-forms).
+- For repeated authorship, alphabetise works by title.
 
 ## Author's name and title of work
 
 - In a full or shortened note, name one or two authors; for more than two, give the first followed
   by *et al.* In a work without a bibliography, give the first full note the [bibliography author
   list](chicago-source-forms.md#citation-forms).
-- Keep a name that already uses family-name-first order in that order without inverting it.
-- Verify uncertain name order with the author or an authoritative source.
-- Preserve the source's name form unless a verified identification adjustment is needed.
-- Preserve source spelling, hyphenation, punctuation, number forms, and diacritics except for
-  verified Chicago citation adjustments.
-- Use sentence case for non-English titles under the source language's capitalisation rules,
-  obtaining language-qualified review before changing any unfamiliar capitalisation.
-- Retain an initial non-English definite article because it may govern following inflection.
-- When adding an English translation, place it in brackets and use sentence case.
+- For name order, source name forms, and non-English titles, apply [Citation
+  forms](chicago-source-forms.md#citation-forms).
 
 Complete this branch when note numbers run sequentially in text with markers placed outside chapter
 titles, shortened notes identify each full source without *idem*, *op. cit.*, or *loc. cit.*, the

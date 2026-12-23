@@ -61,9 +61,8 @@ charts](references/ibcs-charts.md) before drawing.
 
 - **Destination size.** Build each figure at its final size, such as 16 cm wide for an A4 report
   column, with every text element at 8 pt or more at that size, 12 px or more as rendered on a web
-  page at both test widths below, or 12 pt on a slide. Check a web page's text with
-  `bun --no-env-file --config=/dev/null scripts/page_width.mjs PAGE` (use `--config=NUL` on Windows,
-  or `node scripts/page_width.mjs PAGE` on Node 22+ where Bun is not installed), which measures SVG
+  page at both test widths below, or 12 pt on a slide. Check a web page's text with the page-width
+  script below, which measures SVG
   text at its computed font size times the scale from `getScreenCTM()` and exits 1 when any text is
   under 12 px at either width. Check text drawn on a canvas, which the script does not measure, by
   hand. Save raster images at 300 dpi.
@@ -85,15 +84,17 @@ charts](references/ibcs-charts.md) before drawing.
 ## Delivery
 
 - **Title and source.** Give each display a title of ten words or fewer that states its finding
-  or, for an exploratory chart, names its topic. Put its supporting figures, measure, and period in
-  a subtitle. Give it a source line that
-  names the producer or system and the data's date. On a dashboard, the headline follows the same
+  as a testable message or, for an exploratory chart, names its topic neutrally. Put its supporting
+  figures, measure, and period in
+  a subtitle. Give it the [source
+  block](../prose/references/tables-and-figures.md#sources-credits-and-stand-alone-displays) that
+  Prose sets, naming the producer or system and the data's date. On a dashboard, the headline follows the same
   limit and each panel title names its measure. The producer is the organisation or system that
   made the data. When the request does not name it, write a marked placeholder in its place, such
   as `Source: [producer to confirm], September 2026`, keep any file name as an extra detail, and
   ask the user for the producer in your reply.
   A share card posted with a link to the publication that cites its source needs neither the
-  source line nor the date, because the linked page carries both. This exception overrides the
+  source block nor the date, because the linked page carries both. This exception overrides the
   data-display sources rule in Prose's [tables and
   figures](../prose/references/tables-and-figures.md).
 - **One period.** State the amounts across one document for one period, such as per month, and
@@ -113,7 +114,8 @@ charts](references/ibcs-charts.md) before drawing.
   such as a step nobody performs or an axis the source rejects.
 - **Rounding.** Compute derived figures from unrounded values, such as counts rather than a
   supplied rounded rate, and pass unrounded values to charts, tooltips, and tables. Round each
-  figure once, when you format it for display, to the precision the reader needs.
+  figure once, when you format it for display, to the precision that Prose's [numerical
+  precision](../prose/references/quantitative-prose.md#comparisons-and-statistical-claims) rule sets.
 - **Text alternative.** Give each chart, sparklines included, a text alternative that names the
   chart type and finding, says where the value axis starts when it starts above zero, and points to
   the values. Attach it where the output format carries it:

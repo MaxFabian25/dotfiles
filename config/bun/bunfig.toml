@@ -1,3 +1,4 @@
 [install]
 minimumReleaseAge = 86400
+# Bun matches no scope pattern such as "@ui-sdk/*" here, so each package is named.
 minimumReleaseAgeExcludes = ["@ui-sdk/core", "@ui-sdk/react", "@ui-sdk/solid", "@ui-sdk/svelte", "@ui-sdk/vue", "@ui-sdk/web"]

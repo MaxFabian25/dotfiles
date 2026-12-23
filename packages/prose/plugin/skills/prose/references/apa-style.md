@@ -88,9 +88,8 @@ marks, using double marks for any material the source sets in quotation marks, e
 source uses single marks.
 
 Introduce the quotation in grammatical prose and give its citation and locator under [APA
-citations and references](apa-citations-and-references.md#in-text-citations). Place a parenthetical
-citation after a short quotation or at the end of the sentence, and put the sentence's full stop
-after the citation's closing parenthesis. After a block quotation, place the citation after the
+citations and references](apa-citations-and-references.md#in-text-citations). After a block
+quotation, place the citation after the
 final punctuation, with no full stop after it. For a source known only through another work, apply
 [Secondary sources](apa-citations-and-references.md#secondary-sources).
 

@@ -43,8 +43,8 @@ The table identifies the required record. The governing authority controls the r
 - Cite a substantial signed entry by its author, like a contribution to a multiauthor book. Such a
   citation may appear in the bibliography.
 - Record the entry title exactly as the source gives it.
-- For a continually updated resource, record its publication date or most recent update or revision.
-  Use an access date when no publication, update, or revision date can be determined.
+- For the date of a continually updated resource, apply [Undated and forthcoming
+  works](chicago-source-forms.md#undated-and-forthcoming-works).
 - Preserve the source's name order inside an entry title.
 - Record an accession number when one is supplied. For online data, record a DOI URL or other URL.
 - Distinguish publication dates, access dates, and the years to which the data apply.

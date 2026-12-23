@@ -1,6 +1,6 @@
 # Agent CLI Patterns
 
-Use this reference when designing the command surface, multiple command families, or structured output for a reusable CLI. Apply the patterns that serve the requested jobs; the examples are options, not a required command inventory.
+The examples are options, not a required command inventory. Apply the ones that serve the requested jobs.
 
 ## Mental model
 
@@ -100,7 +100,6 @@ For exit codes:
 
 - Exit zero for success, including an empty result.
 - Exit nonzero for auth failure, invalid input, network failure, parse failure, API error, or incomplete upload/download, with a useful error in the documented format.
-- Make `doctor --json` (or equivalent diagnostics) usable even when auth or configuration is missing; report what is missing rather than crashing.
 
 ## Pagination and breadth
 
@@ -124,11 +123,9 @@ Good raw commands reuse configured auth, base URL, JSON parsing, redaction, stat
 tool-name --json request get /v2/me
 ```
 
-Treat raw writes as live writes. Do not hide POST/PUT/PATCH/DELETE behind a "debug" command.
+[API clients](api-clients.md#collections-and-raw-requests) says when a raw write may run.
 
 ## Companion skill pattern
-
-The companion skill should stay smaller than the CLI README and teach the path through implemented commands for common jobs:
 
 ```md
 Start with (only when setup or discovery is needed):
@@ -150,4 +147,4 @@ Rules:
 - Use `request get ...` only when high-level commands are missing.
 ```
 
-Include write or raw-request examples only when those commands exist, state the authorization needed for their actual effects, and include JSON shape notes only when the agent needs them to choose the next command.
+Include JSON shape notes only when the agent needs them to choose the next command.

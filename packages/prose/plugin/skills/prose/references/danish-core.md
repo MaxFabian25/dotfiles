@@ -13,7 +13,7 @@ fagudtryk. Bevar officiel ordlyd der skal gengives ordret.
 Brug reglerne om autoritet og bevaring til at vælge den styrende klarsprogskilde. En myndigheds-,
 udgiver- eller fagvejledning gælder kun for de tekster og læsere som den selv omfatter, medmindre
 brugeren eller projektet udvider dens rolle. Brug praktikervejledninger som supplerende støtte
-efter styrende projekt-, udgiver-, fag- og retskrivningskilder.
+efter styrende projekt-, udgiver-, myndigheds-, fag- og retskrivningskilder.
 
 Vælg danske ord ud fra dansk sprogbrug og retskrivning frem for at overføre en engelsk ordvalgsregel
 til dansk alene fordi de to sprog har et lignende udtryk.
@@ -106,9 +106,6 @@ efter reglerne dér.
 
 Når opgaven eller den styrende arbejdsgang kræver afprøvning med læsere, brug
 [proceduren for afprøvning](readability-and-reader-testing.md#reader-testing) og dens danske tillæg.
-
-Kør [scan_prose.mjs](../scripts/scan_prose.mjs) med `--lang da` på dansk prosa længere end et par
-afsnit, og tag stilling til hvert fund i sin sammenhæng.
 
 Arbejdet med dansk prosa er afsluttet når alle relevante danske regler er fulgt: stavning, bøjning
 og tegnsætning følger *Retskrivningsordbogen* 5.1 (uden valgfrit startkomma i ny tekst, med

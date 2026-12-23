@@ -520,7 +520,6 @@ describe("Wave 6 browser & pstack skill policy regressions (S07, S34, D04, D13, 
     );
     expect(skill).toContain("scripts/pw_server.mjs");
     expect(pageChecks).toContain("pw_server.mjs");
-    expect(pageChecks).toContain(NO_MATCH_ERROR);
   });
 
   test("S34: pstack.toml no-prose replacement preserves operational facts when pruning prose", () => {

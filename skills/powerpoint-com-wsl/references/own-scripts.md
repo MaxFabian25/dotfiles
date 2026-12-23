@@ -1,10 +1,8 @@
 # Rules for your own PowerPoint COM scripts
 
-Read this before writing or debugging PowerShell COM scripts for PowerPoint, opening a deck for the user, verifying a repair, testing slide-show links, or closing a PowerPoint process.
-
 - **One PowerPoint, one job.** `New-Object -ComObject PowerPoint.Application` attaches to a running
   PowerPoint when there is one, so every job shares the user's instance. Count `POWERPNT` processes
-  before the job, run one job at a time, and call `Quit()` only when the count was 0. After
+  before the job, and call `Quit()` only when the count was 0. After
   `Quit()`, wait until the count is 0 again before the next job, because PowerPoint takes a few
   seconds to exit.
 - **End a job's leftover PowerPoint.** A job that timed out or was killed can leave PowerPoint
@@ -59,5 +57,5 @@ Read this before writing or debugging PowerShell COM scripts for PowerPoint, ope
   `ConvertTo-Json` a `-Depth` deep enough for the data. Windows PowerShell's own UTF-8 writers, such
   as `Set-Content -Encoding UTF8`, add a byte-order mark, and
   `[IO.File]::WriteAllText(path, text, (New-Object Text.UTF8Encoding $false))` adds none, so read
-  the JSON in Python with `encoding="utf-8-sig"`, which reads both. Delete the job folder once the
-  results are copied out.
+  the JSON with a decoder that drops the mark and also reads a file without one, such as
+  `Bun.file(path).json()` in Bun or `encoding="utf-8-sig"` in Python.

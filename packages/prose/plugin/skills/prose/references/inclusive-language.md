@@ -6,7 +6,7 @@ guidance for writing about people and groups.
 
 ## Names, self-identification, and examples
 
-- Use the form of name and title that each named person uses. Use that person's pronouns. When a
+- Use the form of name and title that each named person uses. When a
   name, title, or pronoun is unclear and direct consultation is practical and in scope, ask the
   person. For a name with a prefix, such as *de* or *van*, follow the form the person uses in their
   publications or official records; otherwise, apply the [personal-name
@@ -42,20 +42,21 @@ guidance for writing about people and groups.
 - Use a colour word only for an actual visual property or a defined technical colour term. Do not
   assign good, bad, safe, or unsafe meanings to colours.
 - Use *plug* or *connector* (instead of *male*) and *socket*, *port*, or another context-appropriate
-  term (instead of *female*) to describe a connector. In user materials, describe the connector by
-  its shape, size, icon, or another identifying feature. Preserve exact standard, product,
-  interface, or source terminology, and explain unavoidable legacy wording outside the exact
+  term (instead of *female*) to describe a connector, and identify it to readers under [Pointer,
+  mouse, touch, haptics, and
+  connections](interface-instructions.md#pointer-mouse-touch-haptics-and-connections). Preserve
+  exact standard, product, interface, or source terminology, and explain unavoidable legacy wording outside the exact
   literal.
 - Replace or write around a non-inclusive term when meaning
   remains clear.
 - Prefer a direct description over a one-word replacement when it states the operation more
   clearly.
 - If an established term is needed to prevent confusion, put it in parentheses after the preferred
-  term on first use. Use only the preferred term thereafter.
+  term on first use.
 - Preserve an unavoidable code item, interface label, legal designation, product name, or
   quotation exactly. Format it under its governing convention and explain it on first use.
-- After that explanation, use the preferred term. Repeat the non-inclusive term only when readers
-  must identify the code item or designation.
+- After that first use or explanation, use only the preferred term. Repeat the non-inclusive
+  term only when readers must identify the code item or designation.
 
 ## Personal and demographic characteristics
 

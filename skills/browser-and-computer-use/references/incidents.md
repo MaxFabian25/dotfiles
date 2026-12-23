@@ -10,6 +10,14 @@ On 11 December 2026 two Sol delegates that T3 ran with full access set them anyw
 
 On 7 November 2026 a Chrome whose profile sat deep in a project folder died with `Socket path too long`.
 
+## Launch flags on a running session
+
+On 23 December 2026, with agent-browser 0.45.1 on macOS, a headless session on a throwaway `--profile` got commands without that flag. Chrome kept its process ID, the page, localStorage and session storage. Adding `--idle-timeout` kept them too. Adding `--user-agent` or `--args`, or passing another `--profile`, relaunched Chrome on `about:blank`; on the same profile a cookie with a lifetime and localStorage survived, and a session cookie did not. When the session's daemon was stopped, the next command without `--profile` started a browser that did not hold the profile's localStorage.
+
+## Archive copies of a page behind a bot wall
+
+On 9 November 2026 an exact-URL Internet Archive address returned the page. On 11 November 2026 `https://archive.org/wayback/available?url=<url>` returned a dated copy with status 200 for 7 of 8 pages that refused curl and WebFetch.
+
 ## A headed session on the hidden display for a bot wall
 
 On 14 November 2026 an agent-browser `--headed` session on `:99` opened a page; that no window showed on the user's desktop follows from the display and was not checked there. Whether it passes the same walls as a visible window was not tested.
@@ -28,11 +36,37 @@ On 18 November 2026 a Chrome started on that profile while the keyring was locke
 
 ## Electron apps with no accessibility tree, such as the Claude desktop app
 
-On 11 November 2026 its window returned no tree, a background pixel click worked, and text arrived only in the foreground.
+On 11 November 2026 its window returned no tree, a background pixel click worked, and text arrived only in the foreground. Foreground `type_text` stopped after 224 of 799 characters when the user clicked another window.
 
 ## Foreground input on Windows
 
-On 12 November 2026 three scrolls sent while another window was in front reached that window, and text typed again after a lagging screenshot landed twice.
+On 11 November 2026 a WinForms text box received "av" for a background Ctrl+A and Ctrl+V. On 12 November 2026 three scrolls sent while another window was in front reached that window, and text typed again after a lagging screenshot landed twice.
+
+On 15 November 2026 the user chose 5 idle minutes over 15 for `win-presence --away-after`, accepting that a user reading the screen gives no input.
+
+## A tree walk that outlasts the driver's default budget
+
+On 24 November 2026 a walk of a small Chrome page of 647 nodes took 2.6 to 3.4 seconds on WSL, through the shared server on `:99` while eight runtimes ran and through a lone runtime on a private display alike, so the other runtimes did not slow it.
+
+## Slow first screenshots on WSL
+
+On 23 November 2026, in one site's rendered-page check with Playwright's Chromium, the first full-page screenshot at 390 px took 4.7 s, 70.2 s, 98.5 s and 99.2 s in four of five runs with the default launch, and the other run failed with "Unable to capture screenshot". With the GPU off it took 55 to 67 ms in five runs. On 22 November 2026 `--in-process-gpu` (94 s) and `--use-angle=swiftshader` (93 s) did not help. The first screenshot of `agent-browser` took 81 to 356 ms in six runs on 23 November 2026, and 173 to 225 ms in three full-page runs at 390 px on 22 December 2026 with 0.45.1.
+
+## Attaching to the user's Chrome
+
+On 10 November 2026, on WSL with agent-browser 0.42.0, one attach raised two prompts. The same day an attach to a Chrome that showed only its New Tab page opened a second blank tab that stayed behind. On 11 November 2026 a prompt nobody approved stayed on screen until the user cancelled it.
+
+## WSLg windows
+
+- On 6 November 2026 background clicks brought a chat app's 3,385-byte reply and three files back from a WSLg window, with no click steps from the user.
+- On 7 November 2026 `bring_to_front` restored a minimised WSLg window, and an agent pressed an "Allow remote debugging?" prompt there by pixel.
+- On 11 November 2026 a long socket path made `cua-driver serve` exit 1.
+- On 15 November 2026 remote debugging was switched on in the user's Chrome on `:0` for the first time. In the background a pixel click put the caret in the address bar, but `ctrl,a`, `ctrl,v` and Return went to the page, so the paste joined the old address and nothing opened. In the foreground the inspect page opened, and the setting was already on in the user's Default profile. With `cua-driver.exe call --session NAME` the next call found no screenshot. On a Chrome started with `--force-renderer-accessibility`, `ab_session.mjs attach --approve=PID NAME` attached and pressed each prompt itself.
+- On 24 November 2026, in a throwaway Chrome on `:99`, foreground `type_text` by pixel filled a field and AT-SPI read the value back, and the same call by `element_token` failed.
+
+## `read_page.mjs` on a Hyprland desktop
+
+On 14 November 2026, in a systemd user unit given only `PATH` and `HOME`, it read the front pages of the FT and The Economist while the user's focused window stayed focused. A Chrome started that day with neither `ACCESSIBILITY_ENABLED=1` nor the desktop's AT-SPI switch showed accessibility tools no page, and every `cua-driver` exit turned that switch off.
 
 ## The broker's own "Allow remote debugging?" prompt
 

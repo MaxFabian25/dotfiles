@@ -19,7 +19,7 @@ jurisdiction.
   - interpolation or clarification
   - added emphasis
 - Apply the governing quotation, edition, archival, or project convention before changing the
-  source.
+  source. Make only the changes it permits, and mark each one where it requires a mark.
 - Disclose every modernisation, normalisation, translation, added emphasis, and material typography
   or layout change.
 - For machine-generated source text, preserve the output used and disclose every material edit.

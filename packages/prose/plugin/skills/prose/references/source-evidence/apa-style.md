@@ -17,22 +17,24 @@ text](../quotations.md) provides general house mechanics without a numeric thres
 Chicago forms apply only when an explicit Chicago quotation scope controls. No extended quotation
 or reproduction licence is included.
 
-The manual governs. It gives no explicit day and month order for running text, although Section 6.3
-assumes month, day, and year; the house date form is therefore a stated departure. Section 7.13
+The manual gives no explicit day and month order for running text, although the comma rule and
+examples in Section 6.3 assume month, day, and year, with the year set off by commas; the house date
+form is therefore a stated departure. Section 2.3 accepts the writer's national format only for the
+student title-page date. Section 7.13
 centres numerical table values and permits decimal alignment, so right alignment is the house
-departure. No section places a unit that applies to a whole table; the general-note placement
+departure. The manual places units in headings and stub entries and gives the general note to
+information about the whole table. No section places a unit that applies to a whole table; the
+general-note placement
 extends Sections 7.12 and 7.14. The manual has no example for filings with the U.S. Securities and
 Exchange Commission, earnings calls, investor presentations, or commercial financial databases.
-The skill adapts the nearest categories, as Section 9.1 directs, using the report form of Section
-10.4, the slide form of Section 10.14, the recorded-webinar form of Section 10.12, and the data set
-and database elements of Sections 10.9, 9.30, and 9.34.
+The skill adapts the nearest categories, as Section 9.1 directs. [APA source
+forms](../apa-source-forms.md#source-forms) marks each adapted form and names its manual section; the
+database form also uses the database elements of Section 9.30.
 
 ## APA Style website
 
 The 2020 manual contains no guidance on generative AI. The APA Style website's generative AI
-reference series of 9 September 2025 and its AI reference examples supply the AI forms. The website
-otherwise serves as supplemental content that the manual refers to; where it and the manual differ,
-the manual governs.
+reference series of 9 September 2025 and its AI reference examples supply the AI forms.
 
 ### APA supporting guidance
 

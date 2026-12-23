@@ -31,6 +31,7 @@ import type {
   DeviceInfo,
   Fact,
   HeldMoveError,
+  HostProfile,
   LooseSkill,
   Observation,
   Package,
@@ -457,9 +458,10 @@ export async function check(f: Fixture): Promise<ReadonlyArray<string>> {
   return result.differences.map((d) => `${d.kind} ${d.detail}`);
 }
 
-export function plan(f: Fixture): Promise<Plan> {
+export function plan(f: Fixture, profile?: HostProfile): Promise<Plan> {
   return Effect.runPromise(
     planSync(f.setup, f.device, {
+      profile,
       configurations: f.configurations,
       observations: { codex: observe(f) },
       validate: noValidation,

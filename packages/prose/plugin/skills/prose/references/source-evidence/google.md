@@ -41,9 +41,7 @@ module](../google-developer-documentation-style.md) adapts the guide's developer
 Its source map routes shared concerns through the canonical prose branches. The adapter retains
 Google product naming and differences from the shared rules for headings, code examples, notices,
 UI terminology, and word choices. Each difference applies only within its stated scope. The
-terminology register preserves its source designations. British English,
-requirement language, and ASD-STE100 remain controlling local rules. Google product rules remain
-inside their named scope.
+terminology register preserves its source designations.
 
 The [API-reference prose module](../api-reference-prose.md) independently adapts Google's guidance to
 describe all public classes, methods, constants, and other members. It also adapts Google's guidance

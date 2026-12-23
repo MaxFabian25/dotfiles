@@ -3,7 +3,7 @@ note = "Owned plugin for visual explanations and pull request pages replacing hu
 
 [source]
 local = "packages/visual/plugin"
-tree = "sha256:2f78e3db184c8576f7986ff41e8350e3a240a553238e000889ec339a7a5edfa8"
+tree = "sha256:be5023b4037ed567a2ae5f375c4681de28c48aa5d53f30edac6094a10a0dedcb"
 
 [skills]
 explicit = ["visual-pr"]

@@ -15,7 +15,7 @@ Each reference owns its rules and scope.
 | English grammar or a usage question | [English usage](english-usage.md) |
 | Danish spelling, grammar, and house choices | [Danish core](danish-core.md) |
 | Deliberate literary voice or dialogue in English | [Creative and dialogue prose](creative-and-dialogue-prose.md) |
-| Identity, demographics, disability, or an exclusion review | [Inclusive language](inclusive-language.md) |
+| Identity, demographics, disability, non-inclusive or legacy technical terms, or an exclusion review | [Inclusive language](inclusive-language.md) |
 | Locales, localisation, or readers across languages, regions, or cultures | [Internationalisation](internationalization.md) |
 
 ## Documents and editing
@@ -61,7 +61,7 @@ Each reference owns its rules and scope.
 | Tables, figures, charts, or other data displays | [Tables and figures](tables-and-figures.md) |
 | Slide decks and presentations | [Decks](../../decks/SKILL.md) alongside [Reader core](reader-core.md) and the language core |
 | Alt text, media descriptions, or visual instructions | [Visual and media prose](visual-and-media-prose.md) |
-| An explicitly selected international standard | [International conventions](standard-international-conventions.md) |
+| Dates, times, currencies, country or language codes, phone numbers, or SI units under a data contract or international specification | [International conventions](standard-international-conventions.md) |
 
 ## Named styles
 

@@ -15,7 +15,8 @@ Authority `AUTH-IBCS-2` in [source provenance](source-manifest.md) is the standa
 - **Periods.** Write dates and periods in ISO 8601 order, such as `2026-10-05`, `2026-03`, and
   `2026-Q3`. Join a span with two unspaced full stops, as in `2026-01..09` or `Jan..Sep`.
 - **Money.** Write the ISO 4217 code with a lowercase scale prefix, such as `kEUR` or `mEUR`.
-  Scale values to at most four digits in a table and three in a chart label.
+- **Digits.** Scale values to at most four digits in a table and three in a chart label by choosing
+  the unit, such as mEUR with one decimal.
 - **Scenarios.** Label scenarios AC (actual), PY (previous year), PL (plan), BU (budget), and FC
   (forecast). Order them PY, PL or BU, FC, then AC.
 - **Variances.** Name an absolute variance by its reference scenario, as in ΔPL, and a relative

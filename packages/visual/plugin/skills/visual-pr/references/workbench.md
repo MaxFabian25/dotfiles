@@ -1,6 +1,6 @@
 # Diff workbench
 
-Read this file only when the user asked for the diffs, a code review page or the workbench. Workbenches are generated and compiled by the `effect-visual` CLI (`MaxFabian25/effect-visual`).
+Workbenches are generated and compiled by the `effect-visual` CLI (`MaxFabian25/effect-visual`).
 
 ## Step 1. Extract the PR spec deterministically
 
@@ -39,11 +39,6 @@ effect-visual compile \
 effect-visual check --browser /abs/path/pr-walkthrough.html
 ```
 
-- Use `--style vega` for quieter monochrome chrome on dense code (or `nova` default).
-- On a very large PR, collapse mechanical and generated patches in `pr.json`.
+- Use `--style vega` for quieter monochrome chrome on dense code.
+- Leave every patch in `pr.json`, also on a very large PR. The page opens only the core files and leaves tests and mechanical files closed. The reader can filter files by category and name, hide imports and whitespace, and move between files with `j` and `k`.
 - Look at it in a browser at 1280, 728 and 390 px. In the thread, say in a few sentences what the change does and which part deserves a close look, and link the file. The workbench is a page: it needs the width and height of a browser window.
-
-## Workbench capabilities
-
-- **Syntax highlighting:** zero-dependency pure-TypeScript tokenizer rendered as `@effect/ui` `h.span` nodes across TS/JS, Python, Rust, Go, CSS, HTML, JSON, TOML, SQL, and Bash.
-- **View and noise controls:** Unified vs Split diff, Hide imports (preserving exact line numbers and commented import lines), Hide whitespace, category chips (`All` / `Core` / `Tests` / `Mechanical`), `fuzzyFilter` live filename search, moved-block highlighting, per-file `Reviewed` checkboxes with progress counter, and `j`/`k` card navigation.

@@ -1,7 +1,5 @@
 # GitHub Markdown PR description
 
-Read this file when `visual-pr` is asked to write or update a pull request's GitHub description (`--github`).
-
 ## Rules before publishing
 
 - When invoked with `--github`, the three visual-walkthrough headings below explicitly override pstack's default `opening-a-pr.md` body headings.

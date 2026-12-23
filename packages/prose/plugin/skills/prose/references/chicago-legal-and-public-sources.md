@@ -30,8 +30,9 @@ advice.
   system.
 
 Chicago identifies the recommended stylebooks and the boundary for ordinary secondary works. The
-applicable citation guide or requirement controls citation form, abbreviations, typefaces, ordering,
-reporter priority, parallel citations, and short forms.
+applicable citation guide or requirement controls which fields appear, citation form, punctuation,
+abbreviations, typefaces, ordering, locator types, reporter priority, parallel citations, and short
+forms.
 
 ## Classify the legal or public source
 
@@ -50,7 +51,8 @@ Record every available field specified by the applicable citation guide or requi
 invent unavailable metadata.
 
 Use an existing source-type branch for a freestanding report, book, or article. Do so when no legal
-citation guide or requirement governs its citation form.
+citation guide or requirement governs its citation form. Use ordinary Chicago source-type rules for
+secondary scholarship when governing policy permits.
 
 ## Record the citation guide and version consulted
 
@@ -65,8 +67,7 @@ citation guide or requirement governs its citation form.
 | Page number or other locator | Specific page, paragraph, section, article, clause, column, folio, attachment, record group, or other locator required by the citation guide |
 | Online access | URL, commercial database, repository, archive, and any applicable identification number |
 
-Record each field once. Let the applicable citation guide or requirement determine which fields
-appear and in what order.
+Record each field once.
 
 ## Choose the version consulted
 
@@ -96,7 +97,6 @@ appear and in what order.
   locator.
 - Keep a reporter's opening page separate from the specific page cited.
 - Keep a code, article, section, or document symbol separate from its cited subdivision.
-- Use the locator type required by the applicable citation guide or requirement.
 - Make every page number or other locator match the consulted version and its pagination or
   numbering system.
 - Record parallel or neutral citations only when the applicable citation guide requires or permits
@@ -109,14 +109,11 @@ appear and in what order.
 
 ## Render under the selected system
 
-- Apply the citation guide's sequence, punctuation, typefaces, and short forms.
-- Apply its rules for notes, textual citations, bibliographies, and reference lists, keeping one
-  consistent system (Bluebook, ALWD, Canadian, UK, international, or local) within each governed
-  scope.
+- Apply the citation guide's rules for notes, textual citations, bibliographies, and reference
+  lists, keeping one consistent system (Bluebook, ALWD, Canadian, UK, international, or local)
+  within each governed scope.
 - Record any project departure and the higher requirement that controls it.
-- Use ordinary Chicago source-type rules for secondary scholarship when governing policy permits.
-- Use the citation guide that governs the legal form. Apply Chicago to the surrounding work only
-  within its recorded scope.
+- Apply Chicago to the surrounding work only within its recorded scope.
 - Reclassify the source when its jurisdiction, document type, or cited version changes.
 - Apply [Rights, permissions, and credit
   lines](references-and-citations.md#rights-permissions-and-credit-lines) separately when reproducing

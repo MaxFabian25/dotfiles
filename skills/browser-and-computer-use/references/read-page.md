@@ -4,6 +4,6 @@ With Chrome running, or at any time on the Omarchy laptop, run `bun --no-env-fil
 
 The accessibility tree that `read_page.mjs` reads hides link URLs, so take article URLs from the NYT sitemap index (`https://www.nytimes.com/sitemaps/new/sitemap.xml.gz`, which lists monthly sitemaps of article URLs) or an FT stream's RSS (`https://www.ft.com/<stream>?format=rss`), not from site search. Read only a few NYT pages per task, because it shows a bot check after a longer run or a few searches; the script refuses more than five in one run. When the script stops at a bot check, tell the user.
 
-On Windows and WSL, each page opens in a window of its own, because Windows refuses the address bar's Return key in the background, and a table prints one cell per line, because Windows' accessibility tree hides table rows. Before you run it on a Hyprland desktop, such as the Omarchy laptop, read [hyprland.md](hyprland.md).
+On Windows and WSL, each page opens in a window of its own, because Windows refuses the address bar's Return key in the background, and a table prints one cell per line, because Windows' accessibility tree hides table rows. Its `--help` says how it runs on a Hyprland desktop, such as the Omarchy laptop.
 
 For any other page the user asks you to read in their own Chrome, use the same script, and add `--expand` to open collapsed FAQ answers first. Pass `--out DIR` when the text feeds a deliverable, so the source survives a compaction.

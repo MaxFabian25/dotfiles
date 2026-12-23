@@ -34,7 +34,8 @@ quantities, accessibility, source handling, and citations.
 - Apply the house rules that replace further Google guidance: the [technical-prose contraction
   rule](technical-and-code-prose.md#contractions), the [quotation-mark
   default](english-core.md#punctuation-and-mechanics) for the placement of full stops and commas,
-  and the [house date form](number-forms.md#dates-and-times) for day, month, and year order.
+  and the [house date form](number-forms.md#dates-and-times), which keeps Google's spelled-out month
+  but replaces its month-day-year order and commas.
 - When ASD-STE100 is explicitly selected, apply its [adopted rules](asd-ste100.md) before a
   conflicting Google recommendation.
 - Keep every product rule inside its named scope. Keep code, syntax, identifiers, paths, filenames,
@@ -48,8 +49,8 @@ quantities, accessibility, source handling, and citations.
 
 ## Accessibility scope
 
-- Treat Google's accessibility guidance as editorial support. Apply the governing WCAG version to
-  a web-conformance claim and cite the applicable success criterion.
+- Treat Google's accessibility guidance as editorial support. For a web-conformance claim, apply
+  [Accessibility conformance claims](publication-and-accessibility.md#accessibility-conformance-claims).
 - Apply WAI-ARIA only within its semantic scope. Host rules control DOM, CSS, focus behaviour,
   native elements, keyboard handling, and implementation details.
 

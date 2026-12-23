@@ -21,7 +21,7 @@ Apply this branch to an instruction, procedure, requirement, warning, or caution
 ### Prerequisites, paths, and conditions
 
 - Put every required starting state, tool, input, permission, and access condition before the
-  first procedural action.
+  first procedural action rather than in a closing note.
 - Document one primary input method. If several methods are available to the intended readers,
   choose the shortest, simplest path.
 - Include an alternative only when a supported input method, stated reader constraint, or failure

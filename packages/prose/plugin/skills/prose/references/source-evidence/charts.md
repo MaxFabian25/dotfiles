@@ -3,11 +3,13 @@
 ## Charts skill
 
 The [charts skill](../../../charts/SKILL.md) holds independently worded house rules for marks,
-layout, and delivery of data displays. Prose keeps the words in and around a display. Each rule
-answers a gap that a baseline in Claude Code and Codex measured on 22 October 2026, with the
-general chart skills those hosts already load. Behaviour that writers already showed, such as
+layout, and delivery of data displays. Prose keeps the words in and around a display. The rules
+listed below answer gaps that a baseline in Claude Code and Codex measured on 22 October 2026, with
+the general chart skills those hosts already load. Behaviour that writers already showed, such as
 zero-based bars, sorted categories, single axes, and highlighted series, has no rule. Thresholds
-that no source sets, such as 300 dpi, are house choices.
+that no source sets, such as 300 dpi, are house choices. The rules *Known values only*, *Few
+events*, *One period*, *Borrowed conventions*, and *Drawings as claims* come from corrections in use
+and rest on no external source.
 
 - **Contrast.** WCAG 2.2 success criteria 1.4.3 and 1.4.11 (`AUTH-W3C-WCAG22`) set the 4.5:1 and
   3:1 thresholds. The W3C Understanding document for 1.4.11 (`AUTH-W3C-NON-TEXT-CONTRAST`) supports
@@ -86,7 +88,7 @@ The sources disagree on several points. The skill resolves them as follows:
   series among many, so neither has a rule.
 - **Palettes.** No house palette. A project's palette controls, and contrast rules apply to any
   palette.
-- **Title placement.** A title may sit in the image or in the page. Prose's title rule applies
+- **Title placement.** A title may sit in the image or in the page. The charts title rule applies
   wherever it sits.
 - **Totals in charts.** The ONS practice of plotting an aggregate first stays unadopted, because no
   measured gap needs it.

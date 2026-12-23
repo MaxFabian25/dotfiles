@@ -1,6 +1,6 @@
 # Look and words
 
-These rules hold for every picture you draw yourself and for the words around it. `effect-visual` sets its own colours and type, so on a page it compiles, use the parts on figures, movement and words.
+These rules hold for every picture you draw yourself and for the words around it. `effect-visual` sets its own colours and type, so on a page it compiles, use the parts on figures, movement, words and the order of [a page](#a-page), and from [Colour](#colour) the rules on what blue marks and on meaning without colour.
 
 ## Which figure
 
@@ -35,9 +35,10 @@ The surface is near black or near white, the lines are quiet, and most of the pi
 | Green, right or added | `#4cc38a` | `#18794e` |
 
 - **Blue marks one thing per figure,** and the same thing in every figure of one answer.
+- **The meaning survives without colour,** in every picture. Give it a second cue that stays the same, such as a label, a shape, a position or a pattern.
 - **Red and green come as a pair,** each with a word or a sign beside it. A failure on its own gets a line in the main text colour with the word, such as "refused".
 - **Whatever carries meaning is at least as bright as the second labels.** Dim grey is for lines alone.
-- **In a thread,** take text and blue from the theme variables and mix the lines from the text colour. The table is the fallback.
+- **In a thread,** the frame in [Pictures in a thread](thread.md#the-picture) sets these colours, and the table is the fallback.
 
 ## Type and size
 

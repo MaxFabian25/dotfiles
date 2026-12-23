@@ -9,7 +9,8 @@ information, and treatment for an unsigned review.
 
 ## Reviews
 
-- Lead with the reviewer when named. Add the review title when present.
+- Lead with the reviewer when named, or with the hosting periodical when the review is unsigned. Add
+  the review title when present.
 - Identify the reviewed work and its author, editor, director, performer, or other relevant person.
 - For a performance review, add only details needed to identify the subject. These may include the
   director, sponsor, performer, venue, place, or performance date.

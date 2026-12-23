@@ -20,8 +20,8 @@ Check a named style's rules against an authorised copy of its manual. Use the st
 supplemental and later guidance, not as a substitute for the manual.
 
 Keep each writing rule in one reference. Link to that rule where another module needs it. When
-changing a rule's source support, update its evidence and affected source or terminology records.
-Update controlled inbound links when a heading or path changes.
+changing a rule's source support, follow [Source
+drift](plugin/skills/prose/references/source-manifest.md#source-drift).
 
 Remove superseded instructions and duplicate representations. Git history retains old designs and
 completed experiments. Keep the current tree focused on material needed to use or maintain Prose.
@@ -97,8 +97,8 @@ change, the behaviour that must remain, the observable conditions for success, a
 and number of runs. Tell the user the number of runs before starting them.
 
 Judge both versions against those conditions on the same tasks, with version labels removed and
-output order randomised. When you grade your own change, grade the blinded folders before opening
-the key. Settle with a script what a script can settle, such as counts, contrast, page widths and
+output order randomised. Grade the blinded folders before opening `key.json`, including when you
+grade your own change. Settle with a script what a script can settle, such as counts, contrast, page widths and
 text sizes, and read for the rest. Record factual, scope, and preservation failures separately;
 stylistic quality cannot offset them. These comparison safeguards adapt
 [Clarity's evaluation protocol](https://github.com/addyosmani/clarity/blob/e27ceeff60368cf6966b4ea00a5b9b36418ee9a0/evals/JUDGE.md).
@@ -137,9 +137,11 @@ works from commits alone:
    Take the previous calendar month unless the prompt names one.
 2. For each commit that adds a lesson, search Prose at the commit's parent, `COMMIT^`, for a rule
    that already covered the lesson's point.
-3. When the month has a repeat, file one issue in `MaxFabian25/dotfiles-private` titled
+3. When the month has a repeat, file one issue in this repository's [GitHub
+   issues](https://github.com/MaxFabian25/dotfiles/issues) titled
    `Prose repeat count: YYYY-MM`, and list each repeat in it with the commit, the lesson, and the
-   earlier rule's `file:line` at `COMMIT^`.
+   earlier rule's `file:line` at `COMMIT^`. Leave private details out, because the repository is
+   public.
 4. Report the month, the number of lesson commits read, and either the issue's URL or, when the
    month has no repeat, `No repeats in YYYY-MM`. A month with no repeat gets no issue.
 
@@ -154,21 +156,14 @@ edit in `packages/prose/plugin`, the source. The copies under `~/.claude/marketp
 and `~/.codex/plugins/cache/` are generated, and the next pull overwrites edits made there, reflect
 edits included.
 
-1. In a worktree of `origin/main`, make the change and run
-   `bun run verify:static && bun run test:paths packages/prose/tests packages/prose/eval/tests`.
+1. In a worktree of `origin/main`, make the change and run the checks in
+   [Check the change](#check-the-change).
 2. When the change touches `plugin/`, raise the version in `plugin/.codex-plugin/plugin.json`. Keep
    its form, `MAJOR.MINOR.PATCH+dotfiles.YYYYMMDD`, with the date of the change.
-3. From the worktree's root, refresh the setup lock, which rewrites `setup/packages/prose.toml` and
-   the `[prose]` block of `setup/lock.toml`:
-
-   ```sh
-   bun packages/cli/src/index.ts lock --public setup --private PRIVATE/setup \
-     --output OUT --entry prose --refresh-owned --write
-   bun packages/cli/src/index.ts sync --candidate --public setup --private PRIVATE/setup
-   ```
-
-   Replace `PRIVATE` with the private dotfiles checkout, such as `~/dotfiles-private`, and `OUT` with
-   an empty scratch folder outside the repository. Fix every issue the candidate check reports as blocking.
+3. From the worktree's root, run `bun run refresh` and the candidate check as [Deliver a paired
+   release](../../README.md#deliver-a-paired-release) says. The refresh rewrites
+   `setup/packages/prose.toml` and the `[prose]` block of `setup/lock.toml`. To refresh that block alone,
+   use the entry `prose` with `--refresh-owned`. Fix every issue the candidate check reports as blocking.
 4. Compute each count in the pull request's text, such as a comparison's results, with a script
    from the records it counts. Have a second model,
    such as `codex exec`, check every claim in that text against the diff and those records.

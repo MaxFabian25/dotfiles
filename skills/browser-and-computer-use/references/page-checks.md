@@ -8,17 +8,16 @@
 ## Slow first screenshots on WSL
 
 - On WSL, launch a project's own Playwright Chromium with the GPU off, `chromium.launch(process.env.WSL_DISTRO_NAME ? { args: ['--disable-gpu', '--disable-software-rasterizer'] } : {})`, for screenshot checks and temporary browser stand-ins that do not test graphics. Before a headed stand-in, verify the display works. For an unavailable display, follow the approved hidden-display guidance in SKILL.md. Stop on repeated resource failures. The condition keeps CI on Chromium's default rendering. The stall comes and goes, so keep the flags after a fast run.
-- On 2026-11-23, in one site's rendered-page check, the first full-page screenshot at 390 px took 4.7 s, 70.2 s, 98.5 s and 99.2 s in four of five runs with the default launch, and the other run failed with "Unable to capture screenshot". With the GPU off it took 55 to 67 ms in five runs. On 2026-11-22, `--in-process-gpu` (94 s) and `--use-angle=swiftshader` (93 s) did not help.
-- No stall has been seen with `agent-browser`. Its first screenshot took 81 to 356 ms in six runs on 2026-11-23, and 173 to 225 ms in three full-page runs at 390 px on 2026-12-22 with 0.45.1. If one stalls, pass the same flags with `--args "--disable-gpu,--disable-software-rasterizer"` on `open` and every later command, as the launch-flag bullet in SKILL.md says.
+- No stall has been seen with `agent-browser`. If one stalls, pass the same flags with `--args "--disable-gpu,--disable-software-rasterizer"` on `open`, as the launch-flag bullet in SKILL.md says.
 
 ## Hover styles
 
-- Headless Chrome reports no hover pointer, so `@media (hover: hover)` rules never apply and a probe measures the touch styles. To test hover styles, pass `--args "--blink-settings=availableHoverTypes=2,primaryHoverType=2,availablePointerTypes=4,primaryPointerType=4"` on `open` and every later command, as the launch-flag bullet in SKILL.md says, and confirm with `eval 'matchMedia("(hover: hover)").matches'`.
+- Headless Chrome reports no hover pointer, so `@media (hover: hover)` rules never apply and a probe measures the touch styles. To test hover styles, pass `--args "--blink-settings=availableHoverTypes=2,primaryHoverType=2,availablePointerTypes=4,primaryPointerType=4"` on `open`, as the launch-flag bullet in SKILL.md says, and confirm with `eval 'matchMedia("(hover: hover)").matches'`.
 
 ## Probes that wait on the page's timers
 
 - A probe that waits on the page's own timers or `requestAnimationFrame` stalls or reports false misses in a headless tab on a busy machine, because Chrome throttles them. Wait from the driver side, turn on focus emulation, and split a long run, such as by width, so each part ends well inside the shell tool's time limit. For real pointer presses, forced states such as `:hover`, `Emulation.*` settings and awaited evaluations, drive the session's DevTools socket with `bun --no-env-file --config=/dev/null scripts/cdp.mjs` (or `bun --no-env-file --config=NUL scripts/cdp.mjs` on native Windows), which attaches to the session's page and turns on focus emulation, rather than writing a driver of your own.
-- To fix the page's date, pass `--init-script <file>` when the session's browser starts, with a script that replaces `Date`. On 2026-12-22 a page read the replaced `new Date()` and `Date.now()` during load. Timers keep running at their normal speed.
+- To fix the page's date, pass `--init-script <file>` when the session's browser starts, with a script that replaces `Date`. Timers keep running at their normal speed.
 
 ## Downloads
 
@@ -26,9 +25,7 @@
 
 ## Project Playwright browsers (`pw_server.mjs`)
 
-- Use `bun --no-env-file --config=/dev/null scripts/pw_server.mjs` to resolve a project's Playwright browser build instead of picking cache directories or shared ports by hand:
-  - `resolve --project <dir> --engine <chromium|webkit|firefox> [--mode smoke|exact]`: selects installed Chrome for interchangeable Chromium `--mode smoke` runs, keeps `--mode exact` checks pinned to the project's Playwright build, and matches unavailable host WebKit to the project's Playwright container version (`mcr.microsoft.com/playwright:v<version>-...`). Refuses an unavailable or mismatched build with `No matching browser for this project version.`.
-  - `run --project <dir> --engine webkit -- <command...>` (or `start` / `stop <container>`): allocates a private loopback port on `127.0.0.1`, exports `PW_TEST_CONNECT_WS_ENDPOINT`, and cleans up only that run's container on exit so simultaneous runs do not collide.
+- Use `bun --no-env-file --config=/dev/null scripts/pw_server.mjs` to resolve a project's Playwright browser build, or to run its tests on a containerised WebKit, instead of picking cache directories or shared ports by hand. Its `--help` lists the commands and modes.
 
 ## Web QA check report
 

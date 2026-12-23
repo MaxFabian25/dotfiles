@@ -29,13 +29,16 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | --- | --- |
 | `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
 | `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities and harnesses |
-| `setup/codex-runtime.toml` | The pin for Codex's workspace runtime archive. Pulls on Linux and WSL install the pinned archive, and `codex-runtime review --write` updates the pin |
-| `packages/prose/` | Owned Prose source and its release checks |
+| `setup/codex-runtime.toml` | The pin for [Codex's workspace runtime](#pin-codexs-workspace-runtime-on-linux) |
+| [`packages/prose/`](packages/prose/README.md) | The Prose plugin (`prose`, `charts`, `decks`) and its release checks |
+| [`packages/visual/`](packages/visual/README.md) | The Visual plugin (`show-me`, `visual-pr`) and its tests |
 | `skills/` | Owned portable skills |
+| `packages/skills/` | The TypeScript source and tests of the skills' scripts. `bun run refresh` builds the `.mjs` files in `skills/` from it |
 | `config/mise/config.toml` | Reviewed tool versions, the PATH entry that keeps the selected npm ahead of Node's own, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
 | `config/npm/npmrc.toml` | Reviewed top-level keys for each device's `~/.npmrc`. Other lines, such as registry credentials, stay local |
-| `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name because bun 1.4.5 matches no scope pattern. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
-| `config/agent-browser/chrome.toml` | Google Chrome's install paths for each platform. Each device sets only `executablePath` in `~/.agent-browser/config.json` to an installed one, never Chrome for Testing, and a device without Google Chrome blocks its pull |
+| `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
+| `config/agent-browser/chrome.toml` | Google Chrome's install paths, from which each device sets `executablePath`, and no other key, in `~/.agent-browser/config.json`. A device without Google Chrome blocks its pull |
+| [`packages/core/`](packages/core/README.md) | The engine that builds, compares and applies a release, and how it changes a device |
 | `packages/cli/` | The Bun command-line tools for building, inspecting, reconciling, and delivering releases |
 | `packages/devtools/` | Standalone tools for checking installed skills and testing skill drafts |
 | `packages/*/tests/` | Tests alongside the packages they cover |
@@ -137,8 +140,8 @@ echo 'eval "$($HOME/.local/bin/mise activate bash)"' >> ~/.bashrc
 bun packages/cli/src/index.ts pull --public-only --update --apply
 ```
 
-To run that pull every half hour, install a schedule. On Linux it needs systemd user services, which most
-containers lack:
+To run that pull every half hour, install a schedule. Most containers can't run one.
+[Schedule local pulls](#schedule-local-pulls) says what each platform needs:
 
 ```sh
 bun packages/cli/src/index.ts schedule --public-only --install
@@ -195,116 +198,32 @@ Personal Codex catalog exports carry explicit-only policy in their files. A chan
 `codex-exports/`; the upstream snapshot stays untouched. Fresh profile installs therefore receive the
 same policy as the canonical cache. Harness adaptations remain a separate installation overlay.
 
-A sync leaves previously loaded plugin folders intact. Aligned Claude plugins load the immutable build selected
-by `~/.claude/marketplaces/codex-aligned/.claude-plugin/marketplace.json`. The build still contains the reviewed
-adaptations, selected skills, agents, and invocation policies. Sync publishes that build, registers the directory
-marketplace through Claude's native CLI, and applies the user-scope enable switch. Project and local overrides
-stay native-owned. A disabled, kept-current plugin receives the new build without being enabled during delivery.
+A sync writes each new plugin build into a folder of its own and points the app there.
+[Copied installations](packages/core/README.md#copied-installations) says when a running session loses the folder it
+started on. When Windows refuses to move the new folder into place, the sync applies the rest of the release and exits 1,
+and the next pull tries again. An edited plugin copy counts as a local edit. Python's `__pycache__` folders and Claude's
+own lease files do not.
 
-Aligned delivery requires neither an install cache nor an installation record. Sync reads the selected build's
-manifest version, tree, exclusions, and invocation flags, even when native inventory omits the plugin or reports
-an older installation. It accepts the loaded tree without running native install or update, copying a cache,
-or changing `installed_plugins.json`. When migrating an earlier cache receipt, sync verifies the old evidence
-and the loaded source, preserves the old receipt inside the new one, and leaves the historical files intact.
-Local edits and concurrent source or catalog changes stop acceptance.
+An account home is a separate Codex home that another app keeps. When the device file or the host profile lists one
+under `account_homes`, a sync updates plugins already installed there, and [Account homes](packages/core/README.md#account-homes)
+says which. It installs no plugin that the home lacks, and enables and approves nothing in it.
 
-Ordinary copied installations retain their cache delivery. When a release or its installation overlay changes,
-sync writes a new folder beside the old one and points the app there. On Codex the folder is named
-`<version>+notes.<UTC time>.<first 12 hex digits of its content's digest>` (`.notes.` after existing build
-metadata), with a time later than every earlier such folder, so it sorts above every folder of that version and
-Codex loads it. For copied Claude installations the name has `-` for `+`, and sync changes only the `installPath` of the
-plugin's user-scope entry in `~/.claude/plugins/installed_plugins.json`, keeping the upstream `version` and every
-other entry. An isolated probe on 14 November 2026 showed `claude plugin update` putting an entry whose version is
-not the upstream one back on the upstream folder. A session that started on the old folder reads it to the
-end, except on Codex when the upstream version changes: the native `codex plugin add` that the sync runs first
-removes the plugin's other version folders, as Codex 0.169.0-alpha.6 did in an isolated probe on 14 November
-2026.
-
-Codex also reinstalls a plugin of the personal catalog whenever the version that the catalog's source gives differs
-from the name of the plugin's highest version folder. Each `plugin/list` request to a Codex app server compares the
-two, and where they differ Codex copies the source into a folder named for its version and deletes the plugin's other
-folders. On 17 November 2026 the Codex desktop app on Windows replaced four engine folders with their unadapted
-releases that way, and Codex 0.171.0-alpha.12 did the same in an isolated probe. So for each plugin of the personal
-catalog in a folder the engine named, sync stages a copy of that folder in which each plugin manifest Codex may read
-gives the folder's name as its version. The copy goes under `~/.agents/plugins/sources/<plugin>/`, in a folder named by
-the digest of its tree, and once the new folder is in place sync points the plugin's catalog entry at it. Codex then
-finds nothing to refresh, and any reinstall copies the adapted build. While a pull installs a new upstream release
-with `codex plugin add`, the entry names the release, because that command installs whatever the catalog names. The
-receipt records the staged copy. A pull points an entry that names anything else at it, writes a new folder in place
-of a copy Codex made of it, removes the plugin's other staged copies, and stops at an edited one as a local edit.
-Codex 0.171.0-alpha.12 refreshes the plugins of every marketplace outside OpenAI's curated catalogs this way, git
-marketplaces included, but sync points only the personal catalog at adapted builds. So a pull stops before it changes
-anything when a Codex plugin from any other marketplace would get a folder of its own, and names the plugin and its
-marketplace. Such a plugin installs through the personal catalog instead (`via = "personal"`). Claude Code's
-copies are not affected.
-
-Superseded builds under `~/.claude/marketplaces/codex-aligned/plugins` go once no session can read them.
-An applied pull that ended well notes each folder that neither the catalog nor any
-entry of the install record names, in `~/.local/state/dotfiles/builds-out-of-use.json`, and a later pull removes
-the ones noted before the machine last started, since every running session started after that. The start is read
-from `/proc/stat` on Linux and from system uptime on macOS and Windows. Historical folders
-under `~/.claude/plugins/cache/codex-aligned` remain tracked in those notes, but sync does not delete them or their
-scoped native records.
-
-A rerun that finds the app loading a folder with the reviewed bytes writes no folder. A copied installation whose
-name carries the digest of the bytes it holds counts as the sync's own unedited output, so a sync that stopped
-before saving its receipt leaves a folder the next sync builds on, whatever release that sync brings. An edit
-changes the digest, and the sync then stops rather than build on it. The sync stages the new folder outside the plugin's folder and
-moves it into place with one rename, so an app sees all of it or none. When Windows refuses that rename, the
-app keeps the folder it loads, which is the unadapted upstream release when the same sync installed a new one, the sync applies the rest of the release and exits 1, and the next pull tries again. Work folders that an earlier engine left beside a
-plugin it replaced in place stay where they are, and the sync names them once.
-
-Native publisher plugins keep their publisher versions and catalog ownership.
-
-An account home is a separate Codex home that another app keeps, such as each account of the Orca desktop app,
-with its own plugin cache. The private `devices/<device list>.toml`, `wsl.toml` on WSL, `linux.toml` on other Linux,
-`macos.toml` or `windows.toml`, lists them as globs under the home folder,
-`account_homes = [".local/share/orca/codex-accounts/*/home"]`, and a device whose file lists none has none. When Codex starts
-in one, its `plugin/list` call installs a newer catalog version, which lacks the install overlay and harness
-adaptation of the accepted `~/.codex` copy. So for each plugin a home has installed and enabled, and for each
-kept-current plugin a home has installed, whatever that home's switch says, a sync
-copies the accepted `~/.codex` copy into that home in place of an older version, the native copy, its own
-earlier copy, or an earlier `~/.codex` copy, which a home that already matched holds without a copy receipt:
-another version folder of the plugin in `~/.codex`, or the backup an earlier engine kept when it replaced the
-`~/.codex` copy in place. The copy takes the name of the `~/.codex` folder when the catalog's
-source gives that name as its version, and the release's version otherwise, so Codex in the home finds nothing to
-refresh. It decides which homes need a copy after updating `~/.codex`, so a
-release that changes the accepted copy reaches every home in the same sync. The copies it replaces move to
-the sync backup. A copy with any other file blocks the sync as a local edit. A home whose marketplace
-setting differs from `~/.codex` gets a note instead. A sync installs no plugin a home lacks, enables nothing, and leaves settings, credentials
-and roles alone. A cache that is linked to `~/.codex`, as on Windows, is already up to date. A plugin
-whose hooks are `trusted` blocks the sync until its hooks are approved in each home as well; a sync
-never approves them.
-
-Claude's root `.in_use` leases and `.orphaned_at` timestamp are native cache state, not plugin content,
-and a sync leaves both unread, since Claude Code writes them while it runs. This distinction applies only to
-installed Claude plugins. Other unknown entries and links still block reconciliation. A running Claude
-session holds back no change, since the sync leaves the folder it runs from as it is. Source builds and staged replacements remain strict raw trees.
-
-Python writes a `__pycache__` folder beside any module it imports. Comparisons of installed, accepted
-and staged trees leave out these folders and the regular files in them, as the tree digests do, so a
-skill whose script was imported is not a local edit. A link or special file inside one still blocks
-reconciliation. Copies from a source leave the folders out, and a replacement leaves the installed ones
-with the rest of the old tree. A changed `.pyc` file therefore goes unnoticed.
+[How the engine changes a device](packages/core/README.md) has the folder names, the catalog entries and what counts as
+an edit.
 
 ## Review source changes
 
 The entry in `setup` describes the intended source, selection, policy, and host placement. Its lock
-records verified build outputs. Change only reviewed entries, then preview and verify their locks.
+records verified build outputs. Change only reviewed entries, then [refresh their locks](#deliver-a-paired-release).
+The daily maintainer skill in the private checkout owns source review, freezes, holds, discovery choices, and
+compatibility monitoring. Device pulls do not select upstream updates or new defaults.
+
+To see what one package builds:
 
 ```sh
-bun packages/cli/src/index.ts lock --public ./setup --private ../dotfiles-private/setup \
-  --output ../dotfiles-build-review --entry prose
-bun packages/cli/src/index.ts lock --public ./setup --private ../dotfiles-private/setup \
-  --output ../dotfiles-build-review --entry prose --write
 bun packages/cli/src/index.ts build --public ./setup --private ../dotfiles-private/setup \
   --output ../dotfiles-build-review --package prose
 ```
-
-For intentionally edited owned sources, add `--refresh-owned` when previewing and writing the lock.
-Never use that flag to accept unexplained installed drift. The daily maintainer skill in the private
-checkout owns source review, freezes, holds, discovery choices, and compatibility monitoring.
-Device pulls do not select upstream updates or new defaults.
 
 The `build` command builds only packages with a managed install. Add `--unmanaged` to also build each package that no
 install manages and that Codex installs through the engine, with its engine and codex-aligned installs switched
@@ -316,18 +235,20 @@ packages build.
 
 A change lands as a GitHub pull request, in this repository, in the private one, or in both. Work in a
 worktree of `origin/main`, never in the checkout a device pulls into, because a pull needs that one clean.
-Install the [native pre-push check](.githooks/README.md) in the canonical checkout to check outgoing refs
-against the private denylist. Before opening or editing a pull request, separately run
-`bun --no-env-file packages/cli/src/index.ts leaks --private ../dotfiles-private --message PR_TEXT_FILE`
-over its title and description.
-Keep GitHub push protection enabled. Open the pull request with
+Install the [native pre-push check](.githooks/README.md) in the canonical checkout. Before you open or edit a pull
+request, [scan its title and description](.githooks/README.md#keep-the-other-publication-checks) too. Open the pull request with
 `gh pr create`, and merge it with `gh pr merge --squash` once its required checks pass, the public half
 first when a change has both. CI runs the suite on Linux, macOS and Windows here, and on a
 self-hosted runner in the private repository.
 
-When a setup entry changes, refresh its `setup/lock.toml` entry before committing. Replace `NAME` with
-the entry name and `OUT` with a scratch folder. Add `--refresh-owned` when an owned skill or package's
-files changed. The candidate check reports whether this device's pull would stop on the change.
+When a setup entry, an owned skill or package, or a skill's script changes, run `bun run refresh` before committing. It
+rebuilds the stale script bundles and refreshes the lock entries that are stale or whose owned files you edited.
+`bun run refresh -- --check` only reports them, and the pre-push check stops on them.
+
+To refresh the lock of one entry yourself, leave out `--write` first to preview the change. Replace `NAME` with the entry
+name, `OUT` with an empty folder outside the repository, and `../dotfiles-private` with your private checkout when it is
+not the sibling folder. Add `--refresh-owned` when you edited the files of an owned skill or package on purpose, and never
+to accept unexplained installed drift. The candidate check reports whether this device's pull would stop on the change.
 
 ```sh
 bun packages/cli/src/index.ts lock --public setup --private ../dotfiles-private/setup \
@@ -376,39 +297,35 @@ latest successful full run on `main` and use its exact commit in place of `COMMI
 git fetch origin && git push origin COMMIT:refs/heads/tested
 ```
 
-A pull trusts what GitHub holds on `main`, a merged pull request included, and checks no signature.
-Whoever can write to either repository on GitHub can therefore change what every device installs. The
-user chose this on 15 November 2026, over an SSH signature pinned on each device, so that changes can
-land through GitHub's merge button.
+A pull trusts what GitHub holds on `main` and checks no signature, so whoever can write to either repository there can
+change what every device installs. [The decision record](docs/adr/0001-pulls-trust-main-on-github.md) says why.
 
 ```sh
 bun packages/cli/src/index.ts pull --root . --private ../dotfiles-private --update --apply
 ```
 
+### What a pull does with home files
+
 On Linux and macOS, a pull that sync did not block also copies each file under the private checkout's
-`config/agent-env/home/` to the same path under the home folder, with the source's executable bit.
-It saves each copy it replaces under `~/.local/state/dotfiles/home-file-backups/`, and
-`~/.local/state/dotfiles/home-files.json` records what a pull last delivered at each path. A copy that was edited
-on the device after a delivery is backed up first: the pull writes the edit to a new file in that run's backup
-folder, reads it back, prints `Home file edited by hand, backed up:` with the path and the backup, and then
-installs the release. A path the record does not name, as on a first pull, is taken over only where its file
-already matches; other content there stays, and the pull prints `Home file left as it is`, applies the rest,
-records the pair and exits 1. A pull removes no file that a release dropped from that folder. Without `--apply`
-it prints `Home file to deliver` for each file and exits 1.
+`config/agent-env/home/` to the same path under the home folder. It removes no file that a release dropped from that
+folder. Backups of what it replaces go under `~/.local/state/dotfiles/home-file-backups/`. It prints:
+
+- `Home file edited by hand, backed up:` with the path and the backup, when a delivered copy was edited on the device.
+  The release is installed over it.
+- `Home file left as it is`, when a path that no pull delivered holds other content. The pull applies the rest, records
+  the pair and exits 1.
+- `Home file to deliver`, without `--apply`, for each file. The pull exits 1.
 
 After the home files, a Linux or macOS pull points the `cua-driver` MCP server of Claude Code (`~/.claude.json`) and Codex
 (`~/.codex/config.toml`) at `~/.local/bin/cua-driver-defaults` when the private `config/cua-driver/mcp.toml` says
-`wrapper = true` and that wrapper is there, and back at the driver otherwise. Each host registers the
-server by hand, so the pull writes only its command and `CUA_DRIVER_BIN`, and only from the driver run with `mcp` to
-the wrapper with that driver in `CUA_DRIVER_BIN`, and back. It writes `~/.claude.json` under Claude Code's own lock
-folder, `~/.claude.json.lock`, and saves each file under `~/.local/state/dotfiles/mcp-server-backups/` before its first
-change. A server in another shape, or a file a Claude process holds locked, stays as it is: the pull prints
-`MCP server left as it is` and exits 1. Without `--apply` it prints `MCP server to point` and exits 1. A pull writes
-the whole `cua-driver` entry of OpenCode and Antigravity. On Linux and macOS it runs that wrapper once it is there, and
-on Windows the driver itself with `--legacy-mcp`, which makes newer drivers list their separate tools.
+`wrapper = true` and that wrapper is there, and back at the driver otherwise. Each host registers the server by hand, so
+the pull owns only its command and `CUA_DRIVER_BIN`, and saves each file under
+`~/.local/state/dotfiles/mcp-server-backups/` before its first change. A server in another shape, or a file a Claude
+process holds locked, stays as it is: the pull prints `MCP server left as it is` and exits 1. Without `--apply` it prints
+`MCP server to point` and exits 1. A pull writes the whole `cua-driver` entry of OpenCode and Antigravity: on Linux and
+macOS the wrapper once it is there, and on Windows the driver itself.
 
-A private test file runs by itself, as `python -I -B FILE`, so it needs its own `sys.path` line for a module
-beside it, and `unittest.main()` at its end.
+### Check the skills after a pull
 
 After a pull that changed skills or packages, run `bun packages/devtools/src/skill-listing.ts` to check
 that Claude Code lists skills with their descriptions. For a skill description change, measure how often
@@ -424,6 +341,8 @@ On Linux, `bun packages/devtools/src/skill-draft.ts DRAFT_SKILL.md -- COMMAND` r
 the draft in place of the installed copy and leaves the installed files unchanged. Add `--new` before
 `--` to test a skill that is not installed yet.
 
+### Schedule local pulls
+
 Preview a half-hourly local pull schedule:
 
 ```sh
@@ -432,8 +351,7 @@ bun packages/cli/src/index.ts schedule --root . --private ../dotfiles-private
 
 Add `--install` to enable it after the pair and the device check pass.
 macOS uses a LaunchAgent, Windows a per-user Scheduled Task, and Linux
-a systemd user timer. WSL requires an available systemd user session. Keep the previous maintenance
-owner active until the corresponding device handoff is verified, then retire its overlapping writes.
+a systemd user timer. Linux, WSL included, requires an available systemd user session.
 
 Daily source review and local delivery are separate jobs. Creating these files does not install either
 schedule or authorise publishing private content.
@@ -443,7 +361,8 @@ schedule or authorise publishing private content.
 [Dependabot](.github/dependabot.yml) checks GitHub Actions and the root Bun workspace dependencies
 weekly. Version-update PRs wait until a release is one day old. Dependabot
 security updates use a separate repository setting and bypass that wait and the weekly schedule.
-The normal PR checks and merge controls apply. Dependabot does not update setup source pins or mise tool pins.
+The normal PR checks and merge controls apply. Dependabot does not update setup source pins or mise tool pins, nor
+the Effect toolchain and the `effect-config` packages, which a sync from `effect-config` updates together.
 
 ## Pin Codex's workspace runtime on Linux
 

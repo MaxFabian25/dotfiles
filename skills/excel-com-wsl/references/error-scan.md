@@ -1,0 +1,12 @@
+# What the error scan does
+
+`errors` lists, by sheet, the cells that hold an error value a formula made: the formula cells, and the cells into which a dynamic array formula in another cell spilled an error. An entry holds one sheet's cells in reading order, as in `'Model'!C1,A2:A4`, with a merged cell given as its first cell and an apostrophe in the sheet's name doubled. Typed-in error values are left out, and a sheet whose only error values are typed in is clean.
+
+The scan asks Excel in formulas, which Excel answers on a protected sheet as on any other. `ISERROR(SUM(range))` says in milliseconds whether a range holds an error value, so a sheet with none costs one question. A range that holds one is halved until a piece is small enough for Excel to say of each cell whether it holds an error value and whether it is a formula cell, and `HasSpill` then tells a spilled error from a typed-in one. The questions are in A1 addresses, so the scan puts an Excel that a workbook opened in R1C1 reference style into A1 style and back, and the saved copy keeps R1C1. A sheet goes into `errors_unscanned` with the reason, and fails the job as a failed read does, because `errors` is then not the whole answer, in two cases:
+
+- Excel gave something that is no answer to one of those questions, such as an error value.
+- Listing the sheet's cells would take more than the scan's limit of 2,000,000 cells read, where a question counts as 1,000 cells and `HasSpill` as 4,000. The limit keeps one sheet from using up the job's time limit: a sheet that reaches it has taken 3 to 32 s. The reason then begins `its error values are spread over too many cells to list`.
+
+`error` names the first such sheet and the summary counts `unscanned_sheets`. `timings_ms.scan` less `timings_ms.read` is the time the scan took. No test covers a picture in a cell or a linked data type such as Stocks, which need a web request, nor a what-if data table, so whether the scan lists such a cell is not known: it lists a cell where Excel's `ISERROR` is true. No test covers an Excel from before dynamic arrays either. It has no `HasSpill`, so there a typed-in error value probably ends the job with `Excel gave no answer for whether … is spilled`.
+
+Before you change the scan, read [error-scan-history.md](error-scan-history.md), the record of how its lists differ from those of `SpecialCells` and of the runs that showed it.

@@ -22,9 +22,9 @@ if ((Get-Sessions) -contains $Session) {
 # Windows OpenSSH ends every process in its connection's job when the connection exits,
 # including the agent-browser daemon. A process created through WMI starts outside that job,
 # so the daemon it starts keeps serving later connections until the session closes or idles out.
-# The daemon inherits the opener's output handles. The opener therefore writes to files,
-# because a pipe would stay open for as long as the daemon runs. A running daemon keeps its
-# files locked, so stale files are removed on a later start once they are released.
+# The opener writes to files, because the daemon can crash when it writes to an error pipe that
+# closed with the command that started it (vercel-labs/agent-browser#1993). A running daemon keeps
+# its files locked, so stale files are removed on a later start once they are released.
 $logs = Join-Path ([IO.Path]::GetTempPath()) 'agent-browser-sessions'
 New-Item -ItemType Directory -Force $logs | Out-Null
 Get-ChildItem $logs -File | Where-Object { $_.BaseName -eq $Session -or $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |

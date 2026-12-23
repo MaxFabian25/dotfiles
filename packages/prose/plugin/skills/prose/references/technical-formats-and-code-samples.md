@@ -19,8 +19,7 @@ command-line syntax, internal API documentation, code examples, or source-code c
 
 - Write calendar dates as `YYYY-MM-DD` in structured data, such as CSV, JSON, YAML, or metadata
   fields, and in filenames, code, and other machine-readable values. In prose, including technical
-  documentation, use the [house date form](number-forms.md#dates-and-times); it keeps Google's
-  spelled-out month but replaces Google's month-day-year order and commas. Apply the recipient's
+  documentation, use the [house date form](number-forms.md#dates-and-times). Apply the recipient's
   required date form in a paper, report, memo, thesis chapter, or other style-governed document.
 
 ## Example addresses and numbers

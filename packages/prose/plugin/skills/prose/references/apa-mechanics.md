@@ -1,16 +1,15 @@
 # APA mechanics of style
 
 Apply this branch when the recorded [APA scope](apa-style.md) includes editorial mechanics, numbers,
-English grammar, capitalisation, abbreviations, or sentence punctuation. Apply English sentence,
-title, and date conventions only to authored English prose; for Danish prose, use
+English grammar, capitalisation, abbreviations, or sentence punctuation. The [scope
+module](apa-style.md) limits the English conventions to authored English prose; for Danish prose, use
 [APA i dansk prosa](danish-core.md#apa-i-dansk-prosa). Source text and governed tokens keep the
 form required by the applicable source or interface. Stated house departures and supplements are
 not attributed to APA Style.
 
 ## Numbers, dates, and mathematical notation
 
-Apply this section when APA governs the numerical or mathematical category. Apply English
-sentence, title, and date conventions only to authored English.
+Apply this section when APA governs the numerical or mathematical category.
 
 | Convention | Adopted form |
 | --- | --- |
@@ -20,7 +19,7 @@ sentence, title, and date conventions only to authored English.
 | Initial numbers | Recast a sentence, title, or heading that would begin with a numeral, or spell out the number when recasting would be worse. |
 | Percentage and currency symbols | Use `%` or a currency symbol with a numeral, and repeat it in a range (`75%–80%`, `$10–$20`). Use the symbol without a numeral only in a table heading or a figure label or legend. Elsewhere, without a number, write *percentage* or the currency's name. After a number word that begins a sentence, write *per cent*; APA spells it *percent*, and *per cent* applies the British house spelling. |
 | Unit of measurement abbreviations | In running prose, write out a unit of measurement that is not accompanied by a numeric value. Use its established abbreviation or symbol with a numeric value or in a table heading. Use an established unit abbreviation or symbol without defining it at first use. Do not abbreviate *day*, *week*, *month*, or *year*. Governed labels keep their required form. |
-| Dates (running text) | Use numerals for the day and year. The manual sets no explicit day and month order for running text, but its comma rule and examples assume month, day, and year, with the year set off by commas (Section 6.3). It accepts the writer's national format only for the student title-page date (Section 2.3). The [house date form](number-forms.md#dates-and-times), `13 April 2026` without commas, departs from that running-text form. |
+| Dates (running text) | Use numerals for the day and year. Use the [house date form](number-forms.md#dates-and-times), `13 April 2026` without commas, a stated departure from APA's month, day, and year. APA itself accepts the writer's national format only for the student title-page date. |
 | Dates (reference list) | Follow the APA date element in [APA citations and references](apa-citations-and-references.md#reference-entries). |
 | Statistical and mathematical type styles | Use standard (roman), bold, and italic type according to function. Put Greek letters, identifiers in subscripts or superscripts, and non-variable abbreviations in standard type. Use bold for vectors and matrices. Italicise other statistical symbols and algebraic variables. Keep SI unit symbols upright. |
 | Displayed equations | Treat an equation as part of its sentence and punctuate it accordingly. Display a complex equation on its own line. Number an equation only when later text refers to it, and refer to it as *Equation 3*, never *Eq. 3*. |
@@ -54,10 +53,10 @@ titles](apa-tables-and-figures.md#numbering-and-titles).
 | Abbreviations beginning a sentence | Recast the sentence or write out the term rather than beginning a sentence with a lowercase abbreviation or a stand-alone symbol. Begin with a symbol joined to a word only when recasting would make the sentence indirect or awkward. |
 | Titles of works in the text | Write the title of a work mentioned in the text in APA title case. Italicise the title of a book, report, periodical, or other stand-alone work. Put the title of an article or chapter in double quotation marks. Write software and app names in roman type. Reference-list titles follow [APA citations and references](apa-citations-and-references.md#reference-entries). |
 | Typographic emphasis | Use bold for structural hierarchy and italics only where a convention requires them (such as italicised titles of works, symbols set in italic type, and a key term at its first defined use), rather than using either merely to assert importance. |
-| All capitals | As a house supplement, keep all-capital forms only where an abbreviation, ticker symbol, status token, official mark, or other governed token requires them, rather than using all-capital words, headings, or sentences for emphasis. |
+| All capitals | As a house supplement, apply the [house rule on capitals](reader-core.md#typography-and-social-wording). |
 | Theories, models, and procedures | Lowercase the name of a theory, concept, hypothesis, principle, model, or statistical procedure, such as the *capital asset pricing model*. Capitalise only a personal name within it, as in the *Gordon growth model* or the *Black–Scholes model*. Keep its abbreviation in capitals, such as `CAPM`. |
 | Abbreviation use (when to abbreviate) | As a guideline, abbreviate a term when the abbreviation is conventional, readers are likely to know it better than the full term, it saves considerable space, and it appears at least three times; a standard abbreviation for a long, familiar term may appear fewer times. Group-author abbreviations follow [APA citations and references](apa-citations-and-references.md#in-text-citations). |
-| Abbreviation use (where to define) | Define an abbreviation at first use in the text under the [house definition form](terminology-selection.md#abbreviations), then use only the abbreviation. Do not define an abbreviation in a heading, and use one in a heading only after the text defines it or when the dictionary lists it as a word. Define it again in each table or figure that uses it. |
+| Abbreviation use (where to define) | Define an abbreviation at first use in the text under the [house definition form](terminology-selection.md#abbreviations), then use only the abbreviation. Do not define an abbreviation in a heading, and use one in a heading only after the text defines it or when the dictionary lists it as a word. Define it again only in each table or figure that uses it. |
 | Abbreviation use (when to leave undefined) | Leave undefined an abbreviation listed as a word in the dictionary, a unit or time abbreviation with a numeral, a Latin abbreviation, a statistical symbol or abbreviation that represents a statistic (*M*, *SD*, *t*, *F*, *df*, *p*, *N*, *n*, *OR*, *r*), and a Greek-letter symbol used with its meaning in Manual Table 6.5. Define other statistical abbreviations, such as ANOVA, CI, and SEM, and a Greek-letter symbol used with another meaning, such as a model parameter. |
 | Latin abbreviations | Keep *cf.*, *e.g.*, *etc.*, *i.e.*, *viz.*, and *vs.* in parenthetical material only. Use their English equivalents in running prose. Keep *et al.* in narrative and parenthetical [citations](apa-citations-and-references.md#in-text-citations). |
 | Abbreviation plurals | Add lowercase *s* without an apostrophe. Keep a unit symbol unchanged in the plural. |
@@ -84,7 +83,7 @@ supplements below:
 | Possessive apostrophes | Add apostrophe-*s* to a singular noun or proper name, including one that ends in *s*. Add an apostrophe alone to a plural noun that ends in *s*. Add apostrophe-*s* to a plural noun that does not end in *s*. Form an ordinary plural without an apostrophe. |
 | Exclamation mark | In original prose within the selected APA writing-style scope, reserve exclamation marks for verbatim quotations and official titles. |
 | Adjacent parentheses | Recast back-to-back prose parenthetical groups when possible, or combine them in one set separated by a semicolon. |
-| Em dash | Recast original prose with a sentence break, a comma pair, parentheses, or a colon rather than using an em dash. |
+| Em dash | APA permits em dashes, but the [house em-dash rule](english-core.md#punctuation-and-mechanics) still applies. |
 | En dash | Spans, ranges, and paired relationships (`--` in LaTeX) |
 | Quotation marks (uses) | Use double marks for an ordinary quotation. Use them also for a word or phrase referred to as itself, and at first use only for an ironic, slang, or coined expression or a newly introduced label. Use italics instead for a key term being defined. Do not use quotation marks for emphasis, hedging, or ordinary technical terms. |
 | Quotation marks (punctuation placement) | Put full stops and commas inside the closing mark (overriding the [house logical-punctuation default](english-core.md#punctuation-and-mechanics) within APA scope), except when exact governed text requires external punctuation or a citation follows the quotation at the end of a sentence. Put colons and semicolons outside. Put a question mark or exclamation mark inside only when it belongs to the quoted material. Otherwise put it outside. |

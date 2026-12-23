@@ -16,7 +16,7 @@ copy does not make a source available to other readers.
 | Working paper | Author, quoted title, formal series title and number, institution, and publication date | Month and day, URL, and locator |
 | Report | Author, title, publisher, and date | Sufficient identifying information, report or series number, form, edition, URL, and locator |
 | Private document | Person or parties named, kind of document, and date | Dates executed or proved, number, *in the author's possession* or *private collection*, manuscript-collection rules when held in a depository, permission limits, and locator |
-| Item in a manuscript collection | Title and date of the item, series title when applicable, collection name, and depository | Item author, letter writer and recipient, communication form, box, container, folder, file, folio, page, image, identifier, depository location, database, and URL |
+| Item in a manuscript collection | Title or description and date of the item, series title when applicable, collection name, and depository | Item author, letter writer and recipient, communication form, box, container, folder, file, folio, page, image, identifier, depository location, database, and URL |
 | Manuscript collection | Collection name, author or authors of the items, or depository | Series, dates, collection identifier, depository location, database, URL, and availability to other readers |
 
 Use the most specific row. Treat a contract, will, or other document held in a depository as an
@@ -29,7 +29,7 @@ item in a manuscript collection. Do not treat it as a private document.
 | Full note | Begin with the specific item used. Follow it with the item date, series title when applicable, collection name, and depository. Add the specific page or other locator that supports the citation. |
 | Shortened note | Retain the item author or letter writer, a distinctive item title or description, and the useful locator. Define any collection abbreviation before using it. |
 | Bibliography | Begin with the author for a freestanding publication. For a manuscript collection, begin with the collection name, the author or authors of the items, or the depository. Include a specific item only when one item warrants an entry. |
-| Author-date reference | Put the year after the author for a dated freestanding publication. An entry for a manuscript collection need not invent a year. Record individual item dates in the text. |
+| Author-date reference | Put the year after the author for a dated freestanding publication. Begin an entry for a manuscript collection as in a bibliography. The entry need not invent a year, so do not add *n.d.* merely because the collection lacks one date. Record individual item dates in the text when the entry omits them. |
 | Author-date text citation | Use the name or collection in the reference-list entry when one exists. Otherwise, give complete identifying details in text or a permitted note. Add the year and locator only when the source record and selected form require them. |
 
 Apply the selected system's punctuation, name order, date position, short-title, and locator rules.
@@ -69,8 +69,6 @@ The source type controls the available fields.
 
 ## Items in manuscript collections
 
-- Record the item title or description, item date, series when applicable, collection, and
-  depository.
 - Put a specific item title in quotation marks. Leave a generic item description unquoted.
 - Preserve formal heading capitalisation. Lowercase a description supplied only for the citation.
 - Begin a note citation of a letter with the writer and recipient. Name another communication form
@@ -81,11 +79,7 @@ The source type controls the available fields.
 - Include the depository's location only when readers need it to distinguish the depository.
 - For a collection consulted online, cite it like the physical collection and add the database or
   URL.
-- When many items are cited, choose the first element of the bibliography or reference-list entry.
-  Use the collection name, the author or authors of the items, or the depository.
 - When only one item warrants an entry, that item may lead the entry.
-- In author-date, do not add *n.d.* to a collection merely because the collection lacks one date.
-- Put an individual item's date in the text when the entry for the collection omits it.
 - For one undated item beginning with the writer's name, use *n.d.* under [Undated and forthcoming
   works](chicago-source-forms.md#undated-and-forthcoming-works) only when the selected form requires
   a date.

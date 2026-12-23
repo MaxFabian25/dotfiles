@@ -1,11 +1,20 @@
 #!/usr/bin/env bun
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { CommandRunner } from "@dotfiles/platform";
 import { Console, Effect, Match, Schema } from "effect";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const EFFECT_TSGO_BIN = path.join(ROOT, "node_modules", ".bin", "effect-tsgo");
+const EFFECT_DOCTOR_BIN = path.join(
+  ROOT,
+  "node_modules",
+  ".bin",
+  "effect-doctor",
+);
+const DOCS_CHECK = [EFFECT_DOCTOR_BIN, "docs", "--strict", "."];
 
 class FaultCheckError extends Schema.TaggedError<
   FaultCheckError,
@@ -16,7 +25,7 @@ class FaultCheckError extends Schema.TaggedError<
 
 interface PlantCase {
   readonly id: string;
-  readonly kind: "lint" | "tsgo";
+  readonly kind: "lint" | "tsgo" | "docs";
   readonly targetFile: string;
   readonly find: string;
   readonly replace: string;
@@ -59,65 +68,79 @@ const PLANTS: ReadonlyArray<PlantCase> = [
       'const bad: number = "not-a-number";\n  return bad + a.length - b.length;',
     expected: "TS2322",
   },
+  {
+    id: "sentence-copied-into-a-second-file",
+    kind: "docs",
+    targetFile: "docs/agents/coding-standards.md",
+    find: "# Coding standards and review\n",
+    replace:
+      "# Coding standards and review\n\nThe hook cannot read a pull request's future title or description. Scan that text separately before opening or editing the pull request:\n\nIt checks every non-deletion ref in Git's push input, including branches other than `HEAD` and annotated tag messages.\n",
+    expected: "docs-repeated-sentence",
+  },
+  {
+    id: "link-into-a-temporary-folder",
+    kind: "docs",
+    targetFile: "docs/agents/coding-standards.md",
+    find: "# Coding standards and review\n",
+    replace:
+      "# Coding standards and review\n\nThe [trial](../../tasks/2026-01-05-trial/notes.md) has the numbers.\n",
+    expected: "docs-temporary-target",
+  },
 ];
 
 const runCmd = Effect.fn("runCmd")(function* (
   cmd: ReadonlyArray<string>,
   cwd: string,
 ) {
-  return yield* Effect.tryPromise({
-    try: async (signal) => {
-      const proc = Bun.spawn([...cmd], { cwd, stdout: "pipe", stderr: "pipe" });
-      const onAbort = () => {
-        proc.kill();
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        const exitCode = await proc.exited;
-        const stdout = await new Response(proc.stdout).text();
-        const stderr = await new Response(proc.stderr).text();
-        return { exitCode, output: `${stdout}\n${stderr}` };
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
-    },
-    catch: (error) =>
-      new FaultCheckError({
-        message: error instanceof Error ? error.message : String(error),
-      }),
-  });
+  const runner = yield* CommandRunner;
+  const result = yield* runner
+    .run({ cmd, cwd })
+    .pipe(Effect.timeout("10 minutes"));
+  return { ...result, output: `${result.stdout}\n${result.stderr}` };
 });
 
-const copyTree = Effect.fn("copyTree")(function* () {
+const listCheckout = Effect.fn("listCheckout")(function* () {
+  const listed = yield* runCmd(
+    ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    ROOT,
+  );
+  if (listed.exitCode !== 0) {
+    return yield* new FaultCheckError({ message: listed.output });
+  }
+  // Git names a nested repository as a folder, with a slash at the end, and lists nothing inside it.
+  // A deleted file stays in Git's index until it is staged.
+  return listed.stdout
+    .split("\0")
+    .filter(
+      (file) =>
+        file !== "" && !file.endsWith("/") && existsSync(path.join(ROOT, file)),
+    );
+});
+
+const copyCheckout = Effect.fn("copyCheckout")(function* (
+  files: ReadonlyArray<string>,
+) {
   return yield* Effect.uninterruptible(
     Effect.tryPromise({
       try: async () => {
         const tmp = await fs.mkdtemp(
           path.join(os.tmpdir(), "dotfiles-faults-"),
         );
-        await fs.symlink(
-          path.join(ROOT, "node_modules"),
-          path.join(tmp, "node_modules"),
-        );
-        for (const item of [
-          "packages/platform",
-          "packages/core",
-          "packages/cli",
-          "packages/devtools",
-          "scripts",
-          "package.json",
-          "tsconfig.json",
-          ".oxlintrc.json",
-          "bunfig.toml",
-        ]) {
-          const dest = path.join(tmp, item);
-          await fs.mkdir(path.dirname(dest), { recursive: true });
-          await fs.cp(path.join(ROOT, item), dest, {
-            recursive: true,
-            filter: (src) => path.basename(src) !== "node_modules",
-          });
+        try {
+          await fs.symlink(
+            path.join(ROOT, "node_modules"),
+            path.join(tmp, "node_modules"),
+          );
+          for (const file of files) {
+            const dest = path.join(tmp, file);
+            await fs.mkdir(path.dirname(dest), { recursive: true });
+            await fs.copyFile(path.join(ROOT, file), dest);
+          }
+          return tmp;
+        } catch (error) {
+          await fs.rm(tmp, { recursive: true, force: true });
+          throw error;
         }
-        return tmp;
       },
       catch: (error) =>
         new FaultCheckError({
@@ -136,8 +159,9 @@ const removeDir = (dir: string) =>
   ).pipe(Effect.ignore);
 
 const main = Effect.gen(function* () {
+  const files = yield* listCheckout();
   const cleanResult = yield* Effect.acquireUseRelease(
-    copyTree(),
+    copyCheckout(files),
     (cleanDir) =>
       Effect.gen(function* () {
         const cleanCheck = yield* runCmd(
@@ -157,6 +181,11 @@ const main = Effect.gen(function* () {
           yield* Console.error(`CLEAN CHECK FAILED:\n${cleanCheck.output}`);
           return 1;
         }
+        const cleanDocs = yield* runCmd(DOCS_CHECK, cleanDir);
+        if (cleanDocs.exitCode !== 0) {
+          yield* Console.error(`CLEAN DOCS CHECK FAILED:\n${cleanDocs.output}`);
+          return 1;
+        }
         return 0;
       }),
     (cleanDir) => removeDir(cleanDir),
@@ -170,7 +199,7 @@ const main = Effect.gen(function* () {
 
   for (const plant of PLANTS) {
     yield* Effect.acquireUseRelease(
-      copyTree(),
+      copyCheckout(files),
       (dir) =>
         Effect.gen(function* () {
           const target = path.join(dir, plant.targetFile);
@@ -209,6 +238,7 @@ const main = Effect.gen(function* () {
               "--type-check",
               plant.targetFile,
             ]),
+            Match.when("docs", () => DOCS_CHECK),
             Match.exhaustive,
           );
           const res = yield* runCmd(cmd, dir);
@@ -237,4 +267,6 @@ const main = Effect.gen(function* () {
   return 0;
 });
 
-process.exitCode = await Effect.runPromise(main);
+process.exitCode = await Effect.runPromise(
+  main.pipe(Effect.provide(CommandRunner.layer)),
+);

@@ -1,16 +1,14 @@
 # Excel's Office logs
 
-The [skill](../SKILL.md) says that each job deletes its Excel's Office logs. This file says why, how `scripts/office-logs.ps1` finds them, what its tests show, and how a script of your own does the same.
+The [skill](../SKILL.md) says that each job deletes its Excel's Office logs. This file says why, what a `reason` means, and how a script of your own does the same. The header of `scripts/office-logs.ps1` says which files Office writes and how the script finds and deletes them.
 
 ## What Office leaves
 
-Office writes a log of each Excel session to `Diagnostics\EXCEL` in the Windows user's temp folder: four files named after the session's GUID, each made at 20 MiB. A clean quit cuts them to what they hold, 0.9 to 2.5 MB in all in the sessions measured on 13 November 2026, and an Excel that crashes or is stopped leaves 80 MiB. They stay after the session ends: that day two threads' planted-error rounds of `test_fixtures.py` left 11.93 GiB there from 756 sessions, among them 113 Excel crashes, and C: fell to 162 MB free. Office's own cleanup is no guard: that day an Excel that started with no other Excel running deleted the empty files of three earlier sessions and kept their files with content, and two jobs that ran while another Excel was open deleted none. No setting found in Office's registry keys or its policies that day turns them off.
+A session's log files take 0.9 to 2.5 MB in all after a clean quit, and 80 MiB after a crash or a stop. Office's own cleanup is no guard: it can keep the files with content of earlier sessions, and delete nothing while another Excel is open ([incidents](incidents.md)). No setting found in Office's registry keys or its policies turns the logs off.
 
-## How the job deletes them
+## What a job reports
 
-The job notes its Excel's session, which Office records under the process ID in `HKCU\Software\Microsoft\Office\Common\CrashPersistence\EXCEL\<PID>`, and once that Excel has ended, `scripts/office-logs.ps1` deletes the files named after that session and no others. `office_logs` says what it deleted, and `runner.office_logs` does the same for a job whose Excel the script had to stop. A failure in that bookkeeping is a `reason` there and in `excel.session_reason`, and fails no job. Where Office writes no such entry, as another build might, each job waits 10 s for it and deletes nothing.
-
-On 13 November 2026 a full run of `test_fixtures.py` deleted 288.5 MB of these logs from 22 job results this way, 1.4 MB for the smallest and 80 MiB for each of the three Excels it stopped, and left none of its sessions' files. Its stand-in cases, with session entries under a registry key of their own, show without Excel that `office-logs.ps1` refuses an entry stamped before the job's `ps.pid` or after its `excel.pid`, or for another process, keeps another session's files and a file another process holds, and says why when it found no session or could not list the folder.
+`office_logs` says what the job deleted, and `runner.office_logs` does the same for a job whose Excel the script had to stop. A failure in that bookkeeping is a `reason` there and in `excel.session_reason`, and fails no job. Where Office records no session under the process ID, as another build might, each job waits for the entry until the script gives up, and deletes nothing.
 
 ## In a script of your own
 

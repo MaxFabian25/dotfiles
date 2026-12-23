@@ -99,13 +99,18 @@ When finished, output exactly one line: SAVED $OUT_ABS"
 LAST_MSG="$(mktemp -t imagegen_codex_last.XXXXXX)"
 CMD=(codex exec --cd "$OUTDIR" --skip-git-repo-check -s "$SANDBOX" -o "$LAST_MSG")
 [ -n "$MODEL" ] && CMD+=(-m "$MODEL")
-CMD+=(${IMG_FLAGS[@]+"${IMG_FLAGS[@]}"} "$INSTRUCTION")
+# `-i` takes every value up to the next flag, so `--` keeps the instruction from being read as an image.
+CMD+=(${IMG_FLAGS[@]+"${IMG_FLAGS[@]}"} -- "$INSTRUCTION")
 
 if [ "$DRY" = "true" ]; then
   printf 'Would run (cwd=%s):\n' "$OUTDIR"
   printf '%q ' "${CMD[@]}"; printf '\n\n--- instruction ---\n%s\n' "$INSTRUCTION"
   exit 0
 fi
+
+# A file from an earlier run may already be at the output path, so only a changed file counts as made.
+sum_of() { if [ -f "$1" ]; then cksum < "$1"; fi; }
+BEFORE="$(sum_of "$OUT_ABS")"
 
 echo "Generating via codex CLI (ChatGPT subscription). This can take a couple of minutes..." >&2
 
@@ -115,12 +120,12 @@ else
   "${CMD[@]}" || true
 fi
 
-if [ -f "$OUT_ABS" ]; then
+if [ "$(sum_of "$OUT_ABS")" != "$BEFORE" ] && [ -f "$OUT_ABS" ]; then
   echo "SAVED $OUT_ABS"
   exit 0
 fi
 
 echo "Last codex message:" >&2
 cat "$LAST_MSG" >&2 || true
-err "codex finished but the expected output file was not created: $OUT_ABS
-If codex could not reach the network in workspace-write mode, retry with --sandbox danger-full-access, or use the image_gen.mjs API fallback."
+err "codex finished but the expected output file was not created or changed: $OUT_ABS
+If codex could not reach the network in workspace-write mode, retry with --sandbox danger-full-access."

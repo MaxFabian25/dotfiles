@@ -1,0 +1,7 @@
+interface:
+  display_name: "CLI Creator"
+  short_description: "Build reusable CLIs"
+  default_prompt: "Create a composable CLI from this source material, install it on PATH, test it from outside the source folder, and create a companion skill that teaches future sessions when to use it."
+
+policy:
+  allow_implicit_invocation: true

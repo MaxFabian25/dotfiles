@@ -68,7 +68,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for editing, checks, and release instruct
 all four skills allow implicit invocation; the dotfiles setup marks `prose-maintainer`
 explicit-only.
 
-The current tree contains the writing library and its development tools. Dotfiles contains a
-fresh source import; it does not import Prose's earlier history or retired experiments.
-
 Report defects or propose changes through [GitHub issues](https://github.com/MaxFabian25/dotfiles/issues).

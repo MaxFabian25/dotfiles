@@ -4,17 +4,21 @@ The paired private checkout is the sibling `dotfiles-private`, or the `dotfiles-
 
 ## TypeScript and Effect 4
 
-Before writing or editing Effect 4 TypeScript in `packages/platform`, `packages/core`, `packages/cli`, `packages/devtools`, or `scripts`, read `node_modules/effect/AGENTS.md`. Use `@dotfiles/platform/testing` (`makeTempDir`, `removeTempDir`, `withTempDir`, `NULL_DEVICE`, `isolatedGitEnv`) for portable test folders and cleanup instead of direct `fs.mkdtempSync`. Run `bun run verify` after changes.
+Before writing or editing Effect 4 TypeScript in `packages/` or `scripts/`, read `node_modules/effect/AGENTS.md`. Use `@dotfiles/platform/testing` (`makeTempDir`, `removeTempDir`, `withTempDir`, `NULL_DEVICE`, `isolatedGitEnv`) for portable test folders and cleanup instead of direct `fs.mkdtempSync`. Run `bun run verify` after changes.
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues live in the GitHub Issues of `MaxFabian25/dotfiles-private`, not this public repository's. Pass `--repo MaxFabian25/dotfiles-private` to every `gh issue` command; this public repository's Issues stay unused.
+Issues about this repository live in its own GitHub Issues, `MaxFabian25/dotfiles`, which are public. File an issue in `MaxFabian25/dotfiles-private` when it concerns that repository, or when it can't be written without private details.
 
 ### Triage labels
 
 Give each new issue one state label. Follow `docs/agents/triage-labels.md` in the paired private checkout.
+
+### Where docs go
+
+[`README.md`](README.md) says how to use and release the setup. [`packages/core/README.md`](packages/core/README.md) says how the engine changes a device, `docs/adr/` holds decisions, and each skill holds how to do its job. State a fact in one of them and link to it from the others. `bun run doctor` fails on a sentence of 14 words or more that stands in two files, and on a link or path into a folder that `temporaryPaths` in `.effect-docs.json` names.
 
 ### Domain docs
 

@@ -10,9 +10,10 @@ consult it for pointer design.
 
 ## Source identities and roles
 
-Identify the actual source and the version or edition used. Preserve supplied author names,
-source order, work identity, dates, and locators; let the selected citation style govern their
-presentation. Preserve supplied exercise metadata. Do not invent missing facts.
+Identify the actual source and the version or edition used. Preserve the supplied source facts under
+[Source preservation](source-preservation.md#fidelity-overrides-and-citation-formatting), which also
+sets what the citation style controls. Preserve supplied exercise metadata. Do not invent missing
+facts.
 
 An authority is responsible for the attributed definition, designation, standard, or rule.
 Supporting literature can support a local rule without defining that local treatment. A primary
@@ -30,8 +31,9 @@ stable locator for a direct quotation. Check quoted wording against that source 
 Put a citation beside the material claim it supports. A dense source or term register may use one
 pointer that resolves each attribution to its authority and scope.
 
-Use the citation system selected by the governing instruction. APA controls only its selected
-scope; Chicago controls only its selected scope and system. Otherwise use the host or project
+Use the citation system selected by the governing instruction. [APA Style](apa-style.md) and
+[Chicago scope and systems](chicago-scope-and-systems.md) each set how far their selection reaches.
+Otherwise use the host or project
 convention, or a concise bibliographic record preserving the facts. Discipline, document form,
 footnotes, and parentheses alone do not select a citation system.
 
@@ -82,17 +84,19 @@ and end footnote text with a full stop when it is a complete sentence.
 Respect the actual licence, permission, reuse scope, required credit, and notices for copied or
 adapted material. Public availability, repository hosting, and attribution alone do not grant
 permission. Verify the applicable basis when reuse needs it; never invent permission or imply
-endorsement. Keep a legal assessment within the authority and jurisdiction that supplies it.
+endorsement. Use or record a legal assessment only when a qualified authority supplies it for the
+governing jurisdiction, and keep it within that authority and jurisdiction.
 
 Credit reused material even when permission is unnecessary. Put a visual or table's credit beside
-it, following the grantor's wording and placement. Use the selected citation style's credit wording
+it, following the grantor's exact wording and placement. Use the selected citation style's credit wording
 when it has one. Otherwise, use *reprinted* for an unchanged reproduction, *adapted* for a modified
 item, and *data from* for a new display based on source data.
 
 When the task requests rights clearance or a permissions record, read [Rights and permissions
-records](research-and-rights-records.md#rights-and-permissions-records). If requested reuse exceeds a
-confirmed basis, identify the unresolved scope and obtain clearance from the grantor or applicable
-authority. A link or independent paraphrase may meet a task that does not need exact reproduction.
+records](research-and-rights-records.md#rights-and-permissions-records). If requested reuse lacks or
+exceeds a confirmed basis, identify the unresolved scope and obtain clearance from the owner,
+grantor, or applicable legal authority before that reuse. A link or independent paraphrase may meet
+a task that does not need exact reproduction.
 
 Complete the requested reference work when identities, attribution, locators, selected style, and
 actual reuse restrictions are correct. Report any check that the available sources cannot resolve.

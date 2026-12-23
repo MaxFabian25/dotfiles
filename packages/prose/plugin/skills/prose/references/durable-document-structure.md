@@ -27,7 +27,7 @@ which readers find it.
 - Add introductory text between a heading and its first child heading when readers need context or
   navigation that the headings do not supply.
 - Keep each heading's link target descriptive and stable. Update every controlled inbound link when
-  the target changes.
+  the heading or the document's path changes.
 
 ## Post-change checks
 

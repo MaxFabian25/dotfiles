@@ -34,7 +34,7 @@ This step is done when each side's run shows its own route and loaded nothing th
 
 ## 3. Pilot, and fix the harness first
 
-Keep every run folder outside the real home folder. A scratch `HOME` covers user-level settings only. In one published study a setup with a scratch `HOME` still loaded the user's `~/.claude/CLAUDE.md` as project instructions, because its run folder sat under the real home.
+Keep every run folder outside the real home folder. A scratch `HOME` covers user-level settings only: a run folder under the real home still loads the user's instruction files, such as `~/.claude/CLAUDE.md`, as project instructions ([incidents](references/incidents.md)).
 
 Run each setup a few times before the counted runs. For each failure, read its tool-call record, the calls and their output in the run's transcript, and take the cause from there. The agent's last message and the pass checks say that a run failed, not why.
 
@@ -84,7 +84,7 @@ A method change the text has to leave out, because the user asked or because say
 
 Give parallel setups the same term, and keep the term the user designed the study with. Ask before you switch to a product's own label.
 
-Before the user sees a post, thread or reply about the study as ready, a reviewer who hasn't seen it answers four questions for each post or section, because the user has sent a finished thread back on each of them ([incidents](references/incidents.md)):
+Before the user sees a post, thread or reply about the study as ready, a reviewer who hasn't seen it answers four questions for each post or section ([incidents](references/incidents.md)):
 
 1. Does it say why the result came out as it did?
 2. Does it repeat what its chart or card already shows?

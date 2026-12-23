@@ -59,6 +59,8 @@ export interface Plan {
   readonly configurations: boolean;
   // Unmanaged, and named in this platform's device list.
   readonly expected: ReadonlyArray<Difference>;
+  // The globs of the host profile and of this platform's device list.
+  readonly accountHomes: ReadonlyArray<string>;
   readonly profileMirrors: ReadonlyArray<Mirror>;
 }
 
@@ -168,7 +170,7 @@ export const planSync = Effect.fn("planSync")(function* (
       : codexCli !== undefined
         ? (home: string) => readApprovedHooks(codexCli, device.roots.home, home)
         : null;
-  const accountHomeList = [
+  const accountHomes = [
     ...new Set([
       ...(options?.profile?.accountHomes ?? []),
       ...(setup.accountHomes[device.deviceList] ?? []),
@@ -177,7 +179,7 @@ export const planSync = Effect.fn("planSync")(function* (
   const profile = yield* inspectProfilePlugins(
     projected,
     device.roots,
-    accountHomeList,
+    accountHomes,
     (identity) => owner.accepted(identity),
     approved,
   );
@@ -232,6 +234,7 @@ export const planSync = Effect.fn("planSync")(function* (
     unmanaged,
     configurations: configured,
     expected: [...known],
+    accountHomes,
     profileMirrors: profile.mirrors,
   } satisfies Plan;
 });

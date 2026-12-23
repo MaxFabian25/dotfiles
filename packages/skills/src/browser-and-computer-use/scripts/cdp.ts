@@ -102,7 +102,7 @@ const agentBrowser = Effect.fn("agentBrowser")(function* (
     ".local/state/agent-browser-sessions",
     `${name}.json`,
   );
-  // A command without the session's saved launch flags restarts its browser.
+  // ab_session.mjs passes the session's saved launch flags, which a browser that starts again needs.
   const session = path.join(
     import.meta.dir,
     `ab_session${path.extname(import.meta.path)}`,

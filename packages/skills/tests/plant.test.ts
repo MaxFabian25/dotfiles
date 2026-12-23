@@ -168,7 +168,7 @@ describe("skill prose contracts (S19, S20, S22, S23, S24, S26)", () => {
     );
     expect(skill).toContain("Leave vendor approvals to the user.");
     expect(skill).toContain(
-      "Pause for human checks; leave pending verification to the user and report the block. Read results before closing. Past 1h, set `--idle-timeout <time>` on `open`.",
+      "Pause for human checks; leave pending verification to the user and report the block. Read results before closing. Past 1h in a headless session, set `--idle-timeout <time>` on `open`; headed ones have no default limit.",
     );
     expect(pageChecks).toContain(
       "for screenshot checks and temporary browser stand-ins that do not test graphics. Before a headed stand-in, verify the display works. For an unavailable display, follow the approved hidden-display guidance in SKILL.md. Stop on repeated resource failures.",
