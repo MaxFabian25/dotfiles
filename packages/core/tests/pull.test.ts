@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { processStart } from "@dotfiles/platform";
@@ -20,9 +20,6 @@ import {
   runIdOf,
   runPull,
 } from "./pull-fixtures.ts";
-
-// Each case runs git and child processes, which take seconds on a Windows runner.
-setDefaultTimeout(60_000);
 
 const pairs: Array<Pair> = [];
 function pair(): Pair {

@@ -2,6 +2,18 @@
   "$schema": "./node_modules/effect-config/dist/effect-tsgo/oxlint-schema.json",
   "extends": ["./node_modules/effect-config/oxlint/strict-boundaries.json"],
   "rules": {
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "bun:test",
+            "importNames": ["setDefaultTimeout"],
+            "message": "packages/platform/testing/default-timeout.ts gives every test 60 seconds and overrides this call. For another limit in one file, use vi.setConfig({ testTimeout, hookTimeout })."
+          }
+        ]
+      }
+    ],
     "no-unused-private-class-members": "off"
   },
   "ignorePatterns": [

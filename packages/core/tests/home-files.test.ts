@@ -1,11 +1,4 @@
-import {
-  afterEach,
-  describe,
-  expect,
-  setDefaultTimeout,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { removeTempDir } from "@dotfiles/platform/testing";
@@ -29,9 +22,6 @@ import {
   runPull,
   tempRoot,
 } from "./pull-fixtures.ts";
-
-// Each case runs git and child processes, which take seconds on a Windows runner.
-setDefaultTimeout(60_000);
 
 const WINDOWS = process.platform === "win32";
 // Windows counts every file executable.

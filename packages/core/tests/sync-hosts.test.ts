@@ -2,14 +2,7 @@
 // command, the plugin and skill switches, hook trust, marketplaces, the engine catalogs and the runtime
 // step. Each runs through HostApply or HostRehearsal on a device whose description lists only what the
 // test names, with stand-ins for the host CLIs.
-import {
-  afterEach,
-  describe,
-  expect,
-  setDefaultTimeout,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -57,8 +50,6 @@ import {
 import type { Fixture } from "./apply-fixtures.ts";
 
 afterEach(cleanUp);
-// A sync with the codex stand-in takes over Bun's 5 s default on a loaded Windows machine.
-setDefaultTimeout(60_000);
 
 // A device whose description lists nothing, so only the plan's own rows give the steps work.
 function bare(): Fixture {
