@@ -13,6 +13,7 @@ import {
 } from "@dotfiles/platform/testing";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import { LISTS_SOCKETS, standInChrome } from "./stand-in-chrome.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const BROKER = path.join(
@@ -1253,6 +1254,122 @@ describe("ChromeBrokerStartupState (S08)", () => {
       }
     },
   );
+});
+
+describe.skipIf(!LISTS_SOCKETS)("ending the broker", () => {
+  // Runs a broker connected to a stand-in Chrome that has remote debugging switched on.
+  const connected = async (
+    use: (
+      chrome: ReturnType<typeof standInChrome>,
+      env: Record<string, string | undefined>,
+      broker: Bun.Subprocess,
+    ) => Promise<void>,
+  ) => {
+    const dir = makeTempDir("cb-end-");
+    const chrome = standInChrome(path.join(dir, "profile"));
+    const env = {
+      ...process.env,
+      CHROME_BROKER_SOCKET: path.join(dir, "b.sock"),
+      CHROME_BROKER_PORT_FILE: chrome.portFile,
+      CHROME_BROKER_CLAIMS: path.join(dir, "claims"),
+    };
+    const broker = Bun.spawn(
+      [
+        ...BUN_BROKER_ARGV,
+        "serve",
+        "--socket",
+        env.CHROME_BROKER_SOCKET,
+        "--port-file",
+        chrome.portFile,
+      ],
+      { env, stdout: "ignore", stderr: "ignore" },
+    );
+    try {
+      const deadline = Date.now() + 10_000;
+      while (
+        !(await spawnBrokerAsync(["status"], { env })).stdout.includes(
+          '"connected"',
+        )
+      ) {
+        if (Date.now() > deadline)
+          throw new Error("the broker did not connect");
+        await sleep(50);
+      }
+      await use(chrome, env, broker);
+    } finally {
+      broker.kill("SIGKILL");
+      await broker.exited;
+      await chrome.stop();
+      removeTempDir(dir);
+    }
+  };
+
+  test("stop switches remote debugging off, reads it back and says so", () =>
+    connected(async (chrome, env, broker) => {
+      const done = await spawnBrokerAsync(["stop"], { env });
+      expect(parseJsonRecord(done.stdout)).toEqual({
+        stopped: true,
+        setting: "off",
+        report:
+          "remote debugging is off: read back as off, and the port refuses connections",
+      });
+      expect(done.exitCode).toBe(0);
+      expect(chrome.savedOn()).toBe(false);
+      expect(await broker.exited).toBe(0);
+    }));
+
+  test("a broker ended by a signal switches it off too", () =>
+    connected(async (chrome, _env, broker) => {
+      broker.kill("SIGTERM");
+      expect(await broker.exited).toBe(0);
+      expect(chrome.savedOn()).toBe(false);
+    }));
+
+  test("stop leaves it on, and names the program, while another connection is open", () =>
+    connected(async (chrome, env) => {
+      const other = await chrome.connect();
+      const done = await spawnBrokerAsync(["stop"], { env });
+      const reply = parseJsonRecord(done.stdout);
+      expect(reply["setting"]).toBe("in-use");
+      expect(getString(reply, "report")).toContain(
+        `(process ${String(process.pid)})`,
+      );
+      expect(done.exitCode).toBe(0);
+      expect(other.readyState).toBe(WebSocket.OPEN);
+      expect(chrome.savedOn()).toBe(true);
+      other.close();
+    }));
+
+  test("a stop at the same time as another script ends with it off", () =>
+    connected(async (chrome, env) => {
+      const insert = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          path.join(path.dirname(BROKER), "cdp_insert_text.mjs"),
+          "--url-prefix",
+          "https://example.com/",
+          "--field",
+          "x",
+          "--profile",
+          path.dirname(chrome.portFile),
+        ],
+        { stdin: new Blob(["text"]), stdout: "ignore", stderr: "ignore" },
+      );
+      await Promise.all([spawnBrokerAsync(["stop"], { env }), insert.exited]);
+      expect(chrome.savedOn()).toBe(false);
+    }));
+
+  test("a setting that is still on makes stop exit 5", () =>
+    connected(async (chrome, env) => {
+      fs.writeFileSync(
+        path.join(path.dirname(chrome.portFile), "Local State"),
+        "{",
+      );
+      const done = await spawnBrokerAsync(["stop"], { env });
+      expect(done.exitCode).toBe(5);
+      expect(done.stdout).toContain("STILL ON");
+    }));
 });
 
 describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {

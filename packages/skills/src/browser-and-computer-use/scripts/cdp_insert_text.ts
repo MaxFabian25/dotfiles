@@ -4,9 +4,17 @@ import * as path from "node:path";
 import { CdpClient } from "@dotfiles/platform";
 import { Duration, Effect, Predicate, Result } from "effect";
 import { runScript, Stdio } from "../../lib/cli.ts";
+import { Processes } from "../../lib/processes.ts";
 import { numberValue, parseArgs, stringValue } from "../lib/page-argparse.ts";
 import type { ParserSpec } from "../lib/page-argparse.ts";
 import { field, pyJsonDumps } from "../lib/page-format.ts";
+import {
+  finish,
+  holding,
+  mine,
+  profileAt,
+  sentence,
+} from "../lib/remote-debugging.ts";
 
 export const DESCRIPTION = `Put text from standard input into one field of an open tab in the user's own Chrome, over DevTools.
 
@@ -17,8 +25,13 @@ address starts with --url-prefix, finds the one input, textarea or editable elem
 name or id matches --field, focuses it, inserts the text, and reads the field back. It prints only whether the field
 holds the text, so a secret on standard input never reaches the output.
 
+At the end it switches remote debugging off again over its connection, also when the text did not go in, reads the
+setting back and says so on stderr. The setting stays on while another connection is open, such as a session of
+ab_session.mjs that you hold while you fill several fields.
+
   bun --no-env-file --config=/dev/null cdp_insert_text.mjs --url-prefix https://example.com/ --field '^Email' < value
-Exit status 1 means no single tab or field, 2 that the field does not hold the text afterwards.
+Exit status 1 means no single tab or field, 2 that the field does not hold the text afterwards, and 5 that it does and
+remote debugging is still on.
 `;
 
 export const SPEC: ParserSpec = {
@@ -137,11 +150,12 @@ export const main = (
       return 1;
     }
     const [port = "", socketPath = ""] = active.success;
+    const chrome = profileAt(path.dirname(portFile));
     const outcome = yield* Effect.result(
       cdp.withSession(
         `ws://127.0.0.1:${port}${socketPath}`,
-        (session) =>
-          Effect.gen(function* () {
+        (session) => {
+          const insert = Effect.gen(function* () {
             const targets = field(
               yield* session.send("Target.getTargets"),
               "targetInfos",
@@ -187,14 +201,33 @@ export const main = (
             );
             yield* session.send("Target.detachFromTarget", { sessionId });
             return holds ? 0 : 2;
-          }),
-        { openTimeout: Duration.seconds(wait) },
+          });
+          return Effect.gen(function* () {
+            const inserted = yield* Effect.result(insert);
+            const setting = yield* finish(holding(chrome, session));
+            yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
+            const status = yield* Effect.fromResult(inserted);
+            return status === 0 && setting.state === "on" ? 5 : status;
+          });
+        },
+        {
+          openTimeout: Duration.seconds(wait),
+          callTimeout: Duration.seconds(30),
+        },
       ),
     );
     if (Result.isFailure(outcome)) {
       yield* stdio.err(
         `cdp_insert_text: ${outcome.failure.method}: ${outcome.failure.message}\n`,
       );
+      if (outcome.failure.method === "connect") {
+        const setting = yield* finish({
+          profile: chrome,
+          own: mine,
+          end: Effect.void,
+        });
+        yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
+      }
       return 1;
     }
     return outcome.success;
@@ -205,6 +238,6 @@ if (import.meta.main) {
     main(
       process.argv.slice(2),
       Effect.promise(() => Bun.stdin.text()),
-    ).pipe(Effect.provide(CdpClient.layer)),
+    ).pipe(Effect.provide([CdpClient.layer, Processes.layer])),
   );
 }

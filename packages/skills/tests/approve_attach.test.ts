@@ -409,3 +409,32 @@ describe.skipIf(process.platform === "win32")("approve_attach on a bus", () => {
     );
   });
 });
+
+test.skipIf(process.platform === "win32").each(["SIGTERM", "SIGINT"] as const)(
+  "%s goes on to the command, which cleans up, and the run ends with the command's status",
+  async (signal) => {
+    const source = path.resolve(
+      import.meta.dir,
+      "../src/browser-and-computer-use/scripts/approve_attach.ts",
+    );
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--no-env-file",
+        "-e",
+        `import { Effect } from "effect";
+import { approve, startCommand } from ${JSON.stringify(source)};
+const command = ["sh", "-c", "trap 'echo cleaned; exit 7' TERM INT; echo up; for i in $(seq 100); do sleep 0.1; done"];
+const none = Effect.succeed(new Set());
+process.exit(await Effect.runPromise(approve(startCommand(command, process.env), none, () => Effect.succeed(true), 1, () => Effect.void)));`,
+      ],
+      { cwd: path.dirname(source), stdout: "pipe", stderr: "inherit" },
+    );
+    const reader = child.stdout.getReader();
+    const text = new TextDecoder();
+    expect(text.decode((await reader.read()).value)).toBe("up\n");
+    child.kill(signal);
+    expect(text.decode((await reader.read()).value)).toBe("cleaned\n");
+    expect(await child.exited).toBe(7);
+  },
+);
