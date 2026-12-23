@@ -612,22 +612,17 @@ export const pointMcpServers = Effect.fn("pointMcpServers")(function* (
     return null;
   }
   const lines = mcpLines(outcome, options.apply);
+  const edits = outcome.changed.length + outcome.hidden.length;
   for (const line of lines) {
     yield* (
       line.startsWith("MCP server left") ? options.say.err : options.say.out
     )(line);
   }
   return {
-    outcome:
-      outcome.left.length > 0
-        ? "left"
-        : outcome.changed.length > 0
-          ? "changes"
-          : "done",
-    detail: `${String(outcome.changed.length)} changed, ${String(outcome.left.length)} left`,
-    left:
-      outcome.left.length > 0 || (!options.apply && outcome.changed.length > 0),
-    attention: options.apply ? lines.slice(outcome.changed.length) : lines,
+    outcome: outcome.left.length > 0 ? "left" : edits > 0 ? "changes" : "done",
+    detail: `${String(edits)} changed, ${String(outcome.left.length)} left`,
+    left: outcome.left.length > 0 || (!options.apply && edits > 0),
+    attention: options.apply ? lines.slice(edits) : lines,
   } as const;
 });
 

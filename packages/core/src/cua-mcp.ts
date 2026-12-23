@@ -18,6 +18,7 @@ import { TomlEditError, editToml } from "./toml-edit.ts";
 import { sameJsonValue } from "./windows-hooks.ts";
 
 export const CUA_SWITCH = "config/cua-driver/mcp.toml";
+export const CUA_FILTERS = "config/mcp-tool-filters/filters.json";
 const SERVER = "cua-driver";
 const DRIVER_BIN = "CUA_DRIVER_BIN";
 // Claude Code holds its lock for one read and one write, and counts a lock untouched for 10 seconds as abandoned.
@@ -43,6 +44,8 @@ export interface McpOutcome {
   readonly toWrapper: boolean;
   /** Pointed, or with apply off, waiting for that. */
   readonly changed: ReadonlyArray<string>;
+  /** Where Codex's list of disabled tools gained names, or with apply off, lacks them. */
+  readonly hidden: ReadonlyArray<string>;
   readonly left: ReadonlyArray<readonly [string, string]>;
 }
 
@@ -51,6 +54,10 @@ export function mcpLines(outcome: McpOutcome, applied: boolean): Array<string> {
   return [
     ...outcome.changed.map(
       (where) => `MCP server ${verb}: ${SERVER} in ${where}`,
+    ),
+    ...outcome.hidden.map(
+      (where) =>
+        `MCP server ${applied ? "now hides" : "to hide"} every tool that ${CUA_FILTERS} names: ${SERVER} in ${where}`,
     ),
     ...outcome.left.map(
       ([where, reason]) =>
@@ -79,6 +86,25 @@ function wanted(privateRoot: string, home: string): boolean | null {
     });
   }
   return table["wrapper"] && isFile(path.join(home, ...CUA_WRAPPER.split("/")));
+}
+
+/** The tools of the driver that Codex must not show. An older private checkout names none. */
+function toolsToHide(privateRoot: string): ReadonlyArray<string> {
+  const file = path.join(privateRoot, ...CUA_FILTERS.split("/"));
+  if (!isFile(file)) {
+    return [];
+  }
+  const filters = decodeJson(utf8(new Uint8Array(fs.readFileSync(file))));
+  const names = isPlainRecord(filters) ? filters["cua_browser_tools"] : null;
+  if (
+    !Array.isArray(names) ||
+    !names.every((name): name is string => typeof name === "string")
+  ) {
+    throw new CuaMcpError({
+      message: `${CUA_FILTERS} must hold a list of names in cua_browser_tools`,
+    });
+  }
+  return names;
 }
 
 /** The file Claude Code keeps its user-scope MCP servers in. */
@@ -233,6 +259,42 @@ function rewritten(
   return new TextEncoder().encode(after);
 }
 
+/** Codex's config with these tools in the server's list of disabled ones, or null when it lacks none of them. The list
+ * can hold the user's own names and comments, so this only adds. */
+function hiding(
+  data: Uint8Array,
+  tools: ReadonlyArray<string>,
+): Uint8Array | null {
+  const text = utf8(data);
+  const document: unknown = Bun.TOML.parse(text);
+  const servers = isPlainRecord(document) ? document["mcp_servers"] : null;
+  const server = isPlainRecord(servers) ? servers[SERVER] : null;
+  if (!isPlainRecord(server)) {
+    return null;
+  }
+  const present = server["disabled_tools"] ?? [];
+  const missing = tools.filter(
+    (tool) => !Array.isArray(present) || !present.includes(tool),
+  );
+  if (missing.length === 0) {
+    return null;
+  }
+  try {
+    return new TextEncoder().encode(
+      editToml(text, (doc) => {
+        doc.addToList(["mcp_servers", SERVER, "disabled_tools"], missing);
+      }),
+    );
+  } catch (error) {
+    if (error instanceof TomlEditError) {
+      throw new ServerLeft({
+        reason: `its disabled_tools lacks ${missing.join(", ")}, and this can't add to it: ${error.message}`,
+      });
+    }
+    throw error;
+  }
+}
+
 /** Claude Code's own lock on its config file: a folder beside the file, which Claude Code creates to take the lock and
  * removes to give it back. held() says whether the lock is still this one. */
 const claudeLock = (file: string, pauseMs: number) => {
@@ -278,8 +340,7 @@ const claudeLock = (file: string, pauseMs: number) => {
 const reconcileFile = Effect.fn("reconcileFile")(function* (
   file: string,
   syntax: "json" | "toml",
-  wrapper: string,
-  toWrapper: boolean,
+  edit: (data: Uint8Array) => Uint8Array | null,
   apply: boolean,
   files: Files,
   pauseMs: number,
@@ -296,10 +357,7 @@ const reconcileFile = Effect.fn("reconcileFile")(function* (
             }),
     });
   const data = yield* contents(file);
-  if (
-    data === null ||
-    (yield* attempt(() => rewritten(data, syntax, wrapper, toWrapper))) === null
-  ) {
+  if (data === null || (yield* attempt(() => edit(data))) === null) {
     return false;
   }
   if (!apply) {
@@ -308,10 +366,7 @@ const reconcileFile = Effect.fn("reconcileFile")(function* (
   const write = (held: () => boolean) =>
     Effect.gen(function* () {
       const before = yield* contents(file);
-      const after =
-        before === null
-          ? null
-          : yield* attempt(() => rewritten(before, syntax, wrapper, toWrapper));
+      const after = before === null ? null : yield* attempt(() => edit(before));
       if (after === null) {
         return false;
       }
@@ -339,7 +394,8 @@ export interface McpOptions {
 /** Point the cua-driver MCP server of Claude Code and Codex at cua-driver-defaults, the private dotfiles' wrapper, or
  * back at the driver, as the private checkout's config/cua-driver/mcp.toml says. A pull owns only the command and
  * CUA_DRIVER_BIN, and moves a server only between the driver and the wrapper; a server in any other shape is left as it
- * is and named. Null when the private checkout has no switch. */
+ * is and named. In Codex's list of disabled tools it also adds the browser tools that the private checkout hides, and
+ * removes none. Null when the private checkout has no switch. */
 export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
   privateRoot: string,
   home: string,
@@ -347,8 +403,14 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
   options: McpOptions,
 ) {
   const env = options.env;
-  const toWrapper = yield* Effect.try({
-    try: () => wanted(privateRoot, home),
+  const { toWrapper, tools } = yield* Effect.try({
+    try: () => {
+      const wrap = wanted(privateRoot, home);
+      return {
+        toWrapper: wrap,
+        tools: wrap === null ? [] : toolsToHide(privateRoot),
+      };
+    },
     catch: (error) =>
       error instanceof CuaMcpError
         ? error
@@ -365,28 +427,32 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
     path.join(state, "mcp-server-backups", utcStamp(yield* wallClockNanos)),
   );
   const changed: Array<string> = [];
+  const hidden: Array<string> = [];
   const left: Array<readonly [string, string]> = [];
-  const targets: ReadonlyArray<readonly [string, "json" | "toml"]> = [
-    [claudeConfig(home, env), "json"],
-    [
-      path.join(DeviceRoots.current({ home, env }).codexHome, "config.toml"),
-      "toml",
-    ],
-  ];
-  for (const [file, syntax] of targets) {
+  const codexConfig = path.join(
+    DeviceRoots.current({ home, env }).codexHome,
+    "config.toml",
+  );
+  const point = (syntax: "json" | "toml") => (data: Uint8Array) =>
+    rewritten(data, syntax, wrapper, toWrapper);
+  const steps = [
+    [claudeConfig(home, env), "json", point("json"), changed],
+    [codexConfig, "toml", point("toml"), changed],
+    [codexConfig, "toml", (data: Uint8Array) => hiding(data, tools), hidden],
+  ] as const;
+  for (const [file, syntax, edit, done] of steps) {
     const where = homeRelative(home, file);
     const reason = yield* reconcileFile(
       file,
       syntax,
-      wrapper,
-      toWrapper,
+      edit,
       options.apply,
       files,
       options.lockPauseMs ?? LOCK_PAUSE_MS,
     ).pipe(
-      Effect.map((moved) => {
-        if (moved) {
-          changed.push(where);
+      Effect.map((edited) => {
+        if (edited) {
+          done.push(where);
         }
         return null;
       }),
@@ -406,5 +472,5 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
       left.push([where, reason]);
     }
   }
-  return { toWrapper, changed, left } satisfies McpOutcome;
+  return { toWrapper, changed, hidden, left } satisfies McpOutcome;
 });

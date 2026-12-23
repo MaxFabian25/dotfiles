@@ -333,10 +333,11 @@ folder. Backups of what it replaces go under `~/.local/state/dotfiles/home-file-
 After the home files, a Linux or macOS pull points the `cua-driver` MCP server of Claude Code (`~/.claude.json`) and Codex
 (`~/.codex/config.toml`) at `~/.local/bin/cua-driver-defaults` when the private `config/cua-driver/mcp.toml` says
 `wrapper = true` and that wrapper is there, and back at the driver otherwise. Each host registers the server by hand, so
-the pull owns only its command and `CUA_DRIVER_BIN`, and saves each file under
+the pull owns only its command and `CUA_DRIVER_BIN`. In Codex's `disabled_tools` it also adds the names of
+`cua_browser_tools` from the private `config/mcp-tool-filters/filters.json`, and it removes none. It saves each file under
 `~/.local/state/dotfiles/mcp-server-backups/` before its first change. A server in another shape, or a file a Claude
 process holds locked, stays as it is: the pull prints `MCP server left as it is` and exits 1. Without `--apply` it prints
-`MCP server to point` and exits 1. A pull writes the whole `cua-driver` entry of OpenCode and Antigravity: on Linux and
+`MCP server to point` or `MCP server to hide` and exits 1. A pull writes the whole `cua-driver` entry of OpenCode and Antigravity: on Linux and
 macOS the wrapper once it is there, and on Windows the driver itself.
 
 ### Check the skills after a pull
