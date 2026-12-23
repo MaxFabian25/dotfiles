@@ -7,6 +7,9 @@ not exempt that history. The scanner reads the destination's advertised refs and
 history whose objects are available locally. If it cannot read those refs, it stops the push. This adds one
 read of the destination to each push. A destination with no refs requires a scan of the whole reachable history.
 
+The hook then runs `scripts/refresh.ts --check` on the pushed commits. A skill script bundle or a setup lock that no
+longer matches its source also stops the push. `bun run refresh` rebuilds and refreshes what it names.
+
 ## Install in a canonical checkout
 
 Keep the public checkout at `dotfiles` and the private one at its sibling `dotfiles-private`.
@@ -36,7 +39,7 @@ The hook cannot read a pull request's future title or description. Scan that tex
 or editing the pull request:
 
 ```sh
-bun packages/cli/src/index.ts leaks --private ../dotfiles-private --message PR_TEXT_FILE
+bun --no-env-file packages/cli/src/index.ts leaks --private ../dotfiles-private --message PR_TEXT_FILE
 ```
 
 Keep GitHub push protection enabled. It catches supported credential patterns, while this hook uses the

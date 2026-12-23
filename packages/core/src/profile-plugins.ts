@@ -1,8 +1,8 @@
 // Keep the plugins of the account homes on this device on the copies ~/.codex accepted.
 //
 // An account home is a separate Codex home that another app keeps, such as each account of the Orca
-// desktop app, with its own plugin cache. The private devices/<device list>.toml lists them as
-// account_homes. Codex refreshes a plugin there from the catalog, which lacks the install overlay and
+// desktop app, with its own plugin cache. The private devices/<device list>.toml and the host
+// profile list them as account_homes. Codex refreshes a plugin there from the catalog, which lacks the install overlay and
 // harness adaptation the accepted ~/.codex copy carries, so sync replaces the home's copy of a plugin the
 // home already has installed with the accepted ~/.codex copy. It installs nothing new, enables nothing
 // and approves no hook. This module is the plan's side: which mirrors a sync would make, and what blocks

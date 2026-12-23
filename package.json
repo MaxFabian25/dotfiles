@@ -20,7 +20,7 @@
     "lint": "effect-tsgo oxlint --type-aware",
     "format": "bun fmt",
     "format:check": "bun fmt --check",
-    "doctor": "effect-doctor --strict .",
+    "doctor": "effect-doctor --strict . && effect-doctor docs --strict .",
     "refresh": "bun scripts/refresh.ts",
     "check:overlays": "bun scripts/check-overlays.ts",
     "prose:lint": "cd packages/prose && markdownlint-cli2",

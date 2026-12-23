@@ -1,0 +1,123 @@
+# How the engine changes a device
+
+This page is for a reader who changes `packages/core`. It says how a sync and a pull deliver plugins, account homes and
+home files, and which behaviour of Claude Code and Codex the design answers. The commands and their messages are in the
+[root README](../../README.md).
+
+## Aligned Claude plugins
+
+Aligned Claude plugins load the immutable build selected by
+`~/.claude/marketplaces/codex-aligned/.claude-plugin/marketplace.json`. The build contains the reviewed adaptations,
+selected skills, agents, and invocation policies. Sync publishes that build, registers the directory marketplace
+through Claude's native CLI, and applies the user-scope enable switch. Project and local overrides stay native-owned. A
+disabled, kept-current plugin receives the new build without being enabled during delivery.
+
+Aligned delivery requires neither an install cache nor an installation record. Sync reads the selected build's
+manifest version, tree, exclusions, and invocation flags, even when native inventory omits the plugin or reports
+an older installation. It accepts the loaded tree without running native install or update, copying a cache,
+or changing `installed_plugins.json`. When migrating an earlier cache receipt, sync verifies the old evidence
+and the loaded source, preserves the old receipt inside the new one, and leaves the historical files intact.
+Local edits and concurrent source or catalog changes stop acceptance.
+
+Superseded builds under `~/.claude/marketplaces/codex-aligned/plugins` go once no session can read them.
+An applied pull that ended well notes each folder that neither the catalog nor any
+entry of the install record names, in `~/.local/state/dotfiles/builds-out-of-use.json`, and a later pull removes
+the ones noted before the machine last started, since every running session started after that. The start is read
+from `/proc/stat` on Linux and from system uptime on macOS and Windows. Historical folders
+under `~/.claude/plugins/cache/codex-aligned` remain tracked in those notes, but sync does not delete them or their
+scoped native records.
+
+## Copied installations
+
+An ordinary copied installation keeps its cache delivery. When a release or its installation overlay changes,
+sync writes a new folder beside the old one and points the app there. The [decision record](../../docs/adr/0002-new-version-folder-per-build.md)
+holds the probes behind this section.
+
+- **Codex:** the folder is named `<version>+notes.<UTC time>.<first 12 hex digits of its content's digest>` (`.notes.`
+  after existing build metadata), with a time later than every earlier such folder, so it sorts above every folder of
+  that version and Codex loads it.
+- **Claude Code:** the name has `-` for `+`, and sync changes only the `installPath` of the plugin's user-scope entry in
+  `~/.claude/plugins/installed_plugins.json`. It keeps the upstream `version`, because `claude plugin update` puts an
+  entry with any other version back on the upstream folder. Every other entry stays as it is.
+
+A session that started on the old folder reads it to the end, except on Codex when the upstream version changes: the
+native `codex plugin add` that the sync runs first removes the plugin's other version folders.
+
+A rerun that finds the app loading a folder with the reviewed bytes writes no folder. A copied installation whose
+name carries the digest of the bytes it holds counts as the sync's own unedited output, so a sync that stopped
+before saving its receipt leaves a folder the next sync builds on, whatever release that sync brings. An edit
+changes the digest, and the sync then stops rather than build on it. The sync stages the new folder outside the
+plugin's folder and moves it into place with one rename, so an app sees all of it or none. When Windows refuses that
+rename, the app keeps the folder it loads, which is the unadapted upstream release when the same sync installed a new
+one. The sync applies the rest of the release and exits 1, and the next pull tries again. Work folders that an earlier
+engine left beside a plugin it replaced in place stay where they are, and the sync names them once.
+
+Native publisher plugins keep their publisher versions and catalog ownership.
+
+### The personal Codex catalog
+
+Codex reinstalls a plugin of the personal catalog whenever the version that the catalog's source gives differs
+from the name of the plugin's highest version folder. Each `plugin/list` request to a Codex app server compares the
+two, and where they differ Codex copies the source into a folder named for its version and deletes the plugin's other
+folders. That would replace an adapted build with its unadapted release. So for each plugin of the personal
+catalog in a folder the engine named, sync stages a copy of that folder in which each plugin manifest Codex may read
+gives the folder's name as its version. The copy goes under `~/.agents/plugins/sources/<plugin>/`, in a folder named by
+the digest of its tree, and once the new folder is in place sync points the plugin's catalog entry at it. Codex then
+finds nothing to refresh, and any reinstall copies the adapted build.
+
+While a pull installs a new upstream release with `codex plugin add`, the entry names the release, because that command
+installs whatever the catalog names. The receipt records the staged copy. A pull points an entry that names anything
+else at it, writes a new folder in place of a copy Codex made of it, removes the plugin's other staged copies, and stops
+at an edited one as a local edit.
+
+Codex refreshes the plugins of every marketplace outside OpenAI's curated catalogs this way, git
+marketplaces included, but sync points only the personal catalog at adapted builds. So a pull stops before it changes
+anything when a Codex plugin from any other marketplace would get a folder of its own, and names the plugin and its
+marketplace. Such a plugin installs through the personal catalog instead (`via = "personal"`). Claude Code's
+copies are not affected.
+
+## Account homes
+
+An account home is a separate Codex home that another app keeps, such as each account of the Orca desktop app,
+with its own plugin cache. The host profile and the private `devices/<device list>.toml` can each list them as globs
+under the home folder, such as `account_homes = [".local/share/orca/codex-accounts/*/home"]`, and a sync takes both
+lists. The device list is `wsl.toml` on WSL, `linux.toml` on other Linux, `macos.toml` or `windows.toml`.
+
+When Codex starts in an account home, its `plugin/list` call installs a newer catalog version, which lacks the install
+overlay and harness adaptation of the accepted `~/.codex` copy. So for each plugin a home has installed and enabled, and
+for each kept-current plugin a home has installed, whatever that home's switch says, a sync copies the accepted
+`~/.codex` copy into that home. It does so in place of:
+
+- an older version, the native copy, or the sync's own earlier copy
+- an earlier `~/.codex` copy, which a home that already matched holds without a copy receipt. That is another version
+  folder of the plugin in `~/.codex`, or the backup an earlier engine kept when it replaced the `~/.codex` copy in place
+
+The copy takes the name of the `~/.codex` folder when the catalog's source gives that name as its version, and the
+release's version otherwise, so Codex in the home finds nothing to refresh. The sync decides which homes need a copy
+after updating `~/.codex`, so a release that changes the accepted copy reaches every home in the same sync. The copies
+it replaces move to the sync backup. A copy with any other file blocks the sync as a local edit. A home whose
+marketplace setting differs from `~/.codex` gets a note instead. A cache that is linked to `~/.codex`, as on Windows, is
+already up to date.
+
+A sync installs no plugin a home lacks, enables nothing, and leaves settings, credentials and roles alone. A plugin
+whose hooks are `trusted` blocks the sync until its hooks are approved in each home as well; a sync never approves them.
+
+## What a comparison leaves out
+
+Claude's root `.in_use` leases and `.orphaned_at` timestamp are native cache state, not plugin content,
+and a sync leaves both unread, since Claude Code writes them while it runs. This distinction applies only to
+installed Claude plugins. Other unknown entries and links still block reconciliation. A running Claude
+session holds back no change, since the sync leaves the folder it runs from as it is. Source builds and staged
+replacements remain strict raw trees.
+
+Python writes a `__pycache__` folder beside any module it imports. Comparisons of installed, accepted
+and staged trees leave out these folders and the regular files in them, as the tree digests do, so a
+skill whose script was imported is not a local edit. A link or special file inside one still blocks
+reconciliation. Copies from a source leave the folders out, and a replacement leaves the installed ones
+with the rest of the old tree. A changed `.pyc` file therefore goes unnoticed.
+
+## Home files and the cua-driver server
+
+The comments on `deliverHomeFiles` in `src/home-files.ts` and `reconcileMcpServers` in `src/cua-mcp.ts` say how a pull
+decides what it may replace. What a reader sees is under
+[What a pull does with home files](../../README.md#what-a-pull-does-with-home-files) in the root README.

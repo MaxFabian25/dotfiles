@@ -1,4 +1,6 @@
 {
   "ignorePaths": [".sync"],
-  "allowedDocsSubdirs": ["agents"]
+  "allowedDocsSubdirs": ["agents"],
+  "allowedCopyPaths": ["skills/powerpoint-com-wsl/references/own-scripts.md"],
+  "temporaryPaths": ["tasks"]
 }

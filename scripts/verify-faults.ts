@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,6 +7,13 @@ import { Console, Effect, Match, Schema } from "effect";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const EFFECT_TSGO_BIN = path.join(ROOT, "node_modules", ".bin", "effect-tsgo");
+const EFFECT_DOCTOR_BIN = path.join(
+  ROOT,
+  "node_modules",
+  ".bin",
+  "effect-doctor",
+);
+const DOCS_CHECK = [EFFECT_DOCTOR_BIN, "docs", "--strict", "."];
 
 class FaultCheckError extends Schema.TaggedError<
   FaultCheckError,
@@ -16,7 +24,7 @@ class FaultCheckError extends Schema.TaggedError<
 
 interface PlantCase {
   readonly id: string;
-  readonly kind: "lint" | "tsgo";
+  readonly kind: "lint" | "tsgo" | "docs";
   readonly targetFile: string;
   readonly find: string;
   readonly replace: string;
@@ -58,6 +66,24 @@ const PLANTS: ReadonlyArray<PlantCase> = [
     replace:
       'const bad: number = "not-a-number";\n  return bad + a.length - b.length;',
     expected: "TS2322",
+  },
+  {
+    id: "sentence-copied-into-a-second-file",
+    kind: "docs",
+    targetFile: "docs/agents/coding-standards.md",
+    find: "# Coding standards and review\n",
+    replace:
+      "# Coding standards and review\n\nThe hook cannot read a pull request's future title or description. Scan that text separately before opening or editing the pull request:\n\nIt checks every non-deletion ref in Git's push input, including branches other than `HEAD` and annotated tag messages.\n",
+    expected: "docs-repeated-sentence",
+  },
+  {
+    id: "link-into-a-temporary-folder",
+    kind: "docs",
+    targetFile: "docs/agents/coding-standards.md",
+    find: "# Coding standards and review\n",
+    replace:
+      "# Coding standards and review\n\nThe [trial](../../tasks/2026-01-05-trial/notes.md) has the numbers.\n",
+    expected: "docs-temporary-target",
   },
 ];
 
@@ -127,6 +153,43 @@ const copyTree = Effect.fn("copyTree")(function* () {
   );
 });
 
+// The docs check follows links to files of every kind, so it needs the whole checkout.
+const copyCheckout = Effect.fn("copyCheckout")(function* () {
+  const listed = yield* runCmd(
+    ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    ROOT,
+  );
+  if (listed.exitCode !== 0) {
+    return yield* new FaultCheckError({ message: listed.output });
+  }
+  const files = listed.output.split("\0").filter((file) => file.trim() !== "");
+  return yield* Effect.uninterruptible(
+    Effect.tryPromise({
+      try: async () => {
+        const tmp = await fs.mkdtemp(
+          path.join(os.tmpdir(), "dotfiles-faults-"),
+        );
+        await fs.symlink(
+          path.join(ROOT, "node_modules"),
+          path.join(tmp, "node_modules"),
+        );
+        for (const file of files) {
+          // A deleted file stays in Git's index until it is staged.
+          if (!existsSync(path.join(ROOT, file))) continue;
+          const dest = path.join(tmp, file);
+          await fs.mkdir(path.dirname(dest), { recursive: true });
+          await fs.copyFile(path.join(ROOT, file), dest);
+        }
+        return tmp;
+      },
+      catch: (error) =>
+        new FaultCheckError({
+          message: error instanceof Error ? error.message : String(error),
+        }),
+    }),
+  );
+});
+
 const removeDir = (dir: string) =>
   Effect.uninterruptible(
     Effect.tryPromise({
@@ -165,12 +228,22 @@ const main = Effect.gen(function* () {
     return cleanResult;
   }
 
+  const cleanDocs = yield* Effect.acquireUseRelease(
+    copyCheckout(),
+    (cleanDir) => runCmd(DOCS_CHECK, cleanDir),
+    (cleanDir) => removeDir(cleanDir),
+  );
+  if (cleanDocs.exitCode !== 0) {
+    yield* Console.error(`CLEAN DOCS CHECK FAILED:\n${cleanDocs.output}`);
+    return 1;
+  }
+
   let caught = 0;
   const failures: Array<string> = [];
 
   for (const plant of PLANTS) {
     yield* Effect.acquireUseRelease(
-      copyTree(),
+      plant.kind === "docs" ? copyCheckout() : copyTree(),
       (dir) =>
         Effect.gen(function* () {
           const target = path.join(dir, plant.targetFile);
@@ -209,6 +282,7 @@ const main = Effect.gen(function* () {
               "--type-check",
               plant.targetFile,
             ]),
+            Match.when("docs", () => DOCS_CHECK),
             Match.exhaustive,
           );
           const res = yield* runCmd(cmd, dir);
