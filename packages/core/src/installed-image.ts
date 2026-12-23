@@ -52,7 +52,7 @@ export type Image =
 
 export const ABSENT: Image = { kind: "absent" };
 const PYTHON_CACHE = "__pycache__";
-const CLAUDE_RUNTIME_MARKERS = new Set([".in_use", ".orphaned_at"]);
+export const CLAUDE_RUNTIME_MARKERS = new Set([".in_use", ".orphaned_at"]);
 
 export function same(left: unknown, right: unknown): boolean {
   return comparisonKey(left) === comparisonKey(right);

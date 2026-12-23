@@ -973,6 +973,18 @@ export class AcceptedInstallations {
     );
   }
 
+  // Whether apply may go on from a folder of Claude Code's that the engine can't account for, such as one
+  // edited by hand. It copies the folder to the backup and writes the release beside it, so a session
+  // that runs from the folder keeps it.
+  copiedAside(artifact: Artifact, actual: unknown): boolean {
+    return (
+      isClaudeCache(artifact) &&
+      isPlainRecord(actual) &&
+      actual["kind"] === "tree" &&
+      !hasUnowned(actual)
+    );
+  }
+
   baseline(
     artifact: Artifact,
     accepted: AcceptedRecord | null,
@@ -981,6 +993,23 @@ export class AcceptedInstallations {
   ): unknown {
     const actual = read(artifact.current);
     if (
+      this.accountedFor(artifact, accepted, actual, verified) ||
+      this.copiedAside(artifact, actual)
+    ) {
+      return actual;
+    }
+    throw new ConcurrentEditError({
+      message: `Unverified existing content preserved: ${artifact.identity}; an independently pinned baseline is required`,
+    });
+  }
+
+  accountedFor(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+    actual: unknown,
+    verified: ReadonlyArray<readonly [string, unknown]>,
+  ): boolean {
+    return (
       isMissing(actual) ||
       this.handEdited(artifact, accepted, actual) ||
       (accepted !== null &&
@@ -995,12 +1024,7 @@ export class AcceptedInstallations {
       (isPlainRecord(actual) &&
         actual["kind"] === "tree" &&
         namedFor(path.basename(artifact.current), imageDigest(actual)))
-    ) {
-      return actual;
-    }
-    throw new ConcurrentEditError({
-      message: `Unverified existing content preserved: ${artifact.identity}; an independently pinned baseline is required`,
-    });
+    );
   }
 
   // What a replacement starts from, or ConcurrentEditError where prepare refuses to replace it. It
@@ -1228,6 +1252,12 @@ export class AcceptedInstallations {
             `Unowned tree content preserved: ${artifact.current}`,
           );
         }
+        if (this.copiedAside(artifact, actual)) {
+          return assessed(
+            "changed",
+            "Copy the edited folder to the backup, then write the release beside it",
+          );
+        }
         if (accepted.intent !== artifact.intent) {
           return assessed(
             "changed",
@@ -1398,8 +1428,8 @@ export class AcceptedInstallations {
     return outcome;
   }
 
-  // Files have their own verified copy step. Move only folders previously
-  // installed at this path, never a link, an unfinished swap or a run folder.
+  // Files and Claude Code's plugin folders have their own verified copy step. Move only folders
+  // previously installed at this path, never a link, an unfinished swap or a run folder.
   editedFolders(
     observations: Readonly<Partial<Record<Host, Observation>>>,
   ): ReadonlyArray<EditedFolder> {
@@ -1407,6 +1437,7 @@ export class AcceptedInstallations {
     for (const artifact of this.artifacts(observations)) {
       if (
         (artifact.kind !== "plugin" && artifact.kind !== "loose") ||
+        isClaudeCache(artifact) ||
         isLinked(artifact.current)
       ) {
         continue;

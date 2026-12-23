@@ -40,6 +40,7 @@ import {
 import type { Host, Observation } from "./host-state.ts";
 import {
   ABSENT,
+  CLAUDE_RUNTIME_MARKERS,
   ConcurrentEditError,
   bindings,
   codexVersionImage,
@@ -163,6 +164,8 @@ export interface PreparedArtifact {
   // The receipt and earlier folders prepare verified for an aligned build or a Codex cache.
   readonly receipt: Receipt | null;
   readonly retained: ReadonlyArray<readonly [string, Image]>;
+  // Whether the loaded folder holds something the engine can't account for, which apply copies aside.
+  readonly unaccounted: boolean;
 }
 
 /** What only the AcceptedApply that prepared it can apply. */
@@ -524,12 +527,11 @@ export class AcceptedApply {
     const name = artifact.entry?.name ?? "";
     const pkg = this.owner.setup.packages[name];
     if (pkg === undefined) throw new ApplyError({ message: `'${name}'` });
-    const codex = builder.codex(pkg);
-    const release =
-      artifact.key?.host === "claude"
-        ? builder.claude(pkg, codex)[artifact.key.subject]
-        : codex;
-    const { pristine, source } = this.pluginSource(artifact, builder, release);
+    const { pristine, source } = this.pluginSource(
+      artifact,
+      builder,
+      builder.codex(pkg),
+    );
     return [pristine, this.owner.target(artifact, source, null)];
   }
 
@@ -819,6 +821,7 @@ export class AcceptedApply {
       takenOver: null,
       receipt: null,
       retained: [],
+      unaccounted: false,
     };
     const current = bindings([...artifact.aliases, artifact.current]);
     if (artifact.kind === "directory") {
@@ -846,7 +849,8 @@ export class AcceptedApply {
     if (artifact.kind === "plugin") {
       // The folder the host loads stays as it is, but the host stops loading it, so it has to hold what
       // the receipt, the pinned release or the target put there, the copy Codex makes of the catalog
-      // source the receipt names, or the image its engine-made name was made for.
+      // source the receipt names, or the image its engine-made name was made for. What else a folder of
+      // Claude Code's holds is copied to the backup first.
       const known: Array<readonly [string, unknown]> = [
         [artifact.current, pristine],
         [artifact.current, target],
@@ -859,11 +863,18 @@ export class AcceptedApply {
           ? this.verifiedVersions(artifact, accepted, () => [pristine, target])
           : [];
       known.push(...retained);
+      const before = this.owner.baseline(artifact, accepted, read, known);
       return {
         ...base,
         receipt,
         retained,
-        before: this.owner.baseline(artifact, accepted, read, known),
+        before,
+        unaccounted: !this.owner.accountedFor(
+          artifact,
+          accepted,
+          before,
+          known,
+        ),
         beforePath: artifact.current,
         bindings: current,
         destinationBefore: read(artifact.destination),
@@ -1844,6 +1855,7 @@ export class AcceptedApply {
         message: `Catalog writer required: ${artifact.identity}`,
       });
     }
+    if (prepared.unaccounted) this.copyAside(prepared, files);
     let loaded = artifact.current;
     let retained = prepared.retained;
     if (artifact.native) {
@@ -2022,17 +2034,34 @@ export class AcceptedApply {
     }
   }
 
-  // Where the app's own command put the release. `claude plugin update` writes a release from a marketplace that is
-  // pinned to a commit into `<version>-<12 hex digits>`, and into `<version>` otherwise.
+  private copyAside(prepared: PreparedArtifact, files: Files): void {
+    const { artifact, before } = prepared;
+    const { current } = artifact;
+    const copy = files.copyFolderSync(
+      current,
+      path.join(artifact.key?.subject ?? "", path.basename(current)),
+      (name) => !CLAUDE_RUNTIME_MARKERS.has(name),
+    );
+    if (!same(this.read(artifact, copy), before)) {
+      throw new ConcurrentEditError({
+        message: `Content changed before backup: ${artifact.identity}`,
+      });
+    }
+    this.warn(
+      `Plugin folder backed up before the release replaces it: ${copy} holds what ${current} holds`,
+      "edited-backup",
+    );
+  }
+
+  // Where the app's own command put the release. Claude Code picks the folder's name, such as `<version>`,
+  // `<version>-<12 hex digits>` for a marketplace that is pinned to a commit, or the commit's first 12 digits
+  // for a plugin without a version, so its record says which one. Apply compares what the folder holds.
   private installedFolder(artifact: Artifact): string {
     const { destination } = artifact;
     if (artifact.key?.host !== "claude") return destination;
     const named = this.claudeInstall(artifact).installPath;
-    const version = path.basename(destination);
     return named !== undefined &&
-      samePath(path.dirname(named), path.dirname(destination)) &&
-      path.basename(named).startsWith(`${version}-`) &&
-      /^[0-9a-f]{12}$/u.test(path.basename(named).slice(version.length + 1))
+      samePath(path.dirname(named), path.dirname(destination))
       ? named
       : destination;
   }

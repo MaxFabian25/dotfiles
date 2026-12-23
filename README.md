@@ -187,11 +187,13 @@ bun packages/cli/src/index.ts sync --public ./setup --private ../dotfiles-privat
 The default is check-only, with the [exit codes](#exit-codes) listed above. When you edit a file the sync
 installed and recorded, such as the rules or `~/.config/pstack/models.md`, an apply saves and verifies a copy. It prints
 `Hand edit backed up before the release replaces it:` with the backup path and installs the release.
-For edited plugin and loose skill folders recorded at the same path,
+Claude Code's plugin folders get the same copy, under `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/copied/`, and
+[the engine's page](packages/core/README.md#copied-installations) says what happens to the folder.
+For edited Codex plugin folders and loose skill folders recorded at the same path,
 an apply checks for other blockers under the sync lock, then moves each edited folder to
 `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`. If a move or installation fails, sync restores missing
 folders and keeps backups where a replacement already exists. The log and pull receipt name both paths.
-Unknown content, links, edits to shared settings and edits in a separate run folder stay in place. Hook approval
+Other unknown content, links, edits to shared settings and edits in a separate run folder stay in place. Hook approval
 is a separate native application decision, not something this tool grants. An apply does take back Codex's
 trust in the hooks of a plugin whose entry keeps them untrusted, and leaves the hooks' other settings.
 
@@ -207,8 +209,8 @@ same policy as the canonical cache. Harness adaptations remain a separate instal
 A sync writes each new plugin build into a folder of its own and points the app there.
 [Copied installations](packages/core/README.md#copied-installations) says when a running session loses the folder it
 started on. When Windows refuses to move the new folder into place, the sync applies the rest of the release and exits 1,
-and the next pull tries again. An edited plugin copy counts as a local edit. Python's `__pycache__` folders and Claude's
-own lease files do not.
+and the next pull tries again. An edited plugin copy counts as a local edit on Codex. On Claude Code, a sync backs it
+up and writes the release beside it. Python's `__pycache__` folders and Claude's own lease files don't count as edits.
 
 An account home is a separate Codex home that another app keeps. When the device file or the host profile lists one
 under `account_homes`, a sync updates plugins already installed there, and [Account homes](packages/core/README.md#account-homes)
