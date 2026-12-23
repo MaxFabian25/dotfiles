@@ -94,6 +94,20 @@ export function isLinked(target: string): boolean {
   return lstatOrNull(target)?.isSymbolicLink() === true;
 }
 
+/** Where OldPlugins keeps the Codex plugin folders that an update replaced, below CODEX_HOME. */
+export const OLD_PLUGINS = path.join("dotfiles", "old-plugins");
+
+/** Whether this is a link that OldPlugins left in the place of a replaced version folder. Codex reads none of them as a
+ * version, and to a sync nothing is there. */
+export function isOldPluginLink(target: string): boolean {
+  return (
+    isLinked(target) &&
+    path
+      .dirname(path.dirname(fs.readlinkSync(target)))
+      .endsWith(path.sep + OLD_PLUGINS)
+  );
+}
+
 export function isFile(target: string): boolean {
   try {
     return fs.statSync(target).isFile();
@@ -327,6 +341,9 @@ export function image(
   fields?: ReadonlyArray<FieldPath> | null,
   syntax: FieldSyntax = "toml",
 ): Image {
+  if (isOldPluginLink(target)) {
+    return ABSENT;
+  }
   if (isLinked(target)) {
     throw new ConcurrentEditError({
       message: `Refusing a linked working copy: ${target}${shadowHomeHint(target)}`,
@@ -441,7 +458,7 @@ export function physical(target: string): string {
     if (stat === null) {
       return path.join(candidate, ...pending);
     }
-    if (stat.isSymbolicLink()) {
+    if (stat.isSymbolicLink() && !isOldPluginLink(candidate)) {
       hops += 1;
       if (hops > 40) {
         return path.join(candidate, ...pending);
@@ -483,7 +500,7 @@ export function bindings(paths: ReadonlyArray<string>): ReadonlyArray<Binding> {
     }
     chain.push(alias);
     const links = chain
-      .filter((part) => isLinked(part))
+      .filter((part) => isLinked(part) && !isOldPluginLink(part))
       .map((part) => ({ path: part, target: fs.readlinkSync(part) }));
     return { path: alias, physical: physical(physical(alias)), links };
   });

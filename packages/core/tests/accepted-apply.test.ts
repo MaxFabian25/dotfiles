@@ -2610,6 +2610,7 @@ describe("applySync", () => {
               f.warnings.push(line);
             },
             held: f.held,
+            codexProcesses: () => f.codexProcesses,
           }),
         );
         if (lockPath === undefined) {
