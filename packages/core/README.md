@@ -40,16 +40,20 @@ holds the probes behind this section.
   `~/.claude/plugins/installed_plugins.json`. It keeps the upstream `version`, because `claude plugin update` puts an
   entry with any other version back on the upstream folder. Every other entry stays as it is.
 
-A session that started on the old folder reads it to the end, with two exceptions, both on Codex:
+The sync leaves the old folder in place, so a session that started on it can go on reading it. These are the known cases in
+which a session loses its folder:
 
-- **The plugin's locked version changes,** even if only in the part after `+`. The native `codex plugin add` that the sync
-  runs first then removes the plugin's other version folders.
+- **On Codex, the plugin's locked version changes,** even if only in the part after `+`. The native `codex plugin add`
+  that the sync runs first then removes the plugin's other version folders.
+- **Codex refreshes the plugin from its catalog,** as [The personal Codex catalog](#the-personal-codex-catalog) describes.
 - **The session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to its backup.
+- **Someone edited the folder that the app loads,** on Codex or Claude Code. An apply moves that folder to its backup, as
+  [Inspect a device](../../README.md#inspect-a-device) says.
 
 A rerun that finds the app loading a folder with the reviewed bytes writes no folder. A copied installation whose
 name carries the digest of the bytes it holds counts as the sync's own unedited output, so a sync that stopped
 before saving its receipt leaves a folder the next sync builds on, whatever release that sync brings. An edit
-changes the digest, and the sync then stops rather than build on it. The sync stages the new folder outside the
+changes the digest, and the sync never builds on an edited folder. The sync stages the new folder outside the
 plugin's folder and moves it into place with one rename, so an app sees all of it or none. When Windows refuses that
 rename, the app keeps the folder it loads, which is the unadapted upstream release when the same sync installed a new
 one. The sync applies the rest of the release and exits 1, and the next pull tries again. Work folders that an earlier

@@ -57,7 +57,7 @@ describe("planSync", () => {
     ).toEqual([["missing", "marketplace", "openai-primary-runtime"]]);
   });
 
-  test("covers only the account homes the device file lists, and mirrors the plugin there (test_a_plan_covers_only_the_account_homes_the_device_file_lists)", async () => {
+  test("covers only the account homes that are listed, and takes no other device's file (test_a_plan_covers_only_the_account_homes_the_device_file_lists)", async () => {
     const f = fixture();
     await sync(f);
     const profile = path.join(
@@ -87,7 +87,7 @@ describe("planSync", () => {
         `${profile}: kit@personal ${path.basename(installed(f) ?? "")} from ~/.codex`,
       ],
     ]);
-    // WSL's homes come from devices/wsl.toml only.
+    // A Linux device takes no homes from WSL's device file.
     f.setup = { ...f.setup, accountHomes: { wsl: ACCOUNT_HOMES } };
     expect((await plan(f)).profileMirrors).toEqual([]);
   });
