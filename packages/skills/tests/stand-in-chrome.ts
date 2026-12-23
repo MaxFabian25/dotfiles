@@ -1,0 +1,100 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { Schema } from "effect";
+
+const readCall = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.StructWithRest(
+      Schema.Struct({ id: Schema.Finite, method: Schema.String }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  ),
+  { onExcessProperty: "error" },
+);
+
+// A stand-in for a running Chrome whose user switched on remote debugging, without a browser: a profile folder with
+// Chrome's own files, and a DevTools port that answers the calls that open the inspect page. Pressing the setting
+// there does what Chrome does: it closes the port, cuts every connection, and saves the change a little later.
+export const standInChrome = (
+  folder: string,
+  answers: ReadonlyArray<string> = ["pressed"],
+) => {
+  const route = "/devtools/browser/stand-in";
+  const called: Array<string> = [];
+  const save = (on: boolean) => {
+    fs.writeFileSync(
+      path.join(folder, "Local State"),
+      JSON.stringify({
+        devtools: { remote_debugging: { "user-enabled": on } },
+      }),
+    );
+  };
+  const left = [...answers];
+  const results: Readonly<Record<string, () => unknown>> = {
+    "Target.getTargets": () => ({ targetInfos: [] }),
+    "Target.createTarget": () => ({ targetId: "inspect" }),
+    "Target.attachToTarget": () => ({ sessionId: "session" }),
+    "Runtime.evaluate": () => ({
+      result: { type: "string", value: left.shift() ?? "pressed" },
+    }),
+  };
+  const server = Bun.serve<undefined>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request, serving) =>
+      new URL(request.url).pathname === route &&
+      serving.upgrade(request, { data: undefined })
+        ? undefined
+        : new Response("not found", { status: 404 }),
+    websocket: {
+      message(ws, message) {
+        const { id, method } = readCall(String(message));
+        called.push(method);
+        if (
+          method === "Runtime.evaluate" &&
+          (left[0] ?? "pressed") === "pressed"
+        ) {
+          void server.stop(true);
+          setTimeout(() => {
+            save(false);
+          }, 300);
+          return;
+        }
+        ws.send(JSON.stringify({ id, result: results[method]?.() ?? {} }));
+      },
+    },
+  });
+  fs.mkdirSync(folder, { recursive: true });
+  save(true);
+  fs.symlinkSync(
+    `host-${String(process.pid)}`,
+    path.join(folder, "SingletonLock"),
+  );
+  const portFile = path.join(folder, "DevToolsActivePort");
+  fs.writeFileSync(portFile, `${String(server.port)}\n${route}`);
+  return {
+    portFile,
+    port: server.port ?? 0,
+    called,
+    savedOn: () =>
+      fs
+        .readFileSync(path.join(folder, "Local State"), "utf8")
+        .includes('"user-enabled":true'),
+    // A client of the port that stays open until it is closed, as another task's would.
+    connect: async () => {
+      const other = new WebSocket(
+        `ws://127.0.0.1:${String(server.port)}${route}`,
+      );
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      other.addEventListener("open", resolve, { once: true });
+      await promise;
+      return other;
+    },
+    stop: () => server.stop(true),
+  };
+};
+
+// The tests that list real sockets need the system's own tool for it.
+export const LISTS_SOCKETS =
+  process.platform === "darwin" ||
+  (process.platform === "linux" && Bun.which("ss") !== null);

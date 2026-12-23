@@ -9,9 +9,14 @@ import {
   chromePid,
   close,
   daemonPid,
+  describeClient,
+  STILL_ON,
   stopDaemon,
 } from "../src/browser-and-computer-use/scripts/ab_session.ts";
 import type { Closing } from "../src/browser-and-computer-use/scripts/ab_session.ts";
+import { defaultProfile } from "../src/browser-and-computer-use/lib/remote-debugging.ts";
+import { LISTS_SOCKETS, standInChrome } from "./stand-in-chrome.ts";
+import type { Outcome } from "../src/browser-and-computer-use/lib/remote-debugging.ts";
 
 const SCRIPTS = path.resolve(
   import.meta.dir,
@@ -279,7 +284,7 @@ describe("a session", () => {
         status: 3,
         stdout: "",
         stderr:
-          "ab_session: mine is not attached: Chrome refused the connection\n",
+          "ab_session: mine is not attached: Chrome refused the connection\nab_session: remote debugging is off: it was off already\n",
       });
       expect(fs.readFileSync(path.join(root, "closed"), "utf8")).toBe(
         "--session mine --auto-connect --pin-tab close\n",
@@ -291,6 +296,133 @@ describe("a session", () => {
       ).toBe(false);
     },
   );
+
+  // Starts the session script and stops it with SIGTERM once the stand-in agent-browser waits for approval.
+  const stopped = async (
+    script: string,
+    environment: Record<string, string | undefined>,
+    ...args: ReadonlyArray<string>
+  ) => {
+    const child = Bun.spawn(
+      [process.execPath, "--no-env-file", script, ...args],
+      { env: environment, stdout: "pipe", stderr: "pipe" },
+    );
+    while (!fs.existsSync(path.join(root, "waiting"))) {
+      await Bun.sleep(20);
+    }
+    child.kill("SIGTERM");
+    const [status, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stderr).text(),
+    ]);
+    return { status, stderr };
+  };
+  const WAITS =
+    'case "$*" in *"tab list"*) touch "$HOME/waiting"; exec sleep 60;; esac\necho "$*" >> "$HOME/closed"';
+
+  unix(
+    "an attach stopped while it waits for approval closes its session and says how the setting stands",
+    async () => {
+      const bin = tool("bin", WAITS);
+      const done = await stopped(
+        SCRIPT,
+        {
+          ...process.env,
+          HOME: root,
+          XDG_RUNTIME_DIR: root,
+          PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+        },
+        "attach",
+        "mine",
+      );
+      expect(done).toEqual({
+        status: 3,
+        stderr:
+          "ab_session: mine is not attached: stopped by SIGTERM\nab_session: remote debugging is off: it was off already\n",
+      });
+      expect(fs.readFileSync(path.join(root, "closed"), "utf8")).toEndWith(
+        " close\n",
+      );
+      expect(
+        fs.readdirSync(path.join(root, ".local/state/agent-browser-sessions")),
+      ).toEqual([]);
+    },
+  );
+
+  // The shipped scripts, with a stand-in for the prompt helper that runs its command and forwards a stop.
+  describe.skipIf(!LISTS_SOCKETS)("under --approve", () => {
+    const shipped = () => {
+      const scripts = path.join(root, "scripts");
+      fs.cpSync(
+        path.resolve(
+          import.meta.dir,
+          "../../../skills/browser-and-computer-use/scripts",
+        ),
+        scripts,
+        { recursive: true },
+      );
+      fs.writeFileSync(
+        path.join(scripts, "approve_attach.mjs"),
+        `const command = process.argv.slice(process.argv.indexOf("--") + 1);
+const child = Bun.spawn(command, { stdio: ["inherit", "inherit", "inherit"] });
+process.on("SIGTERM", () => child.kill("SIGTERM"));
+process.exit(await child.exited);
+`,
+      );
+      return path.join(scripts, "ab_session.mjs");
+    };
+    const chromeAt = () =>
+      standInChrome(defaultProfile(root, {}, process.platform).folder);
+    const environment = (body: string) => {
+      const bin = tool("bin", body);
+      return {
+        ...process.env,
+        HOME: root,
+        XDG_CONFIG_HOME: undefined,
+        XDG_RUNTIME_DIR: root,
+        PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      };
+    };
+
+    test("an attach that fails switches remote debugging off over a new connection and still exits 3", async () => {
+      const chrome = chromeAt();
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          shipped(),
+          "attach",
+          "--approve=1",
+          "mine",
+        ],
+        {
+          env: environment(
+            'case "$*" in *"tab list"*) echo "refused"; exit 1;; esac',
+          ),
+          stdout: "pipe",
+          stderr: "ignore",
+        },
+      );
+      expect(await new Response(child.stdout).text()).toBe(
+        "remote debugging is off: read back as off, and the port refuses connections\n",
+      );
+      expect(await child.exited).toBe(3);
+      expect(chrome.savedOn()).toBe(false);
+    });
+
+    test("one that is stopped does too, and exits as stopped", async () => {
+      const chrome = chromeAt();
+      const done = await stopped(
+        shipped(),
+        environment(WAITS),
+        "attach",
+        "--approve=1",
+        "mine",
+      );
+      expect(done.status).toBe(143);
+      expect(chrome.savedOn()).toBe(false);
+    });
+  });
 
   unix(
     "names, saved flags and arguments it cannot use stop with a sentence and exit 1",
@@ -357,6 +489,8 @@ describe("closing", () => {
         agentBrowserClose: () => Effect.succeed(status),
         waitUntilGone: () => Effect.succeed(gone),
         stopDaemon: stop,
+        switchOff: () =>
+          Effect.die("a session of its own has nothing to switch off"),
       }).pipe(Effect.provide(stdio.layer)),
     );
     return { result, saved: fs.existsSync(file) };
@@ -407,6 +541,76 @@ describe("closing", () => {
     );
     expect(done).toEqual({ result: 0, saved: false });
     expect(stopped).toEqual([["mine", pinned]]);
+  });
+
+  // Runs close on an attached session and gives its status, what it did in order, and what it said.
+  const closeAttached = (outcome: Outcome, approved: boolean, status = 0) => {
+    const file = path.join(root, "attached.json");
+    fs.writeFileSync(file, "{}");
+    const stdio = recordingStdio();
+    const did: Array<string> = [];
+    const result = Effect.runSync(
+      close(
+        "mine",
+        ["--auto-connect", "--pin-tab"],
+        file,
+        {},
+        {
+          agentBrowserClose: () =>
+            Effect.sync(() => {
+              did.push("close");
+              return status;
+            }),
+          waitUntilGone: () => Effect.succeed(true),
+          stopDaemon: () => Effect.succeed(false),
+          switchOff: (_name, _flags, given) =>
+            Effect.sync(() => {
+              did.push(`switch off ${given ? "over the connection" : "alone"}`);
+              return outcome;
+            }),
+        },
+        approved,
+      ).pipe(Effect.provide(stdio.layer)),
+    );
+    return { result, did, said: stdio.text("err") };
+  };
+
+  test("closing an attached session switches remote debugging off first, while its connection is open", () => {
+    expect(closeAttached({ state: "off", note: "read back" }, true)).toEqual({
+      result: 0,
+      did: ["switch off over the connection", "close"],
+      said: "ab_session: remote debugging is off: read back\n",
+    });
+  });
+
+  test("an attach that nobody approved ends before the setting is looked at", () => {
+    const done = closeAttached(
+      { state: "on", reason: "no connection", unconnected: true },
+      false,
+    );
+    expect(done.did).toEqual(["close", "switch off alone"]);
+    expect(done.said).toContain("STILL ON: no connection");
+  });
+
+  test("a setting that is still on gives exit 5, one kept on for another connection 0, and a failed close its own status", () => {
+    const on: Outcome = { state: "on", reason: "x", unconnected: false };
+    expect(closeAttached(on, true).result).toBe(STILL_ON);
+    expect(closeAttached(on, true, 42).result).toBe(42);
+    const kept = closeAttached({ state: "in-use", by: ["other task"] }, true);
+    expect(kept.result).toBe(0);
+    expect(kept.said).toContain("another connection is open: other task.");
+  });
+
+  test("another connection is named by its agent-browser session where it has one", () => {
+    fs.writeFileSync(path.join(root, "theirs-x1.pid"), "4711\n");
+    const client = { clientPort: 50000, pid: 4711, name: "agent-browser" };
+    const missing = path.join(root, "none");
+    expect(describeClient(client, [missing, root])).toBe(
+      "agent-browser session theirs-x1 (process 4711)",
+    );
+    expect(describeClient({ ...client, pid: 4712 }, [missing, root])).toBe(
+      "agent-browser (process 4712)",
+    );
   });
 
   test("a failed close whose daemon cannot be found keeps the flags and its status", () => {

@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Duration, Effect, Result, Schema } from "effect";
+import { Duration, Effect, Option, Result, Schema } from "effect";
 import { bunScript, runScript, Stdio } from "../../lib/cli.ts";
 import {
   dumps,
@@ -18,6 +18,16 @@ import {
   truthy,
 } from "../../lib/py.ts";
 import type { PyValue } from "../../lib/py.ts";
+import { failStart, Processes } from "../../lib/processes.ts";
+import {
+  DebuggingError,
+  defaultProfile,
+  INSPECT_PAGE,
+  PRESS,
+  sentence,
+  switchOff,
+} from "../lib/remote-debugging.ts";
+import type { Connection, Outcome } from "../lib/remote-debugging.ts";
 
 export const USAGE = `Run agent-browser commands in one named session with the same launch flags every time.
 
@@ -41,6 +51,13 @@ ACCESSIBILITY_ENABLED=1 while the desktop's AT-SPI switch was off, or without --
 takes Chrome's browser process from the default profile's SingletonLock unless PID is given. Use it only after
 the user said yes to attaching in this task, or for a read that the browser skill exempts from that yes.
 
+close of an attached session first switches off "Allow remote debugging" in the user's Chrome, over the connection
+the session holds, reads the setting back and says so on stderr. It leaves the setting on, and names the program,
+while another connection is open, because switching off would cut it. It exits 5 when the session is closed and the
+setting is still on. An attach that fails or is stopped raised no approved connection to do that with: with
+--approve it switches off over a new one, and without it, or on exit 4, it says that the setting is still on.
+remote_debugging.mjs switches it off then.
+
 close ends the session's daemon itself when agent-browser's own close fails, as it did on WSL on 10 November
 2026 after attaches nobody approved: on Linux it reads the daemon's PID from the session's pid file, checks that
 the process carries this session's name, and stops it.
@@ -58,6 +75,8 @@ session with windows-session.ps1, and pass it the same flags when you start that
 
 const ATTACH = ["--auto-connect", "--pin-tab"];
 const A11Y_FLAG = "--force-renderer-accessibility";
+export const STILL_ON = 5; // exit status when the session closed and remote debugging is still on
+const SWITCH_LIMIT = Duration.seconds(30);
 const HERE = import.meta.dir;
 const EXTENSION = path.extname(import.meta.path); // .ts from the sources, .mjs from the skill's bundle
 
@@ -226,6 +245,7 @@ const runCommand = (
   argv: ReadonlyArray<string>,
   environment: Environment,
   capture: boolean,
+  stopped?: (stop: (signal: NodeJS.Signals) => void) => void,
 ) =>
   Effect.gen(function* () {
     const program = which(argv[0] ?? "", environment);
@@ -237,6 +257,9 @@ const runCommand = (
       stdin: "inherit",
       stdout: capture ? "pipe" : "inherit",
       stderr: capture ? "pipe" : "inherit",
+    });
+    stopped?.((signal) => {
+      child.kill(signal);
     });
     const [status, stdout, stderr] = yield* Effect.promise(() =>
       Promise.all([
@@ -250,6 +273,42 @@ const runCommand = (
     return { status: code, stdout, stderr } satisfies Ran;
   });
 
+const STOPS = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
+
+// Runs a command that a stop signal ends early without ending this process, so that what follows can clean up. Gives
+// the signal too.
+const stoppable = <E, R>(
+  start: (
+    stopped: (stop: (signal: NodeJS.Signals) => void) => void,
+  ) => Effect.Effect<Ran, E, R>,
+) =>
+  Effect.suspend(() => {
+    let signal: NodeJS.Signals | undefined;
+    let stop: (signal: NodeJS.Signals) => void = () => {};
+    const received = (given: NodeJS.Signals) => {
+      signal ??= given;
+      stop("SIGTERM");
+    };
+    for (const name of STOPS) {
+      process.on(name, received);
+    }
+    return start((given) => {
+      stop = given;
+      if (signal !== undefined) {
+        given("SIGTERM");
+      }
+    }).pipe(
+      Effect.map((ran) => ({ ...ran, signal })),
+      Effect.ensuring(
+        Effect.sync(() => {
+          for (const name of STOPS) {
+            process.removeListener(name, received);
+          }
+        }),
+      ),
+    );
+  });
+
 // Runs the session's first command, which makes the attach, and returns agent-browser's error when it fails.
 export const attachError = (
   name: string,
@@ -257,11 +316,17 @@ export const attachError = (
   environment: Environment,
 ) =>
   Effect.gen(function* () {
-    const done = yield* runCommand(
-      ["agent-browser", "--session", name, ...flags, "--json", "tab", "list"],
-      environment,
-      true,
+    const done = yield* stoppable((stopped) =>
+      runCommand(
+        ["agent-browser", "--session", name, ...flags, "--json", "tab", "list"],
+        environment,
+        true,
+        stopped,
+      ),
     );
+    if (done.signal !== undefined) {
+      return `stopped by ${done.signal}`;
+    }
     const parsed = Result.try(() => loads(done.stdout));
     const reply = Result.isSuccess(parsed) ? parsed.success : null;
     if (done.status === 0 && truthy(get(reply, "success"))) {
@@ -304,15 +369,19 @@ export const chromePid = (lock: string) => {
   return Result.succeed(number);
 };
 
+const approving = (pid: number) => [
+  ...bunScript(path.join(HERE, `approve_attach${EXTENSION}`)),
+  "--pid",
+  String(pid),
+  "--",
+];
+
 export const approveCommand = (
   pid: number,
   name: string,
   rest: ReadonlyArray<string>,
 ) => [
-  ...bunScript(path.join(HERE, `approve_attach${EXTENSION}`)),
-  "--pid",
-  String(pid),
-  "--",
+  ...approving(pid),
   ...bunScript(path.join(HERE, `ab_session${EXTENSION}`)),
   "attach",
   name,
@@ -417,24 +486,140 @@ export interface Closing {
     name: string,
     runtime: string,
   ) => Effect.Effect<boolean, never, Stdio>;
+  // Switches off remote debugging in the user's Chrome over NAME's connection, if NAME's attach was approved.
+  readonly switchOff: (
+    name: string,
+    flags: ReadonlyArray<string>,
+    approved: boolean,
+  ) => Effect.Effect<Outcome>;
 }
 
-export const closing = (environment: Environment, proc: string): Closing => ({
-  agentBrowserClose: (name, flags) =>
-    Effect.map(
-      runCommand(
-        ["agent-browser", "--session", name, ...flags, "close"],
-        environment,
-        false,
-      ),
-      (done) => done.status,
-    ),
-  waitUntilGone: (name, runtime) =>
-    waitUntilGone(name, runtime, Duration.seconds(2), proc),
-  stopDaemon: (name, runtime) => stopDaemon(name, runtime, proc),
-});
+// The folders where agent-browser keeps a NAME.pid file for each session's daemon.
+const pidFolders = (machine: Host) => [
+  socketDir(machine.environment),
+  path.join(machine.home, ".agent-browser"),
+];
 
-export const close = (
+const pidIn = (file: string) =>
+  Result.getOrElse(
+    Result.try(() => Number(fs.readFileSync(file, "utf8").trim())),
+    () => undefined,
+  );
+
+// A connection as the report names it, with the session when it belongs to agent-browser.
+export const describeClient = (
+  { name, pid }: Connection,
+  folders: ReadonlyArray<string>,
+) => {
+  if (pid === undefined) {
+    return name;
+  }
+  for (const folder of folders) {
+    const files = Result.getOrElse(
+      Result.try(() => fs.readdirSync(folder)),
+      () => [],
+    );
+    const file = files.find(
+      (entry) =>
+        entry.endsWith(".pid") && pidIn(path.join(folder, entry)) === pid,
+    );
+    if (file !== undefined) {
+      return `agent-browser session ${file.slice(0, -".pid".length)} (process ${String(pid)})`;
+    }
+  }
+  return `${name} (process ${String(pid)})`;
+};
+
+// Opens the inspect page in a tab of NAME's and runs PRESS there.
+const pressThrough = (
+  name: string,
+  flags: ReadonlyArray<string>,
+  environment: Environment,
+) => {
+  const ask = Effect.fnUntraced(function* (...command: ReadonlyArray<string>) {
+    const processes = yield* Processes;
+    const program = which("agent-browser", environment);
+    if (program === null) {
+      return yield* new DebuggingError({
+        message: "agent-browser is not on PATH",
+      });
+    }
+    const done = yield* failStart(
+      processes.run(
+        {
+          cmd: [program, "--session", name, ...flags, "--json", ...command],
+          env: environment,
+          stdin: "",
+        },
+        SWITCH_LIMIT,
+      ),
+    ).pipe(
+      Effect.mapError(
+        (error) =>
+          new DebuggingError({
+            message: `agent-browser did not start: ${error.message}`,
+          }),
+      ),
+    );
+    const output = Option.match(done, {
+      onNone: () => "",
+      onSome: ({ stdout }) => new TextDecoder().decode(stdout),
+    });
+    const reply = Result.getOrElse(
+      Result.try(() => loads(output)),
+      () => null,
+    );
+    if (!truthy(get(reply, "success"))) {
+      const error = get(reply, "error");
+      return yield* new DebuggingError({
+        message: `agent-browser ${command[0] ?? ""}: ${truthy(error) ? str(error) : "no answer"}`,
+      });
+    }
+    return get(reply, "data");
+  });
+  return Effect.gen(function* () {
+    yield* ask("tab", "new", INSPECT_PAGE);
+    for (let left = 20; ; left -= 1) {
+      const answer = str(get(yield* ask("eval", PRESS), "result"));
+      if (answer !== "loading" || left === 0) {
+        return answer;
+      }
+      yield* Effect.sleep(Duration.millis(200));
+    }
+  });
+};
+
+export const closing = (machine: Host): Closing => {
+  const { environment, proc } = machine;
+  return {
+    switchOff: (name, flags, approved) => {
+      const folders = pidFolders(machine);
+      const daemon = folders
+        .map((folder) => pidIn(path.join(folder, `${name}.pid`)))
+        .find((pid) => pid !== undefined);
+      return switchOff({
+        profile: defaultProfile(machine.home, environment, machine.platform),
+        own: ({ pid }) => pid !== undefined && pid === daemon,
+        press: approved ? pressThrough(name, flags, environment) : undefined,
+        describe: (client) => describeClient(client, folders),
+      }).pipe(Effect.provide(Processes.layer));
+    },
+    agentBrowserClose: (name, flags) =>
+      Effect.map(
+        runCommand(
+          ["agent-browser", "--session", name, ...flags, "close"],
+          environment,
+          false,
+        ),
+        (done) => done.status,
+      ),
+    waitUntilGone: (name, runtime) =>
+      waitUntilGone(name, runtime, Duration.seconds(2), proc),
+    stopDaemon: (name, runtime) => stopDaemon(name, runtime, proc),
+  };
+};
+
+const endSession = (
   name: string,
   flags: ReadonlyArray<string>,
   file: string,
@@ -456,6 +641,35 @@ export const close = (
       return 0;
     }
     return status;
+  });
+
+// Ends the session. An approved attach first switches remote debugging off over its connection, which is the last
+// chance to do that without another prompt. One that nobody approved ends first, so that its own waiting connection
+// doesn't count as another task's.
+export const close = (
+  name: string,
+  flags: ReadonlyArray<string>,
+  file: string,
+  environment: Environment,
+  using: Closing,
+  approved = true,
+) =>
+  Effect.gen(function* () {
+    if (!flags.includes("--auto-connect")) {
+      return yield* endSession(name, flags, file, environment, using);
+    }
+    const stdio = yield* Stdio;
+    const end = endSession(name, flags, file, environment, using);
+    const early = approved ? undefined : yield* end;
+    const outcome = yield* using.switchOff(name, flags, approved);
+    const status = early ?? (yield* end);
+    yield* stdio.err(`ab_session: ${sentence(outcome)}\n`);
+    if (outcome.state === "on") {
+      yield* stdio.err(
+        "ab_session: switch it off with `remote_debugging.mjs off`, or tell the user that it is on\n",
+      );
+    }
+    return status === 0 && outcome.state === "on" ? STILL_ON : status;
   });
 
 // Python's == on the values json.loads gives: dicts whatever their order, and 1 == 1.0 == True.
@@ -527,7 +741,28 @@ const program = (args: ReadonlyArray<string>, machine: Host, using: Closing) =>
         }
         pid = Number(parsed.value);
       }
-      return yield* replace(approveCommand(pid, session, after), environment);
+      const file = yield* Effect.fromResult(stateFile(machine.home, session));
+      const { status, signal } = yield* stoppable((stopped) =>
+        runCommand(
+          approveCommand(pid, session, after),
+          environment,
+          false,
+          stopped,
+        ),
+      );
+      // The attach closed its session, so it failed, and its prompts can be pressed (4 says they can't).
+      if (status !== 0 && status !== 4 && !fs.existsSync(file)) {
+        yield* runCommand(
+          [
+            ...approving(pid),
+            ...bunScript(path.join(HERE, `remote_debugging${EXTENSION}`)),
+            "off",
+          ],
+          environment,
+          false,
+        );
+      }
+      return signal === undefined ? status : 128 + signalNumber(signal);
     }
     const name = nameArgument;
     const verb = attach ? "start" : op;
@@ -560,7 +795,7 @@ const program = (args: ReadonlyArray<string>, machine: Host, using: Closing) =>
         const error = yield* attachError(name, flags, environment);
         if (error !== undefined) {
           yield* stdio.err(`ab_session: ${name} is not attached: ${error}\n`);
-          yield* close(name, flags, file, environment, using);
+          yield* close(name, flags, file, environment, using, false);
           return 3;
         }
       }
@@ -607,11 +842,7 @@ export const main = (
   Effect.gen(function* () {
     const stdio = yield* Stdio;
     const outcome = yield* Effect.result(
-      program(
-        args,
-        machine,
-        using ?? closing(machine.environment, machine.proc),
-      ),
+      program(args, machine, using ?? closing(machine)),
     );
     if (Result.isFailure(outcome)) {
       yield* stdio.err(`${outcome.failure.message}\n`);

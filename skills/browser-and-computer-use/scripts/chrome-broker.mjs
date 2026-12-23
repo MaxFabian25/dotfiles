@@ -38,6 +38,7 @@ import net from 'node:net';
 import { devNull, homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sentence, switchOffOver } from './remote_debugging.mjs';
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const parsePositiveMs = (raw, fallback) => {
@@ -56,7 +57,10 @@ const USAGE = `usage: bun --no-env-file --config=/dev/null chrome-broker.mjs sta
   --who TASK                     the task, as named in its windows-desktop claim (or CHROME_BROKER_WHO); start
                                  and open exit 3 while a claim runs that another task, or a nameless caller, lacks
   start                          start the broker as a systemd user unit, or report the running one
-  stop                           close the broker's pages and contexts, then its connection
+  stop                           close the broker's pages and contexts, switch off "Allow remote debugging" in Chrome,
+                                 read it back, and close the connection. The setting stays on while another program
+                                 holds a connection, which the report names. Exits 5 when it is still on otherwise;
+                                 remote_debugging.mjs --windows off then switches it off
   status [PAGE]                  the connection and the broker's pages, or one page's URL and visibility
   open URL [--new-context | --context CONTEXT] [--init-script FILE]
                                  a page in a window of its own, in the user's profile, a new cookie-less context
@@ -814,17 +818,25 @@ class Broker {
 		return { context, downloads: folder };
 	}
 
-	async shutDown() {
-		this.connectAttempt += 1;
-		if (this.state === 'connected') {
-			for (const id of [...this.pages.keys()]) await this.close(id).catch(() => {});
-			for (const context of [...this.contexts.keys()]) await this.dispose(context).catch(() => {});
-		}
-		const devtools = this.devtools;
-		this.devtools = null;
-		this.state = 'disconnected';
-		devtools?.close();
-		return { stopped: true };
+	// Switches the user's remote debugging setting off over this connection before it ends, and reads it back.
+	shutDown() {
+		this.shuttingDown ??= (async () => {
+			this.connectAttempt += 1;
+			if (this.state === 'connected') {
+				for (const id of [...this.pages.keys()]) await this.close(id).catch(() => {});
+				for (const context of [...this.contexts.keys()]) await this.dispose(context).catch(() => {});
+			} else {
+				// A connection nobody approved would count as another program's.
+				this.devtools?.close();
+			}
+			const outcome = await switchOffOver(this.portFile, async (...call) => this.call(...call));
+			const devtools = this.devtools;
+			this.devtools = null;
+			this.state = 'disconnected';
+			devtools?.close();
+			return { stopped: true, setting: outcome.state, report: sentence(outcome) };
+		})();
+		return this.shuttingDown;
 	}
 
 	async run(argv, stdin) {
@@ -1077,7 +1089,7 @@ async function main(given) {
 		return 1;
 	}
 	console.log(JSON.stringify(reply.result));
-	return 0;
+	return reply.result?.setting === 'on' ? 5 : 0;
 }
 
 if (import.meta.main) {

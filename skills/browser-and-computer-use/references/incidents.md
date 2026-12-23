@@ -56,6 +56,19 @@ On 23 November 2026, in one site's rendered-page check with Playwright's Chromiu
 
 On 10 November 2026, on WSL with agent-browser 0.42.0, one attach raised two prompts. The same day an attach to a Chrome that showed only its New Tab page opened a second blank tab that stayed behind. On 11 November 2026 a prompt nobody approved stayed on screen until the user cancelled it.
 
+## Remote debugging left switched on
+
+On 23 December 2026 the user decided that agents switch remote debugging off themselves after an approved connection, where the skill had only asked them to offer it.
+
+The same day it was measured with Chrome 159 and agent-browser 0.45.1 on throwaway profiles, on macOS, on Windows from WSL, and on WSL's hidden display `:99`. Linux on Wayland was not tested.
+
+- Chrome keeps the setting as `devtools.remote_debugging.user-enabled` in `Local State`. An approved connection can open `chrome://inspect` and press the box.
+- The press closed port 9222 within a second and cut both open connections, the other program's included. `Local State` showed the change 2 to 9 seconds later, and `DevToolsActivePort` stayed behind.
+- A second connection kept the setting on in all three places, and was named by its program or its agent-browser session.
+- `Target.getTargets` did not list other programs' connections, so the scripts read the system's socket table.
+- A running Chrome ignored an edit of `Local State` and wrote its own value as it quit. A closed Chrome started with the edited value.
+- A prompt whose program had gone stayed on screen, also after the setting was off, and held no connection.
+
 ## WSLg windows
 
 - On 6 November 2026 background clicks brought a chat app's 3,385-byte reply and three files back from a WSLg window, with no click steps from the user.

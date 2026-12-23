@@ -237,6 +237,47 @@ const unkey = (text: string): Node => {
 const signalNumber = (signal: NodeJS.Signals | number) =>
   typeof signal === "number" ? signal : (os.constants.signals[signal] ?? 1);
 
+// Starts the command with this process's streams. A stop signal goes on to it, because the command cleans up after
+// itself, and this run ends when it does.
+export const startCommand = (
+  command: ReadonlyArray<string>,
+  environment: Readonly<Record<string, string | undefined>>,
+) =>
+  Effect.try({
+    try: (): Process => {
+      // Listening comes first, so that no stop can end this process and leave the command running.
+      let child: Bun.Subprocess | undefined;
+      let early: NodeJS.Signals | undefined;
+      for (const signal of ["SIGTERM", "SIGHUP"] as const) {
+        process.on(signal, () => {
+          early = signal;
+          child?.kill(signal);
+        });
+      }
+      const started = Bun.spawn([...command], {
+        env: environment,
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      });
+      child = started;
+      if (early !== undefined) {
+        started.kill(early);
+      }
+      return {
+        poll: Effect.sync(() =>
+          started.signalCode !== null
+            ? -signalNumber(started.signalCode)
+            : (started.exitCode ?? undefined),
+        ),
+      };
+    },
+    catch: (error) =>
+      new StartError({
+        message: `cannot run ${command[0] ?? ""}: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+  });
+
 export const main = (
   argv: ReadonlyArray<string>,
   environment: Readonly<Record<string, string | undefined>>,
@@ -288,28 +329,7 @@ export const main = (
             Effect.catchTag("DBusErrorReply", () => Effect.succeed(false)),
           );
         // A broken bus stops at the first read of the buttons, before the command starts.
-        const start = Effect.map(
-          Effect.try({
-            try: () =>
-              Bun.spawn([...command], {
-                env: environment,
-                stdin: "inherit",
-                stdout: "inherit",
-                stderr: "inherit",
-              }),
-            catch: (error) =>
-              new StartError({
-                message: `cannot run ${command[0] ?? ""}: ${error instanceof Error ? error.message : String(error)}`,
-              }),
-          }),
-          (child): Process => ({
-            poll: Effect.sync(() =>
-              child.signalCode !== null
-                ? -signalNumber(child.signalCode)
-                : (child.exitCode ?? undefined),
-            ),
-          }),
-        );
+        const start = startCommand(command, environment);
         const status = yield* approve(start, buttons, press, limit, say);
         return ((status % 256) + 256) % 256;
       }).pipe(Effect.scoped),

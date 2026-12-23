@@ -29,6 +29,7 @@ export const SKILLS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "scripts/page_check.ts",
     "scripts/pw_server.ts",
     "scripts/read_page.ts",
+    "scripts/remote_debugging.ts",
     "scripts/win_paste.ts",
   ],
   "excel-com-wsl": ["scripts/excel.ts", "scripts/test_fixtures.ts"],
