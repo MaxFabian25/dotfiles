@@ -340,6 +340,30 @@ process holds locked, stays as it is: the pull prints `MCP server left as it is`
 `MCP server to point` or `MCP server to hide` and exits 1. A pull writes the whole `cua-driver` entry of OpenCode and Antigravity: on Linux and
 macOS the wrapper once it is there, and on Windows the driver itself.
 
+### Warnings about another version
+
+A program or file that comes first can hide what a release installed. A pull with `--apply` therefore checks for that
+once the tools are installed, and prints these warnings. The check moves and deletes nothing, and a warning doesn't
+change the pull's exit code.
+
+- **`Not what the release chose: a new login shell runs …`** names a program whose version differs from the one in
+  `~/.config/mise/config.toml`, with both versions and both paths. The pull starts the account's login shell once, takes
+  its `PATH`, and asks a program for its version only where the path alone doesn't settle it. An order that only
+  interactive startup files set stays unseen.
+- **`Docker runs …`** and **`Docker's plugin … leads to …`** say the same about the plugins in `~/.docker/cli-plugins` and
+  in the folders that `cliPluginsExtraDirs` in `~/.docker/config.json` names. Link a plugin to mise's shim, which follows
+  the chosen version.
+- **`Git reads ~/.gitconfig after …`** appears when that file exists beside `~/.config/git/config`.
+- **`Chosen versions not checked`** gives the reason, such as a login shell that didn't finish within 20 seconds.
+
+When another copy comes first on purpose, turn mise's copy off on that device. Pulls never write this file:
+
+```toml
+# ~/.config/mise/config.local.toml
+[settings]
+disable_tools = ["docker-compose"]
+```
+
 ### Check the skills after a pull
 
 After a pull that changed skills or packages, run `bun packages/devtools/src/skill-listing.ts` to check

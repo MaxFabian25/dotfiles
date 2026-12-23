@@ -17,6 +17,7 @@ import {
   wallClockNanos,
   whileHeld,
 } from "../portable.ts";
+import { findShadowed } from "../shadowed-tools.ts";
 import { Files, contents, isFile } from "../sync-files.ts";
 import { deliverWindowsHooks } from "../windows-hooks.ts";
 import { PullError, decodeTrimmedText, isoUtcMicros } from "./ending.ts";
@@ -578,6 +579,32 @@ export const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
     detail: unchecked,
     left: true,
     attention: [`not checked: ${unchecked}`],
+  } as const;
+});
+
+/** Warnings only: the update stays as good as it was. */
+export const warnAboutShadowed = Effect.fn("warnAboutShadowed")(function* (
+  options: PullOptions,
+) {
+  const { programs, settings, unchecked } = yield* findShadowed(options);
+  const shadowed = [...programs, ...settings];
+  const attention = [
+    ...shadowed.map((line) => `Not what the release chose: ${line}`),
+    ...unchecked.map((line) => `Chosen versions not checked: ${line}`),
+  ];
+  for (const line of attention) {
+    yield* options.say.err(line);
+  }
+  if (programs.length > 0) {
+    yield* options.say.err(
+      "Dotfiles pull: the programs above were left as they are. Remove or update the copy that comes first, or put mise's folders ahead of it on PATH. If it comes first on purpose, add its tool to disable_tools under [settings] in ~/.config/mise/config.local.toml",
+    );
+  }
+  return {
+    outcome:
+      shadowed.length > 0 ? "left" : unchecked.length > 0 ? "skipped" : "done",
+    detail: attention.length > 0 ? attention.join("; ") : undefined,
+    attention,
   } as const;
 });
 
