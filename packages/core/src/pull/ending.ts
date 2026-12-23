@@ -132,6 +132,7 @@ export interface PullOptions {
   readonly installDepsCommand?: ReadonlyArray<string> | undefined;
   readonly installDepsTimeoutSeconds?: number | undefined;
   readonly machineStarted?: (() => number | null) | undefined;
+  readonly loginShell?: string | undefined;
   readonly lockPollMs?: number | undefined;
   readonly mcpLockPauseMs?: number | undefined;
   readonly hooksReconcileTimeoutSeconds?: number | undefined;
