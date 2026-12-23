@@ -42,7 +42,13 @@ BRIDGE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/imagegen_cod
 "$BRIDGE" --dry-run --out /tmp/x.png --prompt "test"
 ```
 
-The bridge writes the image to `--out`, then **view it with the Read tool** to validate it. It runs `codex exec` headless with `--sandbox workspace-write`; if codex cannot reach the network in that mode, retry with `--sandbox danger-full-access`. Generation can take a couple of minutes.
+The bridge writes the image to `--out`, then **view it with the Read tool** to validate it. It runs `codex exec` headless with `--sandbox workspace-write`. Generation can take a couple of minutes.
+
+When a run fails, read Codex's own messages above the last error line:
+
+- **"The '…' model is not supported when using Codex with a ChatGPT account":** the account doesn't offer the model that `~/.codex/config.toml` names. While the sign-in works, `codex debug models` lists the ones it offers. Pass one whose `visibility` is `list` with `--model`.
+- **The `image_gen` tool isn't available:** Codex doesn't offer it to an account on ChatGPT's free plan, whichever model you pass. Tell the user that the bridge needs a paid plan.
+- **A usage limit or a revoked sign-in:** tell the user what Codex said. A retry fails the same way until the limit resets or they sign in again.
 
 ## When not to use
 

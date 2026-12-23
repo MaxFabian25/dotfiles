@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { withTempDir } from "@dotfiles/platform/testing";
+import {
+  makeTempDir,
+  removeTempDir,
+  withTempDir,
+} from "@dotfiles/platform/testing";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
 const BRIDGE = path.join(REPO, "skills/imagegen/scripts/imagegen_codex.sh");
@@ -29,20 +33,37 @@ if (prompts.length > 1) refuse("unexpected argument " + prompts[1]);
 fs.writeFileSync(/exact path: (.+)/.exec(prompts[0])[1], images.join(" ") + "\\n" + prompts[0]);
 `;
 
-/** Runs the real bridge with `codex` as the only codex on PATH and a throwaway home. */
-function runBridge(root: string, codex: string, args: ReadonlyArray<string>) {
+/** The real bridge's command, with `codex` as the only codex on PATH, more `fakes` beside it and a throwaway home. */
+function bridge(
+  root: string,
+  codex: string,
+  args: ReadonlyArray<string>,
+  fakes: Readonly<Record<string, string>> = {},
+) {
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, "codex"), `#!/bin/sh\n${codex}\n`, {
-    mode: 0o755,
-  });
-  const done = Bun.spawnSync(["bash", BRIDGE, ...args], {
-    cwd: root,
+  for (const [name, script] of Object.entries({ ...fakes, codex })) {
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, {
+      mode: 0o755,
+    });
+  }
+  return {
+    command: ["bash", BRIDGE, ...args],
     env: {
       HOME: root,
       PATH: `${bin}:${process.env["PATH"] ?? ""}`,
       TMPDIR: root,
     },
+  };
+}
+
+/** Runs the real bridge to its end, with the arguments of `bridge`. */
+function runBridge(...given: Parameters<typeof bridge>) {
+  const [root] = given;
+  const { command, env } = bridge(...given);
+  const done = Bun.spawnSync(command, {
+    cwd: root,
+    env,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -110,7 +131,55 @@ posix.each([{ earlier: undefined }, { earlier: "an earlier image" }])(
       expect(done.exitCode).toBe(1);
       expect(done.stderr).toContain("Not logged in");
       expect(done.stderr).toContain(
-        `the expected output file was not created or changed: ${out}`,
+        `codex exited 1 and did not create or change ${out}`,
       );
+      expect(done.stderr).not.toMatch(/network|danger-full-access/);
     }),
+);
+
+posix("the bridge says when codex ran out of time", () =>
+  withTempDir("imagegen-codex-", (root) => {
+    const out = path.join(root, "final.png");
+    // macOS has no `timeout` of its own, so this one stands in and reports what the real one does.
+    const done = runBridge(
+      root,
+      "exit 0",
+      ["--out", out, "--prompt", "a lighthouse", "--timeout", "7"],
+      { timeout: "exit 124" },
+    );
+    expect(done.exitCode).toBe(1);
+    expect(done.stderr).toContain(
+      `codex was stopped after 7 seconds and did not create or change ${out}`,
+    );
+  }),
+);
+
+posix(
+  "the bridge doesn't wait for input that never ends",
+  async () => {
+    const root = makeTempDir("imagegen-codex-");
+    try {
+      const out = path.join(root, "final.png");
+      // Like `codex exec`, reads its input to the end before it starts.
+      const { command, env } = bridge(
+        root,
+        `cat > /dev/null\necho made > '${out}'`,
+        ["--out", out, "--prompt", "a lighthouse"],
+      );
+      const running = Bun.spawn(command, {
+        cwd: root,
+        env,
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "ignore",
+        timeout: 10_000,
+      });
+      expect(await new Response(running.stdout).text()).toBe(`SAVED ${out}\n`);
+      expect(await running.exited).toBe(0);
+      await running.stdin.end();
+    } finally {
+      removeTempDir(root);
+    }
+  },
+  20_000,
 );
