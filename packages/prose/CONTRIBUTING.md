@@ -160,10 +160,10 @@ edits included.
    [Check the change](#check-the-change).
 2. When the change touches `plugin/`, raise the version in `plugin/.codex-plugin/plugin.json`. Keep
    its form, `MAJOR.MINOR.PATCH+dotfiles.YYYYMMDD`, with the date of the change.
-3. From the worktree's root, refresh the setup lock and run the candidate check as [Deliver a paired
-   release](../../README.md#deliver-a-paired-release) says. The entry is `prose`, and its lock command
-   needs `--refresh-owned`. The refresh rewrites `setup/packages/prose.toml` and
-   the `[prose]` block of `setup/lock.toml`. Fix every issue the candidate check reports as blocking.
+3. From the worktree's root, run `bun run refresh` and the candidate check as [Deliver a paired
+   release](../../README.md#deliver-a-paired-release) says. The refresh rewrites
+   `setup/packages/prose.toml` and the `[prose]` block of `setup/lock.toml`. To refresh that block alone,
+   use the entry `prose` with `--refresh-owned`. Fix every issue the candidate check reports as blocking.
 4. Compute each count in the pull request's text, such as a comparison's results, with a script
    from the records it counts. Have a second model,
    such as `codex exec`, check every claim in that text against the diff and those records.

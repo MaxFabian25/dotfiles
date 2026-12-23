@@ -44,7 +44,7 @@ For a pull request, follow `../visual-pr/SKILL.md` instead of these steps. It ga
 2. Aim for an illustrated textbook page. Draw the actual parts and connections.
 3. Run `effect-visual compile --input spec.json --mode standalone --output page.html --check`. When someone wants to try the controls in the thread itself, compile the same input with `--mode t3` and a different output path. Include the question, conclusion, source, date, and limits. Verify the claim against an original record or a separate calculation. Change one input and check that the picture and the words follow.
 4. Run `effect-visual check --browser` on the outputs when `agent-browser` is available. Then do the first read, the print preview and the trial of any controls yourself, as [Compile and inspect](references/html-kit.md#compile-and-inspect) describes. Correct failures and check again. Say with the link which checks ran.
-5. View the page in a browser and link the file. Keep it self-contained and private unless the user asks to share it. For a `--mode t3` file in T3 Code, use `html_preview`, then `html_render` with its measured `contentHeight` (up to 2000 px). If preview times out twice, inspect with local Chromium at both widths.
+5. View the page in a browser and link the file. Keep it self-contained and private unless the user asks to share it. For a `--mode t3` file in T3 Code, use `html_preview`, then `html_render` with its measured `contentHeight` (up to 2000 px). If preview times out twice, inspect with local Chromium at 390 and 728 px.
 
 For a follow-up about a trial, have the reader [copy the current scenario](references/html-kit.md#bring-a-trial-back-to-chat) and paste it with the question. The figure never sends edits to chat on its own.
 

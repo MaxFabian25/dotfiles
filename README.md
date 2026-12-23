@@ -30,7 +30,8 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
 | `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities and harnesses |
 | `setup/codex-runtime.toml` | The pin for [Codex's workspace runtime](#pin-codexs-workspace-runtime-on-linux) |
-| `packages/prose/` | Owned Prose source and its release checks |
+| [`packages/prose/`](packages/prose/README.md) | The Prose plugin (`prose`, `charts`, `decks`) and its release checks |
+| [`packages/visual/`](packages/visual/README.md) | The Visual plugin (`show-me`, `visual-pr`) and its tests |
 | `skills/` | Owned portable skills |
 | `packages/skills/` | The TypeScript source and tests of the skills' scripts. `bun run refresh` builds the `.mjs` files in `skills/` from it |
 | `config/mise/config.toml` | Reviewed tool versions, the PATH entry that keeps the selected npm ahead of Node's own, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
