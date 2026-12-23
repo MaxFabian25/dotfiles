@@ -276,27 +276,36 @@ describe("validateRuntime", () => {
     }
   });
 
-  test("a Codex that doesn't start is a fault of the setup", async () => {
+  test("a Codex that doesn't start, or ends before it answers, is a fault of the setup", async () => {
     const { home, roots } = makeTempRoots();
-    const { _tag, message } = await Effect.runPromise(
-      Effect.flip(
-        validateRuntime(
-          makeModelsConfig(
-            "## codex\nworker: gpt-5.4@high\n## claude-code\nreviewer: opus@high\n",
-          ),
-          roots,
-          {
-            proposed: true,
-            resolveCodexLauncher: () => ({
-              cli: path.join(home, "no-codex-here"),
-              category: "PATH",
-            }),
-          },
-        ),
-      ),
+    const windows = process.platform === "win32";
+    const ends = path.join(home, windows ? "ends.cmd" : "ends");
+    fs.writeFileSync(
+      ends,
+      windows ? "@exit /b 1\r\n" : "#!/usr/bin/env sh\nexit 1\n",
     );
-    expect(_tag).toBe("RuntimeValidationError");
-    expect(message).toContain("Codex did not start");
+    fs.chmodSync(ends, 0o755);
+    for (const [cli, reason] of [
+      [path.join(home, "no-codex-here"), "Codex did not start"],
+      [ends, "Codex ended"],
+    ] as const) {
+      const { _tag, message } = await Effect.runPromise(
+        Effect.flip(
+          validateRuntime(
+            makeModelsConfig(
+              "## codex\nworker: gpt-5.4@high\n## claude-code\nreviewer: opus@high\n",
+            ),
+            roots,
+            {
+              proposed: true,
+              resolveCodexLauncher: () => ({ cli, category: "PATH" }),
+            },
+          ),
+        ),
+      );
+      expect(_tag).toBe("RuntimeValidationError");
+      expect(message).toContain(reason);
+    }
   });
 
   test("what the account lacks never hides a fault of the setup, and names each model once", async () => {
@@ -349,6 +358,7 @@ describe("validateRuntime", () => {
     const refused = await run(lines, { "config/read": resolved(true) });
     expect(refused[0]).toBe("ModelNotOffered");
     expect(refused[1]).toContain("Codex refused model/list");
+    expect(refused[1]).toContain("(launcher: PATH, config: proposed");
     expect(
       await run(lines, { "model/list": none, "config/read": resolved(false) }),
     ).toEqual([

@@ -230,8 +230,9 @@ const validateModels = Effect.fn("validateModels")(function* (
   if (lacking.length === 0) {
     return;
   }
+  const source = `launcher: ${launcherCategory}, config: ${configLabel}`;
   if (refused !== null) {
-    return yield* new ModelNotOffered({ message: refused });
+    return yield* new ModelNotOffered({ message: `${refused} (${source})` });
   }
   const wanted = Map.groupBy(
     lacking,
@@ -243,7 +244,7 @@ const validateModels = Effect.fn("validateModels")(function* (
       : `${first.problem} for ${first.seat}${more.length > 0 ? ` and ${String(more.length)} more` : ""}: ${first.wanted}`,
   );
   return yield* new ModelNotOffered({
-    message: `${problems.join("; ")} (launcher: ${launcherCategory}, config: ${configLabel}, catalog: ${String(models.size)} distinct ${models.size === 1 ? "model" : "models"})`,
+    message: `${problems.join("; ")} (${source}, catalog: ${String(models.size)} distinct ${models.size === 1 ? "model" : "models"})`,
   });
 });
 
