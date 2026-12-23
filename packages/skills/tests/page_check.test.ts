@@ -335,15 +335,15 @@ const wraps = (text: string, name = "a.nav") => ({
   name,
   text,
   detail: text,
-  severity: 0,
+  measure: 0,
 });
 const small = (text: string, size: number, name = "p") => ({
   kind: "small",
-  tag: "p",
+  tag: name.split(/[#.]/)[0],
   name,
   text,
   detail: `${name} ${String(size)}px: ${text}`,
-  severity: -size,
+  measure: size,
 });
 const wide = (name: string, reach: number, text = "") => ({
   kind: "wide",
@@ -351,7 +351,7 @@ const wide = (name: string, reach: number, text = "") => ({
   name,
   text,
   detail: `${name} reaches ${String(reach)} px`,
-  severity: 0,
+  measure: reach,
 });
 
 const compare = (
@@ -374,16 +374,16 @@ test("a comparison counts a moved, renumbered or renamed element as the same pro
     ],
     [
       small("Fine print", 11, "p#note"),
-      wide("section.banner", 700, "Welcome"),
-      wide("div#chart-7", 640),
+      wide("section.banner", 530, "Welcome"),
+      wide("div#chart-7", 500),
     ],
   );
   expect(run.out).toBe(
     [
       "390 px: scrollWidth 390, height 800 px, 0 new, 0 worse, 3 old; baseline: scrollWidth 390, height 800 px, 3 problems",
-      "  old: small text: p#note 11px: Fine print",
-      "  old: sticks out: section.banner reaches 700 px: Welcome",
-      "  old: sticks out: div#chart-7 reaches 640 px",
+      "  old: small text: p#note 11px: Fine print (baseline: p 10px: Fine print)",
+      "  old: sticks out: section.banner reaches 530 px: Welcome (baseline: section.hero reaches 512 px: Welcome)",
+      "  old: sticks out: div#chart-7 reaches 500 px (baseline: div#chart-1 reaches 500 px)",
       "",
     ].join("\n"),
   );
@@ -391,15 +391,17 @@ test("a comparison counts a moved, renumbered or renamed element as the same pro
 });
 
 test("a comparison shows a new problem of a kind the baseline has", async () => {
-  // The same label once more, a label that was only small before, and another element without text.
+  // The same label once more, one that was only small before, one on another tag, and another element without text.
   const run = await compare(
     [
+      small("Price", 10, "p"),
       wraps("Sign up"),
       wraps("Old label"),
       { ...wraps("New label"), kind: "small" },
       wide("div#map", 500),
     ],
     [
+      small("Price", 10, "td"),
       wraps("Sign up"),
       wraps("Sign up"),
       wraps("New label"),
@@ -409,11 +411,12 @@ test("a comparison shows a new problem of a kind the baseline has", async () => 
   expect(run.code).toBe(1);
   expect(run.out).toBe(
     [
-      "390 px: scrollWidth 390, height 800 px, 3 new, 0 worse, 1 old; baseline: scrollWidth 390, height 800 px, 4 problems",
-      "  new: wraps: Sign up",
-      "  new: wraps: New label",
+      "390 px: scrollWidth 390, height 800 px, 4 new, 0 worse, 1 old; baseline: scrollWidth 390, height 800 px, 5 problems",
+      "  new: small text: td 10px: Price",
+      "  new: wraps: a.nav: Sign up",
+      "  new: wraps: a.nav: New label",
       "  new: sticks out: div#chart reaches 500 px",
-      "  old: wraps: Sign up",
+      "  old: wraps: a.nav: Sign up",
       "",
     ].join("\n"),
   );
@@ -428,65 +431,357 @@ test("a comparison shows what got worse", async () => {
   expect(run.code).toBe(1);
   expect(run.out).toContain("0 new, 2 worse, 1 old;");
   expect(run.out).toContain(
-    "  worse: page scrolls sideways: scrollWidth 900 px\n  worse: small text: p 10px: Terms\n  old: small text: p 9px: Terms\n",
+    [
+      "  worse: page scrolls sideways: scrollWidth 900 px (baseline: scrollWidth 400 px)",
+      "  worse: small text: p 10px: Terms (baseline: p 11px: Terms)",
+      "  old: small text: p 9px: Terms\n",
+    ].join("\n"),
   );
-  const reordered = await compare(
-    [small("Terms", 9), small("Terms", 11)],
-    [small("Terms", 11), small("Terms", 9)],
-  );
-  expect(reordered.out).toContain("0 new, 0 worse, 2 old;");
   const narrower = await compare([], [], {
     before: { scrollWidth: 900 },
     now: { scrollWidth: 400 },
   });
   expect(narrower.code).toBe(0);
   expect(narrower.out).toContain(
-    "  old: page scrolls sideways: scrollWidth 400 px\n",
+    "  old: page scrolls sideways: scrollWidth 400 px (baseline: scrollWidth 900 px)\n",
   );
 });
 
+test("an element added beside an old one with the same label is the new one", async () => {
+  const button = await compare(
+    [wide("button#row-edit", 420, "Edit")],
+    [
+      wide("button#toolbar-edit", 1000, "Edit"),
+      wide("button#row-edit", 420, "Edit"),
+    ],
+  );
+  expect(button.out).toContain(
+    "  new: sticks out: button#toolbar-edit reaches 1000 px: Edit\n  old: sticks out: button#row-edit reaches 420 px: Edit\n",
+  );
+  const card = small("Read more", 10, "a.card-link");
+  const footer = small("Read more", 10, "a.footer-link");
+  for (const now of [
+    [card, footer],
+    [footer, card],
+  ]) {
+    const link = await compare([footer], now);
+    expect(link.out).toContain(
+      "  new: small text: a.card-link 10px: Read more\n  old: small text: a.footer-link 10px: Read more\n",
+    );
+  }
+  // The same class, where the old button may have moved a little too.
+  for (const [added, kept] of [
+    [1000, 420],
+    [1000, 425],
+    [400, 421],
+  ] as const) {
+    const pair = [
+      wide("button.edit", added, "Edit"),
+      wide("button.edit", kept, "Edit"),
+    ];
+    for (const now of [pair, pair.toReversed()]) {
+      const position = await compare([wide("button.edit", 420, "Edit")], now);
+      expect(position.out).toContain(
+        `  new: sticks out: button.edit reaches ${String(added)} px: Edit\n`,
+      );
+      expect(position.out).toContain(
+        `  old: sticks out: button.edit reaches ${String(kept)} px: Edit`,
+      );
+    }
+  }
+  const scroller = (size: string) => ({
+    ...wide("div.t", 0, "Prices"),
+    kind: "scroller",
+    detail: `div.t ${size}`,
+  });
+  const sized = await compare(
+    [scroller("600/200")],
+    [scroller("600/200"), scroller("900/200")],
+  );
+  expect(sized.out).toContain(
+    "div.t 900/200: Prices\n  old: scroller not keyboard-focusable (missing tabindex): div.t 600/200: Prices\n",
+  );
+});
+
+test("a guess never takes the partner of a certain match", async () => {
+  // The added button stands first and closest to both old ones, and one of those moved.
+  const run = await compare(
+    [
+      wide("button.save", 500, "Edit"),
+      wide("button.row", 420, "Edit"),
+      wide("button.gone", 900, "Edit"),
+    ],
+    [
+      wide("button.added", 420, "Edit"),
+      wide("button.row", 440, "Edit"),
+      wide("button.save", 500, "Edit"),
+    ],
+  );
+  expect(run.out).toContain("0 new, 0 worse, 3 old;");
+  expect(run.out).toEndWith(
+    [
+      "  old: sticks out: button.added reaches 420 px: Edit (baseline: button.gone reaches 900 px: Edit)",
+      "  old: sticks out: button.row reaches 440 px: Edit (baseline: button.row reaches 420 px: Edit)",
+      "  old: sticks out: button.save reaches 500 px: Edit\n",
+    ].join("\n"),
+  );
+});
+
+test("an unchanged id decides before the text, unless it holds a digit", async () => {
+  const container = await compare(
+    [wide("main#content", 800, "Welcome"), wide("main#aside", 500, "Beta")],
+    [wide("main#other", 500, "Welcome"), wide("main#content", 800, "Beta")],
+  );
+  expect(container.out).toContain(
+    "  old: sticks out: main#content reaches 800 px: Beta (baseline: main#content reaches 800 px: Welcome)\n",
+  );
+  // A row added on top takes over the first row's number.
+  const rows = await compare(
+    [small("Alpha", 10, "li#item-1"), small("Beta", 10, "li#item-2")],
+    [
+      small("Added", 10, "li#item-1"),
+      small("Alpha", 10, "li#item-2"),
+      small("Beta", 10, "li#item-3"),
+    ],
+  );
+  expect(rows.out).toContain("1 new, 0 worse, 2 old;");
+  expect(rows.out).toContain("  new: small text: li#item-1 10px: Added\n");
+});
+
+test("worse starts beyond rounding, and beyond a tenth of the width for what sticks out", async () => {
+  const same = await compare(
+    [small("Terms", 11.2), wide("a", 400, "Edit")],
+    [small("Terms", 11.199), wide("a", 401, "Edit")],
+    { before: { scrollWidth: 480 }, now: { scrollWidth: 481 } },
+  );
+  expect(same.code).toBe(0);
+  expect(same.out).toContain("0 new, 0 worse, 3 old;");
+  expect(same.out).not.toContain("(baseline:");
+  const moved = await compare(
+    [small("Terms", 10.3), wide("a", 400, "Edit")],
+    [small("Terms", 10.2), wide("a", 439, "Edit")],
+  );
+  expect(moved.code).toBe(0);
+  expect(moved.out).toContain(
+    "  old: sticks out: a reaches 439 px: Edit (baseline: a reaches 400 px: Edit)\n",
+  );
+  const further = await compare(
+    [small("Terms", 11.2), wide("a", 400, "Edit")],
+    [small("Terms", 11), wide("a", 440, "Edit")],
+    { before: { scrollWidth: 480 }, now: { scrollWidth: 482 } },
+  );
+  expect(further.code).toBe(1);
+  expect(further.out).toContain("0 new, 3 worse, 0 old;");
+});
+
 test("the measure script reports every problem for a comparison", async () => {
-  // Ten elements that stick out and hold small text, with the parts of the DOM that the script reads.
-  const elements = Array.from({ length: 10 }, (_, n) => ({
-    tagName: "P",
+  // Elements with the parts of the DOM that the script reads.
+  const element = (tagName: string, parts: object = {}) => ({
+    tagName,
     id: "",
     classList: [],
-    childNodes: [{ nodeType: 3, textContent: "x" }],
-    textContent: ` Row\n  ${String(n)} `,
+    childNodes: [],
+    textContent: "",
     scrollWidth: 0,
     clientWidth: 0,
-    getBoundingClientRect: () => ({ width: 500, right: 500 }),
+    tabIndex: -1,
+    fontSize: "16px",
+    overflowX: "visible",
+    height: 10,
+    right: 100,
+    contains: (_other: unknown) => false,
+    hasAttribute: () => false,
+    getAttribute: (_name: string): string | null => null,
+    getBoundingClientRect() {
+      return { width: 50, right: this.right, height: this.height };
+    },
     getClientRects: () => [{}],
-  }));
+    ...parts,
+  });
+  const rows = Array.from({ length: 10 }, (_, n) =>
+    element("P", {
+      childNodes: [{ nodeType: 3, textContent: "x" }],
+      textContent: ` Row\n  ${String(n)} `,
+      fontSize: "10px",
+      right: 500,
+    }),
+  );
+  const attribute = (name: string) => ({
+    right: 500,
+    getAttribute: (asked: string) => (asked === name ? `By ${name}` : null),
+  });
+  const scroller = element("DIV", {
+    textContent: `${"A long first cell ".repeat(3)}end`,
+    scrollWidth: 600,
+    clientWidth: 200,
+    overflowX: "auto",
+  });
+  const region = element("SECTION", {
+    textContent: "Prices",
+    tabIndex: 0,
+    contains: (other: unknown) => other === scroller,
+  });
+  const label = element("A", { textContent: "Sign up", height: 60 });
+  const elements = [
+    ...rows,
+    element("IMG", attribute("alt")),
+    element("SVG", attribute("aria-label")),
+    scroller,
+    region,
+    label,
+  ];
   const document = {
     documentElement: { scrollWidth: 500, scrollHeight: 800 },
     querySelectorAll: (selector: string) =>
-      selector === "body *" ? elements : [],
+      new Map<string, ReadonlyArray<unknown>>([
+        ["body *", elements],
+        [".label", [label]],
+        ['[role="region"]', [region]],
+      ]).get(selector) ?? [],
   };
   const measured = async (argv: ReadonlyArray<string>) => {
-    const run = await check(CLEAN, argv);
+    const run = await check(CLEAN, ["--nowrap", ".label", ...argv]);
     const script =
       run.requests.find((request) => request.cmd[4] === "eval")?.stdin ?? "";
     const result: unknown = vm.runInNewContext(script, {
       document,
       window: { innerWidth: 390 },
-      getComputedStyle: () => ({ overflowX: "visible", fontSize: "10px" }),
+      location: { href: "https://example.test/" },
+      performance: { getEntriesByType: () => [{ responseStatus: 200 }] },
+      getComputedStyle: (styled: object) => styled,
     });
     return result;
   };
-  const listed = { smallCount: 10, wide: { length: 8 }, small: { length: 5 } };
+  const listed = {
+    smallCount: 10,
+    wide: { length: 8 },
+    small: { length: 5 },
+    wrapped: ["Sign up"],
+    unfocusableScrollers: ["div 600/200"],
+    regionWrapsScroller: ["section wraps div"],
+    url: "https://example.test/",
+    status: 200,
+  };
   const plain = await measured(["page.html"]);
   expect(plain).toMatchObject({ ...listed, found: undefined });
   const compared = await measured(["--baseline", BASELINE, "page.html"]);
-  expect(compared).toMatchObject({ ...listed, found: { length: 20 } });
-  expect(compared).toHaveProperty("found.19", {
-    kind: "small",
-    tag: "p",
-    name: "p",
-    text: "Row 9",
-    detail: "p 10px: Row\n  9",
-    severity: -10,
+  expect(compared).toMatchObject({ ...listed, found: { length: 25 } });
+  const problem = (
+    kind: string,
+    tag: string,
+    text: string,
+    detail: string,
+  ) => ({
+    kind,
+    tag,
+    name: tag,
+    text,
+    detail,
+    measure: 0,
   });
+  const found = {
+    10: {
+      ...problem("wide", "img", "By alt", "img reaches 500 px"),
+      measure: 500,
+    },
+    11: {
+      ...problem("wide", "svg", "By aria-label", "svg reaches 500 px"),
+      measure: 500,
+    },
+    21: {
+      ...problem("small", "p", "Row 9", "p 10px: Row\n  9"),
+      measure: 10,
+    },
+    22: problem("wraps", "a", "Sign up", "Sign up"),
+    23: problem(
+      "scroller",
+      "div",
+      "A long first cell A long first cell A lo",
+      "div 600/200",
+    ),
+    24: problem("region", "section", "Prices", "section wraps div"),
+  };
+  for (const [index, expected] of Object.entries(found)) {
+    expect(compared).toHaveProperty(["found", index], expected);
+  }
+});
+
+test("a page that answers with an error or does not load exits 3", async () => {
+  const failed = [
+    [{ status: 404 }, "the page answered with the error 404"],
+    [{ status: 500 }, "the page answered with the error 500"],
+    [
+      { status: 0, url: "chrome-error://chromewebdata/" },
+      "the page did not load",
+    ],
+  ] as const;
+  for (const [sizes, reason] of failed) {
+    const plain = await check({ ...CLEAN, ...sizes });
+    const page = await compare([], [], { now: sizes });
+    const baseline = await compare([], [], { before: sizes });
+    for (const run of [plain, page, baseline]) {
+      expect(run.code).toBe(3);
+      expect(run.out).toBe("");
+    }
+    expect(plain.err).toBe(`page_check stopped: ${reason}\n`);
+    expect(page.err).toBe(`page_check stopped: ${reason}\n`);
+    expect(baseline.err).toBe(`page_check stopped: baseline: ${reason}\n`);
+  }
+  const fine = await check({ ...CLEAN, status: 200 });
+  expect(fine.code).toBe(0);
+});
+
+test("a comparison names where a redirect led, without its query", async () => {
+  const branch = "https://branch.example.test/";
+  const run = await compare([], [], {
+    before: { url: "https://login.example.test/start?token=abc#x" },
+    now: { url: branch },
+  });
+  expect(run.out).toStartWith(
+    "note: the baseline was redirected and measured at https://login.example.test/start\n390 px: ",
+  );
+  const page = await compare([], [], {
+    before: { url: `${BASELINE}/` },
+    now: { url: `${branch}login` },
+  });
+  expect(page.out).toStartWith(
+    `note: the page was redirected and measured at ${branch}login\n390 px: `,
+  );
+  const direct = await compare([], [], {
+    before: { url: `${BASELINE}/` },
+    now: { url: branch },
+  });
+  expect(direct.out).toStartWith("390 px: ");
+});
+
+test("a comparison of a page with itself says so", async () => {
+  const file = path.join(folder, "a page.html");
+  fs.writeFileSync(file, "<p>x</p>");
+  const m = {
+    ...CLEAN,
+    scrollers: [],
+    found: [],
+    url: "file:///a%20page.html",
+  };
+  const run = await check(
+    m,
+    ["--widths", "390", "--height", "700", "--baseline", file, file],
+    { baseline: m },
+  );
+  expect(run.code).toBe(0);
+  expect(run.out).toStartWith(
+    "note: the baseline and the page are the same address, so this compares the page with itself\n390 px: ",
+  );
+  // Both pages are opened by their file URL and measured at the height that was asked for.
+  const opened = run.commands.filter(([command]) => command === "open");
+  expect(opened).toHaveLength(2);
+  expect(opened[0]?.[1]).toMatch(/^file:\/\/\/.*\/a%20page\.html$/);
+  expect(opened[1]).toEqual(opened[0]);
+  const viewports = run.commands.filter(([command]) => command === "set");
+  expect(viewports).toEqual([
+    ["set", "viewport", "390", "700"],
+    ["set", "viewport", "390", "700"],
+  ]);
 });
 
 test("a comparison lists 8 problems of a kind and counts the rest", async () => {
@@ -496,7 +791,15 @@ test("a comparison lists 8 problems of a kind and counts the rest", async () => 
   const run = await compare([], [...many, wraps("Sign up")]);
   expect(run.out).toContain("11 new, 0 worse, 0 old;");
   expect(run.out).toEndWith(
-    "  new: small text: p 9px: Row 7\n  new: 2 more like the last\n  new: wraps: Sign up\n",
+    "  new: small text: p 9px: Row 7\n  new: 2 more like the last\n  new: wraps: a.nav: Sign up\n",
+  );
+  // The one that differs from the baseline stays in sight.
+  const guess = await compare(
+    [...many, small("Terms", 10)],
+    [...many, small("Terms", 10, "p.legal")],
+  );
+  expect(guess.out).toContain(
+    "  old: small text: p.legal 10px: Terms (baseline: p 10px: Terms)\n",
   );
 });
 

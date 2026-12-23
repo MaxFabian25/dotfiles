@@ -22,6 +22,8 @@ import {
   tail,
   truthy,
 } from "../lib/page-format.ts";
+import { judgeFindings, stableName } from "../lib/page-compare.ts";
+import type { Finding } from "../lib/page-compare.ts";
 import { composeSheet, readPpm, writePng } from "../lib/page-image.ts";
 
 export const DESCRIPTION = `Check a web page's layout at set widths with agent-browser, in a session of its own.
@@ -32,13 +34,18 @@ focusable \`role="region"\` wrapper instead of being focusable themselves, the c
 visible text below --min-text pixels, and elements matching --nowrap that wrap onto a second line. With --pdf it
 also prints the page to PDF, counts its pages, and draws a contact sheet of them; with --shots it saves a
 full-page screenshot per width. It closes its session when done. Exit status 1 means a problem was found, 3 that
-agent-browser failed.
+agent-browser failed, or that the page did not load or answered with an error such as 404.
 
 With --baseline it first measures the page as it was before a change, and marks each problem as new, worse or old.
-Exit status 1 then means a new or worse problem. A problem is old when the baseline has one of the same kind, at the
-same width, on the same tag with the same first 40 characters of text; an element without text is known by its id or
-classes instead, apart from their numbers. Each baseline problem accounts for one problem at most. Worse means a
-smaller text or a page that scrolls further sideways.
+Exit status 1 then means a new or worse problem. It pairs each problem with at most one of the baseline's, of the same
+kind and at the same width, and calls one without a partner new. The pairs that share the tag, the first 40 characters
+of text, and the id or classes go first, then those that share an id without digits, then those that share the tag and
+text alone. An element without text is known by its id or classes instead, where any two parts that hold a digit count
+as equal, so #chart1 and #map2 can pair. When the two sides of a pair differ, the line ends with the baseline's
+version: look there whether it is the same element. Worse means a text more than 0.1 px smaller, a page that scrolls
+more than 1 px further sideways, or an element that reaches further to the right than before by more than a tenth of
+the viewport's width. When a change fixes one element and breaks another that looks the same in these lines, the
+broken one counts as old.
 
 Look at the contact sheet or one screenshot per revision instead of many separate captures.
 `;
@@ -100,9 +107,9 @@ export const MEASURE =
   const scrollers = all.filter(el => /(auto|scroll)/.test(getComputedStyle(el).overflowX)
     && el.scrollWidth > el.clientWidth + 1);
   const found = __COMPARE__ ? [] : undefined;
-  const note = (kind, el, detail, severity = 0) => {
+  const note = (kind, el, detail, measure = 0) => {
     const text = el.textContent.trim() || el.getAttribute('alt') || el.getAttribute('aria-label') || '';
-    found?.push({kind, tag: el.tagName.toLowerCase(), name: name(el), detail, severity,
+    found?.push({kind, tag: el.tagName.toLowerCase(), name: name(el), detail, measure,
       text: text.replace(/\s+/g, ' ').trim().slice(0, 40)});
     return detail;
   };
@@ -112,7 +119,7 @@ export const MEASURE =
     if (!box.width || box.right <= vw + 1 || scrollers.some(s => s !== el && s.contains(el))) continue;
     const detail = note('wide', el, ` +
   "`${name(el)} reaches ${Math.round(box.right)} px`" +
-  String.raw`);
+  String.raw`, Math.round(box.right));
     if (wide.length < 8) wide.push(detail);
   }
   const small = [];
@@ -125,7 +132,7 @@ export const MEASURE =
       smallCount += 1;
       const detail = note('small', el, ` +
   "`${name(el)} ${size}px: ${el.textContent.trim().slice(0, 40)}`" +
-  String.raw`, -size);
+  String.raw`, size);
       if (small.length < 5) small.push(detail);
     }
   }
@@ -150,7 +157,8 @@ export const MEASURE =
   String.raw`);
     });
   return {innerWidth: vw, scrollWidth: doc.scrollWidth, height: doc.scrollHeight, wide, smallCount, small, wrapped,
-          unfocusableScrollers, regionWrapsScroller, found,
+          unfocusableScrollers, regionWrapsScroller, found, url: location.href,
+          status: performance.getEntriesByType('navigation')[0]?.responseStatus,
           scrollers: scrollers.map(s => ` +
   "`${name(s)} ${s.scrollWidth}/${s.clientWidth}`" +
   String.raw`)};
@@ -181,62 +189,25 @@ const decodeFound = Schema.decodeUnknownEffect(
       name: Schema.String,
       text: Schema.String,
       detail: Schema.String,
-      severity: Schema.Finite,
+      measure: Schema.Finite,
     }),
   ),
   { onExcessProperty: "error" },
 );
-
-interface Finding {
-  readonly kind: string;
-  readonly key: string; // the same before and after a change for the same problem
-  readonly severity: number; // higher is worse, and 0 where a problem has no degree
-  readonly line: string;
-}
-
-// An element's id or classes with each part that holds a digit blanked, since builds and frameworks number those anew.
-const stableName = (name: string) =>
-  name.replace(/[a-z0-9]*\d[a-z0-9]*/gi, "0");
-
-// Pairs each problem with at most one of the baseline's, so that one more of an old kind still counts as new.
-const compareFindings = (
-  baseline: ReadonlyArray<Finding>,
-  current: ReadonlyArray<Finding>,
-) => {
-  const left = baseline.toSorted((a, b) => a.severity - b.severity);
-  const take = (matches: (candidate: Finding) => boolean) => {
-    const index = left.findIndex(matches);
-    return index !== -1 && left.splice(index, 1).length === 1;
-  };
-  const old = new Set(
-    current.filter((finding) =>
-      take(
-        ({ key, severity }) =>
-          key === finding.key && severity >= finding.severity,
-      ),
-    ),
-  );
-  const rest = current.filter((finding) => !old.has(finding));
-  const worse = new Set(
-    rest.filter((finding) => take(({ key }) => key === finding.key)),
-  );
-  return {
-    new: rest.filter((finding) => !worse.has(finding)),
-    worse: [...worse],
-    old: [...old],
-  };
-};
 
 // The problems of the page as a whole.
 const pageFindings = (m: unknown, w: number): Array<Finding> => {
   const findings: Array<Finding> = [];
   const inner = field(m, "innerWidth");
   if (inner !== w) {
+    const line = `viewport is ${pyStr(inner)} px, not ${String(w)}`;
     findings.push({
       kind: "viewport",
       key: "viewport",
-      severity: 0,
-      line: `viewport is ${pyStr(inner)} px, not ${String(w)}`,
+      name: "",
+      measure: 0,
+      line,
+      detail: line,
     });
   }
   const scrollWidth = field(m, "scrollWidth") ?? 0;
@@ -246,11 +217,14 @@ const pageFindings = (m: unknown, w: number): Array<Finding> => {
     Predicate.isNumber(innerWidth) &&
     scrollWidth > innerWidth
   ) {
+    const detail = `scrollWidth ${pyStr(scrollWidth)} px`;
     findings.push({
       kind: "scroll",
       key: "scroll",
-      severity: scrollWidth,
-      line: `page scrolls sideways: scrollWidth ${pyStr(scrollWidth)} px`,
+      name: "",
+      measure: scrollWidth,
+      line: `page scrolls sideways: ${detail}`,
+      detail,
     });
   }
   return findings;
@@ -266,21 +240,28 @@ const allFindings = Effect.fnUntraced(function* (m: unknown, w: number) {
   );
   return [
     ...pageFindings(m, w),
-    ...found.map(({ kind, tag, name, text, detail, severity }): Finding => ({
-      kind,
-      key: JSON.stringify([
+    ...found.map(({ kind, tag, name, text, measure, ...rest }): Finding => {
+      // A plain check prints wrapped labels without their element, and the other kinds but small text without theirs.
+      const detail =
+        kind === "wraps"
+          ? `${name}: ${rest.detail}`
+          : kind === "small" || text === ""
+            ? rest.detail
+            : `${rest.detail}: ${text}`;
+      return {
         kind,
-        tag,
-        text,
-        text === "" ? stableName(name.slice(tag.length)) : "",
-      ]),
-      severity,
-      // The details of the other two kinds hold the text already.
-      line:
-        text === "" || kind === "small" || kind === "wraps"
-          ? `${LABELS[kind]}: ${detail}`
-          : `${LABELS[kind]}: ${detail}: ${text}`,
-    })),
+        key: JSON.stringify([
+          kind,
+          tag,
+          text,
+          text === "" ? stableName(name.slice(tag.length)) : "",
+        ]),
+        name,
+        measure,
+        line: `${LABELS[kind]}: ${detail}`,
+        detail,
+      };
+    }),
   ];
 });
 
@@ -330,19 +311,27 @@ const LISTED = 8; // lines per kind of problem
 const comparisonReport = (
   before: Measured,
   current: ReadonlyArray<Finding>,
+  w: number,
 ): Report => {
-  const compared = compareFindings(before.findings, current);
-  const statuses = ["new", "worse", "old"] as const;
-  const counts = statuses.map(
-    (status) => `${String(compared[status].length)} ${status}`,
+  const judged = judgeFindings(before.findings, current, w);
+  const byStatus = (["new", "worse", "old"] as const).map(
+    (status) =>
+      [status, judged.filter((problem) => problem.status === status)] as const,
+  );
+  const counts = byStatus.map(
+    ([status, group]) => `${String(group.length)} ${status}`,
   );
   return {
-    problems: compared.new.length + compared.worse.length,
+    problems: judged.filter(({ status }) => status !== "old").length,
     summary: `${counts.join(", ")}; baseline: ${sizeText(before.m)}, ${String(before.findings.length)} problems`,
-    lines: statuses.flatMap((status) =>
-      [...Map.groupBy(compared[status], ({ kind }) => kind).values()].flatMap(
+    lines: byStatus.flatMap(([status, problems]) =>
+      [...Map.groupBy(problems, ({ kind }) => kind).values()].flatMap(
         (group) => [
-          ...group.slice(0, LISTED).map(({ line }) => `${status}: ${line}`),
+          // Those that differ from the baseline first, so that the cut hides the certain ones.
+          ...group
+            .toSorted((a, b) => Number(b.differs) - Number(a.differs))
+            .slice(0, LISTED)
+            .map(({ line }) => `${status}: ${line}`),
           ...(group.length > LISTED
             ? [`${status}: ${String(group.length - LISTED)} more like the last`]
             : []),
@@ -350,6 +339,48 @@ const comparisonReport = (
       ),
     ),
   };
+};
+
+// An address without its query, which can hold a sign-in's tokens.
+const place = (address: string) => {
+  const { protocol, host, pathname } = new URL(address);
+  return `${protocol}//${host}${pathname}`;
+};
+
+// Where the page ended up, when that isn't the address that was opened. agent-browser adds a missing scheme itself.
+const redirected = (opened: string, m: unknown): string | undefined => {
+  const final = pyStr(field(m, "url") ?? "");
+  const same =
+    !URL.canParse(final) ||
+    final.startsWith("file:") ||
+    [opened, `http://${opened}`, `https://${opened}`].some(
+      (address) => URL.canParse(address) && place(address) === place(final),
+    );
+  return same ? undefined : place(final);
+};
+
+// What a reader has to know about the two addresses before trusting the comparison.
+const addressNotes = (
+  baseline: { readonly opened: string; readonly m: unknown },
+  page: { readonly opened: string; readonly m: unknown },
+) => {
+  const moved = [
+    ["baseline", redirected(baseline.opened, baseline.m)],
+    ["page", redirected(page.opened, page.m)],
+  ] as const;
+  const final = field(page.m, "url");
+  return [
+    ...moved.flatMap(([side, address]) =>
+      address === undefined
+        ? []
+        : [`note: the ${side} was redirected and measured at ${address}`],
+    ),
+    ...(final !== undefined && final === field(baseline.m, "url")
+      ? [
+          "note: the baseline and the page are the same address, so this compares the page with itself",
+        ]
+      : []),
+  ];
 };
 
 // The command line as Python's subprocess wrote it in an error.
@@ -410,7 +441,15 @@ const measureAt = Effect.fnUntraced(function* (
   yield* ab(["reload"]);
   yield* ab(["wait", "--load", "load"]);
   const evaluated = field(yield* ab(["eval", "--stdin"], script), "result");
-  return truthy(evaluated) ? evaluated : {};
+  const m = truthy(evaluated) ? evaluated : {};
+  const status = field(m, "status");
+  if (Predicate.isNumber(status) && status >= 400) {
+    return yield* fail(`the page answered with the error ${String(status)}`);
+  }
+  if (pyStr(field(m, "url") ?? "").startsWith("chrome-error:")) {
+    return yield* fail("the page did not load");
+  }
+  return m;
 });
 
 const newSession = Effect.map(
@@ -586,10 +625,19 @@ export const main = (argv: ReadonlyArray<string>) =>
         for (const w of widths) {
           const m = yield* measureAt(ab, w, height, script);
           const earlier = before?.get(w);
+          if (earlier !== undefined && w === widths[0]) {
+            const notes = addressNotes(
+              { opened: pageUrl(baseline ?? ""), m: earlier.m },
+              { opened: url, m },
+            );
+            for (const note of notes) {
+              yield* stdio.out(`${note}\n`);
+            }
+          }
           const report =
             earlier === undefined
               ? plainReport(m, w, minText)
-              : comparisonReport(earlier, yield* allFindings(m, w));
+              : comparisonReport(earlier, yield* allFindings(m, w), w);
           problems += report.problems;
           yield* stdio.out(
             `${String(w)} px: ${sizeText(m)}, ${report.summary}\n`,
