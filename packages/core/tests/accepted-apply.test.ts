@@ -2132,6 +2132,18 @@ describe("a hand-edited file", () => {
   });
 });
 
+// The folder that Claude Code's install record names for the kit.
+const installPath = (record: string) =>
+  String(
+    field(
+      JSON.parse(read(record)),
+      "plugins",
+      "kit@personal-collections",
+      0,
+      "installPath",
+    ),
+  );
+
 // The kit released to Claude Code alone, which runs its release from 1.0.0 in its cache as `claude plugin install`
 // leaves it, the install record naming that folder (test_accepted_installations.py's _claude_kit and claude_install).
 // The builder gives the release as that test's build_claude does, a copy of the Codex build. Gives the owner's apply
@@ -2140,10 +2152,13 @@ function claudeKit(
   f: Fixture,
   installed = "1.0.0",
   native?: () => void,
+  recorded = true,
 ): {
   readonly apply: () => void;
   readonly loaded: string;
   readonly record: string;
+  // The folders a sync of a release with other notes would move to its backup.
+  readonly moved: () => ReadonlyArray<string>;
 } {
   const roots = f.roots;
   const pkg: Package = {
@@ -2228,16 +2243,18 @@ function claudeKit(
     JSON.stringify(
       {
         version: 2,
-        plugins: {
-          [plugin]: [
-            {
-              scope: "user",
-              installPath: loaded,
-              version: "1.0.0",
-              installedAt: "2026-11-14T08:00:00.000Z",
-            },
-          ],
-        },
+        plugins: recorded
+          ? {
+              [plugin]: [
+                {
+                  scope: "user",
+                  installPath: loaded,
+                  version: "1.0.0",
+                  installedAt: "2026-11-14T08:00:00.000Z",
+                },
+              ],
+            }
+          : {},
       },
       null,
       2,
@@ -2247,7 +2264,9 @@ function claudeKit(
   const facts = new Map<string, Fact>(projectClaude(projected));
   const details = new Map<string, Detail>();
   for (const [id, fact] of facts) {
-    if (fact.key.surface === "plugin") {
+    if (!recorded) {
+      facts.delete(id);
+    } else if (fact.key.surface === "plugin") {
       facts.set(id, {
         ...fact,
         value: FactValue.PluginValue({
@@ -2289,6 +2308,24 @@ function claudeKit(
     ...f.device,
     hosts: [{ host: "claude" as const, cli: ["claude"] }],
   };
+  // Claude Code runs the plugin from the folder that its record names now.
+  const observe = () => {
+    for (const [id, detail] of details) {
+      if (Detail.$is("InstallDetail")(detail)) {
+        details.set(
+          id,
+          Detail.InstallDetail({ ...detail, root: installPath(record) }),
+        );
+      }
+    }
+    return { claude: observation };
+  };
+  const moved = () =>
+    new AcceptedInstallations({ ...projected, noteRules: [] }, device, {
+      configurations: false,
+    })
+      .editedFolders(observe())
+      .map((edit) => edit.artifact.current);
   const apply = () => {
     const writes = new AcceptedApply(
       new AcceptedInstallations(projected, device, { configurations: false }),
@@ -2300,10 +2337,7 @@ function claudeKit(
     );
     try {
       const prepared = writes.admit(
-        writes.draft(
-          { claude: observation },
-          new ClaudeBuilder(setup, roots, roots.engine),
-        ),
+        writes.draft(observe(), new ClaudeBuilder(setup, roots, roots.engine)),
       );
       for (const token of prepared.artifacts) {
         writes.apply(token, new Files(path.join(f.dir, "backup")), native);
@@ -2312,7 +2346,7 @@ function claudeKit(
       writes.close();
     }
   };
-  return { apply, loaded, record };
+  return { apply, loaded, record, moved };
 }
 
 describe("a Claude Code plugin", () => {
@@ -2360,7 +2394,7 @@ describe("a Claude Code plugin", () => {
     return kit;
   };
 
-  test.each(["1.0.0", "1.0.0-0a025ec878cf"])(
+  test.each(["1.0.0", "1.0.0-0a025ec878cf", "0a025ec878cf"])(
     "is accepted from the folder %s, where its update put the release",
     (name) => {
       const f = fixture({ plugin: false });
@@ -2379,15 +2413,172 @@ describe("a Claude Code plugin", () => {
     },
   );
 
-  test.each([
-    ["1.0.0-other", undefined],
-    ["1.0.1-0a025ec878cf", undefined],
-    ["1.0.0-0a025ec878cf", "not in the release"],
-  ])("is refused from the folder %s with the extra file %s", (name, edit) => {
+  test("is refused from a folder that holds more than the release", () => {
     const f = fixture({ plugin: false });
-    const { apply, record } = updated(f, name, edit);
+    const { apply, record } = updated(f, "1.0.0-0a025ec878cf", "extra");
     expect(apply).toThrow("Unknown native output preserved");
-    expect(read(record)).toContain(name);
+    expect(read(record)).toContain("1.0.0-0a025ec878cf");
+  });
+
+  test("is refused from another plugin's folder, although that holds the release", () => {
+    const f = fixture({ plugin: false });
+    const { apply, record } = updated(f, "../other/1.0.0");
+    expect(apply).toThrow("Unknown native output preserved");
+    expect(read(record)).toContain(path.join("other", "1.0.0"));
+  });
+
+  test("is refused when its record doesn't name the folder that holds the release", () => {
+    const f = fixture({ plugin: false });
+    const kit = claudeKit(f, "0.9.0", () => {
+      fs.cpSync(f.kitSource, path.join(path.dirname(kit.loaded), "1.0.0"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        kit.record,
+        read(kit.record).replace(
+          JSON.stringify(kit.loaded),
+          JSON.stringify(path.join(f.dir, "elsewhere", "1.0.0")),
+        ),
+      );
+    });
+    expect(kit.apply).toThrow("install record does not name");
+  });
+
+  test("is refused when its record holds two user entries", () => {
+    const f = fixture({ plugin: false });
+    const { apply, record } = claudeKit(f);
+    const entry = field(
+      JSON.parse(read(record)),
+      "plugins",
+      "kit@personal-collections",
+      0,
+    );
+    const before = JSON.stringify({
+      version: 2,
+      plugins: { "kit@personal-collections": [entry, entry] },
+    });
+    fs.writeFileSync(record, before);
+    expect(apply).toThrow("install record does not name");
+    expect(read(record)).toBe(before);
+  });
+
+  // The one copy a sync made of a plugin folder, which its warning names.
+  const copied = (f: Fixture, folder: string) => {
+    const [line = "", ...more] = f.warnings.filter((text) =>
+      text.startsWith("Plugin folder copied to the backup"),
+    );
+    expect(more).toEqual([]);
+    const [, copy = "", from] =
+      / replaces it: (.+) holds what (.+) holds$/u.exec(line) ?? [];
+    expect(from).toBe(folder);
+    return copy;
+  };
+
+  test("whose loaded folder was edited gets the release beside it, and the edit stays there and in the backup", () => {
+    const f = fixture({ plugin: false });
+    const { apply, loaded, record } = claudeKit(f);
+    write(path.join(loaded, "hand.txt"), "Mine.\n");
+    write(path.join(loaded, ".in_use", "123"), "");
+    const edited = f.roots.treeDigestSync(loaded);
+    apply();
+    expect(f.roots.treeDigestSync(loaded)).toBe(edited);
+    const copy = copied(f, loaded);
+    expect(read(path.join(copy, "hand.txt"))).toBe("Mine.\n");
+    expect(fs.existsSync(path.join(copy, ".in_use"))).toBe(false);
+    expect(path.basename(installPath(record))).toStartWith("1.0.0-notes.");
+    expect(fs.existsSync(path.join(installPath(record), "hand.txt"))).toBe(
+      false,
+    );
+  });
+
+  test("whose accepted folder was edited gets a new one, and the next sync changes nothing", () => {
+    const f = fixture({ plugin: false });
+    const { apply, record, moved } = claudeKit(f);
+    apply();
+    const accepted = installPath(record);
+    write(path.join(accepted, "hand.txt"), "Mine.\n");
+    expect(moved()).toEqual([]);
+    apply();
+    const next = installPath(record);
+    expect(next).not.toBe(accepted);
+    expect(fs.existsSync(path.join(next, "hand.txt"))).toBe(false);
+    expect(read(path.join(accepted, "hand.txt"))).toBe("Mine.\n");
+    expect(read(path.join(copied(f, accepted), "hand.txt"))).toBe("Mine.\n");
+    apply();
+    expect(installPath(record)).toBe(next);
+    expect(fs.readdirSync(path.dirname(next))).toHaveLength(3);
+  });
+
+  test("whose edited folder changes while it is copied stops the sync, and its record stays", () => {
+    const f = fixture({ plugin: false });
+    const { apply, loaded, record } = claudeKit(f);
+    write(path.join(loaded, "hand.txt"), "Mine.\n");
+    const before = read(record);
+    const copy = fs.cpSync;
+    const spy = spyOn(fs, "cpSync").mockImplementation((from, to, options) => {
+      if (from === path.join(loaded, "hand.txt")) {
+        write(from, "Mine, and more.\n");
+      }
+      copy(from, to, options);
+    });
+    try {
+      expect(apply).toThrow("Content changed before backup");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(read(record)).toBe(before);
+    expect(f.warnings).toEqual([]);
+  });
+
+  test("whose record names a release that no sync accepted moves on to the new one, with that folder in the backup", () => {
+    const f = fixture({ plugin: false });
+    const kit = updated(f, "1.0.0-0a025ec878cf");
+    write(path.join(kit.loaded, "older.txt"), "Another release.\n");
+    kit.apply();
+    expect(read(path.join(kit.loaded, "older.txt"))).toBe("Another release.\n");
+    expect(read(path.join(copied(f, kit.loaded), "older.txt"))).toBe(
+      "Another release.\n",
+    );
+  });
+
+  test("that was uninstalled is installed again over another release's folder, which goes to the backup", () => {
+    const f = fixture({ plugin: false });
+    const kit = claudeKit(
+      f,
+      "1.0.0",
+      () => {
+        fs.rmSync(kit.loaded, { recursive: true });
+        fs.cpSync(f.kitSource, kit.loaded, { recursive: true });
+        fs.writeFileSync(
+          kit.record,
+          JSON.stringify({
+            version: 2,
+            plugins: {
+              "kit@personal-collections": [
+                { scope: "user", installPath: kit.loaded, version: "1.0.0" },
+              ],
+            },
+          }),
+        );
+      },
+      false,
+    );
+    write(path.join(kit.loaded, "older.txt"), "Another release.\n");
+    kit.apply();
+    expect(fs.existsSync(path.join(kit.loaded, "older.txt"))).toBe(false);
+    expect(read(path.join(copied(f, kit.loaded), "older.txt"))).toBe(
+      "Another release.\n",
+    );
+  });
+
+  test("stops the sync when its folder holds a node_modules folder", () => {
+    const f = fixture({ plugin: false });
+    const { apply, loaded, record } = claudeKit(f);
+    const before = read(record);
+    write(path.join(loaded, "node_modules", "x.js"), "x\n");
+    expect(apply).toThrow("Unverified existing content preserved");
+    expect(read(record)).toBe(before);
+    expect(f.warnings).toEqual([]);
   });
 });
 

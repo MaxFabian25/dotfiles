@@ -52,8 +52,19 @@ which a session loses its folder:
   plugin without an overlay moves to its installed release instead. A plugin of `codex-aligned` comes back whole,
   because its overlay is part of the build that the marketplace names.
 - **The session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to its backup.
-- **Someone edited the folder that the app loads,** on Codex or Claude Code. An apply moves that folder to its backup, as
+- **Someone edited the folder that Codex loads.** An apply moves that folder to its backup, as
   [Inspect a device](../../README.md#inspect-a-device) says.
+- **Someone uninstalled the plugin from Claude Code by hand.** The next sync runs `claude plugin install`, which writes
+  the release into `<version>`, also while a session still reads an older release there.
+
+On Claude Code, a sync goes on from a folder that it can't account for: one edited by hand, or a release that an
+interrupted sync or a hand-run `claude plugin update` left. It first copies the folder to its backup, reads the copy
+back, and prints `Plugin folder copied to the backup before the release replaces it:` with both paths. Then it writes
+the release beside the folder, which stays for the sessions that run from it. After a reload, a session can load an
+edited `<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync.
+
+Claude Code names the folder that it installs a release into, and the sync takes the name from Claude Code's record. It
+accepts the folder only beside the plugin's other version folders and only with the bytes of the reviewed release.
 
 A rerun that finds the app loading a folder with the reviewed bytes writes no folder. A copied installation whose
 name carries the digest of the bytes it holds counts as the sync's own unedited output, so a sync that stopped

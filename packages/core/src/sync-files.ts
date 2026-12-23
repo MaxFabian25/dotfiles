@@ -190,6 +190,26 @@ export class Files {
     return copy;
   }
 
+  /** Copy a folder to the given place under `copied` in the backup folder, without the names at its top that keep
+   * refuses. Returns the copy's path, and leaves it to the caller to compare what it holds. */
+  copyFolderSync(
+    source: string,
+    place: string,
+    keep: (name: string) => boolean,
+  ): string {
+    const copy = path.join(this.backup, "copied", place);
+    fs.mkdirSync(path.dirname(this.backup), { recursive: true });
+    fs.mkdirSync(copy, { recursive: true, mode: 0o700 });
+    for (const name of fs.readdirSync(source).filter(keep)) {
+      fs.cpSync(path.join(source, name), path.join(copy, name), {
+        recursive: true,
+        errorOnExist: true,
+        force: false,
+      });
+    }
+    return copy;
+  }
+
   private writeReceipt(): void {
     const receipt: Record<string, { existed: boolean; backup: string | null }> =
       {};
