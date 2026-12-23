@@ -1340,6 +1340,26 @@ describe.skipIf(!LISTS_SOCKETS)("ending the broker", () => {
       other.close();
     }));
 
+  test("a stop at the same time as another script ends with it off", () =>
+    connected(async (chrome, env) => {
+      const insert = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          path.join(path.dirname(BROKER), "cdp_insert_text.mjs"),
+          "--url-prefix",
+          "https://example.com/",
+          "--field",
+          "x",
+          "--profile",
+          path.dirname(chrome.portFile),
+        ],
+        { stdin: new Blob(["text"]), stdout: "ignore", stderr: "ignore" },
+      );
+      await Promise.all([spawnBrokerAsync(["stop"], { env }), insert.exited]);
+      expect(chrome.savedOn()).toBe(false);
+    }));
+
   test("a setting that is still on makes stop exit 5", () =>
     connected(async (chrome, env) => {
       fs.writeFileSync(

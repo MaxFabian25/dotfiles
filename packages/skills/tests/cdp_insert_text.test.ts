@@ -237,6 +237,17 @@ test.skipIf(!LISTS_SOCKETS)(
   },
 );
 
+test("exits 5 when the text is in and the setting could not be read back as off", async () => {
+  fs.writeFileSync(path.join(profile, "Local State"), "{");
+  const run = await insert(
+    { targets: [TAB], focus: "focused", keeps: true },
+    "x",
+  );
+  expect(run.code).toBe(5);
+  expect(run.out).toEndWith("field holds the text: True\n");
+  expect(run.err).toContain("remote debugging is STILL ON: ");
+});
+
 test("needs text on standard input", async () => {
   const run = await insert(
     { targets: [TAB], focus: "focused", keeps: true },

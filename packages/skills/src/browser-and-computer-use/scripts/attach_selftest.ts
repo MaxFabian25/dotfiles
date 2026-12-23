@@ -21,9 +21,11 @@ appeared, and only attaches to a real Chrome showed it.
 It makes a folder under ~/.local/state with a Chrome profile that has remote debugging switched on, starts the
 installed Chrome on it as a systemd user unit, readable by accessibility tools as approve_attach.mjs needs, and N
 times runs \`ab_session.mjs attach --approve\` and \`close\` and reads the setting back. Then it attaches two sessions
-and checks that the first close leaves the setting on and the second switches it off. The user's own Chrome and profile are never touched, but a Chrome window opens on their desktop for the run. --new-tab
-starts Chrome on its New Tab page, which agent-browser's tab list leaves out. It stops that Chrome and removes
-the folder, and exits 0 when every attach worked and every read of the setting was right.`;
+and checks that the first close leaves the setting on and the second switches it off, that two closes at once switch
+it off, and that an attach whose prompt gets a Cancel exits 6. The user's own Chrome and profile are never touched,
+but a Chrome window opens on their desktop for the run. --new-tab starts Chrome on its New Tab page, which
+agent-browser's tab list leaves out. It stops that Chrome and removes the folder, and exits 0 when every step went
+as expected.`;
 
 const USAGE = `usage: attach_selftest.mjs [-h] [--cycles CYCLES] [--new-tab]
                            [--scripts SCRIPTS]
@@ -54,6 +56,7 @@ const CLOSE_LIMIT = Duration.seconds(60);
 // remote_debugging.mjs status: the setting is off, or on while a connection is open
 const OFF = 0;
 const IN_USE = 3;
+const REFUSED = 6; // ab_session.mjs attach, after a Cancel
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -326,30 +329,105 @@ export const main = (
       return failed === undefined && left === undefined;
     });
 
-    const pair = Effect.gen(function* () {
-      const pid = yield* startChrome;
-      const [first, second] = [`${tag}-first`, `${tag}-second`];
-      const steps: ReadonlyArray<
+    // Runs steps on a fresh Chrome up to the first that fails, and says how it went.
+    const story = Effect.fnUntraced(function* (
+      title: string,
+      went: string,
+      steps: (
+        pid: number,
+      ) => ReadonlyArray<
         readonly [string, Effect.Effect<string | undefined, string>]
-      > = [
+      >,
+    ) {
+      for (const [what, step] of steps(yield* startChrome)) {
+        const status = yield* step;
+        if (status !== undefined) {
+          yield* stdio.out(`${title}: FAILED at ${what} (${status})\n`);
+          yield* stopChrome;
+          return false;
+        }
+      }
+      yield* stdio.out(`${title}: ok, ${went}\n`);
+      yield* stopChrome;
+      return true;
+    });
+    const [first, second] = [`${tag}-first`, `${tag}-second`];
+
+    const inOrder = story(
+      "two sessions",
+      "on until the second closed, then off",
+      (pid) => [
         ["first attach", attach(pid, first)],
         ["second attach", attach(pid, second)],
         ["close of the first", close(first)],
         ["remote debugging still on for the second", reads(IN_USE)],
         ["close of the second", close(second)],
         ["remote debugging off", reads(OFF)],
-      ];
-      for (const [what, step] of steps) {
-        const status = yield* step;
-        if (status !== undefined) {
-          yield* stdio.out(`two sessions: FAILED at ${what} (${status})\n`);
-          return false;
+      ],
+    );
+    const together = story("two closes at once", "off", (pid) => [
+      ["first attach", attach(pid, first)],
+      ["second attach", attach(pid, second)],
+      [
+        "the closes",
+        Effect.map(
+          Effect.all([close(first), close(second)], { concurrency: 2 }),
+          ([one, two]) => one ?? two,
+        ),
+      ],
+      ["remote debugging off", reads(OFF)],
+    ]);
+
+    // Presses Cancel as the user would, again until Chrome takes it.
+    const cancel = (pid: number) =>
+      Effect.gen(function* () {
+        for (;;) {
+          const pressed = yield* run(
+            [
+              ...bunScript(path.join(scripts, `atspi_do${EXTENSION}`)),
+              "--pid",
+              String(pid),
+              "--role",
+              "button",
+              "--name",
+              "^Cancel$",
+              "--action",
+              "press",
+              "--skip-documents",
+            ],
+            environment,
+            CLOSE_LIMIT,
+          );
+          if (Option.contains(pressed.status, 0)) {
+            yield* Effect.sleep(Duration.millis(700));
+          }
+        }
+      });
+    // agent-browser waits 5 seconds for the answer, which a busy machine can miss, so there are three tries.
+    const refused = Effect.gen(function* () {
+      for (const which of ["first", "second", "third"]) {
+        const right = yield* story(
+          `a Cancel, ${which} try`,
+          "the attach exits 6",
+          (pid) => [
+            [
+              "the attach",
+              Effect.raceFirst(
+                expecting(
+                  [...session, "attach", `--direct=${profile}`, first],
+                  ATTACH_LIMIT,
+                  REFUSED,
+                ),
+                cancel(pid),
+              ),
+            ],
+          ],
+        );
+        if (right) {
+          return true;
         }
       }
-      yield* stdio.out(
-        "two sessions: ok, on until the second closed, then off\n",
-      );
-      return true;
+      return false;
     });
 
     const cycle = Effect.gen(function* () {
@@ -357,7 +435,8 @@ export const main = (
       for (let count = 1; count <= cycles; count += 1) {
         worked += (yield* single(count)) ? 1 : 0;
       }
-      return { worked, pair: yield* pair };
+      const stories = [yield* inOrder, yield* together, yield* refused];
+      return { worked, stories: stories.every(Boolean) };
     });
 
     const outcome = yield* Effect.result(cycle).pipe(Effect.ensuring(cleanUp));
@@ -367,7 +446,7 @@ export const main = (
     yield* stdio.out(
       `${String(outcome.success.worked)} of ${String(cycles)} attached and switched off\n`,
     );
-    return outcome.success.worked === cycles && outcome.success.pair ? 0 : 1;
+    return outcome.success.worked === cycles && outcome.success.stories ? 0 : 1;
   });
 
 if (import.meta.main) {

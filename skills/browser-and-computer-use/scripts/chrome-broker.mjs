@@ -825,15 +825,14 @@ class Broker {
 			if (this.state === 'connected') {
 				for (const id of [...this.pages.keys()]) await this.close(id).catch(() => {});
 				for (const context of [...this.contexts.keys()]) await this.dispose(context).catch(() => {});
-			} else {
-				// A connection nobody approved would count as another program's.
-				this.devtools?.close();
 			}
-			const outcome = await switchOffOver(this.portFile, async (...call) => this.call(...call));
-			const devtools = this.devtools;
-			this.devtools = null;
-			this.state = 'disconnected';
-			devtools?.close();
+			const approved = this.state === 'connected';
+			const outcome = await switchOffOver(this.portFile, approved ? async (...call) => this.call(...call) : undefined, () => {
+				const devtools = this.devtools;
+				this.devtools = null;
+				this.state = 'disconnected';
+				devtools?.close();
+			});
 			return { stopped: true, setting: outcome.state, report: sentence(outcome) };
 		})();
 		return this.shuttingDown;

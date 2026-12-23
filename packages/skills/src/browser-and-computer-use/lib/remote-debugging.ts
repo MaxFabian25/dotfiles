@@ -10,10 +10,15 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { Clock, Duration, Effect, Option, Result, Schema } from "effect";
+import { ProcessLock } from "@dotfiles/platform";
 import type { CdpSession } from "@dotfiles/platform";
 import { failStart, Processes } from "../../lib/processes.ts";
 
 export const INSPECT_PAGE = "chrome://inspect/#remote-debugging";
+
+const LOCK = "agents-remote-debugging.lock"; // in the profile folder, so that every script finds the same one
+const TURN_LIMIT = Duration.seconds(60);
+const ENDED_LIMIT = Duration.seconds(5);
 
 const RUN_LIMIT = Duration.seconds(30); // PowerShell took 3 s from WSL
 const PROBE_LIMIT = Duration.seconds(2);
@@ -54,7 +59,9 @@ export type Outcome =
       readonly reason: string;
       // Whether an approved connection is all that was missing.
       readonly unconnected: boolean;
-    };
+    }
+  // Nothing was read, because the browser is not known.
+  | { readonly state: "unknown"; readonly reason: string };
 
 export class DebuggingError extends Schema.TaggedError<
   DebuggingError,
@@ -78,23 +85,45 @@ interface Socket {
   readonly name: string;
 }
 
+// The browsers that agent-browser's --auto-connect looks for, Google Chrome first.
+export const knownProfiles = (
+  home: string,
+  environment: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform,
+): readonly [Profile, ...Array<Profile>] => {
+  const at = (folder: string): Profile =>
+    platform === "darwin"
+      ? {
+          folder: path.join(home, "Library/Application Support", folder),
+          where: "darwin",
+        }
+      : {
+          folder: path.join(
+            environment["XDG_CONFIG_HOME"] ?? path.join(home, ".config"),
+            folder,
+          ),
+          where: "linux",
+        };
+  return platform === "darwin"
+    ? [
+        at("Google/Chrome"),
+        at("Google/Chrome Canary"),
+        at("Chromium"),
+        at("BraveSoftware/Brave-Browser"),
+      ]
+    : [
+        at("google-chrome"),
+        at("google-chrome-unstable"),
+        at("chromium"),
+        at("BraveSoftware/Brave-Browser"),
+      ];
+};
+
 export const defaultProfile = (
   home: string,
   environment: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform,
-): Profile =>
-  platform === "darwin"
-    ? {
-        folder: path.join(home, "Library/Application Support/Google/Chrome"),
-        where: "darwin",
-      }
-    : {
-        folder: path.join(
-          environment["XDG_CONFIG_HOME"] ?? path.join(home, ".config"),
-          "google-chrome",
-        ),
-        where: "linux",
-      };
+): Profile => knownProfiles(home, environment, platform)[0];
 
 // The profile of a folder given by path. WSL reaches Windows' drives under /mnt.
 export const profileAt = (
@@ -166,7 +195,7 @@ export const stored = Effect.fnUntraced(function* (folder: string) {
 });
 
 // Chrome's browser process on this folder: its ID, or true where only its lock shows, or none.
-const holder = (profile: Profile) => {
+export const holder = (profile: Profile) => {
   if (profile.where === "windows") {
     return fs.existsSync(path.join(profile.folder, "lockfile")) || undefined;
   }
@@ -194,6 +223,15 @@ export const address = Effect.fnUntraced(function* (folder: string) {
   const [port = "", route = ""] = text.trim().split(/\r?\n/);
   return /^\d+$/.test(port) ? { port: Number(port), route } : undefined;
 });
+
+// Where a DevTools client connects to that browser.
+export const endpoint = ({
+  port,
+  route,
+}: {
+  readonly port: number;
+  readonly route: string;
+}) => `ws://127.0.0.1:${String(port)}${route}`;
 
 // Whether a new connection gets in. One that is neither taken nor refused in time counts as taken.
 const accepts = (port: number) =>
@@ -386,6 +424,19 @@ export const look = Effect.fnUntraced(function* (profile: Profile) {
   };
 });
 
+// The first of these browsers that takes DevTools connections.
+export const firstServing = Effect.fnUntraced(function* (
+  profiles: ReadonlyArray<Profile>,
+) {
+  for (const profile of profiles) {
+    const seen = yield* Effect.result(look(profile));
+    if (Result.isSuccess(seen) && seen.success.serving) {
+      return profile;
+    }
+  }
+  return undefined;
+});
+
 const SAVED_ON =
   /("remote_debugging"\s*:\s*\{[^{}]*"user-enabled"\s*:\s*)true/g;
 
@@ -481,15 +532,18 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
             "the port stays open, because Chrome was started with a debugging flag",
           );
     }
+    // Any answer but "pressed" means that the page changed nothing, so there is nothing to wait for.
+    const unpressed = Result.isSuccess(answer) && answer.success !== "pressed";
     const deadline =
-      (yield* Clock.currentTimeMillis) + Duration.toMillis(READ_BACK_LIMIT);
+      (yield* Clock.currentTimeMillis) +
+      (unpressed ? 0 : Duration.toMillis(READ_BACK_LIMIT));
     for (;;) {
       const now = yield* stored(profile.folder);
       const open = seen.at !== undefined && (yield* accepts(seen.at.port));
       if (!now && !open) {
         return off("read back as off, and the port refuses connections");
       }
-      if ((yield* Clock.currentTimeMillis) > deadline) {
+      if ((yield* Clock.currentTimeMillis) >= deadline) {
         const said = Result.isSuccess(answer)
           ? `Chrome's page answered "${answer.success}"`
           : answer.failure.message;
@@ -504,6 +558,95 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
       Effect.succeed(on(error.message)),
     ),
   );
+
+// Runs body while no other script switches this Chrome's setting off. The system frees the lock when its holder ends,
+// however that happens.
+export const inTurn = <R>(
+  profile: Profile,
+  body: Effect.Effect<Outcome, DebuggingError, R>,
+) =>
+  Effect.gen(function* () {
+    if (!fs.existsSync(profile.folder)) {
+      return yield* body; // no browser has ever run there, and taking the lock would make the folder
+    }
+    const lock = yield* ProcessLock;
+    const deadline =
+      (yield* Clock.currentTimeMillis) + Duration.toMillis(TURN_LIMIT);
+    for (;;) {
+      const done = yield* lock
+        .withLock(path.join(profile.folder, LOCK), Effect.result(body))
+        .pipe(
+          Effect.asSome,
+          Effect.catchTags({
+            LockHeldError: () => Effect.succeedNone,
+            LockIoError: (error) =>
+              Effect.fail(failed(`could not take the lock: ${error.message}`)),
+          }),
+        );
+      if (Option.isSome(done)) {
+        return yield* Effect.fromResult(done.value);
+      }
+      if ((yield* Clock.currentTimeMillis) > deadline) {
+        return yield* failed(
+          `another script has been switching it off in this Chrome for ${Duration.format(TURN_LIMIT)} and is not done, so this one did not wait longer`,
+        );
+      }
+      yield* Effect.sleep(Duration.millis(100));
+    }
+  }).pipe(Effect.provide(ProcessLock.layer));
+
+export interface Leaving<R = never> extends SwitchOff<R> {
+  // Ends the caller's own connection.
+  readonly end: Effect.Effect<void, never, R>;
+}
+
+// Waits until the system lists none of the caller's connections, because the next script would take one for another
+// task's.
+export const ended = <R>({ profile, own }: SwitchOff<R>) =>
+  Effect.gen(function* () {
+    const deadline =
+      (yield* Clock.currentTimeMillis) + Duration.toMillis(ENDED_LIMIT);
+    while (
+      (yield* look(profile)).connections.some(own) &&
+      (yield* Clock.currentTimeMillis) < deadline
+    ) {
+      yield* Effect.sleep(Duration.millis(100));
+    }
+  }).pipe(Effect.ignore);
+
+// Switches off and ends the caller's connection, for a caller whose turn it is. An approved connection ends last,
+// because the setting goes off over it. One that nobody approved ends first, so that it doesn't count as another
+// task's.
+export const leave = <R = never>(using: Leaving<R>) =>
+  Effect.gen(function* () {
+    if (using.press === undefined) {
+      yield* using.end;
+      yield* ended(using);
+      return yield* switchOff(using);
+    }
+    const outcome = yield* switchOff(using);
+    yield* using.end;
+    if (outcome.state !== "off") {
+      yield* ended(using);
+    }
+    return outcome;
+  });
+
+// What a script does with its connection when it is done. The connection ends also when the turn never comes.
+export const finish = <R = never>(using: Leaving<R>) =>
+  Effect.suspend(() => {
+    let left = false;
+    const end = Effect.suspend(() => {
+      left = true;
+      return using.end;
+    });
+    return inTurn(using.profile, leave({ ...using, end })).pipe(
+      Effect.catchTag("DebuggingError", (error) =>
+        Effect.succeed(on(error.message)),
+      ),
+      Effect.tap(() => (left ? Effect.void : using.end)),
+    );
+  });
 
 export type Call = (
   method: string,
@@ -548,36 +691,49 @@ export const pressOver = Effect.fnUntraced(function* (call: Call) {
     call("Target.attachToTarget", { targetId, flatten: true }),
     attached,
   );
-  for (let left = 50; ; left -= 1) {
-    const answer = yield* Effect.flatMap(
-      call(
-        "Runtime.evaluate",
-        { expression: PRESS, awaitPromise: true, returnByValue: true },
-        sessionId,
-      ),
-      evaluated,
-    );
-    if (answer.result.value !== "loading" || left === 0) {
-      return answer.result.value;
+  // PRESS closes the tab itself once the page has loaded.
+  let loaded = false;
+  return yield* Effect.gen(function* () {
+    for (let left = 50; ; left -= 1) {
+      const { result } = yield* Effect.flatMap(
+        call(
+          "Runtime.evaluate",
+          { expression: PRESS, awaitPromise: true, returnByValue: true },
+          sessionId,
+        ),
+        evaluated,
+      );
+      loaded = result.value !== "loading";
+      if (loaded || left === 0) {
+        return result.value;
+      }
+      yield* Effect.sleep(Duration.millis(100));
     }
-    yield* Effect.sleep(Duration.millis(100));
-  }
+  }).pipe(
+    Effect.ensuring(
+      Effect.suspend(() =>
+        loaded
+          ? Effect.void
+          : Effect.ignore(call("Target.closeTarget", { targetId })),
+      ),
+    ),
+  );
 });
 
 // A connection that this process holds.
 export const mine = ({ pid }: Connection) => pid === process.pid;
 
-// Switches off over a DevTools session that this process holds.
-export const switchOffIn = (profile: Profile, session: CdpSession) =>
-  switchOff({
-    profile,
-    own: mine,
-    press: pressOver((method, params, sessionId) =>
-      Effect.mapError(session.send(method, params, sessionId), (error) =>
-        failed(`${error.method}: ${error.message}`),
-      ),
+// Leaves by a DevTools session that this process holds.
+export const holding = (profile: Profile, session: CdpSession): Leaving => ({
+  profile,
+  own: mine,
+  press: pressOver((method, params, sessionId) =>
+    Effect.mapError(session.send(method, params, sessionId), (error) =>
+      failed(`${error.method}: ${error.message}`),
     ),
-  });
+  ),
+  end: session.close,
+});
 
 // The sentence a script prints about an outcome.
 export const sentence = (outcome: Outcome) => {
@@ -588,5 +744,7 @@ export const sentence = (outcome: Outcome) => {
       return `remote debugging stays on, because another connection is open: ${outcome.by.join(", ")}. Name that task in your report; the last one to finish switches it off`;
     case "on":
       return `remote debugging is STILL ON: ${outcome.reason}`;
+    case "unknown":
+      return `remote debugging may still be on: ${outcome.reason}`;
   }
 };

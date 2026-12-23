@@ -9,10 +9,11 @@ import { numberValue, parseArgs, stringValue } from "../lib/page-argparse.ts";
 import type { ParserSpec } from "../lib/page-argparse.ts";
 import { field, pyJsonDumps } from "../lib/page-format.ts";
 import {
+  finish,
+  holding,
+  mine,
   profileAt,
   sentence,
-  switchOff,
-  switchOffIn,
 } from "../lib/remote-debugging.ts";
 
 export const DESCRIPTION = `Put text from standard input into one field of an open tab in the user's own Chrome, over DevTools.
@@ -203,7 +204,7 @@ export const main = (
           });
           return Effect.gen(function* () {
             const inserted = yield* Effect.result(insert);
-            const setting = yield* switchOffIn(chrome, session);
+            const setting = yield* finish(holding(chrome, session));
             yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
             const status = yield* Effect.fromResult(inserted);
             return status === 0 && setting.state === "on" ? 5 : status;
@@ -220,7 +221,11 @@ export const main = (
         `cdp_insert_text: ${outcome.failure.method}: ${outcome.failure.message}\n`,
       );
       if (outcome.failure.method === "connect") {
-        const setting = yield* switchOff({ profile: chrome, own: () => false });
+        const setting = yield* finish({
+          profile: chrome,
+          own: mine,
+          end: Effect.void,
+        });
         yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
       }
       return 1;

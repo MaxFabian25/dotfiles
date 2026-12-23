@@ -14,13 +14,16 @@ const readCall = Schema.decodeUnknownSync(
 
 // A stand-in for a running Chrome whose user switched on remote debugging, without a browser: a profile folder with
 // Chrome's own files, and a DevTools port that answers the calls that open the inspect page. Pressing the setting
-// there does what Chrome does: it closes the port, cuts every connection, and saves the change a little later.
+// there does what Chrome does: it closes the port, cuts every connection, and saves the change a little later. A Chrome
+// that cancels answers each connection as a real one does when the user presses Cancel on its prompt.
 export const standInChrome = (
   folder: string,
   answers: ReadonlyArray<string> = ["pressed"],
+  cancels = false,
 ) => {
   const route = "/devtools/browser/stand-in";
   const called: Array<string> = [];
+  let prompts = 0;
   const save = (on: boolean) => {
     fs.writeFileSync(
       path.join(folder, "Local State"),
@@ -41,11 +44,15 @@ export const standInChrome = (
   const server = Bun.serve<undefined>({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: (request, serving) =>
-      new URL(request.url).pathname === route &&
-      serving.upgrade(request, { data: undefined })
-        ? undefined
-        : new Response("not found", { status: 404 }),
+    fetch: (request, serving) => {
+      if (new URL(request.url).pathname !== route) {
+        return new Response("not found", { status: 404 });
+      }
+      prompts += 1;
+      return cancels || !serving.upgrade(request, { data: undefined })
+        ? new Response("", { status: 403 })
+        : undefined;
+    },
     websocket: {
       message(ws, message) {
         const { id, method } = readCall(String(message));
@@ -76,6 +83,8 @@ export const standInChrome = (
     portFile,
     port: server.port ?? 0,
     called,
+    // How many connections asked to get in. Chrome shows the user a prompt for each.
+    prompts: () => prompts,
     savedOn: () =>
       fs
         .readFileSync(path.join(folder, "Local State"), "utf8")

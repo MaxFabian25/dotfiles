@@ -2,19 +2,24 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Result } from "effect";
+import { Effect } from "effect";
 import { recordingStdio } from "../src/lib/cli.ts";
 import {
   approveCommand,
-  chromePid,
   close,
   daemonPid,
   describeClient,
+  REFUSED,
   STILL_ON,
   stopDaemon,
 } from "../src/browser-and-computer-use/scripts/ab_session.ts";
 import type { Closing } from "../src/browser-and-computer-use/scripts/ab_session.ts";
-import { defaultProfile } from "../src/browser-and-computer-use/lib/remote-debugging.ts";
+import {
+  defaultProfile,
+  knownProfiles,
+  profileAt,
+} from "../src/browser-and-computer-use/lib/remote-debugging.ts";
+import { atspi, fakeBus } from "./dbus-fake-bus.ts";
 import { LISTS_SOCKETS, standInChrome } from "./stand-in-chrome.ts";
 import type { Outcome } from "../src/browser-and-computer-use/lib/remote-debugging.ts";
 
@@ -25,7 +30,6 @@ const SCRIPTS = path.resolve(
 const SCRIPT = path.join(SCRIPTS, "ab_session.ts");
 const unix = process.platform === "win32" ? test.skip : test;
 const linux = process.platform === "linux" ? test : test.skip;
-const withProc = fs.existsSync("/proc/self/environ") ? test : test.skip;
 
 let root = "";
 beforeEach(() => {
@@ -34,10 +38,6 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
-
-const refusal = (
-  result: Result.Result<number, { readonly message: string }>,
-) => (Result.isFailure(result) ? result.failure.message : "");
 
 // A stand-in agent-browser in a folder of its own, running this shell body.
 const tool = (folder: string, body: string) => {
@@ -68,65 +68,63 @@ const session = (
 };
 
 describe("finding Chrome", () => {
-  test("a profile without a lock asks for Chrome's pid", () => {
-    expect(refusal(chromePid(path.join(root, "absent")))).toContain(
-      "pass --approve=PID",
-    );
-  });
-
-  unix("Chrome is found from its profile lock", () => {
-    const lock = path.join(root, "SingletonLock");
-    fs.symlinkSync(`Some-Host-${String(process.pid)}`, lock);
-    expect(chromePid(lock)).toEqual(Result.succeed(process.pid));
-    const ended = Bun.spawnSync(["true"]);
-    const stale = path.join(root, "StaleLock");
-    fs.symlinkSync(`Some-Host-${String(ended.pid)}`, stale);
-    expect(refusal(chromePid(stale))).toContain("pass --approve=PID");
-  });
-
-  const searchable =
-    process.platform !== "win32" && process.getuid?.() !== 0 ? test : test.skip;
-  searchable(
-    "a lock in a folder that cannot be searched asks for Chrome's pid",
+  unix(
+    "attach --approve names the folders it looked in when no browser runs there, or none as that process",
     () => {
-      const profile = path.join(root, "profile");
-      fs.mkdirSync(profile);
-      fs.symlinkSync(
-        `Some-Host-${String(process.pid)}`,
-        path.join(profile, "SingletonLock"),
+      const environment = {
+        ...process.env,
+        HOME: root,
+        XDG_CONFIG_HOME: undefined,
+      };
+      const { folder } = defaultProfile(root, {}, process.platform);
+      const none = session(environment, "attach", "--approve", "x");
+      expect(none.status).toBe(1);
+      expect(none.stderr).toContain(
+        `no browser with remote debugging on found in ${folder}, `,
       );
-      fs.chmodSync(profile, 0);
-      try {
-        expect(
-          refusal(chromePid(path.join(profile, "SingletonLock"))),
-        ).toContain("pass --approve=PID");
-      } finally {
-        fs.chmodSync(profile, 0o700);
-      }
+      const ended = Bun.spawnSync(["true"]).pid;
+      fs.mkdirSync(folder, { recursive: true });
+      fs.symlinkSync(
+        `Some-Host-${String(ended)}`,
+        path.join(folder, "SingletonLock"),
+      );
+      const stale = session(
+        environment,
+        "attach",
+        `--approve=${String(ended)}`,
+        "x",
+      );
+      expect(stale.status).toBe(1);
+      expect(stale.stderr).toContain(
+        `process ${String(ended)} is not the browser process of ${folder}, `,
+      );
     },
   );
 
-  test("approve runs the same attach under the prompt helper", () => {
-    const command = approveCommand(4711, "mine", ["get", "url"]);
+  test("approve runs the same attach under the prompt helper, for one prompt", () => {
+    const command = approveCommand(4711, "/profile", "mine", ["get", "url"]);
     expect(command.slice(0, 4)).toEqual([
       process.execPath,
       "--no-env-file",
       `--config=${os.devNull}`,
       "--install=disable",
     ]);
-    expect(command.slice(4, 8)).toEqual([
+    expect(command.slice(4, 10)).toEqual([
       path.join(SCRIPTS, "approve_attach.ts"),
       "--pid",
       "4711",
+      "--max",
+      "1",
       "--",
     ]);
-    expect(command.slice(8)).toEqual([
+    expect(command.slice(10)).toEqual([
       process.execPath,
       "--no-env-file",
       `--config=${os.devNull}`,
       "--install=disable",
       SCRIPT,
       "attach",
+      "--direct=/profile",
       "mine",
       "get",
       "url",
@@ -349,79 +347,245 @@ describe("a session", () => {
     },
   );
 
-  // The shipped scripts, with a stand-in for the prompt helper that runs its command and forwards a stop.
-  describe.skipIf(!LISTS_SOCKETS)("under --approve", () => {
-    const shipped = () => {
-      const scripts = path.join(root, "scripts");
-      fs.cpSync(
-        path.resolve(
-          import.meta.dir,
-          "../../../skills/browser-and-computer-use/scripts",
-        ),
-        scripts,
-        { recursive: true },
-      );
-      fs.writeFileSync(
-        path.join(scripts, "approve_attach.mjs"),
-        `const command = process.argv.slice(process.argv.indexOf("--") + 1);
-const child = Bun.spawn(command, { stdio: ["inherit", "inherit", "inherit"] });
-process.on("SIGTERM", () => child.kill("SIGTERM"));
-process.exit(await child.exited);
-`,
-      );
-      return path.join(scripts, "ab_session.mjs");
+  // The scripts with a stand-in Chrome, a stand-in agent-browser that holds a real connection to it, and an
+  // accessibility bus that shows Chrome's window and no prompt, because the stand-in Chrome lets each connection in.
+  describe.skipIf(!LISTS_SOCKETS)("attached to a browser", () => {
+    // Ends the process that a pid file names, and says whether it still ran.
+    const end = (file: string) => {
+      try {
+        process.kill(Number(fs.readFileSync(file, "utf8")), "SIGKILL");
+        return true;
+      } catch {
+        return false;
+      }
     };
-    const chromeAt = () =>
-      standInChrome(defaultProfile(root, {}, process.platform).folder);
-    const environment = (body: string) => {
-      const bin = tool("bin", body);
-      return {
+    let bus: ReturnType<typeof fakeBus> | undefined;
+    afterEach(() => {
+      bus?.stop();
+      bus = undefined;
+      const sessions = path.join(root, "agent-browser");
+      for (const file of fs.existsSync(sessions)
+        ? fs.readdirSync(sessions).filter((entry) => entry.endsWith(".pid"))
+        : []) {
+        end(path.join(sessions, file));
+      }
+    });
+
+    const known = (which: number) =>
+      knownProfiles(root, {}, process.platform)[which]?.folder ?? "";
+    const google = () => known(0);
+    const chromium = () => known(2);
+    const scripts = (more: Record<string, string> = {}, pid = process.pid) => {
+      bus = fakeBus(
+        atspi([
+          {
+            bus: ":1.5",
+            pid,
+            root: "/app",
+            nodes: {
+              "/app": { role: "application", children: ["/frame"] },
+              "/frame": { role: "frame", children: ["/page"] },
+              "/page": { role: "document web" },
+            },
+          },
+        ]),
+      );
+      const bin = tool(
+        "bin",
+        `exec '${process.execPath}' --no-env-file '${path.join(import.meta.dir, "stand-in-agent-browser.ts")}' "$@"`,
+      );
+      const environment = {
         ...process.env,
         HOME: root,
         XDG_CONFIG_HOME: undefined,
         XDG_RUNTIME_DIR: root,
+        DBUS_SESSION_BUS_ADDRESS: bus.address,
         PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+        ...more,
+      };
+      const start = (...args: ReadonlyArray<string>) => {
+        const child = Bun.spawn(
+          [process.execPath, "--no-env-file", SCRIPT, ...args],
+          { env: environment, stdout: "pipe", stderr: "pipe", detached: true },
+        );
+        const done = Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]).then(([status, stdout, stderr]) => ({ status, stdout, stderr }));
+        return { child, done };
+      };
+      return {
+        start,
+        run: (...args: ReadonlyArray<string>) => start(...args).done,
       };
     };
+    const APPROVE = `--approve=${String(process.pid)}`;
+    const READ_BACK =
+      "remote debugging is off: read back as off, and the port refuses connections\n";
+    const OFF = `ab_session: ${READ_BACK}`;
 
-    test("an attach that fails switches remote debugging off over a new connection and still exits 3", async () => {
-      const chrome = chromeAt();
-      const child = Bun.spawn(
-        [
-          process.execPath,
-          "--no-env-file",
-          shipped(),
+    test("close switches the setting off over the session's own connection, without another prompt", async () => {
+      const chrome = standInChrome(google());
+      const { run } = scripts();
+      // An attach that worked leaves the setting alone, because the session needs it.
+      const attached = await run("attach", APPROVE, "one");
+      expect([attached.status, attached.stdout]).toEqual([0, ""]);
+      expect([chrome.savedOn(), chrome.prompts()]).toEqual([true, 1]);
+      expect(await run("close", "one")).toEqual({
+        status: 0,
+        stdout: "",
+        stderr: OFF,
+      });
+      expect([chrome.savedOn(), chrome.prompts()]).toEqual([false, 1]);
+    }, 30_000);
+
+    test("close never cuts another task's connection, and names its session", async () => {
+      const chrome = standInChrome(google());
+      try {
+        const other = await chrome.connect();
+        const { run } = scripts();
+        await run("attach", APPROVE, "one");
+        await run("attach", APPROVE, "two");
+        const first = await run("close", "one");
+        expect(first.status).toBe(0);
+        expect(first.stderr).toContain("agent-browser session two (process ");
+        expect(first.stderr).toContain(`(process ${String(process.pid)})`);
+        expect(other.readyState).toBe(WebSocket.OPEN);
+        expect(chrome.savedOn()).toBe(true);
+        other.close();
+        expect((await run("close", "two")).stderr).toBe(OFF);
+      } finally {
+        await chrome.stop();
+      }
+    }, 30_000);
+
+    test("of two sessions that close together, the last one switches the setting off", async () => {
+      const chrome = standInChrome(google());
+      const { run } = scripts();
+      await run("attach", APPROVE, "one");
+      await run("attach", APPROVE, "two");
+      const both = await Promise.all([
+        run("close", "one"),
+        run("close", "two"),
+      ]);
+      expect(both.map(({ status }) => status)).toEqual([0, 0]);
+      expect(both.filter(({ stderr }) => stderr === OFF)).toHaveLength(1);
+      expect(chrome.savedOn()).toBe(false);
+    }, 30_000);
+
+    test("a session is judged by the browser it joined, not by Google Chrome", async () => {
+      fs.mkdirSync(google(), { recursive: true });
+      const other = standInChrome(chromium());
+      const { run } = scripts({ STAND_IN_JOINS: chromium() });
+      expect((await run("attach", "mine")).status).toBe(0);
+      expect((await run("close", "mine")).stderr).toBe(OFF);
+      expect(other.savedOn()).toBe(false);
+    }, 30_000);
+
+    test("a session in a browser it does not know is never called off", async () => {
+      const folder = path.join(root, "another");
+      const other = standInChrome(folder);
+      try {
+        const { run } = scripts({ STAND_IN_JOINS: folder });
+        await run("attach", "mine");
+        const done = await run("close", "mine");
+        expect(done.status).toBe(STILL_ON);
+        expect(done.stderr).toStartWith(
+          "ab_session: remote debugging may still be on: ",
+        );
+      } finally {
+        await other.stop();
+      }
+    }, 30_000);
+
+    test("an attach --approve that fails switches the setting off over a new connection and still exits 3", async () => {
+      const chrome = standInChrome(google());
+      const broken = tool(
+        "broken",
+        'case "$*" in *"tab list"*) echo "it broke"; exit 1;; esac',
+      );
+      const done = await scripts({
+        PATH: `${broken}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      }).run("attach", APPROVE, "mine");
+      expect([done.status, done.stdout]).toEqual([3, READ_BACK]);
+      expect(chrome.savedOn()).toBe(false);
+    }, 30_000);
+
+    test("after a Cancel on the prompt of attach --approve, no script connects again, and it exits 6", async () => {
+      const chrome = standInChrome(google(), undefined, true);
+      try {
+        const done = await scripts().run("attach", APPROVE, "mine");
+        expect(done.status).toBe(REFUSED);
+        expect(chrome.prompts()).toBe(1);
+        expect(done.stderr).toContain("STILL ON");
+      } finally {
+        await chrome.stop();
+      }
+    }, 30_000);
+
+    test("a Chrome whose prompt cannot be pressed is not connected to, and it exits 4", async () => {
+      const chrome = standInChrome(google());
+      try {
+        const done = await scripts({}, 1).run("attach", APPROVE, "mine");
+        expect(done.status).toBe(4);
+        expect([chrome.prompts(), chrome.savedOn()]).toEqual([0, true]);
+        expect(done.stderr.match(/is not on the accessibility bus/g)).toEqual([
+          "is not on the accessibility bus",
+        ]);
+      } finally {
+        await chrome.stop();
+      }
+    }, 30_000);
+
+    // Ctrl+C reaches every process of the terminal's group, and a stop from a program only the script itself.
+    test.each([
+      ["Ctrl+C", "SIGINT", true, 130],
+      ["SIGTERM", "SIGTERM", false, 143],
+    ] as const)(
+      "%s on an attach --approve ends its session and switches the setting off",
+      async (_what, signal, group, status) => {
+        const chrome = standInChrome(google());
+        const waits = path.join(root, "waiting");
+        const { child, done } = scripts({ STAND_IN_WAITS: waits }).start(
           "attach",
-          "--approve=1",
+          APPROVE,
           "mine",
-        ],
-        {
-          env: environment(
-            'case "$*" in *"tab list"*) echo "refused"; exit 1;; esac',
+        );
+        while (!fs.existsSync(waits)) {
+          await Bun.sleep(20);
+        }
+        process.kill(group ? -child.pid : child.pid, signal);
+        const ended = await done;
+        expect(end(`${waits}.pid`)).toBe(false);
+        expect([ended.status, ended.stdout]).toEqual([status, READ_BACK]);
+        expect(chrome.savedOn()).toBe(false);
+        expect(
+          fs.readdirSync(
+            path.join(root, ".local/state/agent-browser-sessions"),
           ),
-          stdout: "pipe",
-          stderr: "ignore",
-        },
-      );
-      expect(await new Response(child.stdout).text()).toBe(
-        "remote debugging is off: read back as off, and the port refuses connections\n",
-      );
-      expect(await child.exited).toBe(3);
-      expect(chrome.savedOn()).toBe(false);
-    });
+        ).toEqual([]);
+        expect(end(path.join(root, "agent-browser/mine.pid"))).toBe(false);
+      },
+      30_000,
+    );
 
-    test("one that is stopped does too, and exits as stopped", async () => {
-      const chrome = chromeAt();
-      const done = await stopped(
-        shipped(),
-        environment(WAITS),
-        "attach",
-        "--approve=1",
-        "mine",
+    test("a tab whose page never loads is closed again", async () => {
+      const chrome = standInChrome(
+        google(),
+        Array.from({ length: 60 }, () => "loading"),
       );
-      expect(done.status).toBe(143);
-      expect(chrome.savedOn()).toBe(false);
-    });
+      try {
+        const { run } = scripts();
+        await run("attach", APPROVE, "one");
+        const done = await run("close", "one");
+        expect(done.status).toBe(STILL_ON);
+        expect(done.stderr).toContain('answered "loading"');
+        expect(chrome.called.at(-1)).toBe("Target.closeTarget");
+      } finally {
+        await chrome.stop();
+      }
+    }, 60_000);
   });
 
   unix(
@@ -444,9 +608,6 @@ process.exit(await child.exited);
       );
       expect(session(environment, "attach").stderr).toStartWith(
         "Run agent-browser commands",
-      );
-      expect(session(environment, "attach", "--approve", "x").stderr).toBe(
-        `ab_session: no running Chrome found at ${root}/.config/google-chrome/SingletonLock; pass --approve=PID\n`,
       );
     },
   );
@@ -485,13 +646,20 @@ describe("closing", () => {
     fs.writeFileSync(file, "{}");
     const stdio = recordingStdio();
     const result = Effect.runSync(
-      close("mine", [], file, environment, {
-        agentBrowserClose: () => Effect.succeed(status),
-        waitUntilGone: () => Effect.succeed(gone),
-        stopDaemon: stop,
-        switchOff: () =>
-          Effect.die("a session of its own has nothing to switch off"),
-      }).pipe(Effect.provide(stdio.layer)),
+      close(
+        "mine",
+        [],
+        file,
+        environment,
+        {
+          agentBrowserClose: () => Effect.succeed(status),
+          waitUntilGone: () => Effect.succeed(gone),
+          stopDaemon: stop,
+          finish: () =>
+            Effect.die("a session of its own has nothing to switch off"),
+        },
+        undefined,
+      ).pipe(Effect.provide(stdio.layer)),
     );
     return { result, saved: fs.existsSync(file) };
   };
@@ -543,12 +711,11 @@ describe("closing", () => {
     expect(stopped).toEqual([["mine", pinned]]);
   });
 
-  // Runs close on an attached session and gives its status, what it did in order, and what it said.
-  const closeAttached = (outcome: Outcome, approved: boolean, status = 0) => {
+  // Runs close on an attached session whose setting ends as given, and gives its status and what it said.
+  const closeAttached = (outcome: Outcome, status = 0) => {
     const file = path.join(root, "attached.json");
     fs.writeFileSync(file, "{}");
     const stdio = recordingStdio();
-    const did: Array<string> = [];
     const result = Effect.runSync(
       close(
         "mine",
@@ -556,47 +723,23 @@ describe("closing", () => {
         file,
         {},
         {
-          agentBrowserClose: () =>
-            Effect.sync(() => {
-              did.push("close");
-              return status;
-            }),
+          agentBrowserClose: () => Effect.succeed(status),
           waitUntilGone: () => Effect.succeed(true),
           stopDaemon: () => Effect.succeed(false),
-          switchOff: (_name, _flags, given) =>
-            Effect.sync(() => {
-              did.push(`switch off ${given ? "over the connection" : "alone"}`);
-              return outcome;
-            }),
+          finish: (_name, _flags, _browser, _approved, end) =>
+            Effect.as(end, outcome),
         },
-        approved,
+        profileAt(root),
       ).pipe(Effect.provide(stdio.layer)),
     );
-    return { result, did, said: stdio.text("err") };
+    return { result, said: stdio.text("err") };
   };
-
-  test("closing an attached session switches remote debugging off first, while its connection is open", () => {
-    expect(closeAttached({ state: "off", note: "read back" }, true)).toEqual({
-      result: 0,
-      did: ["switch off over the connection", "close"],
-      said: "ab_session: remote debugging is off: read back\n",
-    });
-  });
-
-  test("an attach that nobody approved ends before the setting is looked at", () => {
-    const done = closeAttached(
-      { state: "on", reason: "no connection", unconnected: true },
-      false,
-    );
-    expect(done.did).toEqual(["close", "switch off alone"]);
-    expect(done.said).toContain("STILL ON: no connection");
-  });
 
   test("a setting that is still on gives exit 5, one kept on for another connection 0, and a failed close its own status", () => {
     const on: Outcome = { state: "on", reason: "x", unconnected: false };
-    expect(closeAttached(on, true).result).toBe(STILL_ON);
-    expect(closeAttached(on, true, 42).result).toBe(42);
-    const kept = closeAttached({ state: "in-use", by: ["other task"] }, true);
+    expect(closeAttached(on).result).toBe(STILL_ON);
+    expect(closeAttached(on, 42).result).toBe(42);
+    const kept = closeAttached({ state: "in-use", by: ["other task"] });
     expect(kept.result).toBe(0);
     expect(kept.said).toContain("another connection is open: other task.");
   });
@@ -645,13 +788,18 @@ describe("closing", () => {
     },
   );
 
-  withProc(
+  unix(
     "a daemon that ignores close is stopped and another session's is left running",
     async () => {
       // Ignores SIGTERM, as the stuck daemons did, so only SIGKILL ends it.
       const daemon = async (name: string) => {
         const child = Bun.spawn(
-          ["sh", "-c", "trap '' TERM; echo up; while :; do sleep 1; done"],
+          [
+            process.execPath,
+            "--no-env-file",
+            "-e",
+            "process.on('SIGTERM', () => {}); console.log('up'); setInterval(() => {}, 1000)",
+          ],
           {
             env: { ...process.env, AGENT_BROWSER_SESSION: name },
             stdout: "pipe",

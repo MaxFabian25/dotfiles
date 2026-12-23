@@ -8,13 +8,18 @@ import {
   address,
   DebuggingError,
   defaultProfile,
+  ended,
+  endpoint,
+  finish,
+  holding,
+  inTurn,
+  leave,
   look,
   mine,
   pressOver,
   profileAt,
   sentence,
   switchOff,
-  switchOffIn,
 } from "../lib/remote-debugging.ts";
 import type { Outcome, Profile } from "../lib/remote-debugging.ts";
 import { parse, pick, text } from "../lib/session-argparse.ts";
@@ -31,7 +36,8 @@ STILL ON, when an attach failed, or when Chrome is closed:
 off changes the saved setting when Chrome is closed. When Chrome runs, off opens a connection of its own, which
 raises one "Allow remote debugging?" prompt, so the user must have said yes to attaching in this task. Press that
 prompt as the browser skill says. It leaves the setting on while another program holds a connection, because
-switching off would cut it, and names that program.
+switching off would cut it, and names that program. While another of the skill's scripts switches the setting off,
+off waits for it, up to 60 seconds.
 
 Exit status: 0 it is off, 3 it stays on for another connection, 1 it is still on.`;
 
@@ -82,8 +88,8 @@ const windowsProfile = Effect.gen(function* () {
 });
 
 // Switches off over a connection of its own, once nobody else holds one.
-const offAlone = (profile: Profile) =>
-  Effect.gen(function* () {
+const offAlone = Effect.fnUntraced(
+  function* (profile: Profile) {
     const stdio = yield* Stdio;
     const cdp = yield* CdpClient;
     const first = yield* switchOff({ profile, own: () => false });
@@ -96,24 +102,26 @@ const offAlone = (profile: Profile) =>
     );
     return yield* Effect.scoped(
       Effect.gen(function* () {
-        const session = yield* cdp.openSession(
-          `ws://127.0.0.1:${String(at.port)}${at.route}`,
-          { openTimeout: APPROVAL_LIMIT, callTimeout: CALL_LIMIT },
-        );
-        return yield* switchOffIn(profile, session);
+        const session = yield* cdp.openSession(endpoint(at), {
+          openTimeout: APPROVAL_LIMIT,
+          callTimeout: CALL_LIMIT,
+        });
+        return yield* leave(holding(profile, session));
       }),
     ).pipe(
       Effect.catchTag("CdpError", (error) =>
-        Effect.succeed<Outcome>({
+        Effect.as(ended({ profile, own: mine }), {
           state: "on",
           reason: error.message,
           unconnected: true,
-        }),
+        } satisfies Outcome),
       ),
     );
-  });
+  },
+  (body, profile) => inTurn(profile, body),
+);
 
-const STATUS = { off: 0, "in-use": 3, on: 1 } as const;
+const STATUS = { off: 0, "in-use": 3, on: 1, unknown: 1 } as const;
 
 export const main = (
   argv: ReadonlyArray<string>,
@@ -174,27 +182,37 @@ export const main = (
 
 const live = Layer.mergeAll(CdpClient.layer, Processes.layer);
 
-// For chrome-broker.mjs, over the DevTools connection it holds to the Chrome that wrote portFile.
+// For chrome-broker.mjs, over the DevTools connection it holds to the Chrome that wrote portFile. Without a call, the
+// connection was never approved. end ends it.
 export const switchOffOver = (
   portFile: string,
-  call: (
-    method: string,
-    params: Readonly<Record<string, unknown>>,
-    sessionId?: string,
-  ) => Promise<unknown>,
+  call:
+    | ((
+        method: string,
+        params: Readonly<Record<string, unknown>>,
+        sessionId?: string,
+      ) => Promise<unknown>)
+    | undefined,
+  end: () => void,
 ) =>
   Effect.runPromise(
-    switchOff({
+    finish({
       profile: profileAt(path.dirname(portFile)),
       own: mine,
-      press: pressOver((method, params, sessionId) =>
-        Effect.tryPromise({
-          // oxlint-disable-next-line anti-slop/require-try-promise-abort-signal -- the broker's own call gives up after 30 seconds and takes no signal
-          try: () => call(method, params, sessionId),
-          catch: (error) =>
-            failed(error instanceof Error ? error.message : String(error)),
-        }),
-      ),
+      press:
+        call === undefined
+          ? undefined
+          : pressOver((method, params, sessionId) =>
+              Effect.tryPromise({
+                // oxlint-disable-next-line anti-slop/require-try-promise-abort-signal -- the broker's own call gives up after 30 seconds and takes no signal
+                try: () => call(method, params, sessionId),
+                catch: (error) =>
+                  failed(
+                    error instanceof Error ? error.message : String(error),
+                  ),
+              }),
+            ),
+      end: Effect.sync(end),
     }).pipe(Effect.provide(Processes.layer)),
   );
 

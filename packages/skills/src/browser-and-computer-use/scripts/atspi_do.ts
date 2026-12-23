@@ -150,9 +150,14 @@ export const main = (
         }
         const matches: Array<readonly [Node, string, string]> = [];
         const queue = [...roots];
+        const visited = new Set<string>(); // Chrome lists a prompt both as a window and under the window it belongs to
         let seen = 0;
         while (queue.length > 0 && seen < limit) {
           const node = queue.shift() ?? REGISTRY_ROOT;
+          if (visited.has(node.join(" "))) {
+            continue;
+          }
+          visited.add(node.join(" "));
           seen += 1;
           const shown = yield* Effect.result(info(bus, node));
           if (Result.isFailure(shown)) {

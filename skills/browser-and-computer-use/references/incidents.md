@@ -68,6 +68,9 @@ The same day it was measured with Chrome 159 and agent-browser 0.45.1 on throwaw
 - `Target.getTargets` did not list other programs' connections, so the scripts read the system's socket table.
 - A running Chrome ignored an edit of `Local State` and wrote its own value as it quit. A closed Chrome started with the edited value.
 - A prompt whose program had gone stayed on screen, also after the setting was off, and held no connection.
+- On WSL two closes at the same moment each saw the other's connection, and both left the setting on. With one lock per profile folder, held until the script's own connection is gone, the last one switched it off. The system freed the lock when its holder was killed, also on `/mnt/c`, and a child process of the holder did not keep it.
+- After Cancel Chrome answered `403`. With `--auto-connect` agent-browser then raised two more prompts by itself, and `attach --approve` pressed them and attached. With Chrome's exact address as `--cdp` it raised one prompt and failed at once on a Cancel, but waited 5 seconds for the approval, where `--auto-connect` waits 20.
+- On macOS a SIGTERM during a waiting attach ended only agent-browser's launcher. The program behind it kept the prompt open and started the session again, so the script now ends the whole process group.
 
 ## WSLg windows
 
