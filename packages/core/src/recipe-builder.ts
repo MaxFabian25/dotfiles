@@ -89,7 +89,7 @@ import type {
   OverlayWrite,
 } from "./overlay-engine.ts";
 import { pluginHookKeys } from "./codex-host.ts";
-import { STEPS, stopText, withStep } from "./stop-steps.ts";
+import { STEPS, saidText, stopText, withStep } from "./stop-steps.ts";
 import { dumpSimpleYaml } from "./yaml-emit.ts";
 
 export class BuildError extends Schema.TaggedError<
@@ -416,12 +416,13 @@ export function runGit(
     });
   }
   if (proc.exitCode !== 0) {
-    const stderr = new TextDecoder("utf-8").decode(proc.stderr).trim();
-    const stop = stopText({
-      problem: `git ${args[0] ?? ""} failed${repository === null ? "" : ` in ${repository}`}`,
-      step: STEPS.fixBelow("Git"),
+    throw new BuildError({
+      message: saidText({
+        problem: `git ${args[0] ?? ""} failed${repository === null ? "" : ` in ${repository}`}`,
+        said: new TextDecoder("utf-8").decode(proc.stderr),
+        step: STEPS.fixSaid("Git"),
+      }),
     });
-    throw new BuildError({ message: `${stop}\n${stderr}` });
   }
   return proc.stdout;
 }

@@ -331,7 +331,7 @@ describe("schedule --install", () => {
     );
     expect([ending.exitCode, ending.stop]).toEqual([
       3,
-      `${p.private}: local changes in local-work; a release pull requires clean checkouts · ${STEPS.clearCheckout()}`,
+      `${p.private}: local changes in local-work; a release pull requires clean checkouts · ${STEPS.clearCheckout("untracked")}`,
     ]);
     expect(sync.requests).toEqual([]);
   });

@@ -26,8 +26,11 @@ import {
   tempRoot,
 } from "./pull-fixtures.ts";
 
+/** A stop for local commits, with the branch name that it gives them, which holds the time, as BRANCH. */
+const undated = (stop: string) =>
+  stop.replaceAll(/\blocal-work-\d{8}T\d{6}\b/gu, "BRANCH");
 const localCommits = (tree: string) =>
-  `${tree}: selected release would discard local commits, which main lacks; no checkout was advanced · ${STEPS.keepCommits()}`;
+  `${tree}: selected release would discard local commits, which main lacks; no checkout was advanced · ${STEPS.keepCommits("BRANCH")}`;
 
 const pairs: Array<Pair> = [];
 function pair(): Pair {
@@ -107,6 +110,24 @@ describe("update", () => {
     expect(p.head(p.public)).toBe(p.initial);
     expect(fs.readFileSync(path.join(p.private, "local-work"), "utf8")).toBe(
       "keep me",
+    );
+  });
+
+  test("a stop for local changes names five files and counts the others", async () => {
+    const p = pair();
+    for (const name of ["a", "b", "c", "d", "e"]) {
+      fs.writeFileSync(path.join(p.private, name), "mine");
+    }
+    const said = async () =>
+      failure(await run(update(p.public, p.private, { env: ENV })));
+    expect(await said()).toStartWith(
+      `${p.private}: local changes in a, b, c, d, e; `,
+    );
+    for (const name of ["f", "g"]) {
+      fs.writeFileSync(path.join(p.private, name), "mine");
+    }
+    expect(await said()).toStartWith(
+      `${p.private}: local changes in a, b, c, d, e and 2 more; `,
     );
   });
 
@@ -204,7 +225,7 @@ describe("update", () => {
     expect(
       failure(await run(update(p.public, p.private, { env: ENV, fetch }))),
     ).toBe(
-      `${p.private}: local changes in release.toml; they appeared during pull, and no device files changed · ${STEPS.clearCheckout()}`,
+      `${p.private}: local changes in release.toml; they appeared during pull, and no device files changed · ${STEPS.clearCheckout("tracked")}`,
     );
     expect(fs.readFileSync(draft, "utf8")).toBe("editing");
     expect([p.head(p.public), p.head(p.private)]).toEqual([
@@ -385,16 +406,10 @@ describe("update", () => {
           }),
         ),
       );
-    expect(
-      failure(
-        await run(
-          update(p.public, p.private, {
-            env: ENV,
-            fetch: fetchWithLocalCommit,
-          }),
-        ),
-      ),
-    ).toBe(localCommits(p.private));
+    const outrun = await run(
+      update(p.public, p.private, { env: ENV, fetch: fetchWithLocalCommit }),
+    );
+    expect(undated(failure(outrun))).toBe(localCommits(p.private));
   });
 
   test("an origin without a tested branch, or with one outside main, moves no checkout", async () => {
@@ -414,7 +429,7 @@ describe("update", () => {
     gitIn(p.publicOrigin, "switch", "-q", "main");
     p.setTested(p.publicOrigin, unmerged);
     expect(failure(await run(update(p.public, p.private, { env: ENV })))).toBe(
-      `${p.public}: origin/tested is not a commit on origin/main; no checkout was advanced · ${STEPS.moveTested()}`,
+      `${p.public}: origin/tested is not a commit on origin/main; no checkout was advanced · ${STEPS.moveTested(unmerged)}`,
     );
     expect([p.head(p.public), p.head(p.private)]).toEqual([
       p.initial,
@@ -465,13 +480,12 @@ describe("update", () => {
     const p = pair();
     const local = commit(p.public, "content", "an unreviewed local commit");
     const outcome = await run(update(p.public, p.private, { env: ENV }));
-    expect(failure(outcome)).toBe(localCommits(p.public));
+    expect(undated(failure(outcome))).toBe(localCommits(p.public));
     expect(p.head(p.public)).toBe(local);
     // The same once main has moved on, so that neither commit holds the other.
     commit(p.publicOrigin, "content", "second");
-    expect(failure(await run(update(p.public, p.private, { env: ENV })))).toBe(
-      localCommits(p.public),
-    );
+    const again = await run(update(p.public, p.private, { env: ENV }));
+    expect(undated(failure(again))).toBe(localCommits(p.public));
     expect(p.head(p.public)).toBe(local);
   });
 
@@ -485,7 +499,7 @@ describe("update", () => {
       [
         () => fs.writeFileSync(path.join(p.public, "new-work"), "mine"),
         second,
-        `local changes in new-work; they appeared during pull, and no device files changed · ${STEPS.clearCheckout()}`,
+        `local changes in new-work; they appeared during pull, and no device files changed · ${STEPS.clearCheckout("untracked")}`,
       ],
       // HEAD moved back to a commit the release holds, which the ancestry check alone would let through.
       [
@@ -611,7 +625,7 @@ describe("git", () => {
       }),
     );
     expect(failure(failed)).toBe(
-      `${root}: git status failed · ${STEPS.fixBelow("Git")}\nfatal: \ufffd\nx`,
+      `${root}: git status failed: fatal: \ufffd · ${STEPS.fixSaid("Git")}\n  x`,
     );
     const slow = await run(
       git(root, ["fetch"], {
@@ -620,8 +634,8 @@ describe("git", () => {
         timeoutSeconds: 1,
       }),
     );
-    expect(failure(slow)).toStartWith(
-      `${root}: could not read the newest release from origin: git fetch did not finish within 1 seconds · ${STEPS.reachOrigin(root)}\n`,
+    expect(failure(slow)).toBe(
+      `${root}: could not read the newest release from origin: git fetch did not finish within 1 seconds: Git had said nothing when its time was up · ${STEPS.reachOrigin(root)}`,
     );
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -644,7 +658,7 @@ describe("git", () => {
     expect(
       failure(await run(fetchOrigin(root, { env: ENV, git: alwaysFails }))),
     ).toBe(
-      `${root}: could not read the newest release from origin: git fetch failed · ${STEPS.reachOrigin(root)}\nerror: cannot lock ref`,
+      `${root}: could not read the newest release from origin: git fetch failed: error: cannot lock ref · ${STEPS.reachOrigin(root)}`,
     );
     expect(fs.readFileSync(calls, "utf8")).toBe("xxyy");
     const hangs = fakeGit(

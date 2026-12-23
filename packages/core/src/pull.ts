@@ -23,7 +23,6 @@ import {
   platformOfNode,
 } from "./pull/ending.ts";
 import type {
-  Ending,
   PullOptions,
   PullOutcome,
   ReleaseCommits,
@@ -37,7 +36,7 @@ import {
   update,
 } from "./pull/git-adapter.ts";
 import type { GitOptions } from "./pull/git-adapter.ts";
-import { rememberStop } from "./pull/last-stop.ts";
+import { changedStop, forgetStop } from "./pull/last-stop.ts";
 import { interruptOnStopSignals, withPullLock } from "./pull/lock-signals.ts";
 import { waitForPair } from "./pull/pair-wait.ts";
 import {
@@ -113,32 +112,22 @@ export const pull = (options: PullOptions) =>
         installTools(home, state, { stdout: options.syncStdout }));
     const state = stateFolder(options.home);
     const { runId } = options;
-    const stop = (
+    // A pull that never got the lock says nothing of what blocks the machine.
+    const tellsOfMachine = () => options.apply && steps.length > 0;
+    const stop = Effect.fnUntraced(function* (
       status: "stopped" | "failed",
       text: string,
-    ): Effect.Effect<PullOutcome> => {
+    ) {
       const reason = withStep(text);
-      return Effect.as(options.say.err(`Dotfiles pull stopped: ${reason}`), {
+      const changed = tellsOfMachine()
+        ? yield* changedStop(state, reason)
+        : null;
+      if (changed !== null) yield* options.say.err(changed);
+      yield* options.say.err(`Dotfiles pull stopped: ${reason}`);
+      return {
         status,
         ending: endingOf("pull", 3, steps, reason),
-      });
-    };
-    const markChangedStop = Effect.fnUntraced(function* (ending: Ending) {
-      const text =
-        ending.exitCode === 3
-          ? [
-              ending.stop ?? syncEnding?.stop ?? "",
-              ...(syncEnding?.report?.attention ?? [])
-                .filter(({ kind }) => kind !== "edited-backup")
-                .map(({ detail }) => detail),
-            ].join("\n")
-          : null;
-      const last = yield* rememberStop(state, text);
-      if (last !== null) {
-        yield* options.say.err(
-          `Dotfiles pull: this stop differs from the last one, which was: ${last}`,
-        );
-      }
+      } satisfies PullOutcome;
     });
     const run = Effect.gen(function* () {
       if (runId !== undefined) {
@@ -623,9 +612,9 @@ export const pull = (options: PullOptions) =>
       ),
       Effect.catch((error) => stop("failed", error.message)),
       Effect.tap(({ ending }) =>
-        // A pull that never got the lock says nothing of what blocks the machine.
-        options.apply && steps.length > 0
-          ? markChangedStop(ending)
+        // A sync that something blocks keeps its own mark.
+        tellsOfMachine() && ending.exitCode < 2
+          ? forgetStop(state)
           : Effect.void,
       ),
       Effect.map(({ ending }) => ending),

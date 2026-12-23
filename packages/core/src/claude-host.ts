@@ -1007,6 +1007,14 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       }
       const identity = `${rawEntry["name"]}@${ALIGNED_MARKETPLACE}`;
       catalogIds.add(identity);
+      const source = rawEntry["source"];
+      // A build that is gone is an install to make again, and says nothing of the other plugins in the catalog.
+      if (
+        typeof source === "string" &&
+        !fs.existsSync(path.resolve(alignedCat.directory, source))
+      ) {
+        continue;
+      }
       const entryRes = readAlignedEntrySafe(
         catalogs,
         alignedCat.directory,

@@ -70,7 +70,9 @@ import {
   unownedEntry,
 } from "./installed-image.ts";
 import type { FieldSyntax, Image } from "./installed-image.ts";
+import { stringifyJson } from "./json-io.ts";
 import { STEPS, stopText } from "./stop-steps.ts";
+import type { KeyValue } from "./stop-steps.ts";
 import { planProjection } from "./projection-harness.ts";
 import type { ProjectionPlan } from "./projection-harness.ts";
 import {
@@ -261,20 +263,6 @@ function edited(detail: string, step: string): Assessment {
   return { kind: "local-edit", detail, step };
 }
 
-/** The step after which a sync installs what stands at place, or the managed keys in it, as if for the first time. */
-function afreshStep(
-  receipt: string | null,
-  place: string,
-  keys: ReadonlyArray<string> | null,
-): string {
-  const receipts = receipt === null ? [] : [receipt];
-  if (keys === null) return STEPS.moveAside(...receipts, place);
-  if (receipt === null) return STEPS.takeOut(place, keys);
-  return keys.length === 0
-    ? STEPS.moveAside(receipt)
-    : STEPS.startOver(receipt, place, keys);
-}
-
 // A recorded image read back from a receipt is stored JSON, compared only with same().
 export type Read = (target: string) => unknown;
 
@@ -354,36 +342,76 @@ export class AcceptedInstallations {
     );
   }
 
-  /** The step after which a sync installs an artifact afresh. With startOver its receipt goes too, and then nothing
-   * accounts for a Codex plugin's other version folders either. */
-  afresh(artifact: Artifact, startOver = false): string {
-    const { current, destination, fields, syntax } = artifact;
-    if (artifact.kind === "directory") {
-      return STEPS.moveAside(
-        ...[
-          this.receiptPath(artifact.identity),
-          current,
-          alignedCatalog(this.roots),
-        ].filter(exists),
-      );
+  /** The step after which a sync installs an artifact over what it can't account for. */
+  afresh(artifact: Artifact, accepted: AcceptedRecord | null = null): string {
+    const { current } = artifact;
+    return artifact.fields === null
+      ? STEPS.moveAside(current)
+      : STEPS.setBack(current, this.differingKeys(artifact, accepted));
+  }
+
+  /** The step after which a sync installs an artifact as if for the first time, because its receipt is of no use. Without
+   * it nothing accounts for a Codex plugin's other version folders either. */
+  startOver(artifact: Artifact): string {
+    const receipt = this.receiptPath(artifact.identity);
+    const { current, destination } = artifact;
+    if (artifact.fields !== null) {
+      const keys = this.differingKeys(artifact, null);
+      return keys.length === 0
+        ? STEPS.moveAside(receipt)
+        : STEPS.startOver(receipt, current, keys);
     }
-    const place =
-      startOver && artifact.kind === "plugin" && artifact.key?.host === "codex"
-        ? path.dirname(destination)
-        : current;
-    return afreshStep(
-      startOver ? this.receiptPath(artifact.identity) : null,
-      place,
-      fields === null
-        ? null
-        : presentKeys(
-            readFieldsImage(
-              current,
-              fields.map(([field]) => field),
-              syntax,
-            ),
-          ),
+    if (artifact.kind === "directory") return STEPS.moveAside(receipt);
+    const versions =
+      artifact.kind === "plugin" && artifact.key?.host === "codex";
+    return STEPS.moveAside(
+      receipt,
+      versions ? path.dirname(destination) : current,
     );
+  }
+
+  /** The managed keys that don't hold what the receipt recorded, or without one what the release sets, each with that
+   * value. A key that the release adds is not in the receipt, so then the release's values count for every key. */
+  private differingKeys(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+  ): ReadonlyArray<KeyValue> {
+    const { current, fields, syntax } = artifact;
+    const release = recordedFields(desiredFieldsImage(fields ?? [], syntax));
+    const recorded =
+      accepted !== null && samePath(accepted.path, current)
+        ? recordedFields(accepted.image)
+        : [];
+    const held = (keys: ReadonlyArray<RecordedField>) =>
+      new Map(
+        recordedFields(
+          readFieldsImage(
+            current,
+            keys.map((key) => key.path),
+            syntax,
+          ),
+        ).map((field) => [field.path.join("\0"), field]),
+      );
+    const now = held(release);
+    const isAdded = release.some(
+      ({ path: key, present }) =>
+        present &&
+        now.get(key.join("\0"))?.present === true &&
+        !recorded.some(
+          (field) => field.present && compareFieldPaths(field.path, key) === 0,
+        ),
+    );
+    const wanted = isAdded || recorded.length === 0 ? release : recorded;
+    const actual = held(wanted);
+    return wanted
+      .filter(
+        (field) =>
+          !same(actual.get(field.path.join("\0"))?.image ?? null, field.image),
+      )
+      .map(({ path: key, present, image: { value } }) => [
+        key.map(bareKey).join("."),
+        present ? written(value, syntax) : undefined,
+      ]);
   }
 
   /** An artifact as a stop names it. */
@@ -394,7 +422,7 @@ export class AcceptedInstallations {
   unknownPartial(artifact: Artifact): ConcurrentEditError {
     return new ConcurrentEditError({
       problem: `Unknown partial installation preserved: ${this.named(artifact)}, which no longer fits the unfinished replacement in ${this.receiptPath(artifact.identity)}`,
-      step: this.afresh(artifact, true),
+      step: this.startOver(artifact),
     });
   }
 
@@ -421,9 +449,7 @@ export class AcceptedInstallations {
       new ReadError({
         problem: `${problem}: ${file}`,
         step:
-          artifact === null
-            ? STEPS.moveAside(file)
-            : this.afresh(artifact, true),
+          artifact === null ? STEPS.moveAside(file) : this.startOver(artifact),
       });
     let value: unknown;
     try {
@@ -490,11 +516,10 @@ export class AcceptedInstallations {
         if (!same(binding, bindings([bound])[0])) {
           throw new ConcurrentEditError({
             problem: `Accepted path binding changed: ${identity}: ${bound} no longer resolves as ${file} records it`,
-            step: afreshStep(
-              file,
-              bound,
-              isFieldsImage(record?.image) ? presentKeys(record?.image) : null,
-            ),
+            step:
+              artifact === null || artifact.fields === null
+                ? STEPS.moveAside(file, bound)
+                : this.startOver(artifact),
           });
         }
       }
@@ -1172,7 +1197,7 @@ export class AcceptedInstallations {
       problem: `Unverified existing content preserved: ${this.named(artifact)}, which holds something that neither a receipt nor the release accounts for`,
       step:
         unowned === undefined
-          ? this.afresh(artifact)
+          ? this.afresh(artifact, accepted)
           : STEPS.moveAside(path.join(artifact.current, unowned)),
     });
   }
@@ -1467,7 +1492,7 @@ export class AcceptedInstallations {
           `Installed bytes differ from the accepted image: ${artifact.current}`,
           artifact.kind === "plugin" || artifact.kind === "loose"
             ? STEPS.backedUp()
-            : this.afresh(artifact),
+            : this.afresh(artifact, accepted),
         );
       }
       if (
@@ -1483,7 +1508,7 @@ export class AcceptedInstallations {
         ) {
           return edited(
             `The folder Claude Code runs it from, ${artifact.loaded}, differs from its locked release`,
-            this.alignedAside(artifact, artifact.loaded),
+            this.buildAside(artifact, artifact.loaded),
           );
         }
         // An uninstall by hand takes the plugin out of Claude Code's record and leaves its folder.
@@ -1506,12 +1531,15 @@ export class AcceptedInstallations {
     );
   }
 
-  /** The step for an edited folder of an aligned build. Neither Claude Code's catalog nor the receipt can name a folder
-   * that is gone, so when the catalog loads this one, both move too, and a sync writes all three again. */
-  alignedAside(artifact: Artifact, folder: string): string {
-    return samePath(folder, artifact.current)
-      ? this.afresh(artifact, true)
-      : STEPS.moveAside(folder);
+  /** The step for an edited folder of a build that Claude Code loads in place. While a receipt accounts for the plugin, a
+   * sync doesn't build the folder that Claude Code loads now again, so for that one the receipt moves too. */
+  buildAside(artifact: Artifact, folder: string): string {
+    const receipt = this.receiptPath(artifact.identity);
+    const inUse = samePath(folder, artifact.loaded ?? artifact.current);
+    return STEPS.moveBuild(
+      ...(inUse && exists(receipt) ? [receipt] : []),
+      folder,
+    );
   }
 
   // What the aligned build's earlier accepted folder holds now, which apply checks again before it
@@ -1531,7 +1559,7 @@ export class AcceptedInstallations {
     if (!isMissing(actual) && !same(actual, accepted.image)) {
       throw new ConcurrentEditError({
         problem: `Previously accepted aligned content was edited: ${accepted.path}`,
-        step: this.alignedAside(artifact, accepted.path),
+        step: this.buildAside(artifact, accepted.path),
       });
     }
     return [[accepted.path, actual]];
@@ -1566,7 +1594,7 @@ export class AcceptedInstallations {
       // 2026-11-30, and this engine does not recover them.
       throw new ReadError({
         problem: `its receipt records an in-place plugin replacement that an earlier engine left unfinished, which this engine does not recover: ${this.receiptPath(artifact.identity)}`,
-        step: this.afresh(artifact, true),
+        step: this.startOver(artifact),
       });
     }
     if (artifact.kind === "directory") {
@@ -1581,7 +1609,7 @@ export class AcceptedInstallations {
         ) {
           throw new ConcurrentEditError({
             problem: `Loaded aligned build differs from its accepted image: ${this.named(artifact)}`,
-            step: this.alignedAside(artifact, artifact.current),
+            step: this.buildAside(artifact, artifact.current),
           });
         }
         if (
@@ -2092,22 +2120,30 @@ function isOpencodeAgentField(key: FieldPath): boolean {
         field === "model";
 }
 
+const bareKey = (key: string) =>
+  /^[\w-]+$/u.test(key) ? key : JSON.stringify(key);
+
+/** A value as its file writes it, so that a reader can copy it from a message. */
+function written(value: unknown, syntax: FieldSyntax): string {
+  if (syntax === "npmrc" && typeof value === "string") return value;
+  if (syntax !== "toml") return stringifyJson(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => written(item, syntax)).join(", ")}]`;
+  }
+  if (isPlainRecord(value)) {
+    const pairs = Object.entries(value).map(
+      ([key, item]) => `${bareKey(key)} = ${written(item, syntax)}`,
+    );
+    return `{ ${pairs.join(", ")} }`;
+  }
+  return stringifyJson(value);
+}
+
 interface RecordedField {
   readonly path: FieldPath;
   readonly present: boolean;
   /** The field as the receipt holds it. */
   readonly image: Readonly<Record<string, unknown>>;
-}
-
-function isFieldsImage(value: unknown): boolean {
-  return isPlainRecord(value) && Array.isArray(value["fields"]);
-}
-
-/** The managed keys that a file holds, as a message names them. */
-function presentKeys(value: unknown): ReadonlyArray<string> {
-  return recordedFields(value)
-    .filter((field) => field.present)
-    .map((field) => field.path.join("."));
 }
 
 function recordedFields(value: unknown): ReadonlyArray<RecordedField> {

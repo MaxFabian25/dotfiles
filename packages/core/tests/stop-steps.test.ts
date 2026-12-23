@@ -15,9 +15,10 @@ import {
   computeIntent,
   installTools,
   planExitCode,
-  stopText,
   withPullLock,
+  withStep,
 } from "../src/index.ts";
+import { saidText } from "../src/stop-steps.ts";
 import type { MiseInstallError, Package } from "../src/index.ts";
 import {
   cleanUp,
@@ -46,6 +47,7 @@ import {
   runPull,
 } from "./pull-fixtures.ts";
 import type { RunOptions } from "./pull-fixtures.ts";
+import { NO_NETWORK, expectStopLine } from "./stop-readers.ts";
 
 const pairs: Array<Pair> = [];
 function pair(): Pair {
@@ -70,7 +72,7 @@ function stepOf(message: string): string {
   return first.slice(at + 3);
 }
 
-/** Move the files and take out the keys that a stop's step names. */
+/** Move the files, and set and take out the keys, that a stop's step names. */
 function follow(message: string): void {
   const step = stepOf(message);
   const moved = /move (.+?) into a backup folder elsewhere/u.exec(step);
@@ -80,18 +82,37 @@ function follow(message: string): void {
       path.join(tempDir("dotfiles-aside-"), path.basename(file)),
     );
   }
-  const keys = /note the values of (.+) in (.+) and take those keys out/u.exec(
-    step,
-  );
-  if (keys !== null) {
-    const [, names = "", file = ""] = keys;
-    const lines = read(file)
+  const held = (line: string) => line.split("=")[0]?.trim() ?? "";
+  const last = (key: string) => key.split(".").at(-1) ?? "";
+  const [, sets = "", into = ""] =
+    /set (.+?) in (\S+?)(?=, then | and take )/u.exec(step) ?? [];
+  for (const pair of sets.split(", ").filter(Boolean)) {
+    const [key = "", value = ""] = pair.split(" = ");
+    const lines = read(into)
       .split("\n")
-      .filter(
-        (line) => !names.split(", ").includes(line.split("=")[0]?.trim() ?? ""),
+      .map((line) =>
+        held(line) === last(key) ? `${last(key)}=${value}` : line,
       );
-    fs.writeFileSync(file, lines.join("\n"));
+    fs.writeFileSync(into, lines.join("\n"));
   }
+  const [, gone = "", from = ""] =
+    /take (.+?) out of (\S+?)(?=, then )/u.exec(step) ?? [];
+  for (const key of gone.split(", ").filter(Boolean)) {
+    const lines = read(from)
+      .split("\n")
+      .filter((line) => held(line) !== last(key));
+    fs.writeFileSync(from, lines.join("\n"));
+  }
+}
+
+/** A release that pins these tools, and the file that mise reads them from. */
+function releaseTools(f: Fixture, ...tools: ReadonlyArray<string>): string {
+  write(
+    path.join(f.dir, "public", "config", "mise", "config.toml"),
+    ["[tools]", ...tools, ""].join("\n"),
+  );
+  f.configurations = true;
+  return path.join(f.roots.home, ".config", "mise", "config.toml");
 }
 
 /** An applying update: null when it goes through, else what it or its attention rows say. */
@@ -149,16 +170,18 @@ const settled = async (f: Fixture) => {
 
 /** A pull that stops, what its step asks for, and then a pull that goes through. */
 async function pullClears(
-  step: string,
+  step: string | RegExp,
   options: RunOptions,
-  act: () => void,
+  act: (step: string) => void,
   p = pair(),
   then: RunOptions = options,
 ): Promise<string> {
   const ending = await runPull(p, { apply: true, ...options });
   expect(ending.exitCode).toBe(3);
-  expect(stepOf(ending.stop ?? "")).toBe(step);
-  act();
+  const said = stepOf(ending.stop ?? "");
+  if (typeof step === "string") expect(said).toBe(step);
+  else expect(said).toMatch(step);
+  act(said);
   const next = await runPull(p, { apply: true, ...then });
   expect([next.exitCode, next.stop]).toEqual([0, null]);
   return ending.stop ?? "";
@@ -318,23 +341,6 @@ const follows = {
               await clears(f, await stop(f));
             }
           },
-          "an edited build that Claude Code's catalog loads": async () => {
-            const f = await settled(alignedKits());
-            const market = path.join(
-              f.roots.claudeHome,
-              "marketplaces/codex-aligned",
-            );
-            const catalog = path.join(
-              market,
-              ".claude-plugin/marketplace.json",
-            );
-            const before = read(catalog);
-            const builds = path.join(market, "plugins/kit");
-            const [build = ""] = fs.readdirSync(builds);
-            write(path.join(builds, build, "ordinary.txt"), "My edit.\n");
-            await clears(f, await stop(f));
-            expect(JSON.parse(read(catalog))).toEqual(JSON.parse(before));
-          },
         }),
     "a local file that a release would overwrite": async () => {
       const p = pair();
@@ -351,15 +357,94 @@ const follows = {
       );
     },
   },
-  takeOut: {
+  moveBuild:
+    process.platform === "win32"
+      ? { inFile: "sync-plan.test.ts" }
+      : {
+          "for an edited build, beside another plugin of the same catalog that stays":
+            async () => {
+              const f = await settled(alignedKits());
+              const market = path.join(
+                f.roots.claudeHome,
+                "marketplaces/codex-aligned",
+              );
+              const catalog = path.join(
+                market,
+                ".claude-plugin/marketplace.json",
+              );
+              const before = read(catalog);
+              const buildOf = (name: string) => {
+                const [build = ""] = fs.readdirSync(
+                  path.join(market, "plugins", name),
+                );
+                return path.join(market, "plugins", name, build);
+              };
+              const [mine, other] = [buildOf("kit"), buildOf("other")];
+              const released = read(path.join(mine, "ordinary.txt"));
+              write(path.join(mine, "ordinary.txt"), "My edit.\n");
+              // Something else still blocks when the reader moves the build too early.
+              write(owner(f).receiptPath(LOOSE), "{");
+              const rows = (await plan(f)).blocked.map(({ detail }) => detail);
+              expect(rows).toHaveLength(2);
+              const row = rows.find((text) => text.includes(mine)) ?? "";
+              expect(stepOf(row)).toBe(
+                STEPS.moveBuild(
+                  owner(f).receiptPath("plugin:claude:kit@codex-aligned"),
+                  mine,
+                ),
+              );
+              follow(row);
+              expect(fs.existsSync(other)).toBe(true);
+              expect(read(catalog)).toBe(before);
+              const left = await stop(f);
+              expect(left).not.toContain("codex-aligned");
+              await clears(f, left);
+              expect(read(path.join(mine, "ordinary.txt"))).toBe(released);
+              expect(JSON.parse(read(catalog))).toEqual(JSON.parse(before));
+            },
+        },
+  setBack: {
     "a key that this machine set before the release managed it": async () => {
       const f = fixture();
       const npmrc = releaseSetting(f);
       write(npmrc, "fund=false\nmin-release-age=9\n");
       const message = await stop(f);
-      expect(stepOf(message)).toBe(STEPS.takeOut(npmrc, ["min-release-age"]));
+      expect(stepOf(message)).toBe(
+        STEPS.setBack(npmrc, [["min-release-age", "3"]]),
+      );
       await clears(f, message);
       expect(read(npmrc)).toContain("fund=false\n");
+    },
+    "one tool version of several, and no other": async () => {
+      const f = fixture();
+      const file = releaseTools(f, 'bun = "1.5.0"', 'go = "1.27.4"');
+      await settled(f);
+      const installedFile = read(file);
+      fs.writeFileSync(file, installedFile.replace("1.27.4", "1.20.0"));
+      const message = await stop(f);
+      expect(stepOf(message)).toBe(
+        STEPS.setBack(file, [["tools.go", '"1.27.4"']]),
+      );
+      expect(message).not.toContain("tools.bun");
+      await clears(f, message);
+    },
+    "a tool that a release adds and one that it drops": async () => {
+      const f = fixture();
+      const file = releaseTools(f, 'bun = "1.5.0"', 'stripe = "1.57.0"');
+      await settled(f);
+      releaseTools(f, 'bun = "1.5.0"', 'go = "1.27.4"');
+      fs.writeFileSync(
+        file,
+        '[tools]\nbun = "1.5.0"\nstripe = "1.40.0"\ngo = "1.20.0"\n',
+      );
+      const message = await stop(f);
+      expect(stepOf(message)).toBe(
+        STEPS.setBack(file, [
+          ["tools.go", '"1.27.4"'],
+          ["tools.stripe", undefined],
+        ]),
+      );
+      await clears(f, message);
     },
   },
   startOver: {
@@ -390,7 +475,7 @@ const follows = {
       const message = await stop(f);
       expect(stepOf(message)).toBe(
         STEPS.startOver(owner(f).receiptPath("configuration:npm-user"), npmrc, [
-          "min-release-age",
+          ["min-release-age", "4"],
         ]),
       );
       await clears(f, message);
@@ -488,20 +573,23 @@ const follows = {
         },
         p,
       );
-      const [first, ...git] = said.split("\n");
+      const [first = ""] = said.split("\n");
       expect(first).toStartWith(
-        `${p.public}: could not read the newest release from origin: git fetch failed · `,
+        `${p.public}: could not read the newest release from origin: git fetch failed: fatal: `,
       );
-      expect(git.join("\n")).toContain("public-origin");
+      expect(first).toContain("public-origin");
+      const stderr = `Dotfiles pull stopped: ${said}`;
+      expectStopLine({ stdout: "", stderr }, `Dotfiles pull stopped: ${first}`);
     },
   },
-  fixBelow: {
+  fixSaid: {
     "when a Codex command fails": async () => {
       const f = fixture();
       const fault = write(path.join(f.bin, "fail"), "plugin add");
       const message = await stop(f);
-      expect(stepOf(message)).toBe(STEPS.fixBelow("Codex"));
-      expect(message.split("\n")[1]).toBe("the stand-in was told to fail");
+      expect(message).toBe(
+        `codex plugin add kit@personal failed: the stand-in was told to fail · ${STEPS.fixSaid("Codex")}`,
+      );
       fs.rmSync(fault);
       expect(await update(f)).toBeNull();
     },
@@ -582,13 +670,18 @@ const follows = {
       const p = pair();
       const newest = commit(p.publicOrigin, "content", "next");
       gitIn(p.publicOrigin, "switch", "-q", "-c", "unmerged");
-      p.setTested(p.publicOrigin, commit(p.publicOrigin, "content", "never"));
+      const never = commit(p.publicOrigin, "content", "never");
+      p.setTested(p.publicOrigin, never);
       gitIn(p.publicOrigin, "switch", "-q", "main");
       await pullClears(
-        STEPS.moveTested(),
+        STEPS.moveTested(never),
         UPDATE,
-        () => {
-          runGit(p.public, STEPS.moveTested(), newest);
+        (step) => {
+          // CI has moved the branch since the pull read it.
+          p.setTested(p.publicOrigin, newest);
+          expect(() => runGit(p.public, step, p.initial)).toThrow();
+          p.setTested(p.publicOrigin, never);
+          runGit(p.public, step, newest);
         },
         p,
       );
@@ -622,7 +715,7 @@ const follows = {
       const p = pair();
       write(path.join(p.public, "draft"), "Mine.");
       const said = await pullClears(
-        STEPS.clearCheckout(),
+        STEPS.clearCheckout("untracked"),
         UPDATE,
         () => {
           fs.renameSync(path.join(p.public, "draft"), path.join(p.root, "d"));
@@ -631,11 +724,11 @@ const follows = {
       );
       expect(said).toContain(`${p.public}: local changes in draft;`);
     },
-    "by committing them to another branch": async () => {
+    "by committing a file that Git tracks to another branch": async () => {
       const p = pair();
       write(path.join(p.public, "content"), "Mine.");
-      await pullClears(
-        STEPS.clearCheckout(),
+      const said = await pullClears(
+        STEPS.clearCheckout("tracked"),
         UPDATE,
         () => {
           gitIn(p.public, "switch", "-q", "-c", "mine");
@@ -644,23 +737,60 @@ const follows = {
         },
         p,
       );
+      expect(said).not.toContain("move ");
+      expect(gitIn(p.public, "show", "mine:content")).toBe("Mine.");
     },
-  },
-  keepCommits: {
-    "that main lacks, on a branch of their own": async () => {
+    "by discarding a change to a file that Git tracks": async () => {
       const p = pair();
-      const mine = commit(p.public, "content", "An unreviewed commit.");
-      const newest = commit(p.publicOrigin, "content", "next");
+      const before = read(path.join(p.public, "content"));
+      write(path.join(p.public, "content"), "Mine.");
       await pullClears(
-        STEPS.keepCommits(),
+        STEPS.clearCheckout("tracked"),
         UPDATE,
-        () => {
-          runGit(p.public, STEPS.keepCommits());
+        (step) => {
+          runGit(p.public, step);
+        },
+        p,
+      );
+      expect(read(path.join(p.public, "content"))).toBe(before);
+    },
+    "with a new file, a changed one and a deleted one": async () => {
+      const p = pair();
+      const newest = commit(p.publicOrigin, "second", "The release's.");
+      expect((await runPull(p, { apply: true, ...UPDATE })).exitCode).toBe(0);
+      write(path.join(p.public, "draft"), "Mine.");
+      write(path.join(p.public, "content"), "Mine.");
+      fs.rmSync(path.join(p.public, "second"));
+      await pullClears(
+        STEPS.clearCheckout("both"),
+        UPDATE,
+        (step) => {
+          fs.renameSync(path.join(p.public, "draft"), path.join(p.root, "d"));
+          runGit(p.public, step);
         },
         p,
       );
       expect(p.head(p.public)).toBe(newest);
-      expect(gitIn(p.public, "rev-parse", "local-work")).toBe(mine);
+    },
+  },
+  keepCommits: {
+    "that main lacks, on a branch of their own each time": async () => {
+      const p = pair();
+      gitIn(p.public, "branch", "local-work");
+      const mine = commit(p.public, "content", "An unreviewed commit.");
+      const newest = commit(p.publicOrigin, "content", "next");
+      await pullClears(
+        /git branch local-work-\d{8}T\d{6} && /u,
+        UPDATE,
+        (step) => {
+          runGit(p.public, step);
+        },
+        p,
+      );
+      expect(p.head(p.public)).toBe(newest);
+      expect(gitIn(p.public, "rev-parse", "--branches=local-work-*")).toBe(
+        mine,
+      );
     },
   },
 } satisfies Record<
@@ -788,7 +918,38 @@ for (const [name, cases] of Object.entries(follows)) {
   });
 }
 
-test("a stop's text keeps the step on its first line, above another program's words", () => {
-  expect(stopText({ problem: "a", step: "b" })).toBe("a · b");
-  expect(stepOf(`a · b\nfatal: c`)).toBe("b");
+test("each step that touches what something else may use asks first whose it is", () => {
+  for (const step of [
+    STEPS.moveAside("a"),
+    STEPS.moveBuild("a"),
+    STEPS.setBack("a", [["b", "1"]]),
+    STEPS.startOver("a", "b", [["c", "1"]]),
+    STEPS.clearCheckout("tracked"),
+    STEPS.clearCheckout("untracked"),
+    STEPS.clearCheckout("both"),
+  ]) {
+    expect(step).toStartWith(
+      "find out first who put this there and whether something uses it, and leave it and ask when that isn't known; then ",
+    );
+  }
+});
+
+test("a stop over another program's words has its reason on the first line and the rest of them indented below", () => {
+  const over = (said: string) => saidText({ problem: "a", said, step: "b" });
+  expect(over("")).toBe("a · b");
+  expect(over("one\r\ntwo\n")).toBe("a: one · b\n  two");
+  expect(over("From x\nssh: no host\nfatal: no read\n\n  Check.\n")).toBe(
+    "a: ssh: no host · b\n  From x\n  fatal: no read\n  Check.",
+  );
+  expect(withStep("a\nc", "b")).toBe("a · b\n  c");
+  // A machine without a network counts as one that could not install, and its watcher sees only the first line.
+  for (const reason of [
+    "ssh: Could not resolve hostname github.com: Name or service not known",
+    "fatal: unable to access 'https://github.com/': Failed to connect to github.com",
+  ]) {
+    const text = over(`Warning: x\n${reason}\nfatal: Could not read.`);
+    expect(text.split("\n")[0]).toMatch(NO_NETWORK);
+    const line = `Dotfiles pull stopped: ${text}`;
+    expectStopLine({ stdout: "", stderr: line }, line.split("\n")[0] ?? "");
+  }
 });

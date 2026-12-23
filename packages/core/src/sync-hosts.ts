@@ -63,7 +63,7 @@ import {
 } from "./json-io.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
-import { STEPS, stopOf, stopText } from "./stop-steps.ts";
+import { STEPS, saidText, stopOf, stopText } from "./stop-steps.ts";
 import type { HostPlan } from "./host-plan.ts";
 import {
   Files,
@@ -320,12 +320,12 @@ class HostSteps {
     if (result.exitCode !== 0) {
       const stderr = result.stderr;
       const said = decode(stderr.byteLength > 0 ? stderr : result.stdout);
-      const stop = stopText({
-        problem: `${host} ${args.slice(0, 3).join(" ")} failed`,
-        step: STEPS.fixBelow(host === "codex" ? "Codex" : "Claude Code"),
-      });
       throw new HostCommandError({
-        message: `${stop}\n${Array.from(said).slice(-2000).join("")}`,
+        message: saidText({
+          problem: `${host} ${args.slice(0, 3).join(" ")} failed`,
+          said: Array.from(said).slice(-2000).join(""),
+          step: STEPS.fixSaid(host === "codex" ? "Codex" : "Claude Code"),
+        }),
       });
     }
     try {

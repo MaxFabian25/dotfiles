@@ -1,11 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { runTree } from "@dotfiles/platform";
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import { GIT_BASE_ARGS, nativeCliEnvironment } from "../host-state.ts";
 import { osErrorText, utf8 } from "../portable.ts";
 import { isFile } from "../sync-files.ts";
-import { STEPS, stopText } from "../stop-steps.ts";
+import { STEPS, saidText, stopText } from "../stop-steps.ts";
 import { PullError, decodeTrimmedText } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
 
@@ -29,8 +29,8 @@ export interface GitOptions {
 const stop = (problem: string, step: string) =>
   new PullError({ message: stopText({ problem, step }) });
 
-/** git -C root args, as the engine runs it, with its stdout as text. A failure names the checkout and what to do, with
- * git's own words below. */
+/** git -C root args, as the engine runs it, with its stdout as text. A failure names the checkout, git's reason and
+ * what to do. */
 export const git = Effect.fn("git")(function* (
   root: string,
   args: ReadonlyArray<string>,
@@ -46,11 +46,8 @@ export const git = Effect.fn("git")(function* (
     if (said === undefined) {
       return stop(problem, STEPS.pullAgain());
     }
-    const { message } = stop(
-      problem,
-      remote ? STEPS.reachOrigin(root) : STEPS.fixBelow("Git"),
-    );
-    return new PullError({ message: `${message}\n${said}` });
+    const step = remote ? STEPS.reachOrigin(root) : STEPS.fixSaid("Git");
+    return new PullError({ message: saidText({ problem, said, step }) });
   };
   const result = yield* runTree({
     cmd: [...(options.git ?? GIT_BASE_ARGS), "-C", root, ...args],
@@ -61,7 +58,7 @@ export const git = Effect.fn("git")(function* (
       TreeTimeoutError: () =>
         failed(
           `did not finish within ${String(limit)} seconds`,
-          remote ? "Git had said nothing when its time was up." : undefined,
+          remote ? "Git had said nothing when its time was up" : undefined,
         ),
       TreeSpawnError: (error) => failed("did not start", error.message),
     }),
@@ -99,21 +96,33 @@ const requireClean = Effect.fnUntraced(function* (
     options,
   );
   if (status === "") return;
-  const files = status
-    .split("\n")
-    .map((line) => line.trim().replace(/^\S+\s+/u, ""));
+  const lines = status.split("\n").map((line) => line.trim());
+  const files = lines.map((line) => line.replace(/^\S+\s+/u, ""));
   const more = files.length > 5 ? ` and ${String(files.length - 5)} more` : "";
+  const untracked = lines.filter((line) => line.startsWith("??")).length;
   return yield* stop(
     `${tree}: local changes in ${files.slice(0, 5).join(", ")}${more}; ${consequence}`,
-    STEPS.clearCheckout(),
+    STEPS.clearCheckout(
+      untracked === 0
+        ? "tracked"
+        : untracked === lines.length
+          ? "untracked"
+          : "both",
+    ),
   );
 });
 
-const localCommits = (tree: string) =>
-  stop(
-    `${tree}: selected release would discard local commits, which main lacks; no checkout was advanced`,
-    STEPS.keepCommits(),
+const localCommits = Effect.fnUntraced(function* (tree: string) {
+  // One word, so that last-stop.ts takes it for a time and not for another stop.
+  const now = DateTime.formatIso(yield* DateTime.now).replace(
+    /[-:]|\..*$/gu,
+    "",
   );
+  return yield* stop(
+    `${tree}: selected release would discard local commits, which main lacks; no checkout was advanced`,
+    STEPS.keepCommits(`local-work-${now}`),
+  );
+});
 
 /** Fetch origin, a second time when the first try fails. Fetches in two worktrees of one repository that both find
  * origin/main moved collide on that ref, and the loser exits 1 with "cannot lock ref"; the ref then stands where the
@@ -207,7 +216,7 @@ const testedCommit = Effect.fnUntraced(function* (
   if (!(yield* isAncestor(tree, tested, MAIN, options))) {
     return yield* stop(
       `${tree}: origin/tested is not a commit on origin/main; no checkout was advanced`,
-      STEPS.moveTested(),
+      STEPS.moveTested(tested),
     );
   }
   return tested;

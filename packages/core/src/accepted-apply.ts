@@ -847,7 +847,7 @@ export class AcceptedApply {
       if (!isMissing(destination) && !same(destination, target)) {
         throw new ConcurrentEditError({
           problem: `Immutable aligned build was edited: ${artifact.destination}`,
-          step: this.owner.alignedAside(artifact, artifact.destination),
+          step: this.owner.buildAside(artifact, artifact.destination),
         });
       }
       return {
@@ -987,7 +987,7 @@ export class AcceptedApply {
       )
         continue;
       throw new ConcurrentEditError({
-        problem: `Unverified cached version preserved: ${where}`,
+        problem: `Unverified cached version preserved: ${where}, from which a running Codex session can still read its skills`,
         step: STEPS.moveAside(where),
       });
     }
@@ -1401,7 +1401,7 @@ export class AcceptedApply {
     };
     return new ConcurrentEditError({
       problem,
-      step: recovers() ? step : this.owner.afresh(artifact, true),
+      step: recovers() ? step : this.owner.startOver(artifact),
     });
   }
 

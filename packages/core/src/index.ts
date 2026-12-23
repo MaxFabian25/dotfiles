@@ -581,6 +581,7 @@ export {
 } from "./portable.ts";
 export type { HeldRetries } from "./portable.ts";
 export { STEPS, stopOf, stopText, withStep } from "./stop-steps.ts";
+export { changedStop } from "./pull/last-stop.ts";
 export {
   clean,
   Ending,

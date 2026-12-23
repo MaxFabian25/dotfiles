@@ -9,6 +9,7 @@ import {
   HostRehearsal,
   STEPS,
   applySync,
+  changedStop,
   changesModels,
   detectCurrentDevice,
   deviceForProfile,
@@ -53,8 +54,6 @@ interface Stopped {
   readonly stop: string;
 }
 
-const REPLAN_LIMIT = "5 minutes";
-
 function causeText(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
   // A step that throws, rather than fails, still names its file when its error is a system's or this engine's own.
@@ -67,22 +66,50 @@ function causeText(cause: Cause.Cause<unknown>): string {
     : withStep(Cause.pretty(cause), STEPS.crashed());
 }
 
-const sayStop = (cause: Cause.Cause<unknown>): Effect.Effect<Stopped> => {
-  const stop = causeText(cause);
-  return Effect.as(Console.error(`Sync stopped: ${stop}`), { status: 3, stop });
-};
-
-/** Print what blocks the machine once an update has stopped, from a plan made after the stop. */
-const sayBlockers = (plan: Plan, json: boolean) => {
-  if (json) return Console.log(diffToJson(plan.result));
-  const rows =
-    plan.blocked.length === 0
-      ? "A new plan after the stop finds nothing that blocks this machine; the stop's own step still holds."
-      : renderDiff({ ...plan.result, differences: plan.blocked }).trimEnd();
-  return Console.log(
-    `What blocks this machine after the stop:\n${rows}\n${planSummary(plan)}`,
+/** Print what blocks the machine once an update has stopped, from a plan made after the stop, and return that plan, or
+ * undefined when it fails too. Nothing here goes to stderr, where the stop has to stay the last line, but with --json. */
+export const sayBlockers = Effect.fnUntraced(function* <E, R>(
+  plan: Effect.Effect<Plan, E, R>,
+  json: boolean,
+) {
+  const now = yield* plan.pipe(
+    Effect.timeoutOrElse({
+      duration: "5 minutes",
+      orElse: () =>
+        Effect.fail(
+          new SyncRefused({
+            message: stopText({
+              problem: "the new plan took more than 5 minutes",
+              step: STEPS.pullAgain(),
+            }),
+          }),
+        ),
+    }),
+    Effect.catchCause((why) =>
+      Effect.as(
+        (json ? Console.error : Console.log)(
+          `Sync could not plan again after the stop, so what blocks this machine now is not known: ${causeText(why)}`,
+        ),
+        undefined,
+      ),
+    ),
   );
-};
+  if (now === undefined) return now;
+  if (json) {
+    yield* Console.log(diffToJson(now.result));
+  } else if (now.blocked.length === 0) {
+    // Without the usual summary, which says that an update ran through and left changes.
+    yield* Console.log(
+      `A new plan after the stop finds nothing that blocks this machine, and ${String(now.changes.length)} changes to make. The stop's own step still holds.`,
+    );
+  } else {
+    const rows = renderDiff({ ...now.result, differences: now.blocked });
+    yield* Console.log(
+      `What blocks this machine after the stop:\n${rows.trimEnd()}\n${planSummary(now)}`,
+    );
+  }
+  return now;
+});
 
 const SYNC_SPEC: OptionSpec = {
   values: ["--public", "--private", "--install-root", "--ending", "--profile"],
@@ -161,8 +188,35 @@ export const runSync = Effect.fn("runSync")(function* (
     );
     return 2;
   }
-  const assessment: { plan?: Plan } = {};
+  const assessment: { plan: Plan | undefined } = { plan: undefined };
   const backups: Array<string> = [];
+  let backupsSaid = 0;
+  const sayBackups = Effect.suspend(() => {
+    const fresh = backups.slice(backupsSaid);
+    backupsSaid = backups.length;
+    return Effect.forEach(fresh, (line) => Console.error(line), {
+      concurrency: 1,
+      discard: true,
+    });
+  });
+  /** Say on a pull's update that it is blocked by something else than the last one was. */
+  const sayChange = Effect.fnUntraced(function* (stop: string) {
+    if (!applying || ending === undefined) return;
+    const changed = yield* changedStop(
+      stateFolder(DeviceRoots.current({ env }).home),
+      stop,
+      assessment.plan?.blocked.map(({ detail }) => detail),
+    );
+    if (changed !== null) yield* Console.error(changed);
+  });
+  // The stop is the last line on stderr, because the readers of a scheduled pull's log look for it there.
+  const sayStop = Effect.fnUntraced(function* (cause: Cause.Cause<unknown>) {
+    const stop = causeText(cause);
+    yield* sayBackups;
+    yield* sayChange(stop);
+    yield* Console.error(`Sync stopped: ${stop}`);
+    return { status: 3, stop } satisfies Stopped;
+  });
   const runEffect = Effect.gen(function* () {
     yield* refuseLinkedAgentHomes(env);
     const roots = yield* Effect.try({
@@ -274,21 +328,11 @@ export const runSync = Effect.fn("runSync")(function* (
             Effect.gen(function* () {
               // Said before the new plan, which can fail or take minutes.
               const stopped = yield* sayStop(cause);
-              const now = yield* planSync(setup, device, treeOptions).pipe(
-                Effect.timeout(REPLAN_LIMIT),
-                Effect.catchCause((why) =>
-                  Effect.as(
-                    Console.error(
-                      `Sync could not plan again after the stop, so what blocks this machine now is not known: ${causeText(why)}`,
-                    ),
-                    null,
-                  ),
-                ),
+              // The plan from before the stop says nothing of the machine now, so a failed one leaves no counts.
+              assessment.plan = yield* sayBlockers(
+                planSync(setup, device, treeOptions),
+                jsonOutput,
               );
-              if (now !== null) {
-                assessment.plan = now;
-                yield* sayBlockers(now, jsonOutput);
-              }
               return stopped;
             }),
           ),
@@ -324,13 +368,14 @@ export const runSync = Effect.fn("runSync")(function* (
     Effect.provide(BaseRuntimeLayer),
     Effect.catchCause(sayStop),
   );
-  for (const detail of backups) {
-    yield* Console.error(detail);
-  }
+  yield* sayBackups;
   if (ending === undefined) {
     return result.status;
   }
   const plan = assessment.plan;
+  if (!("stop" in result) && plan !== undefined && plan.blocked.length > 0) {
+    yield* sayChange("");
+  }
   const report: SyncEnding =
     plan === undefined
       ? result

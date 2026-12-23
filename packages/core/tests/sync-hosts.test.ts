@@ -34,6 +34,7 @@ import type {
   Observation,
   Package,
 } from "../src/index.ts";
+import { saidText } from "../src/stop-steps.ts";
 import type { RuntimePin } from "../src/runtime-pin.ts";
 import type { HostPlan, RuntimeInstaller } from "../src/sync-hosts.ts";
 import {
@@ -269,7 +270,11 @@ process.exitCode = 7;
           "--json",
         ),
       ).toThrow(
-        `codex plugin add kit@personal failed · ${STEPS.fixBelow("Codex")}\n${expected}`,
+        saidText({
+          problem: "codex plugin add kit@personal failed",
+          said: expected,
+          step: STEPS.fixSaid("Codex"),
+        }),
       );
     }
   });

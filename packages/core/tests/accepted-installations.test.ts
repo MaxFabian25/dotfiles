@@ -614,11 +614,11 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
     write(npmrc, "min-release-age=3\nfund=true\n");
     expect(await inspect(f, true)).toEqual([
-      `local-edit configuration:npm-user: Unverified existing content preserved: configuration:npm-user at ${npmrc}, ${UNACCOUNTED} · ${STEPS.takeOut(npmrc, ["fund", "min-release-age"])}`,
+      `local-edit configuration:npm-user: Unverified existing content preserved: configuration:npm-user at ${npmrc}, ${UNACCOUNTED} · ${STEPS.setBack(npmrc, [["fund", "false"]])}`,
     ]);
     write(npmrc, "min-release-age=5\n");
     expect(await inspect(f, true)).toEqual([
-      `local-edit configuration:npm-user: Unverified existing content preserved: configuration:npm-user at ${npmrc}, ${UNACCOUNTED} · ${STEPS.takeOut(npmrc, ["min-release-age"])}`,
+      `local-edit configuration:npm-user: Unverified existing content preserved: configuration:npm-user at ${npmrc}, ${UNACCOUNTED} · ${STEPS.setBack(npmrc, [["min-release-age", "3"]])}`,
     ]);
   });
 
