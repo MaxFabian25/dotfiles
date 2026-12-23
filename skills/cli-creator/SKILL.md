@@ -16,7 +16,7 @@ Respect the user's choice and existing repo conventions. Explain the command des
 Load only the runtime reference you choose:
 
 - Default to [Effect 4 TypeScript on Bun](references/runtime-typescript.md), including for standalone commands. Use `bun build --compile` to ship a single executable.
-- Choose [Rust](references/runtime-rust.md) only for a native requirement that Effect with existing libraries or tools cannot meet, or when a representative run shows that it misses a speed or memory target.
+- Choose [Blood](references/runtime-blood.md) only for a native requirement that Effect with existing libraries or tools cannot meet, or when a representative run shows that it misses a speed or memory target.
 
 Load source guidance only when it applies:
 
@@ -39,7 +39,7 @@ Write commands should perform one named action each, accept the narrowest stable
 
 Read enough of the source to establish the behavior the requested commands rely on, then implement them and document setup, usage, and installation.
 
-Install the CLI on PATH. From another repo or `/tmp`, run `command -v <tool-name>`, `<tool-name> --help`, and a representative installed command using a fixture, local input, dry run, or authorized read. This must exercise actual behavior outside the source folder and without `cargo run` or a package-manager wrapper, including access to its runtime, fixtures, and packaged files when required.
+Install the CLI on PATH. From another repo or `/tmp`, run `command -v <tool-name>`, `<tool-name> --help`, and a representative installed command using a fixture, local input, dry run, or authorized read. This must exercise actual behavior outside the source folder and without `blood run` or a package-manager wrapper, including access to its runtime, fixtures, and packaged files when required.
 
 Run the relevant formatter and build or type checks for the chosen runtime. Test custom behavior that can fail, such as transformation rules, request construction, pagination, or error handling. Choose checks for the implemented behavior and its risks; avoid a fixed inventory of tests for commands or modes the tool does not need.
 
