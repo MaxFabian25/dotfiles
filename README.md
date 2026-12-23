@@ -351,8 +351,10 @@ change the pull's exit code.
 - **`Not what the release chose: a new login shell runs …`** names a program whose version differs from the one in
   `~/.config/mise/config.toml`, with both versions and both paths. The pull starts the account's login shell once, takes
   its `PATH`, and asks a program for its version only where the path alone doesn't settle it. An order that only
-  interactive startup files set stays unseen.
-- **`Docker runs …`** says the same about the copy of a plugin that Docker takes first, and
+  interactive startup files set stays unseen, and so does a shell that inherits its `PATH` from a program that already
+  runs: it can find another version until that program restarts.
+- **`Docker runs …`** says the same about the copy of a plugin that Docker takes first.
+  **`Docker takes its plugin … first, but can't run it`** means that Docker doesn't look for a second copy, and
   **`Docker's plugin … leads to …`** names a link whose target is gone. The pull looks in `~/.docker/cli-plugins` and
   in the folders that `cliPluginsExtraDirs` in `~/.docker/config.json` names. Link a plugin to mise's shim, which follows
   the chosen version.
