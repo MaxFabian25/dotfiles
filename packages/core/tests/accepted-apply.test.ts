@@ -2136,7 +2136,11 @@ describe("a hand-edited file", () => {
 // leaves it, the install record naming that folder (test_accepted_installations.py's _claude_kit and claude_install).
 // The builder gives the release as that test's build_claude does, a copy of the Codex build. Gives the owner's apply
 // for Claude Code's observation, the folder Claude Code runs and the install record.
-function claudeKit(f: Fixture): {
+function claudeKit(
+  f: Fixture,
+  installed = "1.0.0",
+  native?: () => void,
+): {
   readonly apply: () => void;
   readonly loaded: string;
   readonly record: string;
@@ -2216,7 +2220,7 @@ function claudeKit(f: Fixture): {
     "cache",
     "personal-collections",
     "kit",
-    "1.0.0",
+    installed,
   );
   fs.cpSync(f.kitSource, loaded, { recursive: true });
   const record = write(
@@ -2248,7 +2252,7 @@ function claudeKit(f: Fixture): {
         ...fact,
         value: FactValue.PluginValue({
           enabled: true,
-          pin: Pin.Released({ version: "1.0.0" }),
+          pin: Pin.Released({ version: installed }),
           fileOn: false,
           keptCurrent: false,
         }),
@@ -2256,7 +2260,7 @@ function claudeKit(f: Fixture): {
       details.set(
         id,
         Detail.InstallDetail({
-          version: "1.0.0",
+          version: installed,
           root: loaded,
           release: null,
           url: null,
@@ -2302,7 +2306,7 @@ function claudeKit(f: Fixture): {
         ),
       );
       for (const token of prepared.artifacts) {
-        writes.apply(token, new Files(path.join(f.dir, "backup")));
+        writes.apply(token, new Files(path.join(f.dir, "backup")), native);
       }
     } finally {
       writes.close();
@@ -2337,6 +2341,53 @@ describe("a Claude Code plugin", () => {
         2,
       ),
     );
+  });
+
+  // What `claude plugin update` leaves: the release in a folder of the given name, and a record that names it.
+  const updated = (f: Fixture, name: string, edit?: string) => {
+    const kit = claudeKit(f, "0.9.0", () => {
+      const folder = path.join(path.dirname(kit.loaded), name);
+      fs.cpSync(f.kitSource, folder, { recursive: true });
+      if (edit !== undefined) write(path.join(folder, "extra.txt"), edit);
+      fs.writeFileSync(
+        kit.record,
+        read(kit.record).replace(
+          JSON.stringify(kit.loaded),
+          JSON.stringify(folder),
+        ),
+      );
+    });
+    return kit;
+  };
+
+  test.each(["1.0.0", "1.0.0-0a025ec878cf"])(
+    "is accepted from the folder %s, where its update put the release",
+    (name) => {
+      const f = fixture({ plugin: false });
+      const { apply, loaded, record } = updated(f, name);
+      const before = f.roots.treeDigestSync(loaded);
+      apply();
+      const cache = path.dirname(loaded);
+      const folders = fs.readdirSync(cache).sort();
+      expect(folders.slice(0, 2)).toEqual(["0.9.0", name]);
+      expect(folders.slice(2)).toHaveLength(1);
+      expect(folders[2]).toStartWith("1.0.0-notes.");
+      expect(read(record)).toContain(
+        JSON.stringify(path.join(cache, folders[2] ?? "")),
+      );
+      expect(f.roots.treeDigestSync(loaded)).toBe(before);
+    },
+  );
+
+  test.each([
+    ["1.0.0-other", undefined],
+    ["1.0.1-0a025ec878cf", undefined],
+    ["1.0.0-0a025ec878cf", "not in the release"],
+  ])("is refused from the folder %s with the extra file %s", (name, edit) => {
+    const f = fixture({ plugin: false });
+    const { apply, record } = updated(f, name, edit);
+    expect(apply).toThrow("Unknown native output preserved");
+    expect(read(record)).toContain(name);
   });
 });
 

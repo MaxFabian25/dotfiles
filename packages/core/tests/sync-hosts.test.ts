@@ -476,66 +476,12 @@ if (args[1] === "update") {
     subject: "wm@wm",
   };
 
-  test("reinstalls with --keep-data when claude plugin update reports up_to_date for a different pinned commit", () => {
-    const f = bare();
-    const plan = hostPlan(
-      [
-        difference(
-          pluginKey,
-          FactValue.PluginValue({
-            enabled: true,
-            pin: Pin.Pinned({ commit: newCommit }),
-            fileOn: true,
-            keptCurrent: false,
-          }),
-          "wm",
-        ),
-      ],
-      {
-        claude: observation("claude", [
-          {
-            key: pluginKey,
-            value: FactValue.PluginValue({
-              enabled: true,
-              pin: Pin.Pinned({ commit: oldCommit }),
-              fileOn: true,
-              keptCurrent: false,
-            }),
-            entry: "wm",
-            follows: null,
-          },
-        ]),
-      },
-    );
-    const { apply, readCalls } = claudeProbe(f, plan, {
-      command: "update",
-      outcome: "ok",
-      updateOutcome: "up_to_date",
-      oldVersion: "0.7.0",
-      newVersion: "0.7.0",
-    });
-    try {
-      apply.runInstall("wm@wm");
-    } finally {
-      apply.close();
-    }
-    expect(readCalls()).toEqual([
-      ["plugin", "update", "wm@wm", "--scope", "user", "--json"],
-      [
-        "plugin",
-        "uninstall",
-        "wm@wm",
-        "--scope",
-        "user",
-        "--keep-data",
-        "--json",
-      ],
-      ["plugin", "install", "wm@wm", "--scope", "user", "--json"],
-    ]);
-  });
-
-  test("does not reinstall when claude plugin update updates normally or for a release-pinned plugin", () => {
+  test("a plugin that Claude Code has is updated and never reinstalled, whatever the update answers", () => {
     for (const [pin, payload] of [
+      [
+        Pin.Pinned({ commit: newCommit }),
+        { command: "update", outcome: "ok", updateOutcome: "up_to_date" },
+      ],
       [
         Pin.Pinned({ commit: newCommit }),
         { command: "update", outcome: "ok", updateOutcome: "updated" },

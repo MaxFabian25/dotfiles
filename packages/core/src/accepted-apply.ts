@@ -1855,7 +1855,7 @@ export class AcceptedApply {
       if (key.host === "codex") this.checkNativeCache(prepared);
       native(key.host, key.subject);
       this.installing.delete(artifact.identity);
-      loaded = artifact.destination;
+      loaded = this.installedFolder(artifact);
       const output = this.read(artifact, loaded);
       if (
         ![prepared.pristine, prepared.target].some((known) =>
@@ -2022,16 +2022,42 @@ export class AcceptedApply {
     }
   }
 
+  // Where the app's own command put the release. `claude plugin update` writes a release from a marketplace that is
+  // pinned to a commit into `<version>-<12 hex digits>`, and into `<version>` otherwise.
+  private installedFolder(artifact: Artifact): string {
+    const { destination } = artifact;
+    if (artifact.key?.host !== "claude") return destination;
+    const named = this.claudeInstall(artifact).installPath;
+    const version = path.basename(destination);
+    return named !== undefined &&
+      samePath(path.dirname(named), path.dirname(destination)) &&
+      path.basename(named).startsWith(`${version}-`) &&
+      /^[0-9a-f]{12}$/u.test(path.basename(named).slice(version.length + 1))
+      ? named
+      : destination;
+  }
+
   // Claude Code's install record as read, parsed, and with the plugin's user-scope entry, which must
   // name the folder it loads. Only that entry's installPath changes.
-  private claudeRecord(
-    artifact: Artifact,
-    loaded: string,
-  ): {
+  private claudeRecord(artifact: Artifact, loaded: string) {
+    const { before, data, entry, installPath } = this.claudeInstall(artifact);
+    if (
+      entry === undefined ||
+      installPath === undefined ||
+      !samePath(installPath, loaded)
+    ) {
+      throw new ConcurrentEditError({
+        message: `Claude Code's install record does not name ${loaded} for ${artifact.identity}`,
+      });
+    }
+    return { before, data, entry, installPath };
+  }
+
+  private claudeInstall(artifact: Artifact): {
     readonly before: Uint8Array | null;
     readonly data: Record<string, unknown>;
-    readonly entry: Record<string, unknown>;
-    readonly installPath: string;
+    readonly entry: Record<string, unknown> | undefined;
+    readonly installPath: string | undefined;
   } {
     const before = contents(
       path.join(this.roots.claudeHome, "plugins", "installed_plugins.json"),
@@ -2046,19 +2072,14 @@ export class AcceptedApply {
       (entry): entry is Record<string, unknown> =>
         isPlainRecord(entry) && entry["scope"] === "user",
     );
-    const entry = users[0];
-    const installPath = entry?.["installPath"];
-    if (
-      users.length !== 1 ||
-      entry === undefined ||
-      typeof installPath !== "string" ||
-      !samePath(installPath, loaded)
-    ) {
-      throw new ConcurrentEditError({
-        message: `Claude Code's install record does not name ${loaded} for ${artifact.identity}`,
-      });
-    }
-    return { before, data, entry, installPath };
+    const entry = users.length === 1 ? users[0] : undefined;
+    const named = entry?.["installPath"];
+    return {
+      before,
+      data,
+      entry,
+      installPath: typeof named === "string" ? named : undefined,
+    };
   }
 
   // Stage the target beside the plugin's folder, outside the one Codex reads versions from, and move it
