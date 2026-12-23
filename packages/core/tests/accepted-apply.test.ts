@@ -1,14 +1,7 @@
 // The apply side of tests/test_accepted_installations.py: what a sync writes into the agent homes, the
 // receipts it keeps, the work folders it leaves, and what it refuses to replace. Each sync runs the host
 // steps of the plan made just before it, as device_sync.apply does, with a stand-in for the codex CLI.
-import {
-  afterEach,
-  describe,
-  expect,
-  setDefaultTimeout,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { CommandRunner, ProcessLock } from "@dotfiles/platform";
@@ -73,8 +66,6 @@ import {
 import type { Fixture } from "./apply-fixtures.ts";
 
 afterEach(cleanUp);
-// A sync with the codex stand-in takes 3 to 6 s on Windows, over Bun's 5 s default.
-setDefaultTimeout(60_000);
 
 const LOOSE = "codex:LOOSE_SKILL:{codex_home}/skills/loose";
 const ATTEMPTS = 3;

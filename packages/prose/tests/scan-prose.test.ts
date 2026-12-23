@@ -1,11 +1,4 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  setDefaultTimeout,
-  test,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -44,9 +37,6 @@ const findings = (run: Run): ReadonlyArray<Finding> =>
 
 const names = (run: Run): ReadonlyArray<string> =>
   findings(run).map((item) => item.check);
-
-// Some cases start the script eight times; give a loaded machine room.
-setDefaultTimeout(30_000);
 
 let folder = "";
 

@@ -1,19 +1,9 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  setDefaultTimeout,
-  test,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Schema } from "effect";
 import { PROSE_ROOT, RUNTIMES, SCRIPTS, runScript } from "./runtimes.ts";
-
-// The browser cases load each page twice in Chrome; give a loaded machine room.
-setDefaultTimeout(60_000);
 
 const ContrastLine = Schema.Struct({
   fg: Schema.String,

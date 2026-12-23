@@ -27,4 +27,4 @@ ignorePatterns = [
 ]
 
 [test]
-timeout = 30000
+preload = ["./packages/platform/testing/default-timeout.ts"]

@@ -1,7 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
-
-// The walk takes a few seconds on a busy machine.
-setDefaultTimeout(60_000);
+import { describe, expect, test } from "bun:test";
 
 // A model of the two repositories, their CI and one device, small enough to walk every order of merges, runs, reruns
 // and pulls. Each main is a line of commits numbered from 0, so one commit holds another when its number is at least as

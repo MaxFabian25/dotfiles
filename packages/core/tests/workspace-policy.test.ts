@@ -1,7 +1,7 @@
 // A sync while Codex can't load the policy of its account's workspace. The stand-in fails as Codex 0.180.0-alpha.24
 // does by its source: `codex plugin` commands exit 1, config/read is refused, and hooks/list names the error in its
 // answer. Nobody has seen this with a real account yet.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
@@ -28,7 +28,6 @@ import {
 import type { Fixture } from "./apply-fixtures.ts";
 
 afterEach(cleanUp);
-setDefaultTimeout(60_000);
 
 const EXPIRED =
   "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.";

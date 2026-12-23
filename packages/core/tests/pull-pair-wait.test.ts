@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Layer } from "effect";
@@ -13,9 +13,6 @@ import {
   runPull,
 } from "./pull-fixtures.ts";
 import type { RunOptions } from "./pull-fixtures.ts";
-
-// Each case runs git and child processes, which take seconds on a Windows runner.
-setDefaultTimeout(60_000);
 
 const CLI = "packages/cli/src/index.ts";
 /** A stand-in lock check: the entry is stale when the private lock names another version than the public pin. */

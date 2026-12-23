@@ -1,11 +1,4 @@
-import {
-  afterEach,
-  describe,
-  expect,
-  setDefaultTimeout,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -25,9 +18,6 @@ import {
   releaseRemoval,
   runPull,
 } from "./pull-fixtures.ts";
-
-// Each case runs git and child processes, which take seconds on a Windows runner.
-setDefaultTimeout(60_000);
 
 // The servers as the user registered them by hand: WSL's through the vendor installer's link, Omarchy's from its
 // package, each with the environment the private dotfiles' config/cua-driver/README.md gives it.
