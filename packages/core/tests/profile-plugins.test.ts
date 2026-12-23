@@ -261,6 +261,7 @@ class Fixture {
         (identity) =>
           identity === "plugin:codex:kit@personal" ? this.record : null,
         options.hooks === true ? approved : null,
+        () => false,
       ),
     );
   }

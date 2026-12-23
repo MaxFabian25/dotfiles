@@ -118,9 +118,10 @@ for each kept-current plugin a home has installed, whatever that home's switch s
 The copy takes the name of the `~/.codex` folder when the catalog's source gives that name as its version, and the
 release's version otherwise, so Codex in the home finds nothing to refresh. The sync decides which homes need a copy
 after updating `~/.codex`, so a release that changes the accepted copy reaches every home in the same sync. The copies
-it replaces move to the sync backup. A copy with any other file blocks the sync as a local edit. A home whose
-marketplace setting differs from `~/.codex` gets a note instead. A cache that is linked to `~/.codex`, as on Windows, is
-already up to date.
+it replaces move to the sync backup. A copy with any other file blocks the sync as a local edit. While Codex can't load
+its [workspace's policy](../../README.md#exit-codes), a sync leaves a hand edit in the `~/.codex` copy alone, and the
+homes then keep the copies they have. A home whose marketplace setting differs from `~/.codex` gets a note instead. A
+cache that is linked to `~/.codex`, as on Windows, is already up to date.
 
 A sync installs no plugin a home lacks, enables nothing, and leaves settings, credentials and roles alone. A plugin
 whose hooks are `trusted` blocks the sync until its hooks are approved in each home as well; a sync never approves them.

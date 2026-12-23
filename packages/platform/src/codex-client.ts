@@ -18,9 +18,10 @@ import { safeErrorLines, safeText } from "./error-lines.ts";
 export { HIDDEN, safeText } from "./error-lines.ts";
 
 // What Codex says when it can't load the policy of its account's workspace, as version 0.180.0-alpha.24 words it. For a
-// Business, Enterprise or Edu account it loads that policy before it reads config.toml. A fault in config.toml gives the
-// same error code and no other data, but its text starts with the path of the file. A text that is missing here counts
-// as a fault of the setup, so a sync stops.
+// Business, Enterprise or Edu account, config/read and hooks/list load that policy before config.toml. A fault in
+// config.toml gives the same error code and no other data, but other words: a syntax error starts with the path of the
+// file, and a wrong value with `invalid configuration:`. A text that is missing here counts as a fault of the setup, so
+// a sync stops.
 // From codex-rs: cloud-config/src/{service,chatgpt,backend,validation}.rs and login/src/auth/manager.rs.
 const WORKSPACE_POLICY_ERROR =
   /^(?:failed to read configuration layers: )?(?:Failed to load cloud config bundle|timed out (?:waiting for|refreshing) cloud config bundle|invalid cloud config bundle|Managed configuration sign-in is required|Your authentication session could not be refreshed|Your access token could not be refreshed)/u;

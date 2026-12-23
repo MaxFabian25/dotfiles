@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { Effect, Layer, Result } from "effect";
 import { SyncStep } from "../src/index.ts";
 import type { Ending } from "../src/index.ts";
@@ -19,6 +20,7 @@ import {
   runPull,
   tempRoot,
 } from "./pull-fixtures.ts";
+import { writeStandInCodex } from "./stand-in-codex.ts";
 
 // Each case runs git and child processes, which take seconds on a Windows runner.
 setDefaultTimeout(60_000);
@@ -433,6 +435,145 @@ describe("pull steps", () => {
     );
     expect(fs.existsSync(p.receipt)).toBe(false);
   });
+
+  const EXPIRED =
+    "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.";
+  // How the private checkout's script ends when Codex reports an error, on the engine that it pinned on 2026-12-23.
+  const pinnedEngine = (messages: ReadonlyArray<string>, warnings = "") =>
+    `reconcile:hooks codex failed (codex-trust): Codex hook trust check failed for /h/.codex: HookReconcileError: hooks/list reported diagnostics: ${JSON.stringify(
+      {
+        errors: messages.map((message) => ({ path: "/h", message })),
+        warnings: warnings === "" ? [] : [warnings],
+      },
+    )}`;
+
+  test("a pull goes on when Codex can't load its workspace's policy, and a later one approves the hooks", async () => {
+    const p = pair();
+    const hook = (trustStatus: string) => ({
+      key: "user:PreToolUse:0",
+      source: "user",
+      sourcePath: path.join(p.home, ".codex", "hooks.json"),
+      command: "guard",
+      enabled: true,
+      trustStatus,
+      currentHash: "hash-1",
+    });
+    const listed = (hooks: ReadonlyArray<unknown>, errors: unknown) => ({
+      data: [{ cwd: p.home, hooks, warnings: [], errors }],
+    });
+    const { cli, asked } = writeStandInCodex(path.join(p.root, "codex"), {
+      "hooks/list": [listed([], [{ path: p.home, message: EXPIRED }])],
+    });
+    // The step as the private checkout's script takes it, on this engine.
+    commitRelease(
+      p.private,
+      "scripts/reconcile-hooks.ts",
+      `import { Effect, Result } from ${JSON.stringify(import.meta.resolve("effect"))};
+import { reconcileCodexHookTrust } from ${JSON.stringify(pathToFileURL(path.resolve(import.meta.dir, "../src/index.ts")).href)};
+const codexHome = ${JSON.stringify(path.join(p.home, ".codex"))};
+const trust = await Effect.runPromise(Effect.result(reconcileCodexHookTrust({
+  codexHome, cwd: ${JSON.stringify(p.home)}, managedCommands: ["guard"], apply: true, codexCli: ${JSON.stringify(cli)},
+})));
+if (Result.isFailure(trust)) {
+  console.error("reconcile:hooks codex failed (codex-trust): Codex hook trust check failed for " + codexHome + ": " + String(trust.failure));
+  process.exit(1);
+}
+console.log("approved " + trust.success.approvedKeys.join());
+`,
+    );
+    const heard = listener();
+    const runId = runIdOf("policy-not-loaded");
+    const ending = await runPull(p, { apply: true, heard, runId });
+
+    const said = `${path.join(p.home, ".codex")}: Codex can't load its workspace's policy: `;
+    const step = ending.steps.find((one) => one.step === "hooks-reconcile");
+    expect(step?.outcome).toBe("skipped");
+    expect(step?.detail).toStartWith(said);
+    expect(heard.err.join("\n")).toContain(`Hooks not checked: ${said}`);
+    expect(heard.err.join("\n")).toContain(EXPIRED);
+    expect(asked().map(({ method }) => method)).toEqual(["hooks/list"]);
+    expect(ending.exitCode).toBe(0);
+    expect(readPullRun(p, runId)).toMatchObject({
+      status: "done",
+      attention: [{ step: "hooks-reconcile", kind: "skipped" }],
+    });
+    // The release counts as applied, and the next pull runs the step again all the same.
+    expect(fs.existsSync(p.receipt)).toBe(true);
+
+    const signedIn = writeStandInCodex(path.join(p.root, "codex"), {
+      "hooks/list": [
+        listed([hook("untrusted")], []),
+        listed([hook("trusted")], []),
+      ],
+      "config/value/write": [{}],
+    });
+    const later = await runPull(p, { apply: true });
+    expect(later.exitCode).toBe(0);
+    expect(later.steps).toContainEqual({
+      step: "hooks-reconcile",
+      outcome: "done",
+      detail: "approved user:PreToolUse:0",
+    });
+    expect(signedIn.asked()).toMatchObject([
+      { method: "hooks/list" },
+      {
+        method: "config/value/write",
+        params: { value: { "user:PreToolUse:0": { trusted_hash: "hash-1" } } },
+      },
+      { method: "hooks/list" },
+    ]);
+  });
+
+  test.each([
+    ["the policy alone", true, pinnedEngine([EXPIRED])],
+    ["a fault in the hooks", false, pinnedEngine(["invalid hooks.json"])],
+    ["both", false, pinnedEngine([EXPIRED, "invalid hooks.json"])],
+    ["the policy and a warning", false, pinnedEngine([EXPIRED], "odd hook")],
+    ["no error at all", false, pinnedEngine([])],
+    [
+      "a fault that repeats the policy's words",
+      false,
+      pinnedEngine([`unknown hook event ${EXPIRED}`]),
+    ],
+    [
+      "a fault below the policy's line",
+      false,
+      `${pinnedEngine([EXPIRED])}\nerror: Cannot find module`,
+    ],
+    [
+      "another step of the script",
+      false,
+      pinnedEngine([EXPIRED]).replace(
+        "codex failed (codex-trust)",
+        "claude failed (write-claude-settings)",
+      ),
+    ],
+    [
+      "hooks that Codex doesn't show",
+      false,
+      "reconcile:hooks codex failed (codex-trust): Codex hook trust check failed for /h/.codex: HookReconcileError: /h/.codex: hooks/list does not show each managed hook exactly once",
+    ],
+  ])(
+    "with the engine that the private checkout pins, a pull that fails over %s goes on: %p",
+    async (_name, goesOn, printed) => {
+      const p = pair();
+      commitRelease(
+        p.private,
+        "scripts/reconcile-hooks.ts",
+        `console.error(${JSON.stringify(printed)});\nprocess.exit(1);\n`,
+      );
+      const ending = await runPull(p, { apply: true });
+      expect(ending.exitCode).toBe(goesOn ? 0 : 1);
+      expect(ending.steps).toContainEqual({
+        step: "hooks-reconcile",
+        outcome: goesOn ? "skipped" : "failed",
+        detail: goesOn
+          ? `/h/.codex: Codex can't load its workspace's policy: ${EXPIRED}`
+          : printed,
+      });
+      expect(fs.existsSync(p.receipt)).toBe(goesOn);
+    },
+  );
 
   test("pull --apply runs scripts/refresh-client-record.ts on POSIX before sync and after tools-after-sync, and skips on --check or win32", async () => {
     const p = pair();

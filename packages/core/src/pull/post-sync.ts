@@ -1,10 +1,12 @@
 import * as path from "node:path";
 import { decodeJson, runTree, writeAtomicFileSync } from "@dotfiles/platform";
-import { DateTime, Effect, Result, Schema } from "effect";
+import { isWorkspacePolicyError, safeText } from "@dotfiles/platform/codex";
+import { DateTime, Effect, Option, Result, Schema } from "effect";
 import { syncAgentBun } from "../agent-bun.ts";
 import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
 import { deliverHomeFiles, deliveryLines } from "../home-files.ts";
 import type { Delivery } from "../home-files.ts";
+import { POLICY_NOT_LOADED } from "../hook-reconciler.ts";
 import { profileHasCapability } from "../host-profile.ts";
 import type { HostProfile } from "../host-profile.ts";
 import { isPlainRecord, nativeCliEnvironment } from "../host-state.ts";
@@ -231,6 +233,44 @@ export const syncAgentBunStep = Effect.fn("syncAgentBunStep")(function* (
   } as const;
 });
 
+/** How scripts/reconcile-hooks.ts prints a HookReconcileError, with the Codex home and the message. */
+const TRUST_NOT_CHECKED =
+  /^reconcile:hooks codex failed \(codex-trust\): Codex hook trust check failed for (.+?): HookReconcileError: (.+)$/u;
+const DIAGNOSTICS = "hooks/list reported diagnostics: ";
+const HooksDiagnostics = Schema.Struct({
+  errors: Schema.NonEmptyArray(Schema.Struct({ message: Schema.String })),
+  warnings: Schema.Tuple([]),
+});
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- Codex also names the folder that each error is about.
+const decodeHooksDiagnostics = Schema.decodeUnknownOption(
+  Schema.fromJsonString(HooksDiagnostics),
+  { onExcessProperty: "ignore" },
+);
+
+/** Which Codex home can't load its workspace's policy and why, when that alone made the script fail. Null for any other
+ * failure, which is a fault of the setup. */
+function policyNotLoaded(printed: string): string | null {
+  const [, codexHome, message] = TRUST_NOT_CHECKED.exec(printed) ?? [];
+  if (codexHome === undefined || message === undefined) {
+    return null;
+  }
+  if (message.startsWith(POLICY_NOT_LOADED)) {
+    return `${codexHome}: ${message}`;
+  }
+  // The private checkout pins the engine that its script runs on, and one from before POLICY_NOT_LOADED prints Codex's
+  // answer as it came.
+  const answer = message.startsWith(DIAGNOSTICS)
+    ? decodeHooksDiagnostics(message.slice(DIAGNOSTICS.length))
+    : Option.none();
+  if (Option.isNone(answer)) {
+    return null;
+  }
+  const errors = answer.value.errors.map((error) => error.message);
+  return errors.every(isWorkspacePolicyError)
+    ? `${codexHome}: ${POLICY_NOT_LOADED}${errors.map((text) => safeText(text)).join("; ")}`
+    : null;
+}
+
 export const reconcileHooks = Effect.fn("reconcileHooks")(function* (
   options: PullOptions,
 ) {
@@ -285,6 +325,19 @@ export const reconcileHooks = Effect.fn("reconcileHooks")(function* (
       decodeTrimmedText(result.stderr) ||
       decodeTrimmedText(result.stdout) ||
       `exited ${String(result.exitCode)}`;
+    const unchecked = policyNotLoaded(detail);
+    if (unchecked !== null) {
+      // The script approved nothing and stopped at this home. It runs again in every pull.
+      yield* options.say.err(
+        `Hooks not checked: ${unchecked} · sign in to Codex again, and a later pull approves them; until then Codex runs no hook that this release changed, and the Codex homes after this one keep their old hooks`,
+      );
+      return {
+        outcome: "skipped",
+        detail: unchecked,
+        left: false,
+        attention: [`hooks not checked: ${unchecked}`],
+      } as const;
+    }
     yield* options.say.err(`Hooks not reconciled: ${detail}`);
     return {
       outcome: "failed",
