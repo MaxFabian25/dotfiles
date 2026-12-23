@@ -541,23 +541,22 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         privateRoot: null,
       }),
     );
-    for (const host of ["codex", "claude"] as const) {
-      const launches =
-        setup.packages["impeccable"]?.[host]?.replace.filter((rule) =>
-          rule.replace.includes("agents/impeccable-"),
-        ) ?? [];
-      expect(launches).toHaveLength(6);
-      for (const { path, replace } of launches) {
-        const role = replace.includes("-reviewer.md")
-          ? "judgment and prose"
-          : "feature, refactoring";
-        expect(replace, path).toContain(
-          "first `model@effort` for `" + role + "`",
-        );
-        expect(replace, path).toContain("`delegate_task` in T3");
-        expect(replace, path).toContain("CLI outside T3");
-        expect(replace, path).toContain("named pstack agent");
-      }
+    // Claude Code runs the build that is made from Codex's.
+    const launches =
+      setup.packages["impeccable"]?.codex?.replace.filter((rule) =>
+        rule.replace.includes("agents/impeccable-"),
+      ) ?? [];
+    expect(launches).toHaveLength(6);
+    for (const { path, replace } of launches) {
+      const role = replace.includes("-reviewer.md")
+        ? "judgment and prose"
+        : "feature, refactoring";
+      expect(replace, path).toContain(
+        "first `model@effort` for `" + role + "`",
+      );
+      expect(replace, path).toContain("`delegate_task` in T3");
+      expect(replace, path).toContain("CLI outside T3");
+      expect(replace, path).toContain("named pstack agent");
     }
   });
 

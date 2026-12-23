@@ -354,6 +354,55 @@ describe("description loader, validator, and renderer", () => {
       ),
     ));
 
+  test("a shared [[windows_replace]] beside an aligned Claude install is refused, because the aligned build is the same on every platform", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-aligned-windows-", (dir) =>
+        Effect.gen(function* () {
+          const pubSetup = path.join(dir, "setup");
+          fs.mkdirSync(pubSetup, { recursive: true });
+          writeMinimalPublicRoot(pubSetup);
+          fs.writeFileSync(
+            path.join(pubSetup, "repos", "demo.toml"),
+            [
+              "public = true",
+              'url = "https://github.com/example/demo.git"',
+              'commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+            ].join("\n"),
+            "utf8",
+          );
+          fs.writeFileSync(
+            path.join(pubSetup, "packages", "aligned-pkg.toml"),
+            [
+              "public = true",
+              "",
+              "[source]",
+              'repo = "demo"',
+              'path = "plugin"',
+              "",
+              "[codex]",
+              'install = [{ via = "personal", enabled = true }]',
+              "",
+              "[claude]",
+              'install = [{ via = "codex-aligned", enabled = true }]',
+              "",
+              "[[windows_replace]]",
+              'path = "scripts/run.sh"',
+              'find = "curl"',
+              'replace = "blocked"',
+            ].join("\n"),
+            "utf8",
+          );
+          const refused = yield* loadSetup({
+            publicRoot: pubSetup,
+            privateRoot: null,
+          }).pipe(Effect.flip);
+          expect(refused.message).toContain(
+            "claude.install[0]: Windows patches require a native marketplace install",
+          );
+        }),
+      ),
+    ));
+
   test("top-level [[replace]] and [[windows_replace]] expand to codex and native claude installs, skip aligned claude, and fail without hosts", () =>
     Effect.runPromise(
       withTempDir("dotfiles-shared-replace-", (dir) =>
