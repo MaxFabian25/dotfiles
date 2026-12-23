@@ -21,8 +21,9 @@ import type { PyValue } from "../../lib/py.ts";
 
 export const USAGE = `Run agent-browser commands in one named session with the same launch flags every time.
 
-A later command that leaves out a launch flag, such as --profile, --headed or --idle-timeout, or passes a
-different value, restarts the session's browser, and the restart loses the profile's sign-in.
+While the session runs, a command that leaves out a launch flag keeps its value, but one that changes or adds
+--profile, --user-agent or --args relaunches the browser on a blank page without its session cookies. Once the
+session's daemon has stopped, a command without the flags starts a browser without the profile.
 
   ab_session.mjs start NAME FLAG... -- [COMMAND...]   save NAME's flags, then run COMMAND, usually open URL
   ab_session.mjs attach NAME [COMMAND...]             start NAME on the user's running Chrome, pinned to its tab
@@ -52,7 +53,7 @@ cua-driver can read its pages: without it, Chrome showed them a stub of 3 nodes 
 24 November 2026. agent-browser does not pass ACCESSIBILITY_ENABLED=1 on to Chrome, so the flag is the route.
 
 The flags live in ~/.local/state/agent-browser-sessions/NAME.json. For macOS and Linux. On Windows, start the
-session with windows-session.ps1 and pass the same flags on every later command.
+session with windows-session.ps1, and pass it the same flags when you start that session again.
 `;
 
 const ATTACH = ["--auto-connect", "--pin-tab"];
