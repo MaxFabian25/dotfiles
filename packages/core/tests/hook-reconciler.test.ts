@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
 import {
   HookReconcileError,
@@ -16,6 +17,7 @@ import {
   renderCodexHooks,
   renderOpencodeHookManifest,
 } from "../src/index.ts";
+import { writeStandInCodex } from "./stand-in-codex.ts";
 
 describe("Declarative HookReconciler", () => {
   test("renders one HookTable into Claude (fail-closed security vs advisory), Codex, Antigravity, and OpenCode", () =>
@@ -401,6 +403,58 @@ rl.on("line", (line) => {
       expect(threw).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("reconcileCodexHookTrust approves nothing when Codex reports an error, and says in Codex's words what it is", async () => {
+    const tmp = makeTempDir("dotfiles-codex-trust-");
+    try {
+      const policy = "Your access token could not be refreshed";
+      const other = "failed to parse hooks config";
+      const failure = async (
+        errors: ReadonlyArray<string>,
+        warnings: ReadonlyArray<string> = [],
+      ) => {
+        const { cli, asked } = writeStandInCodex(tmp, {
+          "hooks/list": [
+            {
+              data: [
+                {
+                  cwd: tmp,
+                  hooks: [],
+                  warnings,
+                  errors: errors.map((message) => ({
+                    path: "hooks.json",
+                    message,
+                  })),
+                },
+              ],
+            },
+          ],
+        });
+        const error = await Effect.runPromise(
+          Effect.flip(
+            reconcileCodexHookTrust({
+              codexHome: tmp,
+              cwd: tmp,
+              managedCommands: ["guard"],
+              apply: true,
+              codexCli: cli,
+            }),
+          ),
+        );
+        expect(asked().map(({ method }) => method)).toEqual(["hooks/list"]);
+        return error.message;
+      };
+      expect(await failure([policy])).toBe(
+        `Codex can't load its workspace's policy: hooks.json: ${policy}`,
+      );
+      const diagnostics = "hooks/list reported diagnostics: ";
+      expect(await failure([other])).toBe(`${diagnostics}hooks.json: ${other}`);
+      expect(await failure([policy, other])).toStartWith(diagnostics);
+      expect(await failure([policy], [other])).toStartWith(diagnostics);
+    } finally {
+      removeTempDir(tmp);
     }
   });
 

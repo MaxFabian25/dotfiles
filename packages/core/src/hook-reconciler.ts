@@ -701,6 +701,10 @@ export interface CodexHookTrustReport {
   readonly allTrustedAndEnabled: boolean;
 }
 
+/** Starts the message of a HookReconcileError that no fault in the hooks caused: Codex listed none, because it can't load
+ * the policy of its account's workspace. A pull goes on after it. */
+export const POLICY_NOT_LOADED = "Codex can't load its workspace's policy: ";
+
 /** The managed hooks among those Codex reports for the folder cwd. */
 const listManagedHooks = Effect.fnUntraced(function* (
   codex: Codex,
@@ -717,8 +721,11 @@ const listManagedHooks = Effect.fnUntraced(function* (
   }
   const { errors, warnings } = entry;
   if (errors.length > 0 || warnings.length > 0) {
+    const onlyPolicy =
+      warnings.length === 0 &&
+      errors.every(({ workspacePolicy }) => workspacePolicy);
     return yield* new HookReconcileError({
-      message: `hooks/list reported diagnostics: ${[...errors.map(({ text }) => text), ...warnings].join("; ")}`,
+      message: `${onlyPolicy ? POLICY_NOT_LOADED : "hooks/list reported diagnostics: "}${[...errors.map(({ text }) => text), ...warnings].join("; ")}`,
     });
   }
   return entry.hooks.flatMap((hook): ReadonlyArray<CodexHookTrustEntry> =>

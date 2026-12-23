@@ -31,6 +31,7 @@ import {
   FactValue,
   Pin,
   cloneUrl,
+  codexPluginLeftAlone,
   factKeyId,
   isLeftAlone,
   isPlainRecord,
@@ -765,6 +766,7 @@ export class HostApply extends HostSteps {
         this.current.accountHomes,
         (identity) => owner.accepted(identity),
         null,
+        codexPluginLeftAlone(this.current.observations.codex),
       ).pipe(
         Effect.mapError(
           (error) => new HostStepError({ message: failureText(error) }),

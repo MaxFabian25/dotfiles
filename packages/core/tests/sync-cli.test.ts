@@ -420,6 +420,11 @@ test.skipIf(process.platform === "win32")(
     d.failToLoadConfig(expired);
     // A release that edits the models file stops only over its models.
     expect(d.run(["--candidate"], hosts).code).toBe(0);
+    signedOutCodex(d.home, {}, expired);
+    const noModels = d.run(["--candidate"], hosts);
+    expect(noModels.code).toBe(3);
+    expect(noModels.stderr).toContain("Codex refused model/list");
+    d.failToLoadConfig(expired);
     d.run(["--apply", "--ending", ending], hosts);
     expect(fs.readFileSync(rules, "utf8")).toBe("Newer rules.\n");
     expect(fs.readFileSync(d.installed, "utf8")).toBe(

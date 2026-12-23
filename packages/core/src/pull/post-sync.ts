@@ -1,10 +1,12 @@
 import * as path from "node:path";
 import { decodeJson, runTree, writeAtomicFileSync } from "@dotfiles/platform";
-import { DateTime, Effect, Result, Schema } from "effect";
+import { isWorkspacePolicyError, safeText } from "@dotfiles/platform/codex";
+import { DateTime, Effect, Option, Result, Schema } from "effect";
 import { syncAgentBun } from "../agent-bun.ts";
 import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
 import { deliverHomeFiles, deliveryLines } from "../home-files.ts";
 import type { Delivery } from "../home-files.ts";
+import { POLICY_NOT_LOADED } from "../hook-reconciler.ts";
 import { profileHasCapability } from "../host-profile.ts";
 import type { HostProfile } from "../host-profile.ts";
 import { isPlainRecord, nativeCliEnvironment } from "../host-state.ts";
@@ -231,6 +233,65 @@ export const syncAgentBunStep = Effect.fn("syncAgentBunStep")(function* (
   } as const;
 });
 
+/** The summary in which scripts/reconcile-hooks.ts lists every reason for its failure. */
+const HooksNotReconciled = Schema.Struct({
+  failed: Schema.NonEmptyArray(
+    Schema.Struct({ target: Schema.String, error: Schema.String }),
+  ),
+});
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- the summary also says what the script did in each home.
+const decodeHooksNotReconciled = Schema.decodeUnknownOption(
+  Schema.fromJsonString(HooksNotReconciled),
+  { onExcessProperty: "ignore" },
+);
+const DIAGNOSTICS = "hooks/list reported diagnostics: ";
+const HooksDiagnostics = Schema.Struct({
+  errors: Schema.NonEmptyArray(Schema.Struct({ message: Schema.String })),
+  warnings: Schema.Tuple([]),
+});
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- Codex also names the folder that each error is about.
+const decodeHooksDiagnostics = Schema.decodeUnknownOption(
+  Schema.fromJsonString(HooksDiagnostics),
+  { onExcessProperty: "ignore" },
+);
+
+/** Codex's words when it can't load its workspace's policy, and null for any other error. */
+function policyError(error: string): string | null {
+  if (error.startsWith(POLICY_NOT_LOADED)) {
+    return error;
+  }
+  // The private checkout pins the engine that its script runs on, and one from before POLICY_NOT_LOADED gives Codex's
+  // answer as it came.
+  const answer = error.startsWith(DIAGNOSTICS)
+    ? decodeHooksDiagnostics(error.slice(DIAGNOSTICS.length))
+    : Option.none();
+  if (Option.isNone(answer)) {
+    return null;
+  }
+  const messages = answer.value.errors.map(({ message }) => message);
+  return messages.every(isWorkspacePolicyError)
+    ? `${POLICY_NOT_LOADED}${messages.map((text) => safeText(text)).join("; ")}`
+    : null;
+}
+
+/** Which Codex homes can't load their workspace's policy and why, when that alone made the script fail. Null for any other
+ * failure, which is a fault of the setup, and for a script that doesn't list its reasons. */
+function policyNotLoaded(summary: string): string | null {
+  const answer = decodeHooksNotReconciled(summary);
+  if (Option.isNone(answer)) {
+    return null;
+  }
+  const homes: Array<string> = [];
+  for (const { target, error } of answer.value.failed) {
+    const why = policyError(error);
+    if (why === null) {
+      return null;
+    }
+    homes.push(`${target}: ${why}`);
+  }
+  return homes.join("; ");
+}
+
 export const reconcileHooks = Effect.fn("reconcileHooks")(function* (
   options: PullOptions,
 ) {
@@ -285,6 +346,19 @@ export const reconcileHooks = Effect.fn("reconcileHooks")(function* (
       decodeTrimmedText(result.stderr) ||
       decodeTrimmedText(result.stdout) ||
       `exited ${String(result.exitCode)}`;
+    const unchecked = policyNotLoaded(decodeTrimmedText(result.stdout));
+    if (unchecked !== null) {
+      // The script did all other homes. It runs again in every pull.
+      yield* options.say.err(
+        `Hooks not checked: ${unchecked} · sign in to Codex again, and a later pull approves them; until then Codex runs no changed hook there`,
+      );
+      return {
+        outcome: "skipped",
+        detail: unchecked,
+        left: false,
+        attention: [`hooks not checked: ${unchecked}`],
+      } as const;
+    }
     yield* options.say.err(`Hooks not reconciled: ${detail}`);
     return {
       outcome: "failed",
