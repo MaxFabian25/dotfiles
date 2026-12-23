@@ -73,7 +73,7 @@ Done when the checks pass, every fact has its source, and the cold reader descri
 
 Link the file, and say in two or three sentences what changed and what the reader may want to question. To show the page inside T3 Code, compile the same input with `--mode t3` to a different output path.
 
-When the user asks to attach it to the pull request on GitHub, upload it as an artifact. Everybody who can open the pull request can then read it. The same name replaces the earlier version.
+When the user asks to attach it to the pull request on GitHub, upload it as an artifact. Everybody who can open the pull request can then read it. The page belongs to the commit in the command, so GitHub hides it after the next push. Make it again from the new state and upload it under the same name. It keeps its address.
 
 ```bash
 jq -Rs --arg sha "$(gh pr view 123 -R owner/repo --json headRefOid -q .headRefOid)" \
