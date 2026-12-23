@@ -2,8 +2,10 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { withTempDirEffect } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
 import {
+  CUA_FILTERS,
   CUA_SWITCH as CUA_SWITCH_FOR_TESTS,
   HOME_SOURCE,
   reconcileMcpServers,
@@ -116,6 +118,10 @@ class Servers {
       CUA_SWITCH_FOR_TESTS,
       `wrapper = ${String(wrapper)}\n`,
     );
+  }
+
+  hide(filters: unknown): void {
+    commitRelease(this.pair.private, CUA_FILTERS, JSON.stringify(filters));
   }
 
   machine(host: keyof typeof HOSTS): void {
@@ -505,6 +511,172 @@ describe.skipIf(process.platform === "win32")(
     });
   },
 );
+
+describe.skipIf(process.platform === "win32")(
+  "a pull hides the driver's browser tools from Codex",
+  () => {
+    const hidden = (s: Servers) => dig(s.servers()[1], "disabled_tools");
+    const filters = { cua_browser_tools: ["browser_click", "page"] };
+
+    test("by adding the names that its list lacks, once, and saves the file first", async () => {
+      const s = new Servers();
+      s.delivered();
+      s.toggle(false);
+      s.hide(filters);
+      const [status, out, err] = await s.pull();
+      expect([status, err]).toEqual([0, ""]);
+      expect(out).toBe(
+        `MCP server now hides every tool that ${CUA_FILTERS} names: cua-driver in ~/.codex/config.toml\n`,
+      );
+      expect(s.files()).toEqual([
+        s.originals[0],
+        s.originals[1].replace('["zoom"]', '["browser_click", "page", "zoom"]'),
+      ]);
+      const backups = path.join(s.pair.state, "mcp-server-backups");
+      const [stamp = ""] = fs.readdirSync(backups);
+      const saved = fs
+        .readdirSync(path.join(backups, stamp))
+        .filter((name) => name.startsWith("0"))
+        .map((name) =>
+          fs.readFileSync(path.join(backups, stamp, name), "utf8"),
+        );
+      expect(saved).toEqual([s.originals[1]]);
+      expect(await s.pull()).toEqual([0, "", ""]);
+      s.hide({ cua_browser_tools: ["page"] });
+      expect((await s.pull())[0]).toBe(0);
+      expect(hidden(s)).toEqual(["browser_click", "page", "zoom"]);
+    });
+
+    test("in the same pull that points the server, and also for a server in another shape", async () => {
+      const s = new Servers();
+      s.hide(filters);
+      expect((await s.pull())[0]).toBe(0);
+      expect(s.commands()[1]).toBe(s.wrapper);
+      expect(hidden(s)).toEqual(["browser_click", "page", "zoom"]);
+
+      const other = new Servers();
+      other.hide(filters);
+      fs.writeFileSync(
+        other.codex,
+        '[mcp_servers.cua-driver]\ncommand = "/opt/driver/run"\nargs = ["mcp"]\n',
+      );
+      expect((await other.pull())[0]).toBe(1);
+      expect(other.commands()[1]).toBe("/opt/driver/run");
+      expect(hidden(other)).toEqual(["browser_click", "page"]);
+    });
+
+    test("and a check only says so", async () => {
+      const s = new Servers();
+      s.delivered();
+      s.toggle(false);
+      s.hide(filters);
+      expect(await s.pull({ apply: false })).toEqual([
+        1,
+        `MCP server to hide every tool that ${CUA_FILTERS} names: cua-driver in ~/.codex/config.toml\n`,
+        "",
+      ]);
+      expect(s.files()).toEqual([...s.originals]);
+    });
+
+    test("and an unreadable list of names stops the step before any change", async () => {
+      const s = new Servers();
+      s.hide({ cua_browser_tools: [1] });
+      const [status, , err] = await s.pull();
+      expect(status).toBe(1);
+      expect(err).toStartWith(
+        `MCP servers not pointed: ${CUA_FILTERS} must hold a list of names in cua_browser_tools\n`,
+      );
+      expect(s.files()).toEqual([...s.originals]);
+    });
+  },
+);
+
+describe("Codex's list of disabled tools", () => {
+  const SERVER =
+    '[mcp_servers.cua-driver]\ncommand = "/opt/cua-driver"\nargs = ["mcp"]\n';
+  const reconcile = (before: string) =>
+    Effect.runPromise(
+      withTempDirEffect("dotfiles-mcp-hide-", (root) => {
+        const files = {
+          [`private/${CUA_SWITCH_FOR_TESTS}`]: "wrapper = false\n",
+          [`private/${CUA_FILTERS}`]: '{"cua_browser_tools": ["a", "b"]}',
+          "home/.codex/config.toml": before,
+        };
+        for (const [name, text] of Object.entries(files)) {
+          const file = path.join(root, name);
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.writeFileSync(file, text);
+        }
+        return reconcileMcpServers(
+          path.join(root, "private"),
+          path.join(root, "home"),
+          path.join(root, "state"),
+          { apply: true, env: {} },
+        ).pipe(
+          Effect.map((outcome) => ({
+            left: outcome?.left,
+            after: fs.readFileSync(
+              path.join(root, "home/.codex/config.toml"),
+              "utf8",
+            ),
+          })),
+        );
+      }),
+    );
+
+  test.each([
+    ["no list", "", 'disabled_tools = ["a", "b"]\n'],
+    ["an empty list", "disabled_tools = []\n", 'disabled_tools = ["a", "b"]\n'],
+    [
+      "one of the names",
+      "disabled_tools = ['b'] # mine\n",
+      "disabled_tools = [\"a\", 'b'] # mine\n",
+    ],
+    [
+      "comments in the list",
+      'disabled_tools = [ # why\n  "zoom", # and why\n  # "a",\n]\n',
+      'disabled_tools = ["a", "b", # why\n  "zoom", # and why\n  # "a",\n]\n',
+    ],
+    [
+      "only a comment in the list",
+      "disabled_tools = [\n  # none\n]\n",
+      'disabled_tools = ["a", "b"\n  # none\n]\n',
+    ],
+    [
+      "every name",
+      'disabled_tools = ["b", "a"]\n',
+      'disabled_tools = ["b", "a"]\n',
+    ],
+  ])("with %s gains only the missing names", async (_name, before, after) => {
+    expect(await reconcile(`${SERVER}${before}`)).toEqual({
+      left: [],
+      after: `${SERVER}${after}`,
+    });
+  });
+
+  test.each([
+    ["that is no list", `${SERVER}disabled_tools = "zoom"\n`, "is not a list"],
+    [
+      "in an inline table",
+      '[mcp_servers]\ncua-driver = { command = "/opt/cua-driver", args = ["mcp"], disabled_tools = ["zoom"] }\n',
+      "is in an inline table",
+    ],
+  ])("%s is left as it is and named", async (_name, before, reason) => {
+    const { after, left } = await reconcile(before);
+    expect(after).toBe(before);
+    expect(left).toEqual([
+      [
+        "~/.codex/config.toml",
+        `its disabled_tools lacks a, b, and this can't add to it: mcp_servers.cua-driver.disabled_tools ${reason}`,
+      ],
+    ]);
+  });
+
+  test("isn't made for a Codex without the server", async () => {
+    const before = '[mcp_servers.other]\ncommand = "x"\n';
+    expect(await reconcile(before)).toEqual({ left: [], after: before });
+  });
+});
 
 describe("the Codex config writer", () => {
   const D = "/opt/cua/bin/cua-driver";

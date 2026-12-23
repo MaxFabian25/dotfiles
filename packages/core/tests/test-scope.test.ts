@@ -209,6 +209,16 @@ test("a tracked link or a submodule requires the full suite", () => {
   });
 });
 
+test("the time limit that every test file preloads keeps every suite", () => {
+  withTempDir("scope-", (root) => {
+    const { repo, base, head } = merge(
+      root,
+      "packages/platform/testing/default-timeout.ts",
+    );
+    expect(scope(repo, base, head).output).toBe("");
+  });
+});
+
 test("unknown paths and unreadable comparisons keep every suite", () => {
   withTempDir("scope-", (root) => {
     const { repo, base, head } = merge(root, "unknown.conf");
