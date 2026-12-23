@@ -165,6 +165,10 @@ depends on the account that Codex is signed in to, and doesn't change the code:
   settings as they are and does the rest.
 - **Models that the account doesn't offer.** A sync installs the models file anyway. Only a `--candidate` whose models
   file differs from the installed one stops, so that a misspelled model isn't released.
+- **A workspace policy that Codex can't load.** A Codex signed in to a Business, Enterprise or Edu account first loads its
+  workspace's policy. While it can't, for example after a rejected sign-in, it refuses to read its configuration and to
+  list or add plugins. A sync then leaves Codex's plugins, their agents and their marketplaces as they are and does the
+  rest. A broken `config.toml` still stops it.
 
 ### Profiles and the private checkout
 

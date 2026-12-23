@@ -314,6 +314,21 @@ describe("inspectCodexRuntime", () => {
       observed: catalog("26.1.1", false),
       detail: "",
     });
+
+    // While the account keeps Codex from listing plugins, it can't add the marketplace of a runtime to install.
+    const accountCause = { ...unscopedCause, online: true };
+    for (const { roots } of [makeHome(), home]) {
+      const rows = await Effect.runPromise(
+        inspectCodexRuntime(
+          pinAt("26.2.0", OTHER_TREE),
+          roots,
+          new Set(),
+          "x86_64",
+          [accountCause],
+        ),
+      );
+      expect(rows).toMatchObject([{ kind: "incomplete", cause: accountCause }]);
+    }
   });
 
   test("a copy identical to the pin that this device did not record is changed, by Python's tree", async () => {

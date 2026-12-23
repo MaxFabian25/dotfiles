@@ -698,6 +698,15 @@ describe("inspectProfilePlugins", () => {
       expect(only(unread.differences).detail).toBe(
         `${kit.profile}: Native hooks/list timed out`,
       );
+      expect(only(unread.differences).cause).toBeNull();
+      // The home's own account can keep Codex from answering, and then a sync goes on.
+      kit.trusted = new UnreadError({ message: "no policy", online: true });
+      const online = await kit.inspect({ hooks: true });
+      expect(only(online.differences)).toMatchObject({
+        kind: "incomplete",
+        detail: `${kit.profile}: no policy`,
+        cause: { online: true },
+      });
     }));
 });
 

@@ -13,7 +13,8 @@ const readAsked = Schema.decodeUnknownSync(Schema.fromJsonString(Asked), {
 });
 
 /** Write a program that answers like `codex app-server`, and return its path and the questions it was asked. A question
- * gets the next answer listed for its method, or a refusal once there is none. */
+ * gets the next answer listed for its method, or a refusal once there is none. An answer `{ refusal }` refuses with
+ * that text and the code of an internal error. */
 export function writeStandInCodex(
   dir: string,
   answers: Readonly<Record<string, ReadonlyArray<unknown>>>,
@@ -36,7 +37,8 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   if (method === "initialize") { console.log(JSON.stringify({ id, result: {} })); continue; }
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ method, params, args: process.argv.slice(2), pid: process.pid }) + "\\n");
   const result = answers[method]?.shift();
-  console.log(JSON.stringify(result === undefined ? { id, error: { code: -32600, message: "no answer listed" } } : { id, result }));
+  console.log(JSON.stringify(result === undefined ? { id, error: { code: -32600, message: "no answer listed" } }
+    : result.refusal === undefined ? { id, result } : { id, error: { code: -32603, message: result.refusal } }));
 }
 `,
   );

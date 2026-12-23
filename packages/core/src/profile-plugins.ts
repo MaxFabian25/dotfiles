@@ -28,7 +28,7 @@ import {
   isPlainRecord,
   stringifyCanonicalJson,
 } from "./host-state.ts";
-import type { DeviceRoots, Note } from "./host-state.ts";
+import type { DeviceRoots, Note, Unknown } from "./host-state.ts";
 import type { UnreadError } from "./host-observation.ts";
 import {
   ABSENT,
@@ -297,6 +297,7 @@ function profileDifference(
   kind: Difference["kind"],
   entry: EntryRef,
   detail: string,
+  cause: Unknown | null = null,
 ): Difference {
   return {
     kind,
@@ -307,7 +308,7 @@ function profileDifference(
     follows: null,
     host: "codex",
     detail,
-    cause: null,
+    cause,
   };
 }
 
@@ -498,7 +499,23 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
             ),
           ),
           Effect.catchTags({
-            UnreadError: blocked("incomplete"),
+            // An account home has a sign-in of its own, so what depends on it doesn't stop a sync either.
+            UnreadError: (error) =>
+              error.online === true
+                ? Effect.sync(() => {
+                    const detail = `${profile}: ${error.message}`;
+                    differences.push(
+                      profileDifference("incomplete", entry, detail, {
+                        source: "codex hooks/list",
+                        reason: detail,
+                        surfaces: new Set(["hook"]),
+                        subjects: new Set([plugin.subject]),
+                        missingTree: null,
+                        online: true,
+                      }),
+                    );
+                  })
+                : blocked("incomplete")(error),
             ConcurrentEditError: blocked("local-edit"),
           }),
         );
