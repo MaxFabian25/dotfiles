@@ -52,8 +52,8 @@ product term below.
     with the keyboard, even when the interface indicates keyboard shortcuts.
   - **Any other text,** such as a message or an internal guide: the shortest, simplest way. Add
     another only when a stated reader constraint or a failure condition requires it.
-- Keep each alternative method complete. Put alternatives after the primary method or in parallel
-  table columns.
+- Keep each alternative method complete. Put it after the primary method as a procedure of its own,
+  because [no step goes into a table](tables-and-figures.md#table-structure-and-editing).
 - In HTML, use the `kbd` element for a keyboard key or key combination. In non-HTML markup, use
   monospace formatting. Use an uppercase letter for a letter key. Spell out modifier-key names.
   Join keys in a combination with `+`, such as `Control+S`. Use code formatting when a key's value
