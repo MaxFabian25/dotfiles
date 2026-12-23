@@ -130,7 +130,7 @@ export interface Fixture {
   setup: Setup;
   configurations: boolean;
   held: HeldRetries | undefined;
-  // The Codex processes that run on the device.
+  // The Codex processes that run on the device, each by its PID and start.
   codexProcesses: ReadonlyArray<string>;
   readonly warnings: Array<string>;
 }
@@ -500,7 +500,7 @@ export async function sync(
         f.warnings.push(line);
       },
       held: f.held,
-      codexProcesses: () => f.codexProcesses,
+      codexProcesses: () => running(f),
     },
   );
   try {
@@ -519,6 +519,10 @@ export async function sync(
     held: [...operation.held],
     backup: operation.files.backup,
   };
+}
+
+export function running(f: Fixture): ReadonlyMap<string, string> {
+  return new Map(f.codexProcesses.map((id) => [id, "codex"]));
 }
 
 /** The codex commands the stand-in ran, each as its argument list. */

@@ -3,30 +3,45 @@ import * as path from "node:path";
 import { writeAtomicFileSync } from "@dotfiles/platform";
 import { Option, Schema } from "effect";
 import type { DeviceRoots } from "../host-state.ts";
-import { OLD_PLUGINS, isDirectory, isLinked } from "../installed-image.ts";
+import {
+  OLD_PLUGINS,
+  isDirectory,
+  isLinked,
+  isOldPluginLink,
+} from "../installed-image.ts";
 import { errorCodeOf, stagingFolder } from "../portable.ts";
 import { copyTree, failureText } from "../sync-files.ts";
 
-/** The Codex processes that run now, each named by its PID and start, so that a reused PID is another process. Throws
- * where they cannot be listed. */
-export type CodexProcesses = () => ReadonlyArray<string>;
+/** The programs of the Codex processes that run now, each under its PID and start, so that a reused PID is another
+ * process. Throws where they cannot be listed. */
+export type CodexProcesses = () => ReadonlyMap<string, string>;
 
 // The program, the desktop app, and the release binary's name, which Linux cuts to 15 characters.
 const CODEX = /^codex(?:-(?:x86_64|aarch64).*)?$/iu;
 
-export function linuxCodexProcesses(procRoot = "/proc"): ReadonlyArray<string> {
+function includingThisOne(pids: ReadonlyArray<string>, source: string): void {
+  if (!pids.includes(String(process.pid))) {
+    throw new Error(`${source} left out the process that asked`);
+  }
+}
+
+export function linuxCodexProcesses(
+  procRoot = "/proc",
+): ReadonlyMap<string, string> {
   // The /proc of a sandbox starts with the sandbox's own launcher and hides every process outside.
   const init = fs.readFileSync(path.join(procRoot, "1", "cmdline"), "utf8");
   if (!["init", "systemd"].includes(path.basename(init.split("\0")[0] ?? ""))) {
     throw new Error(`${procRoot} does not show this machine's processes`);
   }
-  return fs.readdirSync(procRoot).flatMap((pid) => {
-    if (!/^\d+$/u.test(pid)) return [];
+  const pids = fs.readdirSync(procRoot).filter((name) => /^\d+$/u.test(name));
+  includingThisOne(pids, procRoot);
+  const found = new Map<string, string>();
+  for (const pid of pids) {
     let stat: string;
     try {
       stat = fs.readFileSync(path.join(procRoot, pid, "stat"), "utf8");
     } catch (error) {
-      if (["ENOENT", "ESRCH"].includes(errorCodeOf(error))) return [];
+      if (["ENOENT", "ESRCH"].includes(errorCodeOf(error))) continue;
       throw error;
     }
     const nameEnd = stat.lastIndexOf(")");
@@ -35,17 +50,18 @@ export function linuxCodexProcesses(procRoot = "/proc"): ReadonlyArray<string> {
       .slice(nameEnd + 1)
       .trim()
       .split(/\s+/u);
-    return CODEX.test(name) && fields[0] !== "Z"
-      ? [`${pid}:${fields[19] ?? ""}`]
-      : [];
-  });
+    if (CODEX.test(name) && fields[0] !== "Z") {
+      found.set(`${pid}:${fields[19] ?? ""}`, name);
+    }
+  }
+  return found;
 }
 
 const PS = ["/bin/ps", "-axww", "-o", "pid=,lstart=,comm="];
 
 export function macCodexProcesses(
   command: ReadonlyArray<string> = PS,
-): ReadonlyArray<string> {
+): ReadonlyMap<string, string> {
   const result = Bun.spawnSync([...command], {
     env: { LC_ALL: "C", TZ: "UTC" },
     stdin: "ignore",
@@ -67,15 +83,23 @@ export function macCodexProcesses(
         /^\s*(\d+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d{4})\s+(.+?)\s*$/gmu,
       ),
   ];
-  if (rows.length === 0) throw new Error("ps listed no process");
-  return rows.flatMap(([, pid = "", start = "", program = ""]) =>
-    CODEX.test(path.posix.basename(program))
-      ? [`${pid}:${start.replace(/\s+/gu, " ")}`]
-      : [],
+  includingThisOne(
+    rows.map(([, pid = ""]) => pid),
+    "ps",
+  );
+  return new Map(
+    rows
+      .filter(([, , , program = ""]) =>
+        CODEX.test(path.posix.basename(program)),
+      )
+      .map(([, pid = "", start = "", program = ""]) => [
+        `${pid}:${start.replace(/\s+/gu, " ")}`,
+        program,
+      ]),
   );
 }
 
-function codexProcesses(): ReadonlyArray<string> {
+function codexProcesses(): ReadonlyMap<string, string> {
   return process.platform === "darwin"
     ? macCodexProcesses()
     : linuxCodexProcesses();
@@ -108,8 +132,26 @@ function subfolders(folder: string): ReadonlyArray<string> {
     : [];
 }
 
+const DAY_MS = 86_400_000;
+const REMARK_DAYS = 3;
+
+function bytesIn(folder: string): number {
+  return fs
+    .readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => fs.statSync(path.join(entry.parentPath, entry.name)).size)
+    .reduce((sum, size) => sum + size, 0);
+}
+
+interface Held {
+  readonly entry: string;
+  readonly processes: ReadonlyArray<string>;
+}
+
 export interface OldPluginsOptions {
   readonly warn: (line: string) => void;
+  /** The account homes, whose links the sweep checks as well. */
+  readonly homes?: ReadonlyArray<string> | undefined;
   readonly processes?: CodexProcesses | undefined;
 }
 
@@ -134,11 +176,12 @@ export class OldPlugins {
   /** Run what replaces the versions in these plugin folders. A run killed part-way leaves copies that the next sweep
    * puts in place. */
   replacing(plugins: ReadonlyArray<string>, run: () => void): void {
-    if (process.platform === "win32") {
+    if (process.platform === "win32" || plugins.length === 0) {
       run();
       return;
     }
-    for (const plugin of plugins) {
+    const before = this.running();
+    for (const plugin of before?.size === 0 ? [] : plugins) {
       for (const version of subfolders(plugin)) {
         if (!version.startsWith(".")) this.keep(path.join(plugin, version));
       }
@@ -146,12 +189,19 @@ export class OldPlugins {
     try {
       run();
     } finally {
-      this.settle((kept) => plugins.includes(path.dirname(kept)));
+      // Listed again, because a session can have begun since.
+      this.settle(
+        (kept) => plugins.includes(path.dirname(kept)),
+        before === null ? null : undefined,
+      );
     }
   }
 
-  any(): boolean {
-    return subfolders(storeOf(this.roots)).length > 0;
+  /** Whether a sweep has anything to look at. */
+  due(): boolean {
+    return (
+      subfolders(storeOf(this.roots)).length > 0 || this.lostLinks().length > 0
+    );
   }
 
   /** Put back what a stopped update left out, and remove what no session needs any more. */
@@ -160,7 +210,61 @@ export class OldPlugins {
     for (const name of subfolders(store)) {
       if (name.startsWith(".")) this.remove(path.join(store, name));
     }
-    this.settle(() => true);
+    // Codex refuses to install a version whose place such a link holds.
+    for (const link of this.lostLinks()) fs.rmSync(link, { force: true });
+    const held = this.settle(() => true);
+    try {
+      this.remark(held);
+    } catch (error) {
+      this.options.warn(
+        `Old plugin folders not measured: ${failureText(error)}`,
+      );
+    }
+  }
+
+  /** The links whose copy is gone, as after someone deleted the copies by hand. */
+  private lostLinks(): ReadonlyArray<string> {
+    return [this.roots.codexHome, ...(this.options.homes ?? [])].flatMap(
+      (home) => {
+        const cache = path.join(home, "plugins", "cache");
+        try {
+          return subfolders(cache)
+            .map((marketplace) => path.join(cache, marketplace))
+            .flatMap((folder) =>
+              subfolders(folder).map((name) => path.join(folder, name)),
+            )
+            .flatMap((plugin) =>
+              fs.readdirSync(plugin).map((name) => path.join(plugin, name)),
+            )
+            .filter((link) => isOldPluginLink(link) && !fs.existsSync(link));
+        } catch (error) {
+          this.options.warn(
+            `Old plugin links not checked: ${cache}: ${failureText(error)}`,
+          );
+          return [];
+        }
+      },
+    );
+  }
+
+  private remark(held: ReadonlyArray<Held>): void {
+    // The record is last written when its update ends.
+    const old = held
+      .map(({ entry, processes }) => {
+        const { mtimeMs } = fs.statSync(path.join(entry, "kept.json"));
+        const days = Math.floor((Date.now() - mtimeMs) / DAY_MS);
+        return { days, entry, processes };
+      })
+      .filter(({ days }) => days >= REMARK_DAYS);
+    if (old.length === 0) return;
+    const megabytes = old
+      .map(({ entry }) => bytesIn(entry) / 1e6)
+      .reduce((sum, size) => sum + size, 0);
+    const days = Math.max(...old.map((item) => item.days));
+    const processes = new Set(old.flatMap((item) => item.processes));
+    this.options.warn(
+      `Old Codex plugin folders take ${megabytes.toFixed(1)} MB and are up to ${String(days)} days old. They go once these Codex processes have ended: ${[...processes].join(", ")}`,
+    );
   }
 
   private keep(version: string): void {
@@ -185,8 +289,12 @@ export class OldPlugins {
     }
   }
 
-  private settle(wanted: (version: string) => boolean): void {
-    let running: ReadonlyArray<string> | null | undefined;
+  private settle(
+    wanted: (version: string) => boolean,
+    listed?: null,
+  ): ReadonlyArray<Held> {
+    let running: ReadonlyMap<string, string> | null | undefined = listed;
+    const held: Array<Held> = [];
     const store = storeOf(this.roots);
     for (const name of subfolders(store)) {
       if (name.startsWith(".")) continue;
@@ -203,23 +311,34 @@ export class OldPlugins {
         }
         if (running === undefined) running = this.running();
         if (running === null) continue;
-        const now = new Set(running);
-        const left = (kept.processes ?? running).filter((id) => now.has(id));
+        const now = running;
+        const left = (kept.processes ?? [...now.keys()]).filter((id) =>
+          now.has(id),
+        );
         if (left.length === 0) {
           fs.rmSync(kept.path, { force: true });
           this.discard(entry);
-        } else if (kept.processes === null) {
+          continue;
+        }
+        if (kept.processes === null) {
           this.write(entry, { ...kept, processes: left });
         }
+        held.push({
+          entry,
+          processes: left.map(
+            (id) => `PID ${id.split(":")[0] ?? ""} (${now.get(id) ?? ""})`,
+          ),
+        });
       } catch (error) {
         this.options.warn(
           `Old plugin folder left as it is: ${entry}: ${failureText(error)}`,
         );
       }
     }
+    return held;
   }
 
-  private running(): ReadonlyArray<string> | null {
+  private running(): ReadonlyMap<string, string> | null {
     try {
       return (this.options.processes ?? codexProcesses)();
     } catch (error) {
@@ -230,8 +349,9 @@ export class OldPlugins {
     }
   }
 
-  /** False where something else holds the path, such as the same version installed again. */
+  /** False where something else holds the path, such as the same version installed again, or the copy is gone. */
   private link(version: string, tree: string): boolean {
+    if (!isDirectory(tree)) return false;
     if (isLinked(version)) return fs.readlinkSync(version) === tree;
     if (fs.existsSync(version)) return false;
     // Without its plugin's folder, the plugin was uninstalled.
