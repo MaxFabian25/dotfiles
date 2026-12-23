@@ -118,6 +118,7 @@ function operation(
     {
       epochNanos: 1_700_000_000_000_000_000n,
       warn: (line) => f.warnings.push(line),
+      codexProcesses: () => f.codexProcesses,
     },
   );
 }

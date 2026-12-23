@@ -47,6 +47,7 @@ import {
   reconcileHooks,
   refreshClientRecord,
   syncAgentBunStep,
+  warnAboutShadowed,
   writeAppliedReceipt,
 } from "./pull/post-sync.ts";
 import { SyncStep, syncTimeoutSeconds } from "./pull/sync-step.ts";
@@ -84,8 +85,8 @@ export type { SyncEnding, SyncRequest } from "./pull/sync-step.ts";
  * (on --apply when the private checkout defines scripts/deliver-agent.ts), the home files, agent-bun (when the
  * private checkout is present and ~/.config/agent-bun/{package.json,bun.lock} exists), POSIX hook reconciliation
  * (on --apply when the private checkout defines scripts/reconcile-hooks.ts) and MCP servers after a sync that nothing
- * blocked, and after an applied sync the tools, optional client install record refresh, the release receipt, the
- * sweep of old plugin builds and the check of the installed tools (when the private checkout defines
+ * blocked, and after an applied sync the tools, the warnings about what comes before the chosen versions, optional
+ * client install record refresh, the release receipt, the sweep of old plugin builds and the check of the installed tools (when the private checkout defines
  * scripts/check-installed.ts). Never fails: a stop is an ending with status 3 that names its reason. */
 export const pull = (options: PullOptions) =>
   Effect.gen(function* () {
@@ -386,6 +387,15 @@ export const pull = (options: PullOptions) =>
             failingStep = "tools";
             yield* install(options.home, state);
             record("tools-after-sync", "done");
+            const shadowed = yield* warnAboutShadowed(options);
+            record("chosen-versions", shadowed.outcome, shadowed.detail);
+            for (const detail of shadowed.attention) {
+              attention.push({
+                step: "chosen-versions",
+                kind: shadowed.outcome,
+                detail,
+              });
+            }
             if (!privateDepsFailed) {
               const clientRecordAfter = yield* refreshClientRecord(sources);
               if (clientRecordAfter !== null) {

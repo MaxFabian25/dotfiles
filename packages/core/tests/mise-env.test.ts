@@ -67,6 +67,22 @@ function renderTomlSections(
 }
 
 describe("MiseEnvironmentTests", () => {
+  // Shells that have only mise's shims don't get the PATH entry in [env].
+  test("the selected npm stands before node, so that a shim runs it and not node's own", () => {
+    const parsed = Bun.TOML.parse(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "config", "mise", "config.toml"),
+        "utf8",
+      ),
+    );
+    if (!isPlainRecord(parsed) || !isPlainRecord(parsed["tools"])) {
+      throw new Error("config/mise/config.toml must contain a [tools] table");
+    }
+    const names = Object.keys(parsed["tools"]);
+    expect(names).toContain("npm:npm");
+    expect(names.indexOf("npm:npm")).toBeLessThan(names.indexOf("node"));
+  });
+
   test.skipIf(MISE === null)(
     "shells keep their tools while the selected npm is not installed",
     () => {
