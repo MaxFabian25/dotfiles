@@ -233,9 +233,17 @@ export const syncAgentBunStep = Effect.fn("syncAgentBunStep")(function* (
   } as const;
 });
 
-/** How scripts/reconcile-hooks.ts prints a HookReconcileError, with the Codex home and the message. */
-const TRUST_NOT_CHECKED =
-  /^reconcile:hooks codex failed \(codex-trust\): Codex hook trust check failed for (.+?): HookReconcileError: (.+)$/u;
+/** The summary in which scripts/reconcile-hooks.ts lists every reason for its failure. */
+const HooksNotReconciled = Schema.Struct({
+  failed: Schema.NonEmptyArray(
+    Schema.Struct({ target: Schema.String, error: Schema.String }),
+  ),
+});
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- the summary also says what the script did in each home.
+const decodeHooksNotReconciled = Schema.decodeUnknownOption(
+  Schema.fromJsonString(HooksNotReconciled),
+  { onExcessProperty: "ignore" },
+);
 const DIAGNOSTICS = "hooks/list reported diagnostics: ";
 const HooksDiagnostics = Schema.Struct({
   errors: Schema.NonEmptyArray(Schema.Struct({ message: Schema.String })),
@@ -247,28 +255,41 @@ const decodeHooksDiagnostics = Schema.decodeUnknownOption(
   { onExcessProperty: "ignore" },
 );
 
-/** Which Codex home can't load its workspace's policy and why, when that alone made the script fail. Null for any other
- * failure, which is a fault of the setup. */
-function policyNotLoaded(printed: string): string | null {
-  const [, codexHome, message] = TRUST_NOT_CHECKED.exec(printed) ?? [];
-  if (codexHome === undefined || message === undefined) {
-    return null;
+/** Codex's words when it can't load its workspace's policy, and null for any other error. */
+function policyError(error: string): string | null {
+  if (error.startsWith(POLICY_NOT_LOADED)) {
+    return error;
   }
-  if (message.startsWith(POLICY_NOT_LOADED)) {
-    return `${codexHome}: ${message}`;
-  }
-  // The private checkout pins the engine that its script runs on, and one from before POLICY_NOT_LOADED prints Codex's
+  // The private checkout pins the engine that its script runs on, and one from before POLICY_NOT_LOADED gives Codex's
   // answer as it came.
-  const answer = message.startsWith(DIAGNOSTICS)
-    ? decodeHooksDiagnostics(message.slice(DIAGNOSTICS.length))
+  const answer = error.startsWith(DIAGNOSTICS)
+    ? decodeHooksDiagnostics(error.slice(DIAGNOSTICS.length))
     : Option.none();
   if (Option.isNone(answer)) {
     return null;
   }
-  const errors = answer.value.errors.map((error) => error.message);
-  return errors.every(isWorkspacePolicyError)
-    ? `${codexHome}: ${POLICY_NOT_LOADED}${errors.map((text) => safeText(text)).join("; ")}`
+  const messages = answer.value.errors.map(({ message }) => message);
+  return messages.every(isWorkspacePolicyError)
+    ? `${POLICY_NOT_LOADED}${messages.map((text) => safeText(text)).join("; ")}`
     : null;
+}
+
+/** Which Codex homes can't load their workspace's policy and why, when that alone made the script fail. Null for any other
+ * failure, which is a fault of the setup, and for a script that doesn't list its reasons. */
+function policyNotLoaded(summary: string): string | null {
+  const answer = decodeHooksNotReconciled(summary);
+  if (Option.isNone(answer)) {
+    return null;
+  }
+  const homes: Array<string> = [];
+  for (const { target, error } of answer.value.failed) {
+    const why = policyError(error);
+    if (why === null) {
+      return null;
+    }
+    homes.push(`${target}: ${why}`);
+  }
+  return homes.join("; ");
 }
 
 export const reconcileHooks = Effect.fn("reconcileHooks")(function* (
@@ -325,11 +346,11 @@ export const reconcileHooks = Effect.fn("reconcileHooks")(function* (
       decodeTrimmedText(result.stderr) ||
       decodeTrimmedText(result.stdout) ||
       `exited ${String(result.exitCode)}`;
-    const unchecked = policyNotLoaded(detail);
+    const unchecked = policyNotLoaded(decodeTrimmedText(result.stdout));
     if (unchecked !== null) {
-      // The script approved nothing and stopped at this home. It runs again in every pull.
+      // The script did all other homes. It runs again in every pull.
       yield* options.say.err(
-        `Hooks not checked: ${unchecked} · sign in to Codex again, and a later pull approves them; until then Codex runs no hook that this release changed, and the Codex homes after this one keep their old hooks`,
+        `Hooks not checked: ${unchecked} · sign in to Codex again, and a later pull approves them; until then Codex runs no changed hook there`,
       );
       return {
         outcome: "skipped",

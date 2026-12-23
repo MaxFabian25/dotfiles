@@ -438,14 +438,25 @@ describe("pull steps", () => {
 
   const EXPIRED =
     "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.";
-  // How the private checkout's script ends when Codex reports an error, on the engine that it pinned on 2026-12-23.
+  // What Codex's error is on the engine that the private checkout pinned on 2026-12-23.
   const pinnedEngine = (messages: ReadonlyArray<string>, warnings = "") =>
-    `reconcile:hooks codex failed (codex-trust): Codex hook trust check failed for /h/.codex: HookReconcileError: hooks/list reported diagnostics: ${JSON.stringify(
-      {
-        errors: messages.map((message) => ({ path: "/h", message })),
-        warnings: warnings === "" ? [] : [warnings],
-      },
-    )}`;
+    `hooks/list reported diagnostics: ${JSON.stringify({
+      errors: messages.map((message) => ({ path: "/h", message })),
+      warnings: warnings === "" ? [] : [warnings],
+    })}`;
+  /** How the private checkout's script ends, with every home that is not in order. */
+  const scriptEnd = (
+    ...failed: ReadonlyArray<readonly [target: string, error: string]>
+  ) =>
+    JSON.stringify({
+      ok: false,
+      apply: true,
+      failed: failed.map(([target, error]) => ({
+        app: "codex",
+        target,
+        error,
+      })),
+    });
 
   test("a pull goes on when Codex can't load its workspace's policy, and a later one approves the hooks", async () => {
     const p = pair();
@@ -475,7 +486,7 @@ const trust = await Effect.runPromise(Effect.result(reconcileCodexHookTrust({
   codexHome, cwd: ${JSON.stringify(p.home)}, managedCommands: ["guard"], apply: true, codexCli: ${JSON.stringify(cli)},
 })));
 if (Result.isFailure(trust)) {
-  console.error("reconcile:hooks codex failed (codex-trust): Codex hook trust check failed for " + codexHome + ": " + String(trust.failure));
+  console.log(JSON.stringify({ ok: false, failed: [{ app: "codex", target: codexHome, error: trust.failure.message }] }));
   process.exit(1);
 }
 console.log("approved " + trust.success.approvedKeys.join());
@@ -525,50 +536,69 @@ console.log("approved " + trust.success.approvedKeys.join());
   });
 
   test.each([
-    ["the policy alone", true, pinnedEngine([EXPIRED])],
-    ["a fault in the hooks", false, pinnedEngine(["invalid hooks.json"])],
-    ["both", false, pinnedEngine([EXPIRED, "invalid hooks.json"])],
-    ["the policy and a warning", false, pinnedEngine([EXPIRED], "odd hook")],
-    ["no error at all", false, pinnedEngine([])],
+    ["the policy alone", true, scriptEnd(["/h/a", pinnedEngine([EXPIRED])])],
     [
-      "a fault that repeats the policy's words",
-      false,
-      pinnedEngine([`unknown hook event ${EXPIRED}`]),
-    ],
-    [
-      "a fault below the policy's line",
-      false,
-      `${pinnedEngine([EXPIRED])}\nerror: Cannot find module`,
-    ],
-    [
-      "another step of the script",
-      false,
-      pinnedEngine([EXPIRED]).replace(
-        "codex failed (codex-trust)",
-        "claude failed (write-claude-settings)",
+      "the policy in two homes",
+      true,
+      scriptEnd(
+        ["/h/a", pinnedEngine([EXPIRED])],
+        ["/h/b", pinnedEngine([EXPIRED])],
       ),
     ],
     [
-      "hooks that Codex doesn't show",
+      "the policy in one home and a hook that is off in another",
       false,
-      "reconcile:hooks codex failed (codex-trust): Codex hook trust check failed for /h/.codex: HookReconcileError: /h/.codex: hooks/list does not show each managed hook exactly once",
+      scriptEnd(
+        ["/h/a", "Codex has not approved every managed hook, or one is off"],
+        ["/h/b", pinnedEngine([EXPIRED])],
+      ),
+    ],
+    [
+      "a fault in the hooks",
+      false,
+      scriptEnd(["/h/a", pinnedEngine(["invalid hooks.json"])]),
+    ],
+    [
+      "both in one home",
+      false,
+      scriptEnd(["/h/a", pinnedEngine([EXPIRED, "invalid hooks.json"])]),
+    ],
+    [
+      "the policy and a warning",
+      false,
+      scriptEnd(["/h/a", pinnedEngine([EXPIRED], "odd hook")]),
+    ],
+    ["no error at all", false, scriptEnd(["/h/a", pinnedEngine([])])],
+    ["no home at all", false, scriptEnd()],
+    [
+      "a fault that repeats the policy's words",
+      false,
+      scriptEnd(["/h/a", pinnedEngine([`unknown hook event ${EXPIRED}`])]),
+    ],
+    [
+      "the policy, from a script that lists no reasons",
+      false,
+      `reconcile:hooks codex failed (codex-trust): Codex hook trust check failed for /h/a: HookReconcileError: ${pinnedEngine([EXPIRED])}`,
     ],
   ])(
-    "with the engine that the private checkout pins, a pull that fails over %s goes on: %p",
-    async (_name, goesOn, printed) => {
+    "a pull whose hook script fails over %s goes on: %p",
+    async (name, goesOn, printed) => {
       const p = pair();
       commitRelease(
         p.private,
         "scripts/reconcile-hooks.ts",
-        `console.error(${JSON.stringify(printed)});\nprocess.exit(1);\n`,
+        `console.log(${JSON.stringify(printed)});\nprocess.exit(1);\n`,
       );
       const ending = await runPull(p, { apply: true });
       expect(ending.exitCode).toBe(goesOn ? 0 : 1);
+      const said = `Codex can't load its workspace's policy: ${EXPIRED}`;
+      const homes =
+        name === "the policy in two homes" ? ["/h/a", "/h/b"] : ["/h/a"];
       expect(ending.steps).toContainEqual({
         step: "hooks-reconcile",
         outcome: goesOn ? "skipped" : "failed",
         detail: goesOn
-          ? `/h/.codex: Codex can't load its workspace's policy: ${EXPIRED}`
+          ? homes.map((home) => `${home}: ${said}`).join("; ")
           : printed,
       });
       expect(fs.existsSync(p.receipt)).toBe(goesOn);

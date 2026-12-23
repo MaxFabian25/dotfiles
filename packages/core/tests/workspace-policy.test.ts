@@ -296,6 +296,35 @@ test.each([
   },
 );
 
+test("an account home keeps a copy with files of its own while Codex can't load its workspace's policy", async () => {
+  const f = await outdated(false);
+  const profile = path.join(f.roots.home, "accounts", "one", "home");
+  write(
+    path.join(profile, "config.toml"),
+    '[plugins."kit@personal"]\nenabled = true\n',
+  );
+  const own = write(
+    path.join(
+      profile,
+      "plugins/cache/personal/kit",
+      path.basename(installed(f) ?? ""),
+      "ordinary.txt",
+    ),
+    "my account home edit\n",
+  );
+  f.setup = { ...f.setup, accountHomes: { linux: ["accounts/*/home"] } };
+  const { device } = failingCodex(f, policyFault);
+  const plan = await Effect.runPromise(
+    planSync(f.setup, device, OPTIONS).pipe(Effect.provide(HOST_LAYERS)),
+  );
+  expect(plan.blocked).toHaveLength(1);
+  expect(plan.blocked[0]?.detail).toContain(
+    `${path.dirname(own)} has files that are in none`,
+  );
+  await applied(f, device).catch(() => {});
+  expect(read(own)).toBe("my account home edit\n");
+});
+
 test.each([
   ["", "failed to load bootstrap configuration"],
   [
