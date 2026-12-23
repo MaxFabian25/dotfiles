@@ -34,6 +34,12 @@ also prints the page to PDF, counts its pages, and draws a contact sheet of them
 full-page screenshot per width. It closes its session when done. Exit status 1 means a problem was found, 3 that
 agent-browser failed.
 
+With --baseline it first measures the page as it was before a change, and marks each problem as new, worse or old.
+Exit status 1 then means a new or worse problem. A problem is old when the baseline has one of the same kind, at the
+same width, on the same tag with the same first 40 characters of text; an element without text is known by its id or
+classes instead, apart from their numbers. Each baseline problem accounts for one problem at most. Worse means a
+smaller text or a page that scrolls further sideways.
+
 Look at the contact sheet or one screenshot per revision instead of many separate captures.
 `;
 
@@ -62,6 +68,11 @@ export const SPEC: ParserSpec = {
       help: "CSS selector of labels that must stay on one line",
     },
     {
+      flag: "--baseline",
+      kind: "string",
+      help: "the page before a change, as a local HTML file or a URL",
+    },
+    {
       flag: "--out",
       kind: "string",
       help: "folder for --pdf and --shots output",
@@ -88,13 +99,21 @@ export const MEASURE =
     el.classList.length ? '.' + [...el.classList].slice(0, 2).join('.') : '');
   const scrollers = all.filter(el => /(auto|scroll)/.test(getComputedStyle(el).overflowX)
     && el.scrollWidth > el.clientWidth + 1);
+  const found = __COMPARE__ ? [] : undefined;
+  const note = (kind, el, detail, severity = 0) => {
+    const text = el.textContent.trim() || el.getAttribute('alt') || el.getAttribute('aria-label') || '';
+    found?.push({kind, tag: el.tagName.toLowerCase(), name: name(el), detail, severity,
+      text: text.replace(/\s+/g, ' ').trim().slice(0, 40)});
+    return detail;
+  };
   const wide = [];
   for (const el of all) {
     const box = el.getBoundingClientRect();
     if (!box.width || box.right <= vw + 1 || scrollers.some(s => s !== el && s.contains(el))) continue;
-    if (wide.length < 8) wide.push(` +
+    const detail = note('wide', el, ` +
   "`${name(el)} reaches ${Math.round(box.right)} px`" +
   String.raw`);
+    if (wide.length < 8) wide.push(detail);
   }
   const small = [];
   let smallCount = 0;
@@ -104,9 +123,10 @@ export const MEASURE =
     if (style.display === 'none' || style.visibility === 'hidden' || !el.getClientRects().length) continue;
     if (size < min) {
       smallCount += 1;
-      if (small.length < 5) small.push(` +
+      const detail = note('small', el, ` +
   "`${name(el)} ${size}px: ${el.textContent.trim().slice(0, 40)}`" +
-  String.raw`);
+  String.raw`, -size);
+      if (small.length < 5) small.push(detail);
     }
   }
   const wrapped = [];
@@ -114,23 +134,23 @@ export const MEASURE =
     const style = getComputedStyle(el);
     const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
     if (el.getClientRects().length > 1 || el.getBoundingClientRect().height > line * 1.5)
-      wrapped.push(el.textContent.trim().slice(0, 40));
+      wrapped.push(note('wraps', el, el.textContent.trim().slice(0, 40)));
   }
   const unfocusableScrollers = scrollers
     .filter(s => !s.hasAttribute('tabindex') || s.tabIndex < 0)
-    .map(s => ` +
+    .map(s => note('scroller', s, ` +
   "`${name(s)} ${s.scrollWidth}/${s.clientWidth}`" +
-  String.raw`);
+  String.raw`));
   const regionWrapsScroller = [...document.querySelectorAll('[role="region"]')]
     .filter(r => r.tabIndex >= 0 && !scrollers.includes(r) && scrollers.some(s => r.contains(s)))
     .map(r => {
       const child = scrollers.find(s => r.contains(s));
-      return ` +
+      return note('region', r, ` +
   "`${name(r)} wraps ${name(child)}`" +
-  String.raw`;
+  String.raw`);
     });
   return {innerWidth: vw, scrollWidth: doc.scrollWidth, height: doc.scrollHeight, wide, smallCount, small, wrapped,
-          unfocusableScrollers, regionWrapsScroller,
+          unfocusableScrollers, regionWrapsScroller, found,
           scrollers: scrollers.map(s => ` +
   "`${name(s)} ${s.scrollWidth}/${s.clientWidth}`" +
   String.raw`)};
@@ -144,8 +164,193 @@ export class PageCheckError extends Schema.TaggedError<
 
 const fail = (message: string) => Effect.fail(new PageCheckError({ message }));
 
+// How the script names each kind of problem that belongs to one element.
+const LABELS = {
+  wide: "sticks out",
+  small: "small text",
+  wraps: "wraps",
+  scroller: "scroller not keyboard-focusable (missing tabindex)",
+  region: "focusable region wraps descendant scroller",
+};
+
+const decodeFound = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      kind: Schema.Literals(["wide", "small", "wraps", "scroller", "region"]),
+      tag: Schema.String,
+      name: Schema.String,
+      text: Schema.String,
+      detail: Schema.String,
+      severity: Schema.Finite,
+    }),
+  ),
+  { onExcessProperty: "error" },
+);
+
+interface Finding {
+  readonly kind: string;
+  readonly key: string; // the same before and after a change for the same problem
+  readonly severity: number; // higher is worse, and 0 where a problem has no degree
+  readonly line: string;
+}
+
+// An element's id or classes with each part that holds a digit blanked, since builds and frameworks number those anew.
+const stableName = (name: string) =>
+  name.replace(/[a-z0-9]*\d[a-z0-9]*/gi, "0");
+
+// Pairs each problem with at most one of the baseline's, so that one more of an old kind still counts as new.
+const compareFindings = (
+  baseline: ReadonlyArray<Finding>,
+  current: ReadonlyArray<Finding>,
+) => {
+  const left = baseline.toSorted((a, b) => a.severity - b.severity);
+  const take = (matches: (candidate: Finding) => boolean) => {
+    const index = left.findIndex(matches);
+    return index !== -1 && left.splice(index, 1).length === 1;
+  };
+  const old = new Set(
+    current.filter((finding) =>
+      take(
+        ({ key, severity }) =>
+          key === finding.key && severity >= finding.severity,
+      ),
+    ),
+  );
+  const rest = current.filter((finding) => !old.has(finding));
+  const worse = new Set(
+    rest.filter((finding) => take(({ key }) => key === finding.key)),
+  );
+  return {
+    new: rest.filter((finding) => !worse.has(finding)),
+    worse: [...worse],
+    old: [...old],
+  };
+};
+
+// The problems of the page as a whole.
+const pageFindings = (m: unknown, w: number): Array<Finding> => {
+  const findings: Array<Finding> = [];
+  const inner = field(m, "innerWidth");
+  if (inner !== w) {
+    findings.push({
+      kind: "viewport",
+      key: "viewport",
+      severity: 0,
+      line: `viewport is ${pyStr(inner)} px, not ${String(w)}`,
+    });
+  }
+  const scrollWidth = field(m, "scrollWidth") ?? 0;
+  const innerWidth = Predicate.hasProperty(m, "innerWidth") ? inner : w;
+  if (
+    Predicate.isNumber(scrollWidth) &&
+    Predicate.isNumber(innerWidth) &&
+    scrollWidth > innerWidth
+  ) {
+    findings.push({
+      kind: "scroll",
+      key: "scroll",
+      severity: scrollWidth,
+      line: `page scrolls sideways: scrollWidth ${pyStr(scrollWidth)} px`,
+    });
+  }
+  return findings;
+};
+
+// Every problem of a page measured for a comparison, where the lists of a plain check stop at 5 or 8 elements.
+const allFindings = Effect.fnUntraced(function* (m: unknown, w: number) {
+  const found = yield* decodeFound(field(m, "found")).pipe(
+    Effect.mapError(
+      (error) =>
+        new PageCheckError({ message: `agent-browser eval: ${error.message}` }),
+    ),
+  );
+  return [
+    ...pageFindings(m, w),
+    ...found.map(({ kind, tag, name, text, detail, severity }): Finding => ({
+      kind,
+      key: JSON.stringify([
+        kind,
+        tag,
+        text,
+        text === "" ? stableName(name.slice(tag.length)) : "",
+      ]),
+      severity,
+      // The details of the other two kinds hold the text already.
+      line:
+        text === "" || kind === "small" || kind === "wraps"
+          ? `${LABELS[kind]}: ${detail}`
+          : `${LABELS[kind]}: ${detail}: ${text}`,
+    })),
+  ];
+});
+
 const strings = (value: unknown): ReadonlyArray<string> =>
   Array.isArray(value) ? value.map((item) => pyStr(item)) : [];
+
+const sizeText = (m: unknown) =>
+  `scrollWidth ${pyStr(field(m, "scrollWidth"))}, height ${pyStr(field(m, "height"))} px`;
+
+interface Report {
+  readonly problems: number; // those that make the exit status 1
+  readonly summary: string;
+  readonly lines: ReadonlyArray<string>;
+}
+
+const plainReport = (m: unknown, w: number, minText: number): Report => {
+  const listed = (key: string, label: string) =>
+    strings(field(m, key)).map((item) => `${label}: ${item}`);
+  const lines = [
+    ...pageFindings(m, w).map(({ line }) => line),
+    ...listed("wide", LABELS.wide),
+    ...(truthy(field(m, "smallCount"))
+      ? [
+          `${pyStr(field(m, "smallCount"))} text elements below ${pyG(minText)} px, such as ` +
+            strings(field(m, "small")).join("; "),
+        ]
+      : []),
+    ...listed("wrapped", LABELS.wraps),
+    ...listed("unfocusableScrollers", LABELS.scroller),
+    ...listed("regionWrapsScroller", LABELS.region),
+  ];
+  return {
+    problems: lines.length,
+    summary:
+      lines.length === 0 ? "no problems" : `${String(lines.length)} problems`,
+    lines,
+  };
+};
+
+interface Measured {
+  readonly m: unknown;
+  readonly findings: ReadonlyArray<Finding>;
+}
+
+const LISTED = 8; // lines per kind of problem
+
+const comparisonReport = (
+  before: Measured,
+  current: ReadonlyArray<Finding>,
+): Report => {
+  const compared = compareFindings(before.findings, current);
+  const statuses = ["new", "worse", "old"] as const;
+  const counts = statuses.map(
+    (status) => `${String(compared[status].length)} ${status}`,
+  );
+  return {
+    problems: compared.new.length + compared.worse.length,
+    summary: `${counts.join(", ")}; baseline: ${sizeText(before.m)}, ${String(before.findings.length)} problems`,
+    lines: statuses.flatMap((status) =>
+      [...Map.groupBy(compared[status], ({ kind }) => kind).values()].flatMap(
+        (group) => [
+          ...group.slice(0, LISTED).map(({ line }) => `${status}: ${line}`),
+          ...(group.length > LISTED
+            ? [`${status}: ${String(group.length - LISTED)} more like the last`]
+            : []),
+        ],
+      ),
+    ),
+  };
+};
 
 // The command line as Python's subprocess wrote it in an error.
 const commandText = (argv: ReadonlyArray<string>) =>
@@ -193,6 +398,28 @@ const run = (argv: ReadonlyArray<string>) =>
         ),
       );
   });
+
+// The page's measurements at one viewport width.
+const measureAt = Effect.fnUntraced(function* (
+  ab: ReturnType<typeof browser>,
+  w: number,
+  height: number | undefined,
+  script: string,
+) {
+  yield* ab(["set", "viewport", String(w), String(height)]);
+  yield* ab(["reload"]);
+  yield* ab(["wait", "--load", "load"]);
+  const evaluated = field(yield* ab(["eval", "--stdin"], script), "result");
+  return truthy(evaluated) ? evaluated : {};
+});
+
+const newSession = Effect.map(
+  Random.nextIntBetween(0, 0x1000000),
+  (token) => `page-check-${token.toString(16).padStart(6, "0")}`,
+);
+
+const pageUrl = (page: string) =>
+  fs.existsSync(page) ? pathToFileURL(fs.realpathSync(page)).href : page;
 
 export const pageCount = (pdf: string) =>
   Effect.gen(function* () {
@@ -295,9 +522,8 @@ export const main = (argv: ReadonlyArray<string>) =>
     const shots = flagValue(values, "--shots");
     const height = numberValue(values, "--height");
     const minText = numberValue(values, "--min-text");
-    const url = fs.existsSync(page)
-      ? pathToFileURL(fs.realpathSync(page)).href
-      : page;
+    const url = pageUrl(page);
+    const baseline = stringValue(values, "--baseline");
     const widths: Array<number> = [];
     for (const part of (stringValue(values, "--widths") ?? "").split(",")) {
       if (part.trim() === "") {
@@ -316,105 +542,91 @@ export const main = (argv: ReadonlyArray<string>) =>
       parsed.given.has("--min-text") && Number.isFinite(minText)
         ? pyFloat(minText)
         : pyJsonDumps(minText),
-    ).replace("__NOWRAP__", pyJsonDumps(stringValue(values, "--nowrap") ?? ""));
-    const token = yield* Random.nextIntBetween(0, 0x1000000);
-    const session = `page-check-${token.toString(16).padStart(6, "0")}`;
-    const ab = browser(session);
-    const checked = Effect.gen(function* () {
-      let problems = 0;
-      yield* ab(["open", url]);
-      if (out !== undefined) {
-        yield* Effect.try({
-          try: () => fs.mkdirSync(out, { recursive: true }),
-          catch: (error) => new PageCheckError({ message: String(error) }),
-        });
-      }
-      for (const w of widths) {
-        yield* ab(["set", "viewport", String(w), String(height)]);
-        yield* ab(["reload"]);
-        yield* ab(["wait", "--load", "load"]);
-        const evaluated = field(
-          yield* ab(["eval", "--stdin"], script),
-          "result",
-        );
-        const m = truthy(evaluated) ? evaluated : {};
-        const get = (key: string) => field(m, key);
-        const issues: Array<string> = [];
-        if (get("innerWidth") !== w) {
-          issues.push(
-            `viewport is ${pyStr(get("innerWidth"))} px, not ${String(w)}`,
-          );
+    )
+      .replace("__COMPARE__", String(baseline !== undefined))
+      .replace(
+        "__NOWRAP__",
+        pyJsonDumps(stringValue(values, "--nowrap") ?? ""),
+      );
+    // A session of its own, so that the page under test starts without the baseline's cookies and storage.
+    const measureBaseline = Effect.fnUntraced(function* (baselineUrl: string) {
+      const measured = new Map<number, Measured>();
+      const ab = browser(yield* newSession);
+      yield* Effect.gen(function* () {
+        yield* ab(["open", baselineUrl]);
+        for (const w of widths) {
+          const m = yield* measureAt(ab, w, height, script);
+          const findings = yield* allFindings(m, w);
+          const viewport = findings.find(({ kind }) => kind === "viewport");
+          if (viewport !== undefined) {
+            return yield* fail(viewport.line);
+          }
+          measured.set(w, { m, findings });
         }
-        const scrollWidth = get("scrollWidth") ?? 0;
-        const innerWidth = Predicate.hasProperty(m, "innerWidth")
-          ? get("innerWidth")
-          : w;
-        if (
-          Predicate.isNumber(scrollWidth) &&
-          Predicate.isNumber(innerWidth) &&
-          scrollWidth > innerWidth
-        ) {
-          issues.push(
-            `page scrolls sideways: scrollWidth ${pyStr(scrollWidth)} px`,
-          );
-        }
-        issues.push(
-          ...strings(get("wide") ?? []).map((item) => `sticks out: ${item}`),
-        );
-        if (truthy(get("smallCount"))) {
-          issues.push(
-            `${pyStr(get("smallCount"))} text elements below ${pyG(minText)} px, such as ` +
-              strings(get("small") ?? []).join("; "),
-          );
-        }
-        issues.push(
-          ...strings(get("wrapped") ?? []).map((item) => `wraps: ${item}`),
-        );
-        issues.push(
-          ...strings(get("unfocusableScrollers") ?? []).map(
-            (item) =>
-              `scroller not keyboard-focusable (missing tabindex): ${item}`,
-          ),
-        );
-        issues.push(
-          ...strings(get("regionWrapsScroller") ?? []).map(
-            (item) => `focusable region wraps descendant scroller: ${item}`,
-          ),
-        );
-        problems += issues.length;
-        yield* stdio.out(
-          `${String(w)} px: scrollWidth ${pyStr(get("scrollWidth"))}, height ${pyStr(get("height"))} px, ` +
-            `${issues.length === 0 ? "no problems" : `${String(issues.length)} problems`}\n`,
-        );
-        for (const line of issues) {
-          yield* stdio.out(`  ${line}\n`);
-        }
-        for (const scroller of strings(get("scrollers") ?? [])) {
-          yield* stdio.out(`  scrolls inside: ${scroller}\n`);
-        }
-        if (shots && out !== undefined) {
-          const shot = inFolder(out, `width-${String(w)}.png`);
-          yield* ab(["screenshot", "--full", shot]);
-          yield* stdio.out(`  screenshot: ${shot}\n`);
-        }
-      }
-      if (pdf && out !== undefined) {
-        const file = inFolder(out, "page.pdf");
-        yield* ab(["pdf", file]);
-        const count = yield* pageCount(file);
-        const sheet = yield* contactSheet(file, out);
-        yield* stdio.out(
-          `PDF: ${file}, ${count === null ? "unknown number of" : String(count)} pages` +
-            (sheet === null
-              ? ""
-              : `, contact sheet ${inFolder(out, "contact-sheet.png")}`) +
-            "\n",
-        );
-      }
-      return problems > 0 ? 1 : 0;
+      }).pipe(
+        Effect.ensuring(Effect.ignore(ab(["close"]))),
+        Effect.mapError(
+          ({ message }) =>
+            new PageCheckError({ message: `baseline: ${message}` }),
+        ),
+      );
+      return measured;
     });
-    const outcome = yield* Effect.result(checked).pipe(
+    const ab = browser(yield* newSession);
+    const check = Effect.fnUntraced(
+      function* (before?: ReadonlyMap<number, Measured>) {
+        let problems = 0;
+        yield* ab(["open", url]);
+        if (out !== undefined) {
+          yield* Effect.try({
+            try: () => fs.mkdirSync(out, { recursive: true }),
+            catch: (error) => new PageCheckError({ message: String(error) }),
+          });
+        }
+        for (const w of widths) {
+          const m = yield* measureAt(ab, w, height, script);
+          const earlier = before?.get(w);
+          const report =
+            earlier === undefined
+              ? plainReport(m, w, minText)
+              : comparisonReport(earlier, yield* allFindings(m, w));
+          problems += report.problems;
+          yield* stdio.out(
+            `${String(w)} px: ${sizeText(m)}, ${report.summary}\n`,
+          );
+          for (const line of report.lines) {
+            yield* stdio.out(`  ${line}\n`);
+          }
+          for (const scroller of strings(field(m, "scrollers") ?? [])) {
+            yield* stdio.out(`  scrolls inside: ${scroller}\n`);
+          }
+          if (shots && out !== undefined) {
+            const shot = inFolder(out, `width-${String(w)}.png`);
+            yield* ab(["screenshot", "--full", shot]);
+            yield* stdio.out(`  screenshot: ${shot}\n`);
+          }
+        }
+        if (pdf && out !== undefined) {
+          const file = inFolder(out, "page.pdf");
+          yield* ab(["pdf", file]);
+          const count = yield* pageCount(file);
+          const sheet = yield* contactSheet(file, out);
+          yield* stdio.out(
+            `PDF: ${file}, ${count === null ? "unknown number of" : String(count)} pages` +
+              (sheet === null
+                ? ""
+                : `, contact sheet ${inFolder(out, "contact-sheet.png")}`) +
+              "\n",
+          );
+        }
+        return problems > 0 ? 1 : 0;
+      },
       Effect.ensuring(Effect.ignore(ab(["close"]))),
+    );
+    const outcome = yield* Effect.result(
+      baseline === undefined
+        ? check()
+        : Effect.flatMap(measureBaseline(pageUrl(baseline)), check),
     );
     if (Result.isFailure(outcome)) {
       yield* stdio.err(`page_check stopped: ${outcome.failure.message}\n`);
