@@ -41,8 +41,8 @@ holds the probes behind this section.
   entry with any other version back on the upstream folder. Every other entry stays as it is.
 
 The sync leaves the old folder in place, so a session that started on it can go on reading it. On Codex it
-[removes the folder](#old-codex-plugin-folders) once no such session runs. These are the known cases in which a session loses its
-folder:
+[removes the folder](#old-codex-plugin-folders) once no such session runs, except on Windows, where the folder stays.
+These are the known cases in which a session loses its folder:
 
 - **On Codex on Windows, the plugin's locked version changes,** even if only in the part after `+`. The native
   `codex plugin add` that the sync runs first then removes the plugin's other version folders.
@@ -129,14 +129,16 @@ uses. The desktop app or an app server that stays open therefore holds its folde
 Each `sync --apply` looks at the old folders before it applies the plan and again after it. A plugin has its turn once
 its receipt and Codex name the same folder and that folder is whole, so an update that was killed keeps both. A folder
 without a record is one from before these records, or from a killed update. The sync records the processes that began before
-the next folder took over, by the time in that folder's name plus ten minutes for the copying. On WSL it records every
-process, because the clock there can jump when the PC wakes.
+the next folder took over, by the time in that folder's name plus ten minutes for the copying. A start in the future
+counts as before. On WSL it records every process, because the clock there can jump when the PC wakes. It also records
+every process again when a record can't be read.
 
-A folder whose content isn't what the receipt recorded stays, and the sync names it once. An edit made through a link goes
-into the copy and is deleted with it, without a backup. When the processes can't be listed, nothing is removed and the sync
-prints the reason. When a folder can't be copied, the update goes on and the sync prints that too. From the third day, each
-`sync --apply` prints the size of the old folders and the processes that hold them. If an update is killed after Codex
-deleted a folder, the path stays empty until the next `sync --apply` has made its plan and puts the link there.
+A folder whose content isn't what the receipt recorded stays, and the sync names it once. It goes after the edit is
+undone. An edit made through a link goes into the copy and is deleted with it, without a backup. When the processes can't
+be listed, nothing is removed and the sync prints the reason. When a folder can't be copied, the update goes on and the
+sync prints that too. From the third day, each `sync --apply` prints the size of the old folders and the processes that
+hold them. If an update is killed after Codex deleted a folder, the path stays empty until the next `sync --apply` has
+made its plan and puts the link there.
 
 ## Account homes
 

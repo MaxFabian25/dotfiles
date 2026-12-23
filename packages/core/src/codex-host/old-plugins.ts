@@ -134,7 +134,7 @@ const KeptSchema = Schema.Struct({
   path: Schema.String,
   /** The Codex processes that can need it, or null until they were listed. */
   processes: Schema.NullOr(Schema.Array(Schema.String)),
-  /** The folder was edited or is unknown. The sync has said so and leaves it. */
+  /** The folder was edited or is unknown. The sync has said so, and leaves it until it holds the recorded content. */
   left: Schema.optional(Schema.Literal(true)),
 });
 type Kept = typeof KeptSchema.Type;
@@ -186,8 +186,12 @@ function users(
       .map((other) => folderTime(path.basename(other)) ?? -Infinity)
       .filter((time) => time > own),
   );
+  // A start in the future comes from a clock that was wrong, so it says nothing.
+  const now = Date.now();
   return [...running].flatMap(([id, { started }]) =>
-    started === null || started < replaced + COPY_MS ? [id] : [],
+    started === null || started > now || started < replaced + COPY_MS
+      ? [id]
+      : [],
   );
 }
 
@@ -230,7 +234,7 @@ export interface OldPluginsOptions {
 export class OldPlugins {
   private readonly roots: DeviceRoots;
   private readonly options: OldPluginsOptions;
-  private saidUnlisted = false;
+  private readonly said = new Set<string>();
 
   constructor(roots: DeviceRoots, options: OldPluginsOptions) {
     this.roots = roots;
@@ -248,6 +252,7 @@ export class OldPlugins {
       run();
       return;
     }
+    this.repairRecords();
     const before = this.running();
     if (before?.size !== 0) {
       for (const version of plugins.flatMap(versionsIn)) this.copy(version);
@@ -270,6 +275,7 @@ export class OldPlugins {
     for (const name of subfolders(this.store)) {
       if (name.startsWith(".")) this.remove(path.join(this.store, name));
     }
+    this.repairRecords();
     // Codex refuses to install a version whose place such a link holds.
     for (const link of this.lostLinks()) fs.rmSync(link, { force: true });
     const old = plugins.flatMap(({ loaded }) =>
@@ -290,8 +296,49 @@ export class OldPlugins {
     }
   }
 
+  /** One warning for each subject, because a sync looks at the old folders more than once. */
+  private warnOnce(subject: string, line: string): void {
+    if (!this.said.has(subject)) this.options.warn(line);
+    this.said.add(subject);
+  }
+
+  /** Write each unreadable record again, for every process that runs. An entry is named by the hash of its folder's path,
+   * so the folder or link in the cache tells which one it is. */
+  private repairRecords(): void {
+    const broken = subfolders(this.store)
+      .filter((name) => !name.startsWith("."))
+      .map((name) => path.join(this.store, name))
+      .filter((entry) => this.readable(entry) === null);
+    if (broken.length === 0) return;
+    const versions = new Map(
+      this.cached().map((version) => [this.entryOf(version), version]),
+    );
+    for (const entry of broken) {
+      const version = versions.get(entry);
+      try {
+        if (version !== undefined) {
+          this.write(entry, { schema: 1, path: version, processes: null });
+        } else if (!isDirectory(path.join(entry, "tree"))) {
+          this.discard(entry);
+        }
+      } catch (error) {
+        this.warnOnce(
+          entry,
+          `Old plugin folder left as it is: ${entry}: ${failureText(error)}`,
+        );
+      }
+    }
+  }
+
   /** The links whose copy is gone, as after someone deleted the copies by hand. */
   private lostLinks(): ReadonlyArray<string> {
+    return this.cached().filter(
+      (link) => isOldPluginLink(link) && !fs.existsSync(link),
+    );
+  }
+
+  /** Every version folder in the plugin caches, and every link in the place of one. */
+  private cached(): ReadonlyArray<string> {
     return [this.roots.codexHome, ...(this.options.homes ?? [])].flatMap(
       (home) => {
         const cache = path.join(home, "plugins", "cache");
@@ -303,10 +350,10 @@ export class OldPlugins {
             )
             .flatMap((plugin) =>
               fs.readdirSync(plugin).map((name) => path.join(plugin, name)),
-            )
-            .filter((link) => isOldPluginLink(link) && !fs.existsSync(link));
+            );
         } catch (error) {
-          this.options.warn(
+          this.warnOnce(
+            cache,
             `Old plugin links not checked: ${cache}: ${failureText(error)}`,
           );
           return [];
@@ -329,7 +376,8 @@ export class OldPlugins {
       .reduce((sum, size) => sum + size, 0);
     const days = Math.max(...old.map((item) => item.days));
     const processes = new Set(old.flatMap((item) => item.processes));
-    this.options.warn(
+    this.warnOnce(
+      "size",
       `Old Codex plugin folders take ${megabytes.toFixed(1)} MB and are up to ${String(days)} days old. They go once these Codex processes have ended: ${[...processes].join(", ")}`,
     );
   }
@@ -341,12 +389,14 @@ export class OldPlugins {
     );
   }
 
-  private read(entry: string): Kept {
-    const kept = Option.getOrNull(
-      decodeKept(fs.readFileSync(path.join(entry, "kept.json"), "utf8")),
-    );
-    if (kept === null) throw new Error("its kept.json is not readable");
-    return kept;
+  private readable(entry: string): Kept | null {
+    try {
+      return Option.getOrNull(
+        decodeKept(fs.readFileSync(path.join(entry, "kept.json"), "utf8")),
+      );
+    } catch {
+      return null;
+    }
   }
 
   /** Write a record in one move, with a copy of the folder for one that Codex is about to delete. */
@@ -370,14 +420,12 @@ export class OldPlugins {
       // Processes that began after the folder was replaced don't need it, whatever takes its place now.
       const entry = this.entryOf(version);
       const recorded =
-        fs.existsSync(entry) && !isDirectory(path.join(entry, "tree"))
-          ? this.read(entry)
-          : null;
+        !isDirectory(path.join(entry, "tree")) && this.readable(entry);
       this.publish(
         {
           schema: 1,
           path: version,
-          processes: recorded?.left ? null : (recorded?.processes ?? null),
+          processes: recorded && !recorded.left ? recorded.processes : null,
         },
         version,
       );
@@ -420,7 +468,12 @@ export class OldPlugins {
       const entry = path.join(this.store, name);
       const tree = path.join(entry, "tree");
       try {
-        const kept = this.read(entry);
+        const kept = this.readable(entry);
+        if (kept === null) {
+          throw new Error(
+            "its kept.json is not readable, and no folder or link in a plugin cache belongs to it. To end this message, delete that folder once no Codex runs",
+          );
+        }
         if (!wanted(kept.path)) continue;
         const copied = isDirectory(tree);
         const plugin = plugins.find(
@@ -434,7 +487,7 @@ export class OldPlugins {
           this.discard(entry);
           continue;
         }
-        if (kept.left || running === null) continue;
+        if (running === null) continue;
         const left = (kept.processes ?? [...running.keys()]).filter((id) =>
           running.has(id),
         );
@@ -459,7 +512,8 @@ export class OldPlugins {
           ),
         });
       } catch (error) {
-        this.options.warn(
+        this.warnOnce(
+          entry,
           `Old plugin folder left as it is: ${entry}: ${failureText(error)}`,
         );
       }
@@ -470,7 +524,8 @@ export class OldPlugins {
   private retire(plugin: LoadedPlugin, kept: Kept, entry: string): void {
     if (!plugin.complete()) return;
     if (!plugin.known(kept.path)) {
-      this.write(entry, { ...kept, left: true });
+      if (kept.left) return;
+      this.write(entry, { ...kept, processes: [], left: true });
       this.options.warn(
         `Old plugin folder left in place, because it doesn't hold what a sync put there: ${kept.path}`,
       );
@@ -488,12 +543,10 @@ export class OldPlugins {
     try {
       return (this.options.processes ?? codexProcesses)();
     } catch (error) {
-      if (!this.saidUnlisted) {
-        this.options.warn(
-          `Old plugin folders kept, because the running Codex sessions could not be listed: ${failureText(error)}`,
-        );
-      }
-      this.saidUnlisted = true;
+      this.warnOnce(
+        "processes",
+        `Old plugin folders kept, because the running Codex sessions could not be listed: ${failureText(error)}`,
+      );
       return null;
     }
   }

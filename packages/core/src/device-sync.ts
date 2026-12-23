@@ -443,7 +443,11 @@ export const applySync = Effect.fn("applySync")(function* (
     });
     yield* lock
       .withLock(lockPath, sweep(new AcceptedApply(owner), current), holder)
-      .pipe(notSwept);
+      // The next sync looks at the folders. One with changes stops at the same lock below, and says so.
+      .pipe(
+        Effect.catchTag("LockHeldError", () => Effect.void),
+        notSwept,
+      );
   }
   if (
     current.blocked.length > 0 &&

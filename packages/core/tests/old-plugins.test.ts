@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { ProcessLock } from "@dotfiles/platform";
 import { Effect } from "effect";
 import {
   OldPlugins,
@@ -304,6 +305,8 @@ new OldPlugins(DeviceRoots.current({ home, engine, env: {} }), { warn: console.e
       expect(f.warnings).toEqual([]);
       age(5.1);
       f.codexProcesses = ["10:1", "20:2"];
+      // Also in a sync that changes something, which looks at the folders twice.
+      reviseKit(f, { "ordinary.txt": "newer\n" }, "2.0.0");
       expect(await update(f)).toBe(0);
       expect(f.warnings).toEqual([
         "Old Codex plugin folders take 2.5 MB and are up to 5 days old. They go once these Codex processes have ended: PID 10 (codex)",
@@ -484,6 +487,7 @@ describe.skipIf(process.platform === "win32")(
       }
       expect(folders(f)).toHaveLength(written.length + 1);
       expect(store(f)).toEqual([]);
+      setSystemTime(new Date("2026-12-24T08:00:00Z"));
       return f;
     }
     const since = (started: string | null): CodexProcesses => {
@@ -500,12 +504,20 @@ describe.skipIf(process.platform === "win32")(
       ["began after the last", "2026-12-23T23:30:00Z", [7]],
       // The name is older than the finished folder.
       ["began while the last was copied", "2026-12-23T23:07:00Z", [6, 7]],
+      [
+        "starts in the future",
+        "2026-12-24T10:00:00Z",
+        [-1, 0, 1, 2, 3, 4, 5, 6, 7],
+      ],
     ])(
       "stays from an earlier pile only for a process that %s",
       async (_name, started, left) => {
         const f = await pile();
         expect(await update(f, since(started))).toBe(0);
-        expect(contents(f)).toEqual(left.map((at) => `content ${String(at)}`));
+        // -1 is the release itself, which has the first content.
+        expect(contents(f)).toEqual(
+          left.map((at) => `content ${String(Math.max(at, 0))}`),
+        );
         expect(await update(f, since(started))).toBe(0);
         expect(contents(f)).toHaveLength(left.length);
         expect(await update(f)).toBe(0);
@@ -556,6 +568,113 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(read(path.join(edited, "ordinary.txt"))).toBe("my edit\n");
       expect(folders(f)).toEqual([added, edited, installed(f) ?? ""].sort());
+
+      write(path.join(edited, "ordinary.txt"), "release 1.0.0\n");
+      expect(await update(f)).toBe(0);
+      expect(folders(f)).toEqual([added, installed(f) ?? ""].sort());
+      expect(f.warnings).toHaveLength(2);
+    });
+
+    test.skipIf(process.getuid?.() === 0)(
+      "stays while it cannot be read",
+      async () => {
+        const f = await installedKit("1.0.0");
+        const old = installed(f) ?? "";
+        const file = path.join(old, "ordinary.txt");
+        f.codexProcesses = ["10:1"];
+        revise(f, "newer");
+        expect(await update(f)).toBe(0);
+        fs.chmodSync(file, 0o000);
+        f.codexProcesses = [];
+        expect(await update(f)).toBe(0);
+        expect(fs.existsSync(file)).toBe(true);
+        fs.chmodSync(file, 0o644);
+        expect(await update(f)).toBe(0);
+        expect(folders(f)).toEqual([installed(f) ?? ""]);
+      },
+    );
+
+    test.skipIf(process.getuid?.() === 0)(
+      "leaves the cache in one move",
+      async () => {
+        const f = await installedKit("1.0.0");
+        const old = installed(f) ?? "";
+        f.codexProcesses = ["10:1"];
+        revise(f, "newer");
+        expect(await update(f)).toBe(0);
+        // Nothing can be deleted in here, so a removal in place would leave a part.
+        fs.chmodSync(path.join(old, "skills"), 0o555);
+        f.codexProcesses = [];
+        expect(await update(f)).toBe(0);
+        expect(folders(f)).toEqual([installed(f) ?? ""]);
+        const [gone = ""] = store(f);
+        expect(gone).toStartWith(".old-");
+        fs.chmodSync(
+          path.join(
+            f.roots.codexHome,
+            "dotfiles",
+            "old-plugins",
+            gone,
+            "skills",
+          ),
+          0o755,
+        );
+        expect(await update(f)).toBe(0);
+        expect(store(f)).toEqual([]);
+      },
+    );
+
+    test.skipIf(process.getuid?.() === 0)(
+      "stops no update when the records cannot be reached",
+      async () => {
+        const f = await installedKit("1.0.0");
+        const kept = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+        fs.mkdirSync(kept, { recursive: true });
+        fs.chmodSync(kept, 0o000);
+        revise(f, "newer");
+        try {
+          expect(await update(f)).toBe(0);
+        } finally {
+          fs.chmodSync(kept, 0o700);
+        }
+        expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).toBe(
+          "newer\n",
+        );
+        expect(f.warnings[0]).toStartWith("Old plugin folders not checked: ");
+      },
+    );
+
+    test("is checked without a word while another sync holds the lock and nothing changes", async () => {
+      const f = await installedKit("1.0.0");
+      const code = await Effect.runPromise(
+        Effect.gen(function* () {
+          const lock = yield* ProcessLock;
+          return yield* lock.withLock(
+            path.join(f.roots.codexHome, "dotfiles", "sync.lock"),
+            Effect.promise(() => update(f)),
+            { record: { command: "another sync" } },
+          );
+        }).pipe(Effect.provide(HOST_LAYERS)),
+      );
+      expect([code, f.warnings]).toEqual([0, []]);
+    });
+
+    test("keeps its sessions through a new version when its record cannot be read", async () => {
+      const f = await installedKit("1.0.0");
+      const session = listing(installed(f));
+      f.codexProcesses = ["10:1"];
+      revise(f, "newer");
+      expect(await update(f)).toBe(0);
+      const kept = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+      for (const entry of store(f)) {
+        write(path.join(kept, entry, "kept.json"), "{");
+      }
+      release(f, "2.0.0");
+      expect(await update(f)).toBe(0);
+      expect([lost(session), f.warnings]).toEqual([[], []]);
+      f.codexProcesses = [];
+      expect(await update(f)).toBe(0);
+      expect([store(f), f.warnings]).toEqual([[], []]);
     });
 
     test("stays while the folder that Codex loads isn't whole", async () => {
@@ -651,17 +770,64 @@ describe.skipIf(process.platform === "win32")("OldPlugins", () => {
     expect(read(file)).toBe("one\n");
   });
 
-  test("keeps a copy whose record it cannot read, and names it", () => {
+  test("writes an unreadable record again for every process that runs", () => {
     const { f, plugin, file, old, install, folder } = replaced();
     old.replacing([plugin], install);
     const [entry = ""] = store(f);
     write(path.join(folder, entry, "kept.json"), "{");
-    f.codexProcesses = [];
+    f.codexProcesses = ["10:1", "20:2"];
+    // Codex takes the link away with the plugin's folder, before any sweep.
+    old.replacing([plugin], install);
+    expect(read(file)).toBe("one\n");
+    f.codexProcesses = ["20:2"];
     old.sweep();
     expect(read(file)).toBe("one\n");
+    f.codexProcesses = [];
+    old.sweep();
+    expect([store(f), f.warnings]).toEqual([[], []]);
+  });
+
+  test("copies a folder whose record can be neither read nor written again", () => {
+    const { f, plugin, file, old, install, folder } = replaced();
+    const entry = path.join(
+      folder,
+      new Bun.CryptoHasher("sha256")
+        .update(path.join(plugin, "1"))
+        .digest("hex"),
+    );
+    // A folder in the record's place.
+    write(path.join(entry, "kept.json", "file"), "");
+    old.replacing([plugin], install);
+    expect(read(file)).toBe("one\n");
+    expect(store(f)).toHaveLength(1);
+  });
+
+  test("keeps a copy when nothing tells its folder, and names the step once", () => {
+    const { f, plugin, old, install, folder } = replaced();
+    old.replacing([plugin], install);
+    const [entry = ""] = store(f);
+    write(path.join(folder, entry, "kept.json"), "{");
+    fs.unlinkSync(path.join(plugin, "1"));
+    f.codexProcesses = [];
+    old.sweep();
+    old.sweep();
+    expect(read(path.join(folder, entry, "tree", "skills", "SKILL.md"))).toBe(
+      "one\n",
+    );
     expect(f.warnings).toEqual([
-      `Old plugin folder left as it is: ${path.join(folder, entry)}: its kept.json is not readable`,
+      `Old plugin folder left as it is: ${path.join(folder, entry)}: its kept.json is not readable, and no folder or link in a plugin cache belongs to it. To end this message, delete that folder once no Codex runs`,
     ]);
+  });
+
+  test("keeps the folder for a session that began during the install", () => {
+    const { f, plugin, file, old, install } = replaced();
+    old.replacing([plugin], () => {
+      f.codexProcesses = ["10:1", "20:2"];
+      install();
+    });
+    f.codexProcesses = ["20:2"];
+    old.sweep();
+    expect(read(file)).toBe("one\n");
   });
 
   test("drops the record and the link when the copy itself is gone", () => {
