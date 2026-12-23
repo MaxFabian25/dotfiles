@@ -707,17 +707,9 @@ export class AcceptedInstallations {
       cacheVersion,
     );
     let current = install !== null ? install.root : destination;
-    const repository =
-      pkg.source !== null && EntrySource.$is("RepoSource")(pkg.source)
-        ? this.setup.repos[pkg.source.repo]
-        : undefined;
-    if (key.host === "claude" && install === null && repository) {
-      // Claude Code installs a plugin without a version into a folder named for the pinned commit.
-      const named = path.join(
-        path.dirname(destination),
-        repository.commit.slice(0, 12),
-      );
-      if (fs.existsSync(named)) current = named;
+    const identity = `plugin:${key.host}:${key.subject}`;
+    if (key.host === "claude" && install === null) {
+      current = this.editedCache(identity, destination) ?? destination;
     }
     const placement = packagePlacement(pkg, key.host);
     const chosen = placement?.installs.find(
@@ -771,6 +763,7 @@ export class AcceptedInstallations {
       paths: devicePaths,
     };
     if (pkg.source !== null && EntrySource.$is("RepoSource")(pkg.source)) {
+      const repository = this.setup.repos[pkg.source.repo];
       if (repository === undefined) {
         throw new ReadError({ message: `'${pkg.source.repo}'` });
       }
@@ -784,7 +777,7 @@ export class AcceptedInstallations {
       };
     }
     return this.artifact({
-      identity: `plugin:${key.host}:${key.subject}`,
+      identity,
       key,
       entry,
       destination,
@@ -797,6 +790,34 @@ export class AcceptedInstallations {
       provenance: fingerprint,
       loaded: install?.loaded ?? null,
     });
+  }
+
+  // The folder beside destination that the last sync accepted for a plugin of Claude Code's, when it was edited since.
+  // An uninstall by hand leaves that folder, and the next install can write over it: Claude Code names the folder after a
+  // version in the plugin or its marketplace, or after the commit.
+  private editedCache(identity: string, destination: string): string | null {
+    let accepted: AcceptedRecord | null;
+    try {
+      accepted = this.accepted(identity);
+    } catch {
+      // The plan reports a receipt that can't be read.
+      return null;
+    }
+    if (
+      accepted === null ||
+      !samePath(path.dirname(accepted.path), path.dirname(destination))
+    ) {
+      return null;
+    }
+    try {
+      const held = claudeCacheImage(accepted.path);
+      return isMissing(held) || same(held, accepted.image)
+        ? null
+        : accepted.path;
+    } catch {
+      // The plan names what blocks the folder, such as a link in it.
+      return accepted.path;
+    }
   }
 
   read(artifact: Artifact, target?: string): Image {
@@ -1306,7 +1327,7 @@ export class AcceptedInstallations {
         if (isClaudeCache(artifact) && artifact.native) {
           return assessed(
             "missing",
-            "Install the release, which Claude Code doesn't name as installed",
+            "Install the release, which Claude Code's record doesn't name",
           );
         }
         return this.catalogStep(artifact, accepted);
