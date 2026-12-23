@@ -88,15 +88,64 @@ describe("the plant.mjs that the skill ships", () => {
         ["relabels", "n=${n}", "N=${n}"],
       ],
     );
-    const run = plant(...files);
+    const run = plant("--no-sandbox", ...files);
     expect([run.status, run.lines], run.error).toEqual([
       1,
       [
-        "CAUGHT triples: doubles failed",
+        "CAUGHT triples: doubles [AssertionError] failed",
         "MISSED relabels",
         "1 of 2 plants caught",
       ],
     ]);
+  });
+
+  test("it chooses errors in a diff's lines itself", () => {
+    const [source = ""] = project(
+      ["value.ts", "export const double = (n: number) => n;\n"],
+      [
+        "value.test.ts",
+        'import { expect, test } from "bun:test";\nimport { double } from "./value.ts";\ntest("doubles", () => { expect(double(3)).toBeGreaterThan(2); });\n',
+      ],
+      [],
+    );
+    const root = path.dirname(source);
+    const git = (...args: ReadonlyArray<string>) => {
+      const done = Bun.spawnSync(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+        { cwd: root, stderr: "pipe" },
+      );
+      expect(done.exitCode, done.stderr.toString()).toBe(0);
+    };
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-q", "-m", "one");
+    fs.writeFileSync(source, "export const double = (n: number) => n * 2;\n");
+    const run = plant("--no-sandbox", "--diff", "HEAD", root);
+    expect([run.status, run.lines.slice(0, 2)], run.error).toEqual([
+      1,
+      [
+        "MISSED value.ts:1: `2` became `3`",
+        "Score: 2 of 3 errors caught (67%), 1 of them not at an assertion",
+      ],
+    ]);
+  });
+
+  // The other systems' sandboxes are the engine's to test. This proves that the skill's own command asks for one.
+  const onLinux = process.platform === "linux" ? test : test.skip;
+  onLinux("it runs nothing where the sandbox is missing", () => {
+    const files = project(
+      ["value.ts", "export const one = 1;\n"],
+      ["value.test.ts", 'throw new Error("this ran");\n'],
+      [["two", "= 1", "= 2"]],
+    );
+    const done = Bun.spawnSync(
+      [...bunScript(path.join(base, "skill/plant.mjs")), ...files],
+      { env: { PATH: base }, stdout: "pipe", stderr: "pipe" },
+    );
+    expect([done.exitCode, done.stdout.toString()]).toEqual([2, ""]);
+    expect(done.stderr.toString()).toContain(
+      "Install the package bubblewrap. Pass --no-sandbox",
+    );
   });
 
   withPython(
@@ -115,13 +164,13 @@ describe("the plant.mjs that the skill ships", () => {
           ["raises", "return number * 2", "raise ValueError(number)"],
         ],
       );
-      const run = plant(...files);
+      const run = plant("--no-sandbox", ...files);
       expect([run.status, run.lines], run.error).toEqual([
         0,
         [
-          "CAUGHT triples: test_double failed",
-          "CAUGHT raises: test_double failed",
-          "2 of 2 plants caught",
+          "CAUGHT triples: test_double [AssertionError] failed",
+          "CAUGHT raises: test_double [ValueError] failed, but not at an assertion",
+          "2 of 2 plants caught, 1 of them not at an assertion",
         ],
       ]);
     },

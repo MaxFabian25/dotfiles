@@ -37,13 +37,15 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
+    "@babel/parser": "8.1.9",
+    "@babel/types": "8.1.8",
     "@effect/vitest": "4.2.1",
     "@types/bun": "1.5.0",
     "effect-config": "github:MaxFabian25/effect-config#780536a40544131dabc8b9bac48bc36f295e71a8",
     "exceljs": "4.4.0",
     "markdown-it": "15.1.1",
     "markdownlint-cli2": "0.25.0",
-    "planted-errors": "github:MaxFabian25/planted-errors#0835045b34195fc7f3d7d3486d013f0c6e60852a"
+    "planted-errors": "github:MaxFabian25/planted-errors#c5d649d2ce30a6a48d839fde3e64b65bffbefb04"
   },
   "packageManager": "bun@1.5.0",
   "overrides": {
