@@ -397,7 +397,8 @@ function differenceKey(difference: Difference): string {
 }
 
 /** device_sync.apply: under the sync lock, the old Codex plugin folders swept, whatever the plan says, then the plan
- * made again and compared with the reviewed one, then each host step, then the plan once more. */
+ * made again and compared with the reviewed one, then each host step, then the plan once more, and the folders that
+ * these steps left old. */
 export const applySync = Effect.fn("applySync")(function* (
   setup: Setup,
   device: DeviceInfo,
@@ -419,22 +420,30 @@ export const applySync = Effect.fn("applySync")(function* (
     homes: profiles(device.roots.home, current.accountHomes),
     processes: options?.codexProcesses,
   });
-  if (oldPlugins.due()) {
+  const notSwept = Effect.catch((error: Error) =>
+    Effect.sync(() => {
+      warn(`Old plugin folders not checked: ${failureText(error)}`);
+    }),
+  );
+  const sweep = (writes: AcceptedApply, { observations }: Plan) =>
+    Effect.try({
+      try: () => {
+        oldPlugins.sweep(writes.loadedPlugins(observations));
+      },
+      catch: (error) => new SyncApplyError({ message: failureText(error) }),
+    }).pipe(notSwept);
+  const projected = setupForPlatform(setup, device.platform, {
+    profile:
+      options?.profile ?? defaultHostProfile(device.platform, device.wsl),
+    machine: options?.runtimeMachine,
+  });
+  if (current.observations.codex !== undefined) {
+    const owner = new AcceptedInstallations(projected, device, {
+      configurations: false,
+    });
     yield* lock
-      .withLock(
-        lockPath,
-        Effect.sync(() => {
-          oldPlugins.sweep();
-        }),
-        holder,
-      )
-      .pipe(
-        Effect.catch((error) =>
-          Effect.sync(() => {
-            warn(`Old plugin folders not checked: ${failureText(error)}`);
-          }),
-        ),
-      );
+      .withLock(lockPath, sweep(new AcceptedApply(owner), current), holder)
+      .pipe(notSwept);
   }
   if (
     current.blocked.length > 0 &&
@@ -456,11 +465,6 @@ export const applySync = Effect.fn("applySync")(function* (
     ...options,
     configurations,
     observations: options?.observe?.(),
-  });
-  const projected = setupForPlatform(setup, device.platform, {
-    profile:
-      options?.profile ?? defaultHostProfile(device.platform, device.wsl),
-    machine: options?.runtimeMachine,
   });
   const apply = Effect.fnUntraced(function* (writes: AcceptedApply) {
     const checked = yield* planSync(setup, device, planOptions());
@@ -512,7 +516,7 @@ export const applySync = Effect.fn("applySync")(function* (
       epochNanos,
       installTools: options?.installTools,
       installRuntime: options?.installRuntime,
-      codexProcesses: options?.codexProcesses,
+      oldPlugins,
       warn: options?.warn,
       held: options?.held,
     });
@@ -522,6 +526,7 @@ export const applySync = Effect.fn("applySync")(function* (
     yield* operation.prepare(validate);
     yield* operation.run();
     const after = yield* planSync(setup, device, planOptions());
+    yield* sweep(writes, after);
     const backup = operation.files.backup;
     return {
       plan: after,

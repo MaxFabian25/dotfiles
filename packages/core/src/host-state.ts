@@ -937,6 +937,12 @@ export function namedFor(name: string, digest: string): boolean {
   return match !== null && match[3] === digest.slice(0, 12);
 }
 
+/** When the sync named a version folder of its own, in milliseconds since the epoch, or null for any other name. */
+export function folderTime(name: string): number | null {
+  const stamp = FOLDER_RE.exec(name)?.[2];
+  return stamp === undefined ? null : parseUtcStamp(stamp);
+}
+
 export function upstreamVersion(version: string): string {
   const match = FOLDER_RE.exec(version);
   return match?.[1] ?? version;

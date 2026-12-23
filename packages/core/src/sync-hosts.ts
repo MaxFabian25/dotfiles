@@ -15,7 +15,6 @@ import { inspectNativeMarketplace } from "./claude-host.ts";
 import type { NativeMarketplaceInfo } from "./claude-host.ts";
 import { RUNTIME_KEY, installCodexRuntime } from "./codex-runtime.ts";
 import { EVERY_SKILL, OldPlugins } from "./codex-host.ts";
-import type { CodexProcesses } from "./codex-host.ts";
 import {
   Install,
   isInstallManaged,
@@ -120,7 +119,7 @@ export interface HostApplyOptions extends HostStepOptions {
   readonly epochNanos: bigint;
   readonly installTools?: Effect.Effect<void, Error> | undefined;
   readonly installRuntime?: RuntimeInstaller | undefined;
-  readonly codexProcesses?: CodexProcesses | undefined;
+  readonly oldPlugins?: OldPlugins | undefined;
 }
 
 // The names of the packages a plan changes a plugin, tree, skill or role of.
@@ -669,10 +668,8 @@ export class HostApply extends HostSteps {
     );
     this.builder = builder;
     this.options = options;
-    this.oldPlugins = new OldPlugins(this.roots, {
-      warn: this.warn,
-      processes: options.codexProcesses,
-    });
+    this.oldPlugins =
+      options.oldPlugins ?? new OldPlugins(this.roots, { warn: this.warn });
     this.writes =
       options.writes ??
       new AcceptedApply(

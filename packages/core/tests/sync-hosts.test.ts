@@ -42,8 +42,8 @@ import {
   fixture,
   observe,
   read,
+  oldPlugins,
   receipt,
-  running,
   stopped,
   sync,
   write,
@@ -119,7 +119,7 @@ function operation(
     {
       epochNanos: 1_700_000_000_000_000_000n,
       warn: (line) => f.warnings.push(line),
-      codexProcesses: () => running(f),
+      oldPlugins: oldPlugins(f),
     },
   );
 }
