@@ -30,6 +30,10 @@ A MISSED one can leave the code's meaning as it was, and the tool can't tell, so
 Leave its score as printed, and say beside it which MISSED errors mean the same and why. A NOT REACHED
 one is a line that no test runs, so it needs a test, or is dead code.
 
+Quote the number "not at an assertion" beside the score too. Those errors only stopped the code, for
+example because the sandbox refused a write, so perhaps no test checks for them. The CAUGHT lines name
+them with file, line and error type. Read each one, and add an assertion where none checks the behaviour.
+
 Name who chose the plants beside every score. A score on plants the author chose shows only that
 the tests can fail, so quote it beside the score of a random or reviewer-chosen sample, or label it
 as the author's own.

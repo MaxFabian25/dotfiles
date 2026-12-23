@@ -9,11 +9,12 @@ faults go, and each test is a check.
 - Judge a class of tests by the faults only it caught, as well as by its time.
 - Run each code fault in a sandbox, because a fault can flip a guard in code that manages real config.
   `plant.mjs` does so by default, with `bwrap` on Linux and `sandbox-exec` on macOS, and stops where
-  neither works. Pass `--network` when a test needs the network, which on macOS includes a port on
-  localhost. Keep `--no-sandbox` for tests that you have read and that can't harm the machine. With another
+  neither works. Pass `--network` when a test needs the network. On macOS that includes each test that
+  opens a port, on localhost too. Keep `--no-sandbox` for tests that you have read and that can't harm the machine. With another
   tool, use `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --bind <copy> <copy> --unshare-all --die-with-parent`
   and a `HOME` of its own. Without the empty `/run`, a run still reaches Docker and systemd through
-  their sockets.
+  their sockets. A socket elsewhere, such as an SSH agent's in the home folder, stays open with this line,
+  which `plant.mjs` prevents, so add `--tmpfs <folder>` for each folder that holds one.
 - Run the clean copy in that sandbox first and leave the tests that fail there out of every score,
   because the sandbox made them fail. With another tool, add one copy with a crash planted, which
   proves the harness sees a failure.
@@ -21,10 +22,15 @@ faults go, and each test is a check.
   Where the private dotfiles repository is checked out, its `maintenance/ci-census/mutate_js.mjs`
   does it in this sandbox for an app whose tests run on `node --test`; the `README.md` beside it
   lists its follow-up and report scripts.
-- For the changed lines of a diff, `plant.mjs --diff A..B` picks the faults: 30 by default, the same
-  ones in each run. Commit first, because the files have to be as they are in `B`. Check the test files
-  that it names on stderr, and name better or faster ones with `--test=FILE`. It plants in JavaScript and
-  TypeScript only.
+- For the changed lines of a diff, `plant.mjs --diff A...B` picks the faults: 30 by default, the same
+  ones in each run. Three dots take what `B` changed since it left `A`. Two dots also take the lines that
+  only `A` changed since, which aren't yours. Commit first, because the files have to be as they are in
+  `B`. It plants in JavaScript and TypeScript only.
+- Check the test files that it names on stderr, and name better or faster ones with `--test=FILE`. A test
+  that compares a file's text or checksum catches every fault without running the code, so name another one.
+- In a large repository, read the estimate that it prints first and pass `--limit=N` when 30 faults take
+  too long. Say the limit beside the score.
+- A diff that only deletes lines gets no score. When it removes a guard, plant a fault of your own there.
 - Build the list of faults you choose yourself from the diff, with one plant for each of these:
   each branch the change adds; each failure of each call that leaves the process, such as a
   subprocess, the network or a file another program writes; each point where the code can be

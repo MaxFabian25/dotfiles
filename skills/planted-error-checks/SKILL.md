@@ -90,7 +90,7 @@ For code with tests, get two scores and quote them side by side: one for the pla
 for errors that the tool picks in your diff's lines. In the repository, run:
 
 ```bash
-bun --no-env-file --config=/dev/null ~/.agents/skills/planted-error-checks/scripts/plant.mjs --diff origin/main..HEAD
+bun --no-env-file --config=/dev/null ~/.agents/skills/planted-error-checks/scripts/plant.mjs --diff origin/main...HEAD
 ```
 
 Before either run, read [test-suites.md](references/test-suites.md).
