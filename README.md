@@ -167,8 +167,10 @@ depends on the account that Codex is signed in to, and doesn't change the code:
   file differs from the installed one stops, so that a misspelled model isn't released.
 - **A workspace policy that Codex can't load.** A Codex signed in to a Business, Enterprise or Edu account first loads its
   workspace's policy. While it can't, for example after a rejected sign-in, it refuses to read its configuration and to
-  list or add plugins. A sync then leaves Codex's plugins, their agents and their marketplaces as they are and does the
-  rest. A broken `config.toml` still stops it.
+  list or add plugins. A sync then installs everything else. It leaves Codex's plugins, their agents, their marketplaces,
+  the switches of their skills and the pinned Codex runtime as they are. A pull that approves Codex's own hooks leaves a
+  changed hook unapproved, so Codex doesn't run it until a pull after the next sign-in approves it. A broken
+  `config.toml` still stops a sync, and a pull still fails over a fault in the hooks.
 
 ### Profiles and the private checkout
 
@@ -424,6 +426,9 @@ To run only the Bun test suite:
 ```sh
 bun run test
 ```
+
+To run one test file, start Bun in the repository root, for example `bun test packages/core/tests/test-scope.test.ts`.
+Each test then gets 60 seconds. Inside a package folder Bun doesn't find `bunfig.toml`, and a test gets only 5 seconds.
 
 Use `packages/cli/src/index.ts` for setup commands and the standalone scripts shown above for skill
 checks. The `setup/` trees remain the source of configuration; lower-level modules implement it.

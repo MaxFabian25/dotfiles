@@ -27,7 +27,12 @@ import {
 } from "./drift.ts";
 import type { DeviceInfo, Difference, DiffResult } from "./drift.ts";
 import { defaultHostProfile } from "./host-profile.ts";
-import { factKeyId, isLeftAlone, requestOf } from "./host-state.ts";
+import {
+  codexPluginLeftAlone,
+  factKeyId,
+  isLeftAlone,
+  requestOf,
+} from "./host-state.ts";
 import type {
   FactKey,
   FactSet,
@@ -188,6 +193,7 @@ export const planSync = Effect.fn("planSync")(function* (
     accountHomes,
     (identity) => owner.accepted(identity),
     approved,
+    codexPluginLeftAlone(codexObservation),
   );
   owned.push(...profile.differences);
   const stale = staleEntries(setup);

@@ -315,6 +315,7 @@ function profileDifference(
 // The mirrors this device's account homes need, what blocks them, and notes on plugins left alone.
 // accepted(identity) gives the receipt's accepted record of a ~/.codex install, or null while it is
 // pending. approved(home) gives the plugin hook keys Codex reports trusted there; null skips the check.
+// leftAlone(identity) says whether this sync leaves the ~/.codex install as it is.
 export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
   function* (
     setup: Setup,
@@ -322,6 +323,7 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
     patterns: ReadonlyArray<string>,
     accepted: (identity: string) => AcceptedRecord | null,
     approved: ApprovedHooks | null,
+    leftAlone: (identity: string) => boolean,
   ) {
     const mirrors: Array<Mirror> = [];
     const differences: Array<Difference> = [];
@@ -444,6 +446,13 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
                 return yield* new ConcurrentEditError({
                   message: `${target} has files that are in none of the accepted ~/.codex copy, the copy it replaced, the release Codex installs, or the copy sync made; preserved for review`,
                 });
+              }
+              // An edit to an install that is left alone stays there, so there is no accepted copy to share.
+              if (
+                leftAlone(plugin.subject) &&
+                !same(image(canonical), acceptedImage)
+              ) {
+                return;
               }
               const others = listed(path.dirname(target), target);
               if (same(actual, ABSENT) && others.length === 0) {

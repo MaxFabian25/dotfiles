@@ -1053,6 +1053,16 @@ export const isLeftAlone = (
       unknown.online && unknownCovers(unknown, { key, follows: null }),
   ) === true;
 
+/** isLeftAlone for each plugin of ~/.codex, by its identity. */
+export const codexPluginLeftAlone =
+  (observation: Observation | undefined) =>
+  (identity: string): boolean =>
+    isLeftAlone(observation, {
+      host: "codex",
+      surface: "plugin",
+      subject: identity,
+    });
+
 export function unknownCovers(
   unknown: Unknown,
   fact: Pick<Fact, "key" | "follows">,

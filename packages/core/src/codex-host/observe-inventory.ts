@@ -131,15 +131,20 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
             "codex --disable remote_plugin plugin list --available --json";
           if (error.online === true) {
             // Codex refuses to add a plugin or a marketplace as well. So a sync leaves both as they are, and the agent
-            // files that belong to a plugin's release with them.
+            // files that belong to a plugin's release with them. The switch of a loose skill has no plugin to wait for.
             seen.unreadOnline(source, error, null, [
               "marketplace",
               "plugin",
               "tree",
               "hook",
-              "skill",
               "agent",
             ]);
+            const pluginSkills = [...request.skills].filter((subject) =>
+              subject.includes(":"),
+            );
+            if (pluginSkills.length > 0) {
+              seen.unreadOnline(source, error, pluginSkills, ["skill"]);
+            }
           } else {
             seen.unread(source, error, ["plugin", "tree", "hook", "skill"]);
           }

@@ -1,6 +1,6 @@
 // Port of tests/test_pre_push.py: verifies .githooks/pre-push end to end via real git pushes
 // (Bun leaks check across canonical and linked worktrees, branches, tags, and fail-closed checks).
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -9,8 +9,6 @@ import {
   removeTempDir,
   setModeIfPosix,
 } from "@dotfiles/platform/testing";
-
-setDefaultTimeout(60_000);
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const DENYLIST = path.join("config", "privacy", "public-denylist.txt");

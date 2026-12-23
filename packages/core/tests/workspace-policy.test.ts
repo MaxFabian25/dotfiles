@@ -1,13 +1,15 @@
 // A sync while Codex can't load the policy of its account's workspace. The stand-in fails as Codex 0.180.0-alpha.24
 // does by its source: `codex plugin` commands exit 1, config/read is refused, and hooks/list names the error in its
 // answer. Nobody has seen this with a real account yet.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
 import {
   applySync,
   bytesDigest,
+  computeIntent,
+  isPlainRecord,
   observeCodex,
   planSync,
   readApprovedHooks,
@@ -28,7 +30,6 @@ import {
 import type { Fixture } from "./apply-fixtures.ts";
 
 afterEach(cleanUp);
-setDefaultTimeout(60_000);
 
 const EXPIRED =
   "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.";
@@ -88,6 +89,42 @@ const OPTIONS = {
   validateProposed: noValidation,
 };
 
+/** Change what the setup says about the kit in Codex, or the mode of its skill, and lock that. */
+function reviseCodexKit(
+  f: Fixture,
+  change: { readonly hooks: "off" | "trusted" } | { readonly one: "off" },
+): void {
+  const { kit } = f.setup.packages;
+  const locked = f.setup.lock["kit"];
+  if (kit === undefined || kit.codex === null || locked === undefined) {
+    throw new Error("fixture kit");
+  }
+  const revised =
+    "hooks" in change
+      ? { ...kit, codex: { ...kit.codex, hooks: change.hooks } }
+      : { ...kit, modes: { one: change.one } };
+  f.setup = {
+    ...f.setup,
+    packages: { ...f.setup.packages, kit: revised },
+    lock: {
+      ...f.setup.lock,
+      kit: { ...locked, intent: computeIntent(revised, {}) },
+    },
+  };
+}
+
+/** A sync --apply of the setup, with edits moved aside. */
+const applied = (f: Fixture, device: DeviceInfo) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const plan = yield* planSync(f.setup, device, OPTIONS);
+      return yield* applySync(f.setup, device, plan, {
+        ...OPTIONS,
+        backupEdits: () => {},
+      });
+    }).pipe(Effect.provide(HOST_LAYERS)),
+  );
+
 /** A device in step with one release, and then a newer release of all that it installs, or of all but the plugin. */
 async function outdated(newerPlugin = true): Promise<Fixture> {
   const f = fixture();
@@ -100,6 +137,7 @@ async function outdated(newerPlugin = true): Promise<Fixture> {
     reviseKit(f, { "ordinary.txt": "newer release bytes\n" }, "2.0.0");
   }
   reviseLoose(f, "A newer loose skill.\n");
+  reviseCodexKit(f, { hooks: "trusted" });
   const kit = f.setup.lock["kit"];
   if (kit === undefined) {
     throw new Error("fixture kit");
@@ -113,7 +151,11 @@ async function outdated(newerPlugin = true): Promise<Fixture> {
     },
     lock: {
       ...f.setup.lock,
-      kit: { ...kit, roles: { "kit-reviewer.toml": bytesDigest("newer") } },
+      kit: {
+        ...kit,
+        roles: { "kit-reviewer.toml": bytesDigest("newer") },
+        hooks: 1,
+      },
     },
     repos: {
       skills: {
@@ -144,7 +186,7 @@ test.each([
     const { device, log } = failingCodex(f, policyFault);
 
     const moved: Array<string> = [];
-    const applied = await Effect.runPromise(
+    const { plan: after } = await Effect.runPromise(
       Effect.gen(function* () {
         const plan = yield* planSync(f.setup, device, OPTIONS);
         expect(
@@ -163,10 +205,10 @@ test.each([
     expect(installed(f)).toBe(kit);
     expect(read(edited)).toBe("my plugin edit\n");
 
-    const { blocked, changes, unread } = applied.plan;
+    const { blocked, changes, unread } = after;
     expect([blocked, changes]).toEqual([[], []]);
     expect(new Set(unread.map(({ key }) => key?.surface))).toEqual(
-      new Set(["marketplace", "plugin", "tree", "agent"]),
+      new Set(["marketplace", "plugin", "tree", "agent", "hook"]),
     );
     for (const { detail } of unread) {
       expect(detail).toContain(
@@ -179,19 +221,131 @@ test.each([
   },
 );
 
-test("a sync stops before it writes when Codex refuses its config.toml", async () => {
-  const f = await outdated();
-  const { device } = failingCodex(f, configFault(f));
-  const stopped = await Effect.runPromise(
-    Effect.gen(function* () {
-      const plan = yield* planSync(f.setup, device, OPTIONS);
-      expect(plan.unread).toEqual([]);
-      return yield* Effect.flip(applySync(f.setup, device, plan, OPTIONS));
-    }).pipe(Effect.provide(HOST_LAYERS)),
+test("a new loose skill that is off for Codex gets its switch while Codex can't load its workspace's policy", async () => {
+  const f = fixture();
+  const { loose } = f.setup.loose;
+  const locked = f.setup.lock["loose"];
+  if (loose === undefined || locked === undefined) {
+    throw new Error("fixture loose skill");
+  }
+  f.setup = { ...f.setup, loose: {} };
+  await sync(f);
+  const off = { ...loose, place: { codex: false } };
+  f.setup = {
+    ...f.setup,
+    loose: { loose: off },
+    lock: {
+      ...f.setup.lock,
+      loose: { ...locked, intent: computeIntent(off, {}) },
+    },
+  };
+  reviseCodexKit(f, { one: "off" });
+
+  const { plan } = await applied(f, failingCodex(f, policyFault).device);
+
+  expect(read(path.join(f.loose, "SKILL.md"))).toBe("A loose skill.\n");
+  const config: unknown = Bun.TOML.parse(
+    read(path.join(f.roots.codexHome, "config.toml")),
   );
-  expect(stopped.message).toContain("Sync is blocked by incomplete reads");
-  expect(read(f.rules)).toBe("Managed rules.\n");
+  const skills = isPlainRecord(config) ? config["skills"] : undefined;
+  expect(skills).toEqual({
+    config: [{ path: path.join(f.loose, "SKILL.md"), enabled: false }],
+  });
+  expect([plan.blocked, plan.changes]).toEqual([[], []]);
+  // The switch of a plugin's skill waits with its plugin.
+  expect(
+    plan.unread.flatMap(({ key }) =>
+      key?.surface === "skill" ? [key.subject] : [],
+    ),
+  ).toEqual(["kit:one"]);
 });
+
+test.each([
+  ["keeps its older copy of a plugin with an edit", true],
+  ["still gets the accepted copy of a plugin without one", false],
+])(
+  "an account home %s while Codex can't load its workspace's policy",
+  async (_name, edit) => {
+    const f = await outdated(false);
+    const kit = installed(f) ?? "";
+    const profile = path.join(f.roots.home, "accounts", "one", "home");
+    const cache = path.join(profile, "plugins", "cache", "personal", "kit");
+    write(
+      path.join(profile, "config.toml"),
+      '[plugins."kit@personal"]\nenabled = true\n',
+    );
+    const older = write(path.join(cache, "0.9.0", "ordinary.txt"), "older\n");
+    f.setup = {
+      ...f.setup,
+      accountHomes: { linux: ["accounts/*/home"] },
+    };
+    if (edit) {
+      write(path.join(kit, "ordinary.txt"), "my plugin edit\n");
+    }
+
+    const { device } = failingCodex(f, policyFault);
+    const { plan } = await applied(f, device);
+
+    expect(read(f.rules)).toBe("Newer rules.\n");
+    expect([plan.blocked, plan.changes]).toEqual([[], []]);
+    expect(fs.existsSync(older)).toBe(edit);
+    expect(fs.readdirSync(cache)).toEqual([
+      edit ? "0.9.0" : path.basename(kit),
+    ]);
+  },
+);
+
+test("an account home keeps a copy with files of its own while Codex can't load its workspace's policy", async () => {
+  const f = await outdated(false);
+  const profile = path.join(f.roots.home, "accounts", "one", "home");
+  write(
+    path.join(profile, "config.toml"),
+    '[plugins."kit@personal"]\nenabled = true\n',
+  );
+  const own = write(
+    path.join(
+      profile,
+      "plugins/cache/personal/kit",
+      path.basename(installed(f) ?? ""),
+      "ordinary.txt",
+    ),
+    "my account home edit\n",
+  );
+  f.setup = { ...f.setup, accountHomes: { linux: ["accounts/*/home"] } };
+  const { device } = failingCodex(f, policyFault);
+  const plan = await Effect.runPromise(
+    planSync(f.setup, device, OPTIONS).pipe(Effect.provide(HOST_LAYERS)),
+  );
+  expect(plan.blocked).toHaveLength(1);
+  expect(plan.blocked[0]?.detail).toContain(
+    `${path.dirname(own)} has files that are in none`,
+  );
+  await applied(f, device).catch(() => {});
+  expect(read(own)).toBe("my account home edit\n");
+});
+
+test.each([
+  ["", "failed to load bootstrap configuration"],
+  [
+    " and names the policy above it",
+    `failed to load configuration\n    ${EXPIRED}`,
+  ],
+])(
+  "a sync stops before it writes when Codex refuses its config.toml%s",
+  async (_name, context) => {
+    const f = await outdated();
+    const { device } = failingCodex(f, { ...configFault(f), context });
+    const stopped = await Effect.runPromise(
+      Effect.gen(function* () {
+        const plan = yield* planSync(f.setup, device, OPTIONS);
+        expect(plan.unread).toEqual([]);
+        return yield* Effect.flip(applySync(f.setup, device, plan, OPTIONS));
+      }).pipe(Effect.provide(HOST_LAYERS)),
+    );
+    expect(stopped.message).toContain("Sync is blocked by incomplete reads");
+    expect(read(f.rules)).toBe("Managed rules.\n");
+  },
+);
 
 test("hook approvals depend on the account only when the workspace's policy is what fails", async () => {
   const f = await outdated();
