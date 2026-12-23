@@ -42,7 +42,7 @@ BRIDGE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/imagegen_cod
 "$BRIDGE" --dry-run --out /tmp/x.png --prompt "test"
 ```
 
-The bridge writes the image to `--out`, then **view it with the Read tool** to validate it. It runs `codex exec` headless with `--sandbox workspace-write`; if codex cannot reach the network in that mode, retry with `--sandbox danger-full-access` or use the API fallback. Generation can take a couple of minutes.
+The bridge writes the image to `--out`, then **view it with the Read tool** to validate it. It runs `codex exec` headless with `--sandbox workspace-write`; if codex cannot reach the network in that mode, retry with `--sandbox danger-full-access`. Generation can take a couple of minutes.
 
 ## When not to use
 

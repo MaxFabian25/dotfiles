@@ -198,13 +198,14 @@ Personal Codex catalog exports carry explicit-only policy in their files. A chan
 `codex-exports/`; the upstream snapshot stays untouched. Fresh profile installs therefore receive the
 same policy as the canonical cache. Harness adaptations remain a separate installation overlay.
 
-A sync writes each new plugin build into a folder of its own and points the app there, so a running session keeps the
-folder it started on. When Windows refuses to move the new folder into place, the sync applies the rest of the release
-and exits 1, and the next pull tries again. An edited plugin copy counts as a local edit. Python's `__pycache__` folders
-and Claude's own lease files do not.
+A sync writes each new plugin build into a folder of its own and points the app there. A running session keeps the folder
+it started on, except on Codex when a plugin's upstream version changes: Codex then removes the old folder. When Windows
+refuses to move the new folder into place, the sync applies the rest of the release and exits 1, and the next pull tries
+again. An edited plugin copy counts as a local edit. Python's `__pycache__` folders and Claude's own lease files do not.
 
 An account home is a separate Codex home that another app keeps. When the device file or the host profile lists one
-under `account_homes`, a sync updates the plugins already installed there. It installs, enables and approves nothing in it.
+under `account_homes`, a sync updates plugins already installed there, and [Account homes](packages/core/README.md#account-homes)
+says which. It installs no plugin that the home lacks, and enables and approves nothing in it.
 
 [How the engine changes a device](packages/core/README.md) has the folder names, the catalog entries and what counts as
 an edit.

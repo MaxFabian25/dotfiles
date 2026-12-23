@@ -128,4 +128,4 @@ fi
 echo "Last codex message:" >&2
 cat "$LAST_MSG" >&2 || true
 err "codex finished but the expected output file was not created or changed: $OUT_ABS
-If codex could not reach the network in workspace-write mode, retry with --sandbox danger-full-access, or use the image_gen.mjs API fallback."
+If codex could not reach the network in workspace-write mode, retry with --sandbox danger-full-access."

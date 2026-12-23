@@ -55,11 +55,10 @@ Apply `AUTH-OSR-CODE-3` only to public communication of statistics, data, or wid
 - **Robustness claims.** Use *robust* for a statistical estimate, test, or analysis only when a
   named test or sensitivity analysis supports the term. State that support in the passage or a
   cited display. Otherwise, state the tested property.
-- **Reader-facing output over process.** Remove analysis process and query strategy under
-  [Remove wording that carries no content](reader-core.md#remove-wording-that-carries-no-content),
-  and record queries and checks in the separate record it names. Keep chart-choice rationale and
-  invented numeric or qualitative confidence ratings out of stakeholder-facing prose, titles, and
-  captions. Never reinterpret retrieval or classifier scores as analytical confidence.
+- **Reader-facing output over process.** Keep analysis process, query strategy, chart-choice
+  rationale, and invented numeric or qualitative confidence ratings out of stakeholder-facing prose,
+  titles, and captions. Never reinterpret retrieval or classifier scores as analytical confidence;
+  record queries and checks in separate provenance notes.
 - **Diagnostic decomposition.** When explaining why a metric moved, separate composition or
   mix-shift effects from within-segment change, inspect the numerator and denominator separately for
   rates, distinguish offered demand from admitted work, and partition totals into mutually exclusive
