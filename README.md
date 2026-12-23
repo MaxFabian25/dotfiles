@@ -426,6 +426,9 @@ To run only the Bun test suite:
 bun run test
 ```
 
+To run one test file, start Bun in the repository root, for example `bun test packages/core/tests/test-scope.test.ts`.
+Each test then gets 60 seconds. Inside a package folder Bun doesn't find `bunfig.toml`, and a test gets only 5 seconds.
+
 Use `packages/cli/src/index.ts` for setup commands and the standalone scripts shown above for skill
 checks. The `setup/` trees remain the source of configuration; lower-level modules implement it.
 
