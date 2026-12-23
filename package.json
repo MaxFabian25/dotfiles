@@ -39,7 +39,7 @@
   "devDependencies": {
     "@effect/vitest": "4.2.1",
     "@types/bun": "1.5.0",
-    "effect-config": "github:MaxFabian25/effect-config#fcf8a9b4adba2245faeed99ae2ca9118aa0236b6",
+    "effect-config": "github:MaxFabian25/effect-config#780536a40544131dabc8b9bac48bc36f295e71a8",
     "exceljs": "4.4.0",
     "markdown-it": "15.1.1",
     "markdownlint-cli2": "0.25.0",
