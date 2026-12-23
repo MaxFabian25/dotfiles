@@ -57,11 +57,16 @@ which a session loses its folder:
 - **Someone uninstalled the plugin from Claude Code by hand.** The next sync runs `claude plugin install`, which writes
   the release into `<version>`, also while a session still reads an older release there.
 
-On Claude Code, a sync goes on from a folder that it can't account for: one edited by hand, or a release that an
-interrupted sync or a hand-run `claude plugin update` left. It first copies the folder to its backup, reads the copy
+On Claude Code, a sync goes on from a folder in the plugin cache that it can't account for: one edited by hand, or a
+release that an interrupted sync or a hand-run `claude plugin update` left. It first copies the folder to its backup, reads the copy
 back, and prints `Plugin folder backed up before the release replaces it:` with both paths. Then it writes the release
 beside the folder, which stays for the sessions that run from it. After a reload, a session can load an edited
-`<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync.
+`<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync. So does an edit in a
+marketplace folder that Claude Code runs a plugin from, such as a build of `codex-aligned`.
+
+The copy covers only the folder that Claude Code's record names, and the one that `claude plugin install` writes into.
+After an uninstall by hand, Claude Code deletes the plugin's other version folders about two weeks later, with any edit
+in them.
 
 Claude Code names the folder that it installs a release into, and the sync takes the name from Claude Code's record. It
 accepts the folder only beside the plugin's other version folders and only with the bytes of the reviewed release.
