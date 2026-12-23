@@ -40,21 +40,17 @@ holds the probes behind this section.
   `~/.claude/plugins/installed_plugins.json`. It keeps the upstream `version`, because `claude plugin update` puts an
   entry with any other version back on the upstream folder. Every other entry stays as it is.
 
-The sync leaves the old folder in place, so a session that started on it can go on reading it. These are the known cases in
-which a session loses its folder:
+The sync leaves the old folder in place, so a session that started on it can go on reading it. On Claude Code, a release
+that changes only the overlay also moves a running session to the new folder within seconds, and the session then has the
+whole new build. These are the known cases in which a session loses its folder:
 
 - **On Codex, the plugin's locked version changes,** even if only in the part after `+`. The native `codex plugin add`
   that the sync runs first then removes the plugin's other version folders.
 - **Codex refreshes the plugin from its catalog,** as [The personal Codex catalog](#the-personal-codex-catalog) describes.
-- **On Claude Code, a plugin from a git marketplace moves to a new commit under the same version number.** The sync then
-  runs `claude plugin uninstall --keep-data` and `claude plugin install`, which replace the upstream version folder even
-  while a session holds a lease on it. The session keeps the skill texts it loaded, but a file it opens from then on,
-  such as a skill's reference, comes from the new release. Two kinds of session run from that folder:
-  - one whose plugin has no installation overlay, so the sync gives it no folder of its own
-  - one that has run `/reload-plugins`. Claude Code then ignores `installPath` and loads the upstream version folder,
-    without the overlay, and copies it from the marketplace again if it is missing.
-
-  Plugins of `codex-aligned` don't have this problem, because each build has a folder and a version of its own.
+- **On Claude Code, the session reloads its plugins,** with `/reload-plugins` or because its app asks for it. Claude Code
+  then ignores `installPath` and loads the upstream version folder, without the overlay, and copies it from the
+  marketplace again if it is missing. A plugin of `codex-aligned` comes back whole, because its overlay is part of the
+  build that the marketplace names.
 - **The session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to its backup.
 - **Someone edited the folder that the app loads,** on Codex or Claude Code. An apply moves that folder to its backup, as
   [Inspect a device](../../README.md#inspect-a-device) says.
