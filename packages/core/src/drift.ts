@@ -1114,7 +1114,7 @@ export function renderDiff(
     );
     for (const [detail, rows] of unread) {
       lines.push(
-        `  ${String(rows.length)} facts  ${detail} · if this stays, check that Codex is up to date and signed in to the right account, then pull`,
+        `  ${String(rows.length)} facts  ${detail} · if this stays, check that Codex is up to date, and that it or a standalone launcher named here uses the right account, then pull`,
       );
     }
   }

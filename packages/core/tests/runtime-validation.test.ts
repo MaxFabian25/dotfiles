@@ -276,6 +276,29 @@ describe("validateRuntime", () => {
     }
   });
 
+  test("a Codex that doesn't start is a fault of the setup", async () => {
+    const { home, roots } = makeTempRoots();
+    const { _tag, message } = await Effect.runPromise(
+      Effect.flip(
+        validateRuntime(
+          makeModelsConfig(
+            "## codex\nworker: gpt-5.4@high\n## claude-code\nreviewer: opus@high\n",
+          ),
+          roots,
+          {
+            proposed: true,
+            resolveCodexLauncher: () => ({
+              cli: path.join(home, "no-codex-here"),
+              category: "PATH",
+            }),
+          },
+        ),
+      ),
+    );
+    expect(_tag).toBe("RuntimeValidationError");
+    expect(message).toContain("Codex did not start");
+  });
+
   test("what the account lacks never hides a fault of the setup, and names each model once", async () => {
     const lines = [
       "## codex",
@@ -283,6 +306,7 @@ describe("validateRuntime", () => {
       "reviewer: gpt-5.4@high, gpt-5.5@high",
       "## claude-code",
       "reviewer: opus@high",
+      "second: codex:gpt-5.4@high",
     ];
     const spawnOverride = "expose_spawn_agent_model_overrides";
     const run = async (
@@ -320,7 +344,7 @@ describe("validateRuntime", () => {
       await run(lines, { "model/list": none, "config/read": resolved(true) }),
     ).toEqual([
       "ModelNotOffered",
-      "Missing Codex model for codex/worker and 1 more: gpt-5.4@high; Missing Codex model for codex/reviewer: gpt-5.5@high (launcher: PATH, config: proposed pstack-models (default CODEX_HOME), catalog: 0 distinct models)",
+      "Missing Codex model for codex/worker and 2 more: gpt-5.4@high; Missing Codex model for codex/reviewer: gpt-5.5@high (launcher: PATH, config: proposed pstack-models (default CODEX_HOME), catalog: 0 distinct models)",
     ]);
     const refused = await run(lines, { "config/read": resolved(true) });
     expect(refused[0]).toBe("ModelNotOffered");

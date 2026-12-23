@@ -216,7 +216,7 @@ const validateModels = Effect.fn("validateModels")(function* (
             supportedEfforts === undefined
               ? "Missing Codex model"
               : "Unsupported Codex effort",
-          wanted: `${model}@${effort}`,
+          wanted: `${slug}@${effort}`,
           seat: `${section}/${role}`,
         });
       }
