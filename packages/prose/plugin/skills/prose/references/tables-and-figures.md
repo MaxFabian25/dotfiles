@@ -75,7 +75,7 @@ notation](ibcs-notation.md) to the display's text.
 - **Introductory sentences.** Add a complete-sentence introduction before a table or figure when its
   heading, caption, and content do not make its purpose or context clear. Summarise its message in
   prose when readers need help interpreting it, without duplicating the display's details.
-- **Chart titles.** For what a chart title states, its ten-word cap, the topic title of an exploratory chart, and supporting figures in subtitles on charts and dashboards, apply the [charts skill](../../charts/SKILL.md#delivery). Support the title's message with the displayed data. Use a subtitle to identify any measure, scope, or period that the title and chart do not make clear. When the governing format fixes the figure elements, as APA Style does, give that information in the title, axis titles, or note instead of a subtitle.
+- **Chart titles.** For what a chart title states, its ten-word cap, the topic title of an exploratory chart, and the subtitle that every chart has, apply the [charts skill](../../charts/SKILL.md#delivery). Support the title's message with the displayed data. When the governing format fixes the figure elements, as APA Style does, give the subtitle's information in the title, axis titles, or note instead.
 - **Chart text alternatives.** For a chart's short text alternative and its format-specific placement, apply the [charts skill](../../charts/SKILL.md#delivery). Put relationships, trends, material exceptions, and exact values that matter in a long description or accessible data table. Include only points that carry the message.
 
 ## Sources, credits, and stand-alone displays

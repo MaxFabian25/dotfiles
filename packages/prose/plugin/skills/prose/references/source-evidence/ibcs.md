@@ -11,4 +11,5 @@ its notation with ISO 24896, whose text Prose has not reviewed. The [IBCS
 charts](../../../charts/references/ibcs-charts.md) module in the charts skill adapts visual notation
 from sections SI 3.1, SI 5.2, UN 2.3, UN 3.2, UN 4.1, EX 1.1, CH 4.1, and CO 4.2 in the same
 independently worded way. The full chart-selection matrix and the other composition principles lie
-outside both modules.
+outside both modules. Putting the finding directly above a chart's three title lines is a house
+choice.

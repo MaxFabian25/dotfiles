@@ -10,8 +10,10 @@ forms](quantitative-prose.md#comparisons-and-statistical-claims) in quantitative
 
 Authority `AUTH-IBCS-2` in [source provenance](source-manifest.md) is the standard basis.
 
-- **Titles.** Write the title in three descriptive lines: the reporting unit, the measure with its
-  unit (*Net sales in mEUR*), and the period followed by its scenarios (*2026-Q3 AC and BU*).
+- **Titles.** Put the finding on top, under the [charts skill's title
+  rule](../../charts/SKILL.md#delivery). Below it, in place of that rule's subtitle, write three
+  descriptive lines: the reporting unit, the measure with its unit (*Net sales in mEUR*), and the
+  period followed by its scenarios (*2026-Q3 AC and BU*).
 - **Periods.** Write dates and periods in ISO 8601 order, such as `2026-10-05`, `2026-03`, and
   `2026-Q3`. Join a span with two unspaced full stops, as in `2026-01..09` or `Jan..Sep`.
 - **Money.** Write the ISO 4217 code with a lowercase scale prefix, such as `kEUR` or `mEUR`.
@@ -25,5 +27,6 @@ Authority `AUTH-IBCS-2` in [source provenance](source-manifest.md) is the standa
 - **Notes.** Define every abbreviation the page uses in its notes, including scenario codes,
   variance labels, and scaled units such as mEUR.
 
-Complete this branch when every key message, title, header, label, and note uses these forms or the
+Complete this branch when every chart title has its finding, or its topic for an exploratory chart,
+above the three lines, and every key message, title, header, label, and note uses these forms or the
 organisation's documented equivalent.

@@ -22,10 +22,8 @@ Apply this branch to an instruction, procedure, requirement, warning, or caution
 
 - Put every required starting state, tool, input, permission, and access condition before the
   first procedural action rather than in a closing note.
-- Document one primary input method. If several methods are available to the intended readers,
-  choose the shortest, simplest path.
-- Include an alternative only when a supported input method, stated reader constraint, or failure
-  condition requires it.
+- For how many ways to do a step the text gives, such as mouse and keyboard, apply [Input methods
+  and keyboard paths](interface-instructions.md#input-methods-and-keyboard-paths).
 - State a procedural goal before the action when the goal helps the reader choose or understand it.
 - Put any condition or context needed to apply an instruction before its action. State an expected
   result separately in the same step when it helps readers recognise completion or choose the next

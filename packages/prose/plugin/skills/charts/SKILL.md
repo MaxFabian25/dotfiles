@@ -84,9 +84,9 @@ charts](references/ibcs-charts.md) before drawing.
 ## Delivery
 
 - **Title and source.** Give each display a title of ten words or fewer that states its finding
-  as a testable message or, for an exploratory chart, names its topic neutrally. Put its supporting
-  figures, measure, and period in
-  a subtitle. Give it the [source
+  as a testable message or, for an exploratory chart, names its topic neutrally. In a
+  subtitle, which every chart has, put the measure and period, its supporting figures, and any scope
+  that the title and display leave unclear. Give it the [source
   block](../prose/references/tables-and-figures.md#sources-credits-and-stand-alone-displays) that
   Prose sets, naming the producer or system and the data's date. On a dashboard, the headline follows the same
   limit and each panel title names its measure. The producer is the organisation or system that
