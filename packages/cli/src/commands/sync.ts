@@ -8,6 +8,7 @@ import {
   HostProfileError,
   HostRehearsal,
   applySync,
+  changesModels,
   detectCurrentDevice,
   deviceForProfile,
   diffToJson,
@@ -189,7 +190,14 @@ export const runSync = Effect.fn("runSync")(function* (
         const owner = new AcceptedInstallations(projected, device, { profile });
         yield* validateRuntime(owner.configurations, device.roots, {
           proposed: true,
-        });
+        }).pipe(
+          // A release that edits the models file is checked here for a misspelled model.
+          Effect.catchTag("ModelNotOffered", (error) =>
+            changesModels(owner.configurations)
+              ? Effect.fail(error)
+              : Effect.void,
+          ),
+        );
         const observations = current.observations;
         yield* Effect.try({
           try: () => {

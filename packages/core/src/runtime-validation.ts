@@ -1,5 +1,6 @@
 // configuration.validate_runtime: whether this device's Codex accepts the pstack models file and resolves
 // the spawn override setting the pstack runtime configuration names.
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Codex, CodexRequest } from "@dotfiles/platform/codex";
 import { Effect, Schema } from "effect";
@@ -33,6 +34,14 @@ export class RuntimeValidationError extends Schema.TaggedError<
 }) {}
 
 const fail = (message: string) => new RuntimeValidationError({ message });
+
+/** Codex offers other models to another account, so a sync reports this and goes on. */
+export class ModelNotOffered extends Schema.TaggedError<
+  ModelNotOffered,
+  { readonly brand: unique symbol }
+>()("ModelNotOffered", {
+  message: Schema.String,
+}) {}
 
 /** Names the launcher that runs Codex seats outside T3 on every host. */
 const LAUNCHER_LINE = /^# Standalone Codex launcher:(.*)$/u;
@@ -140,7 +149,7 @@ const validateModels = Effect.fn("validateModels")(function* (
     options,
   );
   const configLabel = codexConfigLabel(roots, options.proposed);
-  yield* withCodex(
+  const refused = yield* withCodex(
     {
       cli: [cli],
       codexHome: roots.codexHome,
@@ -162,7 +171,7 @@ const validateModels = Effect.fn("validateModels")(function* (
         }
         cursor = page.nextCursor;
         if (cursor === null) {
-          return;
+          return null;
         }
         if (cursor.length === 0 || seen.has(cursor)) {
           return yield* fail(
@@ -173,14 +182,16 @@ const validateModels = Effect.fn("validateModels")(function* (
       }
     }),
   ).pipe(
-    Effect.catchTag(["CodexGone", "CodexRefused"], ({ message }) =>
-      Effect.fail(fail(message)),
-    ),
+    Effect.catchTags({
+      CodexRefused: ({ message }) => Effect.succeed(message),
+      CodexGone: ({ message }) => Effect.fail(fail(message)),
+    }),
   );
   const entries = yield* Effect.try({
     try: () => parseModelEntries(data),
     catch: (error) => fail(errorMessage(error)),
   });
+  const lacking: Array<{ problem: string; wanted: string; seat: string }> = [];
   for (const { section, role, model, effort } of entries) {
     if (model === "inherit-parent" || model === "auto") {
       continue;
@@ -199,17 +210,15 @@ const validateModels = Effect.fn("validateModels")(function* (
     }
     if (harness === "codex") {
       const supportedEfforts = models.get(slug);
-      const distinctCount = models.size;
-      const catalogSummary = `${String(distinctCount)} distinct ${distinctCount === 1 ? "model" : "models"}`;
-      if (supportedEfforts === undefined) {
-        return yield* fail(
-          `Missing Codex model for ${section}/${role}: ${model}@${effort} (launcher: ${launcherCategory}, config: ${configLabel}, catalog: ${catalogSummary})`,
-        );
-      }
-      if (!supportedEfforts.has(effort)) {
-        return yield* fail(
-          `Unsupported Codex effort for ${section}/${role}: ${model}@${effort} (launcher: ${launcherCategory}, config: ${configLabel}, catalog: ${catalogSummary})`,
-        );
+      if (supportedEfforts?.has(effort) !== true) {
+        lacking.push({
+          problem:
+            supportedEfforts === undefined
+              ? "Missing Codex model"
+              : "Unsupported Codex effort",
+          wanted: `${model}@${effort}`,
+          seat: `${section}/${role}`,
+        });
       }
     }
     if (harness === "claude-code" && !CLAUDE_ALIASES.has(slug)) {
@@ -218,6 +227,24 @@ const validateModels = Effect.fn("validateModels")(function* (
       );
     }
   }
+  if (lacking.length === 0) {
+    return;
+  }
+  if (refused !== null) {
+    return yield* new ModelNotOffered({ message: refused });
+  }
+  const wanted = Map.groupBy(
+    lacking,
+    (each) => `${each.problem} ${each.wanted}`,
+  );
+  const problems = [...wanted.values()].flatMap(([first, ...more]) =>
+    first === undefined
+      ? []
+      : `${first.problem} for ${first.seat}${more.length > 0 ? ` and ${String(more.length)} more` : ""}: ${first.wanted}`,
+  );
+  return yield* new ModelNotOffered({
+    message: `${problems.join("; ")} (launcher: ${launcherCategory}, config: ${configLabel}, catalog: ${String(models.size)} distinct ${models.size === 1 ? "model" : "models"})`,
+  });
 });
 
 // Codex must resolve the spawn override to the value the configuration sets: as configured now, or with
@@ -258,12 +285,13 @@ export const validateRuntime = Effect.fn("validateRuntime")(function* (
 ) {
   const models = configurations.find((item) => item.name === "pstack-models");
   const runtime = configurations.find((item) => item.name === "pstack-runtime");
-  if (
-    models !== undefined &&
-    ConfigurationItem.$is("FileConfiguration")(models)
-  ) {
-    yield* validateModels(roots, models.data, options);
-  }
+  const notOffered =
+    models !== undefined && ConfigurationItem.$is("FileConfiguration")(models)
+      ? yield* validateModels(roots, models.data, options).pipe(
+          Effect.as(null),
+          Effect.catchTag("ModelNotOffered", Effect.succeed),
+        )
+      : null;
   if (
     runtime !== undefined &&
     !ConfigurationItem.$is("FileConfiguration")(runtime) &&
@@ -275,4 +303,25 @@ export const validateRuntime = Effect.fn("validateRuntime")(function* (
     )?.[1];
     yield* validateCodex(roots, enabled, options);
   }
+  if (notOffered !== null) {
+    return yield* notOffered;
+  }
 });
+
+/** Whether the setup's models file differs from the installed one. */
+export const changesModels = (
+  configurations: ReadonlyArray<ConfigurationItem>,
+): boolean =>
+  configurations.some((item) => {
+    if (
+      item.name !== "pstack-models" ||
+      !ConfigurationItem.$is("FileConfiguration")(item)
+    ) {
+      return false;
+    }
+    try {
+      return !fs.readFileSync(item.destination).equals(item.data);
+    } catch {
+      return true;
+    }
+  });

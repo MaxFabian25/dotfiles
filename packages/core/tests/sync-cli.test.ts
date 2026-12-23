@@ -234,30 +234,102 @@ echo '{"installed":[],"available":[]}'
   CHILD_RUNS,
 );
 
+/** A Codex that knows these answers. To every other question it says that ChatGPT rejects its sign-in. */
+const signedOutCodex = (
+  home: string,
+  answers: Readonly<Record<string, unknown>> = {},
+): string => {
+  const script = write(
+    path.join(home, "codex.ts"),
+    `if (process.argv[2] !== "app-server") {
+  console.log('{"installed":[],"available":[]}');
+  process.exit(0);
+}
+const answers = ${JSON.stringify({ initialize: { userAgent: "fake" }, ...answers })};
+for await (const line of console) {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) continue;
+  console.log(JSON.stringify(method in answers
+    ? { id, result: answers[method] }
+    : { id, error: { code: -32603, message: "failed with status 401 Unauthorized" } }));
+}
+`,
+  );
+  const codex = write(
+    path.join(home, "codex"),
+    `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`,
+  );
+  fs.chmodSync(codex, 0o700);
+  return codex;
+};
+
+test.skipIf(process.platform === "win32")(
+  "sync installs a models file whose model this account lacks, and a candidate stops only when it edits that file",
+  () => {
+    const d = device();
+    const pstack = path.join(d.privateRoot, "..", "config", "pstack");
+    const models = path.join(pstack, "models.md");
+    const name = (model: string) =>
+      write(
+        models,
+        `## codex\nworker: ${model}@high\n## claude-code\nreviewer: opus@high\n`,
+      );
+    name("gpt-5.4");
+    write(path.join(pstack, "runtime.toml"), "spawn_overrides = true\n");
+    const codex = signedOutCodex(d.home, {
+      "model/list": {
+        data: [
+          {
+            model: "gpt-5.3-codex",
+            supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+          },
+        ],
+        nextCursor: null,
+      },
+      "config/read": {
+        config: {
+          features: {
+            multi_agent_v2: { expose_spawn_agent_model_overrides: true },
+          },
+        },
+      },
+    });
+    const hosts = { CODEX_CLI: codex, CLAUDE_CLI: codex };
+    const ending = path.join(d.home, "ending.json");
+    d.run(["--apply", "--ending", ending], hosts);
+    expect(
+      fs.readFileSync(
+        path.join(d.home, ".config", "pstack", "models.md"),
+        "utf8",
+      ),
+    ).toBe(fs.readFileSync(models, "utf8"));
+    const recorded = fs.readFileSync(ending, "utf8");
+    expect(JSON.parse(recorded)).toMatchObject({
+      status: 0,
+      report: { managedChanges: 0, blockingIssues: 0 },
+    });
+    expect(recorded).toContain(
+      "Missing Codex model for codex/worker: gpt-5.4@high",
+    );
+
+    const unedited = d.run(["--candidate"], hosts);
+    expect([unedited.code, unedited.stderr]).toEqual([0, ""]);
+    expect(unedited.stdout).toContain("Missing Codex model for codex/worker");
+    name("gpt-5.5-misspelled");
+    const edited = d.run(["--candidate"], hosts);
+    expect(edited.code).toBe(3);
+    expect(edited.stderr).toContain(
+      "Sync stopped: Missing Codex model for codex/worker: gpt-5.5-misspelled@high",
+    );
+  },
+  CHILD_RUNS,
+);
+
 test.skipIf(process.platform === "win32")(
   "sync --apply installs the release while ChatGPT rejects Codex's sign-in, and reports what it could not check",
   () => {
     const d = device();
-    const script = write(
-      path.join(d.home, "codex.ts"),
-      `if (process.argv[2] !== "app-server") {
-  console.log('{"installed":[],"available":[]}');
-  process.exit(0);
-}
-for await (const line of console) {
-  const { id, method } = JSON.parse(line);
-  if (id === undefined) continue;
-  console.log(JSON.stringify(method === "initialize"
-    ? { id, result: { userAgent: "fake" } }
-    : { id, error: { code: -32603, message: "failed with status 401 Unauthorized" } }));
-}
-`,
-    );
-    const codex = write(
-      path.join(d.home, "codex"),
-      `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`,
-    );
-    fs.chmodSync(codex, 0o700);
+    const codex = signedOutCodex(d.home);
     const ending = path.join(d.home, "ending.json");
     d.run(["--apply", "--ending", ending], {
       CODEX_CLI: codex,

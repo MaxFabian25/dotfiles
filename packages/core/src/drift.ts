@@ -1110,11 +1110,11 @@ export function renderDiff(
   );
   if (unread.size > 0) {
     lines.push(
-      "not checked (online plugins, which a sync leaves as they are while it does the rest)",
+      "not checked (it depends on the account that Codex is signed in to, and a sync does the rest)",
     );
     for (const [detail, rows] of unread) {
       lines.push(
-        `  ${String(rows.length)} facts  ${detail} · if this stays, sign in again and pull`,
+        `  ${String(rows.length)} facts  ${detail} · if this stays, check that Codex is up to date and signed in to the right account, then pull`,
       );
     }
   }

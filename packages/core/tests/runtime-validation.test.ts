@@ -180,7 +180,7 @@ describe("validateRuntime", () => {
     expect(new Set(asked.map(({ pid }) => pid)).size).toBe(1);
     expect(Result.isFailure(result)).toBe(true);
     if (Result.isFailure(result)) {
-      expect(result.failure._tag).toBe("RuntimeValidationError");
+      expect(result.failure._tag).toBe("ModelNotOffered");
       const message = result.failure.message;
       expect(message).toContain(
         "Missing Codex model for codex/worker: gpt-5.4@high",
@@ -276,7 +276,73 @@ describe("validateRuntime", () => {
     }
   });
 
-  test("distinguishes an unsupported effort from a missing model and stays blocking", async () => {
+  test("what the account lacks never hides a fault of the setup, and names each model once", async () => {
+    const lines = [
+      "## codex",
+      "worker: gpt-5.4@high",
+      "reviewer: gpt-5.4@high, gpt-5.5@high",
+      "## claude-code",
+      "reviewer: opus@high",
+    ];
+    const spawnOverride = "expose_spawn_agent_model_overrides";
+    const run = async (
+      text: ReadonlyArray<string>,
+      answers: Readonly<Record<string, ReadonlyArray<unknown>>>,
+    ) => {
+      const { home, roots } = makeTempRoots();
+      const codex = writeStandInCodex(path.join(home, "stand-in"), answers);
+      return Effect.runPromise(
+        validateRuntime(
+          [
+            ...makeModelsConfig(text.join("\n")),
+            ConfigurationItem.TomlConfiguration({
+              name: "pstack-runtime",
+              destination: path.join(roots.codexHome, "config.toml"),
+              fields: [[["features", "multi_agent_v2", spawnOverride], true]],
+            }),
+          ],
+          roots,
+          {
+            proposed: true,
+            resolveCodexLauncher: () => ({ cli: codex.cli, category: "PATH" }),
+          },
+        ).pipe(
+          Effect.flip,
+          Effect.map(({ _tag, message }) => [_tag, message]),
+        ),
+      );
+    };
+    const none = [{ data: [], nextCursor: null }];
+    const resolved = (value: boolean) => [
+      { config: { features: { multi_agent_v2: { [spawnOverride]: value } } } },
+    ];
+    expect(
+      await run(lines, { "model/list": none, "config/read": resolved(true) }),
+    ).toEqual([
+      "ModelNotOffered",
+      "Missing Codex model for codex/worker and 1 more: gpt-5.4@high; Missing Codex model for codex/reviewer: gpt-5.5@high (launcher: PATH, config: proposed pstack-models (default CODEX_HOME), catalog: 0 distinct models)",
+    ]);
+    const refused = await run(lines, { "config/read": resolved(true) });
+    expect(refused[0]).toBe("ModelNotOffered");
+    expect(refused[1]).toContain("Codex refused model/list");
+    expect(
+      await run(lines, { "model/list": none, "config/read": resolved(false) }),
+    ).toEqual([
+      "RuntimeValidationError",
+      "Codex did not resolve the requested spawn override setting",
+    ]);
+    expect(
+      await run([...lines, "judge: no-such-alias@high"], {
+        "model/list": none,
+        "config/read": resolved(true),
+      }),
+    ).toEqual([
+      "RuntimeValidationError",
+      "Unconfirmed Claude alias for claude-code/judge: no-such-alias",
+    ]);
+  });
+
+  test("distinguishes an unsupported effort from a missing model", async () => {
     const { home, roots } = makeTempRoots();
     const configurations = makeModelsConfig(
       [
@@ -322,7 +388,7 @@ describe("validateRuntime", () => {
 
     expect(Result.isFailure(result)).toBe(true);
     if (Result.isFailure(result)) {
-      expect(result.failure._tag).toBe("RuntimeValidationError");
+      expect(result.failure._tag).toBe("ModelNotOffered");
       const message = result.failure.message;
       expect(message).toContain(
         "Unsupported Codex effort for codex/worker: gpt-5.4@xhigh",
