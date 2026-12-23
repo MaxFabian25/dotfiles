@@ -2330,8 +2330,8 @@ function claudeKit(
     const writes = new AcceptedApply(
       new AcceptedInstallations(projected, device, { configurations: false }),
       {
-        warn: (line) => {
-          f.warnings.push(line);
+        warn: (line, kind) => {
+          f.warnings.push(kind === undefined ? line : `${kind}: ${line}`);
         },
       },
     );
@@ -2473,12 +2473,17 @@ describe("a Claude Code plugin", () => {
   // The one copy a sync made of a plugin folder, which its warning names.
   const copied = (f: Fixture, folder: string) => {
     const [line = "", ...more] = f.warnings.filter((text) =>
-      text.startsWith("Plugin folder copied to the backup"),
+      text.startsWith("edited-backup: Plugin folder backed up"),
     );
     expect(more).toEqual([]);
     const [, copy = "", from] =
       / replaces it: (.+) holds what (.+) holds$/u.exec(line) ?? [];
     expect(from).toBe(folder);
+    expect(copy.split(path.sep).slice(-3)).toEqual([
+      "copied",
+      "kit@personal-collections",
+      path.basename(folder),
+    ]);
     return copy;
   };
 

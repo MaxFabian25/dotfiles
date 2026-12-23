@@ -104,6 +104,30 @@ describe("Files", () => {
     },
   );
 
+  test("a folder's copy holds the entries it should keep, and a second copy never writes over it", () => {
+    const dir = root();
+    const source = path.join(dir, "1.0.0");
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, "hand.txt"), "Mine.\n");
+    fs.writeFileSync(path.join(source, "marker"), "");
+    const files = new Files(path.join(dir, "backups", "stamp"));
+    const copied = () =>
+      files.copyFolderSync(source, "kit", (name) => name !== "marker");
+    const copy = copied();
+    expect(copy).toBe(path.join(dir, "backups", "stamp", "copied", "kit"));
+    expect(fs.readdirSync(copy)).toEqual(["hand.txt"]);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.join(dir, "backups", "stamp")).mode & 0o777).toBe(
+        0o700,
+      );
+    }
+    fs.writeFileSync(path.join(source, "hand.txt"), "Something else.\n");
+    expect(copied).toThrow();
+    expect(fs.readFileSync(path.join(copy, "hand.txt"), "utf8")).toBe(
+      "Mine.\n",
+    );
+  });
+
   test("a file that changed since it was read is left as it is", async () => {
     const dir = root();
     const settings = path.join(dir, "settings.json");

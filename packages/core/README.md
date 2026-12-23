@@ -59,9 +59,9 @@ which a session loses its folder:
 
 On Claude Code, a sync goes on from a folder that it can't account for: one edited by hand, or a release that an
 interrupted sync or a hand-run `claude plugin update` left. It first copies the folder to its backup, reads the copy
-back, and prints `Plugin folder copied to the backup before the release replaces it:` with both paths. Then it writes
-the release beside the folder, which stays for the sessions that run from it. After a reload, a session can load an
-edited `<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync.
+back, and prints `Plugin folder backed up before the release replaces it:` with both paths. Then it writes the release
+beside the folder, which stays for the sessions that run from it. After a reload, a session can load an edited
+`<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync.
 
 Claude Code names the folder that it installs a release into, and the sync takes the name from Claude Code's record. It
 accepts the folder only beside the plugin's other version folders and only with the bytes of the reviewed release.
@@ -129,8 +129,8 @@ whose hooks are `trusted` blocks the sync until its hooks are approved in each h
 
 Claude's root `.in_use` leases and `.orphaned_at` timestamp are native cache state, not plugin content,
 and a sync leaves both unread, since Claude Code writes them while it runs. This distinction applies only to
-installed Claude plugins. Other unknown entries and links still block reconciliation. A running Claude
-session holds back no change, also in the cases where it [loses its folder](#copied-installations). Source builds and
+installed Claude plugins. [Copied installations](#copied-installations) says what else in such a folder blocks a
+sync. A running Claude session holds back no change, also in the cases where it [loses its folder](#copied-installations). Source builds and
 staged replacements remain strict raw trees.
 
 Python writes a `__pycache__` folder beside any module it imports. Comparisons of installed, accepted

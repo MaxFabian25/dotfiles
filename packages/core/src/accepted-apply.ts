@@ -2048,7 +2048,7 @@ export class AcceptedApply {
       });
     }
     this.warn(
-      `Plugin folder copied to the backup before the release replaces it: ${copy} holds what ${current} holds`,
+      `Plugin folder backed up before the release replaces it: ${copy} holds what ${current} holds`,
       "edited-backup",
     );
   }

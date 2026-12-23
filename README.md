@@ -209,8 +209,8 @@ same policy as the canonical cache. Harness adaptations remain a separate instal
 A sync writes each new plugin build into a folder of its own and points the app there.
 [Copied installations](packages/core/README.md#copied-installations) says when a running session loses the folder it
 started on. When Windows refuses to move the new folder into place, the sync applies the rest of the release and exits 1,
-and the next pull tries again. An edited plugin copy counts as a local edit. Python's `__pycache__` folders and Claude's
-own lease files do not.
+and the next pull tries again. An edited plugin copy counts as a local edit on Codex. On Claude Code, a sync backs it
+up and writes the release beside it. Python's `__pycache__` folders and Claude's own lease files don't count as edits.
 
 An account home is a separate Codex home that another app keeps. When the device file or the host profile lists one
 under `account_homes`, a sync updates plugins already installed there, and [Account homes](packages/core/README.md#account-homes)
