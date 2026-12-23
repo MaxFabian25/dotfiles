@@ -37,8 +37,8 @@ codex = { version = "1.3.2+upstream.6634aff3416b.codex7.explicit.574b5e579d31531
 claude = { version = "1.3.2+codex-aligned.1941928c65ff", tree = "sha256:6a0440a686208e1910f5d693f8ca7639d48d28c74e56a72ba5cf0617593c0438" }
 
 [planted-error-checks]
-intent = "sha256:b0d8b2d496a9726ee593d977be92c2eb65e920a6437ed7aacb738217773f81ed"
-placements = { agents = "sha256:91abe0417a1352938f9cbdbb807fdbc25b80c4d408de8341699bb414f8330457", claude = "sha256:91abe0417a1352938f9cbdbb807fdbc25b80c4d408de8341699bb414f8330457" }
+intent = "sha256:9d2da30fdbf435c189d63e3589f1ce068b82dc8d1e59ad9df66ceec280b7b35b"
+placements = { agents = "sha256:0370a0aeaf9d4e33f3b596ec870f0c9ac1a4818798faa497f2c2921dbba28b54", claude = "sha256:0370a0aeaf9d4e33f3b596ec870f0c9ac1a4818798faa497f2c2921dbba28b54" }
 
 [powerpoint-com-wsl]
 intent = "sha256:245656e9f2101059918334ee2d390c9cd0d03892c323fc825062703828fd3381"

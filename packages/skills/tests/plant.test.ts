@@ -121,9 +121,10 @@ describe("the plant.mjs that the skill ships", () => {
     git("commit", "-q", "-m", "one");
     fs.writeFileSync(source, "export const double = (n: number) => n * 2;\n");
     const run = plant("--no-sandbox", "--diff", "HEAD", root);
-    expect([run.status, run.lines.slice(0, 2)], run.error).toEqual([
+    expect([run.status, run.lines.slice(0, 3)], run.error).toEqual([
       1,
       [
+        "CAUGHT value.ts:1: `=> n * 2` became `=> undefined`: doubles [Error] failed, but not at an assertion",
         "MISSED value.ts:1: `2` became `3`",
         "Score: 2 of 3 errors caught (67%), 1 of them not at an assertion",
       ],
