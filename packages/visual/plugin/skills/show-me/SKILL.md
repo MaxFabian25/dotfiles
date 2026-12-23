@@ -38,6 +38,8 @@ When a design needs work, find the matching question in [Design sources](referen
 
 ## Make an HTML page
 
+For a pull request, follow `../visual-pr/SKILL.md` instead of these steps. It gathers the facts and chooses between the explanation page, the diff workbench and a description for GitHub.
+
 1. Read the [spec guide](references/html-kit.md). Give `effect-visual` one JSON input. Use a [model](references/comparisons.md) when its assumptions fit. Otherwise write a `VisualDocument`. Derive positions, numbers, units, equations, labels, and accessible descriptions from the same facts. Distinguish observations, estimates, and hypothetical changes.
 2. Aim for an illustrated textbook page. Draw the actual parts and connections. Set labels next to the features they explain. Use Geist text, Geist Mono quantities, alignment, space and fine rules. Reserve outlines for controls, focus and meaningful boundaries.
 3. Run `effect-visual compile --input spec.json --mode standalone --output page.html --check`. When someone wants to try the controls in the thread itself, compile the same input with `--mode t3` and a different output path. Include the question, conclusion, source, date, and limits. Verify the claim against an original record or a separate calculation. Change one input and check that the picture and the words follow.

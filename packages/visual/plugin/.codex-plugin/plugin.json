@@ -1,7 +1,7 @@
 {
   "name": "visual",
-  "version": "0.8.1+dotfiles.20261222",
-  "description": "Owned visual comprehension and pull-request workbench skills powered by the MaxFabian25/effect-visual Effect 4 and @effect/ui CLI.",
+  "version": "0.9.0+dotfiles.20261222",
+  "description": "Owned visual comprehension and pull-request explanation skills powered by the MaxFabian25/effect-visual Effect 4 and @effect/ui CLI.",
   "author": {
     "name": "MaxFabian25",
     "url": "https://github.com/MaxFabian25"
@@ -25,8 +25,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Visual",
-    "shortDescription": "Read illustrated explanations and explore pull requests",
-    "longDescription": "Follow a process from start to finish, see inside a mechanism or work through a calculation. Compare plans on the same scale and try a different assumption. Compile one specification with effect-visual for an inline explanation or a printable, self-contained HTML file. Walk through code changes interactively and write visual pull request descriptions.",
+    "shortDescription": "Read illustrated explanations of systems and pull requests",
+    "longDescription": "Follow a process from start to finish, see inside a mechanism or work through a calculation. Compare plans on the same scale and try a different assumption. Compile one specification with effect-visual for an inline explanation or a printable, self-contained HTML file. Explain a pull request by its idea and its outcome, walk through its diffs on request, and write visual pull request descriptions.",
     "developerName": "MaxFabian25",
     "websiteURL": "https://github.com/MaxFabian25/effect-visual",
     "category": "Productivity",
@@ -37,7 +37,7 @@
     ],
     "defaultPrompt": [
       "Show me how this works visually.",
-      "Build an interactive walkthrough for this pull request.",
+      "Explain this pull request on a page.",
       "Write a visual GitHub description for this pull request."
     ]
   }

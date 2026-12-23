@@ -5,11 +5,11 @@ Thin owned skill pack for Codex, Claude Code, and Antigravity backed by the stan
 ## Skills
 
 - **`show-me`** (model-invoked): Explains how things work with concise sketches, annotated figures, worked examples and charts. In a thread, [one or two small pictures sit between the paragraphs of the reply](plugin/skills/show-me/references/thread.md). A page to share holds the full explanation, which also works on paper, with optional controls to explore a different case.
-- **`visual-pr`** (explicit-only): Generates either an interactive Effect UI pull-request workbench via `effect-visual pr` or a concise GitHub Markdown pull-request description.
+- **`visual-pr`** (explicit-only): Explains a pull request on a page that somebody who reads no code can follow from top to bottom. This is the default for a pull request of any size since 22 December 2026. The interactive workbench with the diffs is made only when somebody asks for it. A third form is a concise GitHub Markdown description.
 
 ## Runtime dependency
 
-HTML visuals and PR workbenches require the `effect-visual` CLI on `PATH` (installed from `MaxFabian25/effect-visual` with Bun `1.4.5`). Run `effect-visual schema` to check the available models and blocks. The examples below need a version that lists `Braking`, `Threshold`, and `Figure`.
+HTML visuals and pull request pages require the `effect-visual` CLI on `PATH`, installed from `MaxFabian25/effect-visual`. Pages that explain a pull request need a version whose `effect-visual schema` lists `explanation`. Run `effect-visual schema` to check the available models and blocks. The examples below need a version that lists `Braking`, `Threshold`, and `Figure`.
 
 ## Try an explanation
 

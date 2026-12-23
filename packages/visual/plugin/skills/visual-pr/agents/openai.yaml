@@ -1,6 +1,6 @@
 interface:
   display_name: "Visual PR"
-  short_description: "Interactive HTML PR walkthrough or visual GitHub PR body"
-  default_prompt: "Use $visual-pr to build a walkthrough for this pull request."
+  short_description: "Explain a pull request by its idea and outcome"
+  default_prompt: "Use $visual-pr to explain this pull request."
 policy:
   allow_implicit_invocation: false
