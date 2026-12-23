@@ -120,6 +120,8 @@ export interface Artifact {
   readonly provenance: unknown;
   // Claude: the catalog folder Claude Code runs the plugin from, not its cache.
   readonly loaded: string | null;
+  // Claude: a folder beside current that holds a hand edit and that the next install can write over.
+  readonly editedBeside: string | null;
 }
 
 export function isClaudeCache(artifact: Artifact): boolean {
@@ -662,6 +664,7 @@ export class AcceptedInstallations {
       native: false,
       provenance: null,
       loaded: null,
+      editedBeside: null,
       ...fields,
     };
   }
@@ -708,9 +711,6 @@ export class AcceptedInstallations {
     );
     let current = install !== null ? install.root : destination;
     const identity = `plugin:${key.host}:${key.subject}`;
-    if (key.host === "claude" && install === null) {
-      current = this.editedCache(identity, destination) ?? destination;
-    }
     const placement = packagePlacement(pkg, key.host);
     const chosen = placement?.installs.find(
       (i) => pluginId(pkg.name, i, key.host) === key.subject,
@@ -789,13 +789,17 @@ export class AcceptedInstallations {
       native: needsNative && !directory,
       provenance: fingerprint,
       loaded: install?.loaded ?? null,
+      editedBeside:
+        key.host === "claude" && install === null && !directory
+          ? this.editedBeside(identity, destination)
+          : null,
     });
   }
 
   // The folder beside destination that the last sync accepted for a plugin of Claude Code's, when it was edited since.
   // An uninstall by hand leaves that folder, and the next install can write over it: Claude Code names the folder after a
   // version in the plugin or its marketplace, or after the commit.
-  private editedCache(identity: string, destination: string): string | null {
+  private editedBeside(identity: string, destination: string): string | null {
     let accepted: AcceptedRecord | null;
     try {
       accepted = this.accepted(identity);
@@ -805,6 +809,7 @@ export class AcceptedInstallations {
     }
     if (
       accepted === null ||
+      samePath(accepted.path, destination) ||
       !samePath(path.dirname(accepted.path), path.dirname(destination))
     ) {
       return null;
@@ -1015,6 +1020,22 @@ export class AcceptedInstallations {
       actual["kind"] === "tree" &&
       !hasUnowned(actual)
     );
+  }
+
+  // The edited folder beside the current one with what it holds, or null. Throws ConcurrentEditError where no copy can
+  // hold all of it.
+  besideCurrent(artifact: Artifact): readonly [string, Image] | null {
+    const where = artifact.editedBeside;
+    if (where === null) {
+      return null;
+    }
+    const held = this.read(artifact, where);
+    if (hasUnowned(held)) {
+      throw new ConcurrentEditError({
+        message: `Unowned tree content preserved: ${where}`,
+      });
+    }
+    return [where, held];
   }
 
   baseline(
@@ -1265,7 +1286,9 @@ export class AcceptedInstallations {
       if (!samePath(accepted.path, artifact.current)) {
         return assessed(
           "changed",
-          "Verify the installation at its new location",
+          this.besideCurrent(artifact) === null
+            ? "Verify the installation at its new location"
+            : "Copy the edited folder to the backup, then write the release beside it",
         );
       }
       if (!this.unchanged(artifact, actual, accepted.image)) {

@@ -66,9 +66,9 @@ build of `codex-aligned` that Claude Code runs a plugin from. An edited build in
 too, until a release brings a new build of that plugin. The sync then leaves the edited one in the checkout, without a
 copy or a notice.
 
-When Claude Code's record doesn't name the plugin, as after an uninstall by hand, the sync looks at the folder that its own
-receipt names, whatever Claude Code called it. When somebody edited that folder, it is copied or blocks the sync as above.
-Otherwise the sync looks at `<version>`.
+When Claude Code's record doesn't name the plugin, as after an uninstall by hand, the sync looks at two folders: `<version>`,
+and the one that its own receipt names, whatever Claude Code called it. Each is copied or blocks the sync as above when it
+holds an edit.
 
 Claude Code deletes a version folder about two weeks after its record stopped naming it, unless a session still uses it.
 An edit in such a folder goes with it, unless a sync copied the folder after that edit.
