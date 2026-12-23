@@ -54,6 +54,7 @@ import {
   read,
   receipt,
   receiptPaths,
+  running,
   releaseSetting,
   reviseKit,
   reviseLoose,
@@ -2799,7 +2800,7 @@ describe("applySync", () => {
               f.warnings.push(line);
             },
             held: f.held,
-            codexProcesses: () => f.codexProcesses,
+            codexProcesses: () => running(f),
           }),
         );
         if (lockPath === undefined) {
