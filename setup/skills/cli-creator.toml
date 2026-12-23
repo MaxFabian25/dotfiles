@@ -2,8 +2,7 @@ public = true
 
 [source]
 local = "skills/cli-creator"
-tree = "sha256:60fb2434622e6d2b94446398226a2f931ca7ae944b1fdf97f3d6a312384f2c68"
-variants = { codex = "codex", claude = "claude" }
+tree = "sha256:a53f4f174ff3b257faa9783453a61c5ea3a314060a386823fcae208093b379dc"
 
 [place]
 claude = false
