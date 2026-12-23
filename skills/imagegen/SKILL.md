@@ -10,16 +10,13 @@ Generate or edit images for the current project (website assets, game assets, UI
 Claude Code has no built-in image tool. This skill generates images two ways:
 
 - **Default — codex CLI bridge (ChatGPT subscription):** shells out to the user's installed `codex` CLI, which runs Codex's built-in image generation on the user's ChatGPT subscription. No `OPENAI_API_KEY`, no per-image API billing. Wrapper: `scripts/imagegen_codex.sh`.
-- **Fallback — OpenAI Image API CLI:** the bundled `scripts/image_gen.mjs` (gpt-image-2), run with Bun. Use when the codex CLI is unavailable, or when the user explicitly wants API/model controls (masks, `generate-batch`, `input_fidelity`, `gpt-image-1.5` true transparency). Requires `OPENAI_API_KEY` and is **billed per image, separately from the ChatGPT subscription**.
-
-Both paths share the same prompt-shaping guidance in `references/prompting.md` and `references/sample-prompts.md`.
+- **Fallback — OpenAI Image API CLI:** the bundled `scripts/image_gen.mjs` (gpt-image-2), run with Bun. It has the API/model controls that the bridge lacks (masks, `generate-batch`, `input_fidelity`, `gpt-image-1.5` true transparency). Requires `OPENAI_API_KEY` and is **billed per image, separately from the ChatGPT subscription**.
 
 ## Rules
 
 - Use the **codex bridge** by default for normal generation and editing.
-- Do not silently switch to the API-key fallback. Switch only when the codex CLI is missing, the user asks for explicit CLI/API/model controls, or a confirmed `gpt-image-1.5` true-transparency request requires it — and tell the user it costs per image via `OPENAI_API_KEY`.
-- For transparent images, prefer the bridge with a flat chroma-key background, then remove the key locally with `scripts/remove_chroma_key.mjs` (see below). Use the API `gpt-image-1.5 --background transparent` path only after the user confirms, because `gpt-image-2` does not support `background=transparent`.
-- Many distinct assets means one bridge call per asset (or one `generate-batch` job in the fallback). `n`/variants is for variations of a single prompt, not for distinct assets.
+- Do not silently switch to the API-key fallback. Switch only when the codex CLI is missing or unavailable, the user asks for explicit CLI/API/model controls, or a confirmed `gpt-image-1.5` true-transparency request requires it — and tell the user it costs per image via `OPENAI_API_KEY`.
+- Ask the user before using the API `gpt-image-1.5 --background transparent` path, unless they already asked for `gpt-image-1.5`, `scripts/image_gen.mjs` or the CLI fallback. Explain that this path is needed because `gpt-image-2` does not support `background=transparent`, and that the default route is the one under [Transparent images](#transparent-images).
 - Never modify `scripts/image_gen.mjs`, which is built from `packages/skills/src/imagegen/scripts/image_gen.ts` in the dotfiles repository. If something is missing, change that source and rebuild with `bun scripts/build-skills.ts imagegen` in that repository.
 
 ## Quick start (codex bridge)
@@ -47,18 +44,16 @@ BRIDGE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/imagegen_cod
 
 The bridge writes the image to `--out`, then **view it with the Read tool** to validate it. It runs `codex exec` headless with `--sandbox workspace-write`; if codex cannot reach the network in that mode, retry with `--sandbox danger-full-access` or use the API fallback. Generation can take a couple of minutes.
 
-## When to use / not use
+## When not to use
 
-Use for: a new image (concept art, product shot, cover, hero); a new image guided by reference images; editing an existing image (inpainting, lighting/weather, background replacement, object removal, compositing, transparent cutout); producing several assets or variants.
-
-Do not use for: extending or matching an existing SVG/vector icon set or logo system in the repo; simple shapes/diagrams/wireframes/icons better done in SVG/HTML/CSS/canvas; a small local edit when the source already exists in an editable native format; any task where the user clearly wants deterministic code-native output.
+Beyond the cases in the description, do not use this skill for a small local edit when the source already exists in an editable native format, or for any task where the user clearly wants deterministic code-native output.
 
 ## Decide intent and strategy
 
 1. **Intent — generate vs edit.** If the user wants to modify an existing image while preserving parts of it, it's an **edit** (`--edit`). If images are only style/composition/mood references, or there are no images, it's a **generate** (optionally `--reference`).
-2. **Strategy — one asset vs many.** One asset → one bridge call. Many distinct assets → one bridge call each. Variants of one prompt → the API fallback's `--n` (1–10), or repeated bridge calls.
+2. **Strategy — one asset vs many.** One asset → one bridge call. Many distinct assets → one bridge call each (or one `generate-batch` job in the fallback). Variants of one prompt → the API fallback's `--n` (1–10), or repeated bridge calls.
 
-Assume a new image unless the user clearly asks to change an existing one. For edits, list invariants explicitly (`change only X; keep Y unchanged`) and save non-destructively (a sibling versioned filename like `hero-v2.png`) unless replacement was requested.
+Assume a new image unless the user clearly asks to change an existing one.
 
 ## Workflow
 
@@ -66,8 +61,8 @@ Assume a new image unless the user clearly asks to change an existing one. For e
 2. Decide intent (generate/edit) and strategy (single/many/variants).
 3. Decide whether output is preview-only or project-bound.
 4. Collect inputs: prompt(s), exact verbatim text, constraints/avoid list, and any input images with their role (reference vs edit target).
-5. Shape the prompt by specificity: if already detailed, normalize it; if generic, add tasteful augmentation only when it materially helps. Use the schema below.
-6. Run the bridge (or fallback). Save project-bound assets into the workspace; keep preview-only output under `output/imagegen/`.
+5. Shape the prompt per [Prompt augmentation](#prompt-augmentation).
+6. Run the bridge (or fallback) and save per the policy below.
 7. View each output with the Read tool and validate: subject, style, composition, text accuracy, invariants/avoid items.
 8. Iterate with one targeted change, then re-check.
 9. Report the final saved path(s), the final prompt(s), and which path (bridge or API fallback) was used.
@@ -77,7 +72,7 @@ Assume a new image unless the user clearly asks to change an existing one. For e
 - If the user names a destination, write there (`--out`).
 - If the asset is project-bound, write it into the workspace and update any consuming code/references.
 - If it's preview-only, keep it under `output/imagegen/`.
-- Do not overwrite an existing asset unless the user asked for replacement; otherwise use a versioned sibling name.
+- Do not overwrite an existing asset unless the user asked for replacement; otherwise use a versioned sibling name like `hero-v2.png`.
 
 ## Transparent images
 
@@ -97,17 +92,16 @@ bun --no-env-file --config=/dev/null "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills
 ```
 
 - Choose a key color unlikely to appear in the subject: default `#00ff00`; use `#ff00ff` for green subjects; avoid `#0000ff` for blue subjects.
-- Validate the result has an alpha channel, transparent corners, plausible coverage, and no key-color fringe. If a thin fringe remains, retry with `--edge-contract 1`; use `--edge-feather 0.25` only for visibly stair-stepped edges on non-shiny subjects.
-- Ask before using the API fallback's true transparency (`gpt-image-1.5 --background transparent --output-format png`, needs `OPENAI_API_KEY`) for complex subjects (hair, fur, feathers, smoke, glass, liquids, translucent/reflective materials, soft shadows) or when local removal fails validation.
+- Validate the result has an alpha channel, transparent corners, plausible coverage, and no key-color fringe. If a thin fringe remains, retry with `--edge-contract 1 --force`; use `--edge-feather 0.25` only for visibly stair-stepped edges on non-shiny subjects.
+- Use soft matte and despill for antialiased edges; hard tolerance-only removal is mainly for flat pixel-art or exact-color fixtures.
+- Offer the API fallback's true transparency (`gpt-image-1.5 --background transparent --output-format png`), under the asking rule in [Rules](#rules), for complex subjects (hair, fur, feathers, smoke, glass, liquids, translucent/reflective materials, soft shadows), when local removal fails validation, or when the user asks for true/native transparency.
 - `remove_chroma_key.mjs` and the API fallback need only Bun: each bundle carries its own image code and HTTP client, so there is nothing to install.
 
 ## Prompt augmentation
 
 Reformat user prompts into a structured, production-oriented spec without blindly adding detail. Use only the lines that help.
 
-- If the prompt is already specific, preserve that specificity and only normalize/structure it.
-- If the prompt is generic, you may add composition/framing hints, polish/intended-use hints, practical layout guidance, and reasonable scene concreteness.
-- Do not invent extra characters/objects, brand names, slogans, palettes, or narrative beats that are not implied.
+The [specificity policy](references/prompting.md#specificity-policy) says when to add detail and what not to invent; brand names that the request does not imply count as invented too.
 
 ### Shared prompt schema
 
@@ -128,7 +122,7 @@ Constraints: <must keep/must avoid>
 Avoid: <negative constraints>
 ```
 
-For edits, list invariants every iteration. Quote exact text verbatim and specify typography + placement; for tricky words, spell them letter-by-letter. If a critical detail blocks success, ask; otherwise proceed.
+For edits, list invariants (`change only X; keep Y unchanged`) every iteration. Quote exact text verbatim and specify typography + placement; for tricky words, spell them letter-by-letter. If a critical detail blocks success, ask; otherwise proceed.
 
 ### Use-case taxonomy (slugs)
 
@@ -138,7 +132,7 @@ Edit: `text-localization`, `identity-preserve`, `precise-object-edit`, `lighting
 
 ## API fallback (OpenAI Image API)
 
-Only when the bridge is unavailable or explicit CLI/API/model control is needed. Billed per image via `OPENAI_API_KEY`.
+[Rules](#rules) says when to use it.
 
 ```bash
 IMAGE_GEN="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/image_gen.mjs"
@@ -149,10 +143,9 @@ bun --no-env-file --config=/dev/null "$IMAGE_GEN" edit --image in.png --prompt "
 bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate-batch --input jobs.jsonl --out-dir output/imagegen/
 ```
 
-`--config=/dev/null` keeps Bun from running a `bunfig.toml` preload from the current folder. On Windows, write `--config=NUL`, because Bun there refuses `/dev/null`.
+`--no-env-file` keeps Bun from loading a `.env` file from the current folder, so set `OPENAI_API_KEY` in the environment. `--config=/dev/null` keeps Bun from running a `bunfig.toml` preload from the current folder. On Windows, write `--config=NUL`, because Bun there refuses `/dev/null`, and pass the installed script's path.
 
-- Defaults to `gpt-image-2`; `quality` is `low|medium|high|auto`; sizes follow gpt-image-2 constraints (max edge ≤ 3840px, edges multiples of 16, ratio ≤ 3:1, 655,360–8,294,400 px). `--dry-run` prints the request.
-- `gpt-image-2` always uses high input fidelity (do not set `input_fidelity`) and does not support `background=transparent` — that needs `gpt-image-1.5`.
+- Defaults to `gpt-image-2`; `--dry-run` prints the request. The other defaults are in [the CLI reference](references/cli.md#defaults), and the sizes, quality values and input fidelity that each model accepts are in [the API reference](references/image-api.md#model-summary).
 - If `OPENAI_API_KEY` is missing: create a key at https://platform.openai.com/api-keys and set it as an env var. Never ask the user to paste the full key in chat.
 
 ## Reference map
@@ -161,8 +154,4 @@ bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate-batch --input jobs.js
 - `references/sample-prompts.md` — copy/paste prompt recipes by asset type (website, game, wireframe, logo, etc.).
 - `references/cli.md` — the API fallback CLI (`scripts/image_gen.mjs`) usage and examples.
 - `references/image-api.md` — API/CLI parameter reference for the fallback.
-- `scripts/imagegen_codex.sh` — codex CLI bridge (default path; ChatGPT subscription).
-- `scripts/image_gen.mjs` — API fallback implementation (do not modify).
 - `scripts/remove_chroma_key.mjs` — local chroma-key → alpha helper for transparent images.
-
-Until 30 November 2026 the two helpers were `scripts/image_gen.py` and `scripts/remove_chroma_key.py`, run with Python, the openai package and Pillow. The Bun bundles keep their flags, printed lines and exit statuses, and `--help` and usage errors name the `.mjs` file. A resized copy (`--downscale-max-dim`) can differ from Pillow's by a few levels per channel, because Bun's Lanczos filter and its WebP and JPEG encoders are not Pillow's.

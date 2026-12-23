@@ -99,7 +99,8 @@ When finished, output exactly one line: SAVED $OUT_ABS"
 LAST_MSG="$(mktemp -t imagegen_codex_last.XXXXXX)"
 CMD=(codex exec --cd "$OUTDIR" --skip-git-repo-check -s "$SANDBOX" -o "$LAST_MSG")
 [ -n "$MODEL" ] && CMD+=(-m "$MODEL")
-CMD+=(${IMG_FLAGS[@]+"${IMG_FLAGS[@]}"} "$INSTRUCTION")
+# `-i` takes every value up to the next flag, so `--` keeps the instruction from being read as an image.
+CMD+=(${IMG_FLAGS[@]+"${IMG_FLAGS[@]}"} -- "$INSTRUCTION")
 
 if [ "$DRY" = "true" ]; then
   printf 'Would run (cwd=%s):\n' "$OUTDIR"

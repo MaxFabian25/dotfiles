@@ -1,6 +1,6 @@
 # Image API quick reference
 
-This file is for the fallback CLI mode only. Use it when the user explicitly asks to use `scripts/image_gen.mjs` / CLI / API / model controls, or after the user explicitly confirms that a transparent-output request should use the `gpt-image-1.5` true-transparency fallback path.
+This file is for the fallback CLI mode only. [Rules](../SKILL.md#rules) in `SKILL.md` says when to use it.
 
 These parameters describe the Image API and bundled CLI fallback surface. Do not assume they are normal arguments on the codex CLI bridge.
 
@@ -54,7 +54,7 @@ Square images are typically fastest to generate. For 4K-style output, use `3840x
 - `background`: output transparency behavior (`transparent`, `opaque`, or `auto`) for generated output; this is not the same thing as the prompt's visual scene/backdrop
 - `output_format`: `png` (default), `jpeg`, `webp`
 - `output_compression`: 0-100 (jpeg/webp only)
-- `moderation`: `auto` (default) or `low`
+- `moderation`: `auto` (default) or `low`; the bundled CLI fails when it is set for an edit
 
 ## Edit-specific parameters
 - `image`: one or more input images. For GPT Image models, you can provide up to 16 images.
@@ -68,9 +68,7 @@ Model-specific note for `input_fidelity`:
 
 ## Transparent backgrounds
 
-`gpt-image-2` does not currently support the Image API `background=transparent` parameter. The skill's default transparent-image path is the codex CLI bridge with a flat chroma-key background, followed by local alpha extraction with `bun --no-env-file --config=/dev/null "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/remove_chroma_key.mjs"`. On native Windows, use `--config=NUL` and pass the installed script's path.
-
-Use CLI `gpt-image-1.5` with `background=transparent` and a transparent-capable output format such as `png` or `webp` only after the user explicitly confirms that fallback, unless they already requested `gpt-image-1.5`, `scripts/image_gen.mjs`, or CLI fallback. If the user asks for true/native transparency, the subject is too complex for clean chroma-key removal, or local background removal fails validation, explain the tradeoff and ask before switching.
+`gpt-image-2` does not currently support the Image API `background=transparent` parameter. CLI `gpt-image-1.5` does, with a transparent-capable output format such as `png` or `webp`. [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` gives the skill's default route and says when to offer this fallback.
 
 ## Output
 - `data[]` list with `b64_json` per image

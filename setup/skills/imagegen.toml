@@ -2,7 +2,7 @@ public = true
 
 [source]
 local = "skills/imagegen"
-tree = "sha256:e34b03d598c179a6bef771f853776ef61ea2ae82941d6cb47f4b6686513ad8a5"
+tree = "sha256:5eb25586bd9d1be28e1887694f2b597599ebdcb96a77b1041304edde0d3a642d"
 
 [place]
 claude = false
