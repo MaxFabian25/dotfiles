@@ -39,7 +39,7 @@ Write commands should perform one named action each, accept the narrowest stable
 
 Read enough of the source to establish the behavior the requested commands rely on, then implement them and document setup, usage, and installation.
 
-Install the CLI on PATH. From another repo or `/tmp`, run `command -v <tool-name>`, `<tool-name> --help`, and a representative installed command using a fixture, local input, dry run, or authorized read. This must exercise actual behavior outside the source folder and without `cargo run` or a package-manager wrapper, including access to its runtime, fixtures, and packaged files when required.
+Install the CLI on PATH. From another repo or `/tmp`, run `command -v <tool-name>`, `<tool-name> --help`, and a representative installed command using a fixture, local input, dry run, or authorized read. This must exercise actual behavior outside the source folder and without `blood run` or a package-manager wrapper, including access to its runtime, fixtures, and packaged files when required.
 
 Run the relevant formatter and build or type checks for the chosen runtime. Test custom behavior that can fail, such as transformation rules, request construction, pagination, or error handling. Choose checks for the implemented behavior and its risks; avoid a fixed inventory of tests for commands or modes the tool does not need.
 
