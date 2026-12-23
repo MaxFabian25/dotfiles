@@ -1093,6 +1093,35 @@ export class TomlDocument {
     this.tableAt(tablePath)[leaf] = plainValue(value);
   }
 
+  // Puts texts at the front of a list, where no comment of the list is in the way. A missing list is created.
+  addToList(path: ReadonlyArray<string>, values: ReadonlyArray<string>): void {
+    const tablePath = path.slice(0, -1);
+    const leaf = must(path.at(-1), "an empty key path");
+    const pair =
+      this.bodyOf(tablePath)?.find(
+        (e): e is Pair => e.kind === "pair" && samePath(e.key, [leaf]),
+      ) ?? this.dottedPair(path);
+    const present = path.reduce<unknown>(
+      (at, key) => (isTable(at) ? at[key] : undefined),
+      this.expected,
+    );
+    if (present === undefined) {
+      this.set(path, values);
+      return;
+    }
+    if (pair === undefined) {
+      return refuse(`${path.join(".")} is in an inline table`);
+    }
+    if (!Array.isArray(present) || !pair.valueRaw.startsWith("[")) {
+      return refuse(`${path.join(".")} is not a list`);
+    }
+    const kept: ReadonlyArray<unknown> = present;
+    const rest = pair.valueRaw.slice(1);
+    const comma = kept.length === 0 ? "" : /^\s/u.test(rest) ? "," : ", ";
+    pair.valueRaw = `[${values.map(renderValue).join(", ")}${comma}${rest}`;
+    this.ensureExpectedTable(tablePath)[leaf] = [...values, ...kept];
+  }
+
   // del table[key] for a value on a line of its table, or for a table that has a header of its own.
   delete(path: ReadonlyArray<string>): void {
     if (this.tableSection(path) !== undefined) {
