@@ -75,13 +75,14 @@ linux(
 for arg; do case "$arg" in --setenv=HOME=*) home="\${arg#--setenv=HOME=}";; esac; done
 echo "$*" > '${root}/chrome-args'
 sleep 60 >/dev/null 2>&1 & echo $! > '${root}/chrome-pid'
-ln -s "host-$!" "$home/.config/google-chrome/SingletonLock"
+ln -sfn "host-$!" "$home/.config/google-chrome/SingletonLock"
 echo 9222 > "$home/.config/google-chrome/DevToolsActivePort"
+cp "$home/.config/google-chrome/Local State" '${root}/local-state'
 `,
     );
     write(
       path.join(bin, "systemctl"),
-      `#!/bin/sh\necho "$*" > '${root}/stopped'\nkill "$(cat '${root}/chrome-pid')"\n`,
+      `#!/bin/sh\necho "$*" >> '${root}/stopped'\nkill "$(cat '${root}/chrome-pid')"\n`,
     );
     write(path.join(bin, "mise"), `#!/bin/sh\necho '${bin}/agent-browser'\n`);
     write(path.join(bin, "agent-browser"), "#!/bin/sh\n");
@@ -96,6 +97,19 @@ echo 9222 > "$home/.config/google-chrome/DevToolsActivePort"
       `const [op, ...rest] = process.argv.slice(2);
 require("node:fs").appendFileSync(${JSON.stringify(path.join(root, "calls"))}, [op, ...rest, process.env.HOME].join(" ") + "\\n");
 if (op === "attach" && rest.at(-1)?.endsWith("-2")) { console.log("Chrome refused"); process.exit(3); }
+if (rest[0]?.startsWith("--direct=")) process.exit(6);
+`,
+      0o644,
+    );
+    write(path.join(scripts, "atspi_do.ts"), "", 0o644);
+    // Off after each single attach but the third, and on while the second of two sessions is still open.
+    write(
+      path.join(scripts, "remote_debugging.ts"),
+      `const fs = require("node:fs"); const calls = ${JSON.stringify(path.join(root, "calls"))};
+const lines = fs.readFileSync(calls, "utf8").trim().split("\\n");
+if (lines.at(-1).includes("-3 ")) { console.log("still on"); process.exit(1); }
+const closed = (name) => lines.filter((line) => line.startsWith("close ") && line.includes(name)).length;
+process.exit(closed("-first ") > closed("-second ") ? 3 : 0);
 `,
       0o644,
     );
@@ -114,19 +128,43 @@ if (op === "attach" && rest.at(-1)?.endsWith("-2")) { console.log("Chrome refuse
     });
     expect(done).toEqual({
       status: 1,
-      out: "attach 1: ok\nattach 2: FAILED (3)\nChrome refused\n\nattach 3: ok\n2 of 3 attached\n",
+      out:
+        "attach 1: ok, remote debugging off\nChrome refused\n\nattach 2: FAILED (3)\n" +
+        "still on\n\nattach 3: FAILED, remote debugging not off (1)\n" +
+        "two sessions: ok, on until the second closed, then off\ntwo closes at once: ok, off\n" +
+        "a Cancel, first try: ok, the attach exits 6\n1 of 3 attached and switched off\n",
       err: "",
     });
     const home = path.join(root, ".local/state", tag);
-    const pid = fs.readFileSync(path.join(root, "chrome-pid"), "utf8").trim();
-    expect(fs.readFileSync(path.join(root, "calls"), "utf8")).toBe(
-      [1, 2, 3]
-        .flatMap((cycle) => [
-          `attach --approve=${pid} ${tag}-${String(cycle)} ${home}`,
-          `close ${tag}-${String(cycle)} ${home}`,
-        ])
-        .join("\n") + "\n",
+    const calls = fs
+      .readFileSync(path.join(root, "calls"), "utf8")
+      .replaceAll(/--approve=\d+/g, "--approve=PID")
+      .trimEnd()
+      .split("\n");
+    expect(calls.pop()).toBe(
+      `attach --direct=${home}/.config/google-chrome ${tag}-first ${home}`,
     );
+    calls.push(...calls.splice(-2).sort()); // the two closes at once, in either order
+    expect(calls).toEqual(
+      [
+        ...["1", "2", "3"].flatMap((cycle) => [
+          ["attach", cycle],
+          ["close", cycle],
+        ]),
+        ...["in order", "together"].flatMap(() => [
+          ["attach", "first"],
+          ["attach", "second"],
+          ["close", "first"],
+          ["close", "second"],
+        ]),
+      ].map(
+        ([op, name]) =>
+          `${op ?? ""} ${op === "attach" ? "--approve=PID " : ""}${tag}-${name ?? ""} ${home}`,
+      ),
+    );
+    expect(
+      JSON.parse(fs.readFileSync(path.join(root, "local-state"), "utf8")),
+    ).toEqual({ devtools: { remote_debugging: { "user-enabled": true } } });
     expect(fs.readFileSync(path.join(root, "chrome-args"), "utf8")).toBe(
       `--user --unit=${tag} --collect --quiet --setenv=HOME=${home} --setenv=XDG_CONFIG_HOME=${home}/.config ` +
         `--setenv=XDG_CACHE_HOME=${home}/.cache /usr/bin/env -u WAYLAND_DISPLAY DISPLAY=:5 ACCESSIBILITY_ENABLED=1 ` +
@@ -134,7 +172,7 @@ if (op === "attach" && rest.at(-1)?.endsWith("-2")) { console.log("Chrome refuse
         "--no-default-browser-check about:blank\n",
     );
     expect(fs.readFileSync(path.join(root, "stopped"), "utf8")).toBe(
-      `--user stop ${tag}\n`,
+      `--user stop ${tag}\n`.repeat(7),
     );
     expect(fs.existsSync(home)).toBe(false);
     expect(fs.readdirSync(path.join(runtime, "agent-browser"))).toEqual([]);

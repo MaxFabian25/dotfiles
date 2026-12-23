@@ -115,14 +115,16 @@ copies are not affected.
 ### Old Codex plugin folders
 
 A Codex session lists its skills by path and opens each file when it needs it. On Linux and macOS, a sync keeps those
-paths readable when it runs `codex plugin add` or replaces a copy in an account home. It first copies each version folder
-of the plugin to `~/.codex/dotfiles/old-plugins`. Once the new version is in place, it puts a link to the copy at each
-path that is gone. Codex loads versions from folders alone, so a new session gets the new version even when the old name
-sorts higher. The [decision record](../../docs/adr/0002-new-version-folder-per-build.md) holds the probe.
+paths readable when it runs `codex plugin add` or replaces a copy in an account home. If Codex runs, it first copies each
+version folder of the plugin to `~/.codex/dotfiles/old-plugins`. Once the new version is in place, it puts a link to the
+copy at each path that is gone. Codex loads versions from folders alone, so a new session gets the new version even when
+the old name sorts higher. The [decision record](../../docs/adr/0002-new-version-folder-per-build.md) holds the probe.
 
 With each copy the sync records the Codex processes that run at that moment, by PID and start time. A later
 `sync --apply` removes the link and the copy when none of them runs any more. The desktop app or an app server that stays
-open therefore holds its copies until it is closed. A session resumed in a new process gets a new list from Codex.
+open therefore holds its copies until it is closed. From the third day, each `sync --apply` prints the size of the copies
+and the processes that hold them. A session resumed in a new process gets a new list from Codex. An edit made through an
+old path goes into the copy and is deleted with it, without a backup.
 
 If an update is killed after Codex deleted a folder, the path stays empty until the next `sync --apply` has made its plan
 and puts the link there. When the processes can't be listed, or a folder can't be copied, the update goes on and the sync

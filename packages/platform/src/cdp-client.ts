@@ -239,7 +239,7 @@ const connect = (wsUrl: string, options: CdpSessionOptions | undefined) => {
 export class CdpClient extends Context.Service<
   CdpClient,
   {
-    // Opens a session that lasts until the scope closes.
+    // Opens a session that lasts until the scope closes. An interrupt ends the wait for it to open.
     readonly openSession: (
       wsUrl: string,
       options?: CdpSessionOptions,
@@ -258,6 +258,7 @@ export class CdpClient extends Context.Service<
         Effect.acquireRelease(
           connect(wsUrl, options),
           (session) => session.close,
+          { interruptible: true },
         ),
       withSession: (wsUrl, use, options) =>
         Effect.acquireUseRelease(

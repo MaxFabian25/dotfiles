@@ -174,7 +174,7 @@ describe.skipIf(process.platform === "win32")("programs", () => {
 
   test("a copy that names no version is reported only when nothing else from its folder names one", async () => {
     const device = olderUv();
-    device.script("old/demo-uvx", "exit 2");
+    device.script("old/demo-uvx", "echo demo-uvx 9.9.9; exit 2");
     device.login(["old"]);
     expect((await device.find()).programs).toEqual([
       expect.stringMatching(/demo-uv 0\.13\.6 .*\/demo-uv$/u),
@@ -185,7 +185,7 @@ describe.skipIf(process.platform === "win32")("programs", () => {
     ]);
   });
 
-  test("copies that name no version raise nothing when they are the same file, and stderr counts", async () => {
+  test("copies that name no version raise nothing only when they are the same file, and stderr counts", async () => {
     const device = new Device();
     for (const folder of ["chosen", "copy"]) {
       device.script(`${folder}/demo-gofmt`, "exit 2");
@@ -193,10 +193,32 @@ describe.skipIf(process.platform === "win32")("programs", () => {
     device.chose(["chosen"]);
     device.login(["copy"]);
     expect(await device.find()).toEqual(NONE);
+    device.script("copy/demo-gofmt", "exit 3");
+    expect((await device.find()).programs).toEqual([
+      expect.stringMatching(
+        /demo-gofmt \(version unknown\) .* is \(version unknown\) at/u,
+      ),
+    ]);
     device.script("chosen/demo-gofmt", "echo demo 1.27.5 >&2");
     device.script("copy/demo-gofmt", "echo demo 1.26.0 >&2");
     expect((await device.find()).programs).toEqual([
       expect.stringMatching(/demo-gofmt 1\.26\.0 .* is 1\.27\.5 at/u),
+    ]);
+  });
+
+  test("the chosen copy is asked with mise's folders first, where it finds its own helpers", async () => {
+    const device = new Device();
+    for (const [folder, version] of [
+      ["chosen", "2.0.0"],
+      ["old", "1.0.0"],
+    ] as const) {
+      device.script(`${folder}/demo-cli`, "demo-engine");
+      device.script(`${folder}/demo-engine`, `echo ${version}`);
+    }
+    device.chose(["chosen"]);
+    device.login(["old"]);
+    expect((await device.find()).programs).toEqual([
+      expect.stringMatching(/demo-cli 1\.0\.0 from .* is 2\.0\.0 at/u),
     ]);
   });
 
@@ -214,7 +236,7 @@ describe.skipIf(process.platform === "win32")("programs", () => {
     }
   });
 
-  test("of two copies of a Docker plugin only the first working one is Docker's", async () => {
+  test("of two copies of a Docker plugin only the first is Docker's, also when it can't be run", async () => {
     const device = new Device();
     const chosen = device.script("chosen/docker-compose", "echo v5.8.1");
     device.chose(["chosen"]);
@@ -230,6 +252,15 @@ describe.skipIf(process.platform === "win32")("programs", () => {
     fs.rmSync(device.at("extra/docker-compose"));
     device.write("extra/docker-compose", "not a program");
     expect((await device.find()).programs).toEqual([
+      `Docker takes its plugin ${device.at("extra/docker-compose")} first, but can't run it. The chosen copy is ${chosen}`,
+    ]);
+    fs.rmSync(device.at("extra/docker-compose"));
+    // Docker passes over a link that leads nowhere.
+    device.link("extra/docker-compose", device.at("gone"));
+    expect((await device.find()).programs).toEqual([
+      expect.stringMatching(
+        /extra\/docker-compose leads to .*, which is gone/u,
+      ),
       expect.stringContaining(`docker-compose 5.5.1 from ${device.at(own)}`),
     ]);
     fs.rmSync(device.at("extra/docker-compose"));
@@ -368,6 +399,13 @@ describe.skipIf(process.platform === "win32")("the login shell", () => {
     device.login(["old"]);
     device.script("bin/mise", "echo bad config >&2; exit 1");
     expect((await device.find()).unchecked).toEqual(["mise env: bad config"]);
+    device.script(
+      "bin/mise",
+      'cat "$HOME/mise-env.json"; echo half an answer >&2; exit 1',
+    );
+    expect((await device.find()).unchecked).toEqual([
+      "mise env: half an answer",
+    ]);
     fs.rmSync(device.at("bin/mise"));
     device.write(
       ".profile",

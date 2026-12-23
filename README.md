@@ -337,8 +337,8 @@ After the home files, a Linux or macOS pull points the `cua-driver` MCP server o
 `wrapper = true` and that wrapper is there, and back at the driver otherwise. Each host registers the server by hand, so
 the pull owns only its command and `CUA_DRIVER_BIN`. In Codex's `disabled_tools` it also adds the names of
 `cua_browser_tools` from the private `config/mcp-tool-filters/filters.json`, and it removes none. It saves each file under
-`~/.local/state/dotfiles/mcp-server-backups/` before its first change. A server in another shape, or a file a Claude
-process holds locked, stays as it is: the pull prints `MCP server left as it is` and exits 1. Without `--apply` it prints
+`~/.local/state/dotfiles/mcp-server-backups/` before its first change. A server in another shape keeps its command, and a file
+a Claude process holds locked stays as it is: the pull prints `MCP server left as it is` and exits 1. Without `--apply` it prints
 `MCP server to point` or `MCP server to hide` and exits 1. A pull writes the whole `cua-driver` entry of OpenCode and Antigravity: on Linux and
 macOS the wrapper once it is there, and on Windows the driver itself.
 
@@ -351,8 +351,10 @@ change the pull's exit code.
 - **`Not what the release chose: a new login shell runs …`** names a program whose version differs from the one in
   `~/.config/mise/config.toml`, with both versions and both paths. The pull starts the account's login shell once, takes
   its `PATH`, and asks a program for its version only where the path alone doesn't settle it. An order that only
-  interactive startup files set stays unseen.
-- **`Docker runs …`** says the same about the copy of a plugin that Docker takes first, and
+  interactive startup files set stays unseen, and so does a shell that inherits its `PATH` from a program that already
+  runs: it can find another version until that program restarts.
+- **`Docker runs …`** says the same about the copy of a plugin that Docker takes first.
+  **`Docker takes its plugin … first, but can't run it`** means that Docker doesn't look for a second copy, and
   **`Docker's plugin … leads to …`** names a link whose target is gone. The pull looks in `~/.docker/cli-plugins` and
   in the folders that `cliPluginsExtraDirs` in `~/.docker/config.json` names. Link a plugin to mise's shim, which follows
   the chosen version.
@@ -366,6 +368,14 @@ When another copy comes first on purpose, turn mise's copy off on that device. P
 # ~/.config/mise/config.local.toml
 [settings]
 disable_tools = ["docker-compose"]
+```
+
+Each `mise install` makes the selected Rust rustup's default. To keep a default of your own, name the version in the
+same file as plain text. mise then leaves the default alone, and you move this version yourself:
+
+```toml
+[tools]
+rust = "1.100.1"
 ```
 
 ### Check the skills after a pull

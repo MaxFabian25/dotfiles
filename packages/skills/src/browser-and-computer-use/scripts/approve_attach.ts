@@ -18,14 +18,14 @@ Chrome asks "Allow remote debugging?" for each new DevTools connection. This scr
 already on screen, starts COMMAND, and presses each Allow button that appears while COMMAND runs, through AT-SPI
 on the session's accessibility bus. Chrome ignores a press that lands as the prompt appears, so it presses again
 while the prompt stays. It never presses a prompt that was there before it started, because that one belongs to
-another connection. It exits with COMMAND's status.
+another connection. It exits with COMMAND's status. A stop signal or Ctrl+C goes on to COMMAND, which cleans up.
 
   bun --no-env-file --config=/dev/null approve_attach.mjs --pid CHROME_PID -- bun --no-env-file --config=/dev/null ab_session.mjs attach NAME
 
-\`ab_session.mjs attach --approve NAME\` runs exactly that. Use it only after the user said yes to attaching in this
-task. CHROME_PID is Chrome's browser process, the one
-without --type= in its arguments. --max caps the presses, and a prompt left over from a failed attempt stays on
-screen until someone cancels it. For Linux, WSLg's display :0 included.
+\`ab_session.mjs attach --approve NAME\` runs its attach this way. Use it only after the user said yes to attaching in
+this task. CHROME_PID is Chrome's browser process, the one without --type= in its arguments. --max caps the prompts
+it presses, so give it the number that COMMAND raises: 1 for one connection. A prompt left over from a failed attempt
+stays on screen until someone cancels it. For Linux, WSLg's display :0 included.
 
 Chrome joins the accessibility bus only when, as it started, ACCESSIBILITY_ENABLED=1 was in its environment or
 the desktop's AT-SPI switch (org.a11y.Status IsEnabled) was on, and it shows what is in its windows only when
@@ -237,6 +237,47 @@ const unkey = (text: string): Node => {
 const signalNumber = (signal: NodeJS.Signals | number) =>
   typeof signal === "number" ? signal : (os.constants.signals[signal] ?? 1);
 
+// Starts the command with this process's streams. A stop signal goes on to it, because the command cleans up after
+// itself, and this run ends when it does.
+export const startCommand = (
+  command: ReadonlyArray<string>,
+  environment: Readonly<Record<string, string | undefined>>,
+) =>
+  Effect.try({
+    try: (): Process => {
+      // Listening comes first, so that no stop can end this process and leave the command running.
+      let child: Bun.Subprocess | undefined;
+      let early: NodeJS.Signals | undefined;
+      for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) {
+        process.on(signal, () => {
+          early = signal;
+          child?.kill(signal);
+        });
+      }
+      const started = Bun.spawn([...command], {
+        env: environment,
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      });
+      child = started;
+      if (early !== undefined) {
+        started.kill(early);
+      }
+      return {
+        poll: Effect.sync(() =>
+          started.signalCode !== null
+            ? -signalNumber(started.signalCode)
+            : (started.exitCode ?? undefined),
+        ),
+      };
+    },
+    catch: (error) =>
+      new StartError({
+        message: `cannot run ${command[0] ?? ""}: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+  });
+
 export const main = (
   argv: ReadonlyArray<string>,
   environment: Readonly<Record<string, string | undefined>>,
@@ -288,28 +329,7 @@ export const main = (
             Effect.catchTag("DBusErrorReply", () => Effect.succeed(false)),
           );
         // A broken bus stops at the first read of the buttons, before the command starts.
-        const start = Effect.map(
-          Effect.try({
-            try: () =>
-              Bun.spawn([...command], {
-                env: environment,
-                stdin: "inherit",
-                stdout: "inherit",
-                stderr: "inherit",
-              }),
-            catch: (error) =>
-              new StartError({
-                message: `cannot run ${command[0] ?? ""}: ${error instanceof Error ? error.message : String(error)}`,
-              }),
-          }),
-          (child): Process => ({
-            poll: Effect.sync(() =>
-              child.signalCode !== null
-                ? -signalNumber(child.signalCode)
-                : (child.exitCode ?? undefined),
-            ),
-          }),
-        );
+        const start = startCommand(command, environment);
         const status = yield* approve(start, buttons, press, limit, say);
         return ((status % 256) + 256) % 256;
       }).pipe(Effect.scoped),

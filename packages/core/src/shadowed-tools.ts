@@ -314,7 +314,7 @@ const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
       copies.push(copy);
     }
   }
-  // Docker takes the first working copy of a plugin, so a later one is unused.
+  // Docker takes the first copy of a plugin that exists, also when it can't run it, so a later one is unused.
   const taken = new Set<string>();
   for (const folder of docker.folders) {
     for (const name of namesIn(folder)) {
@@ -338,9 +338,15 @@ const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
               unchecked.push(`Docker's plugin ${runs}: ${message}`),
           }),
         );
-      } else if (which(runs) !== null && !taken.has(name)) {
+      } else if (!taken.has(name)) {
         taken.add(name);
-        if (![realPath(mise), realPath(chosen)].includes(realPath(runs))) {
+        if (which(runs) === null) {
+          programs.push(
+            `Docker takes its plugin ${shown(runs)} first, but can't run it. The chosen copy is ${chosen}`,
+          );
+        } else if (
+          ![realPath(mise), realPath(chosen)].includes(realPath(runs))
+        ) {
           copies.push({ name, runs, chosen, by: "Docker" });
         }
       }

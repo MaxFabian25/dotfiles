@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { CdpClient } from "@dotfiles/platform";
 import { Effect, Layer, Predicate } from "effect";
 import { recordingStdio } from "../src/lib/cli.ts";
+import { Processes } from "../src/lib/processes.ts";
+import { LISTS_SOCKETS, standInChrome } from "./stand-in-chrome.ts";
 import { main } from "../src/browser-and-computer-use/scripts/cdp_insert_text.ts";
 
 interface Page {
@@ -82,6 +84,8 @@ let chrome: ReturnType<typeof fakeChrome> | undefined;
 
 beforeEach(() => {
   profile = fs.mkdtempSync(path.join(os.tmpdir(), "cdp-insert-"));
+  // A Chrome that was never switched on.
+  fs.writeFileSync(path.join(profile, "Local State"), "{}");
 });
 
 afterEach(async () => {
@@ -115,7 +119,11 @@ const insert = (
         ...extra,
       ],
       Effect.succeed(stdin),
-    ).pipe(Effect.provide(Layer.merge(stdio.layer, CdpClient.layer))),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(stdio.layer, CdpClient.layer, Processes.layer),
+      ),
+    ),
   ).then((code) => ({
     code,
     out: stdio.text("out"),
@@ -132,7 +140,7 @@ test("puts the text in the one field and says only that it holds it", async () =
   expect(run).toMatchObject({
     code: 0,
     out: "field: focused\nfield holds the text: True\n",
-    err: "",
+    err: "cdp_insert_text: remote debugging is off: it was off already\n",
   });
   expect(run.out).not.toContain("s3cret");
   const methods = run.received.map((message) => [
@@ -197,6 +205,58 @@ test("exits 2 when the field does not hold the text afterwards", async () => {
   });
 });
 
+test.skipIf(!LISTS_SOCKETS)(
+  "switches remote debugging off at the end, also when the text did not go in",
+  async () => {
+    const folder = path.join(profile, "stand-in");
+    const standIn = standInChrome(folder);
+    const stdio = recordingStdio();
+    const code = await Effect.runPromise(
+      main(
+        [
+          "--url-prefix",
+          "https://example.com/",
+          "--field",
+          "x",
+          "--profile",
+          folder,
+        ],
+        Effect.succeed("text"),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(stdio.layer, CdpClient.layer, Processes.layer),
+        ),
+      ),
+    );
+    expect([code, stdio.text("out")]).toEqual([
+      1,
+      "tabs matching the prefix: 0\n",
+    ]);
+    expect(stdio.text("err")).toBe(
+      "cdp_insert_text: remote debugging is off: read back as off, and the port refuses connections\n",
+    );
+    expect(standIn.savedOn()).toBe(false);
+  },
+);
+
+test("exits 5 when the text is in and the setting could not be read back as off", async () => {
+  fs.writeFileSync(path.join(profile, "Local State"), "{");
+  const run = await insert(
+    { targets: [TAB], focus: "focused", keeps: true },
+    "x",
+  );
+  expect(run.code).toBe(5);
+  expect(run.out).toEndWith("field holds the text: True\n");
+  expect(run.err).toContain("remote debugging is STILL ON: ");
+  fs.rmSync(path.join(profile, "Local State"));
+  const nothingRead = await insert(
+    { targets: [TAB], focus: "focused", keeps: true },
+    "x",
+  );
+  expect(nothingRead.code).toBe(5);
+  expect(nothingRead.err).toContain("remote debugging may still be on: ");
+});
+
 test("needs text on standard input", async () => {
   const run = await insert(
     { targets: [TAB], focus: "focused", keeps: true },
@@ -214,7 +274,9 @@ test("needs --url-prefix and --field", async () => {
   const stdio = recordingStdio();
   const code = await Effect.runPromise(
     main(["--profile", profile], Effect.succeed("x")).pipe(
-      Effect.provide(Layer.merge(stdio.layer, CdpClient.layer)),
+      Effect.provide(
+        Layer.mergeAll(stdio.layer, CdpClient.layer, Processes.layer),
+      ),
     ),
   );
   expect(code).toBe(2);
@@ -228,7 +290,9 @@ test("wraps its help as Python's argparse did", async () => {
   const stdio = recordingStdio();
   const code = await Effect.runPromise(
     main(["--help"], Effect.succeed("")).pipe(
-      Effect.provide(Layer.merge(stdio.layer, CdpClient.layer)),
+      Effect.provide(
+        Layer.mergeAll(stdio.layer, CdpClient.layer, Processes.layer),
+      ),
     ),
   );
   expect(code).toBe(0);
@@ -259,7 +323,11 @@ const runAt = (port: string, wait = "180") => {
         wait,
       ],
       Effect.succeed("x"),
-    ).pipe(Effect.provide(Layer.merge(stdio.layer, CdpClient.layer))),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(stdio.layer, CdpClient.layer, Processes.layer),
+      ),
+    ),
   ).then((code) => ({ code, err: stdio.text("err") }));
 };
 
@@ -283,7 +351,13 @@ test("says why it could not connect", async () => {
       ],
       Effect.succeed("x"),
     ).pipe(
-      Effect.provide(Layer.merge(recordingStdio().layer, CdpClient.layer)),
+      Effect.provide(
+        Layer.mergeAll(
+          recordingStdio().layer,
+          CdpClient.layer,
+          Processes.layer,
+        ),
+      ),
     ),
   );
   expect(missing).toBe(1);

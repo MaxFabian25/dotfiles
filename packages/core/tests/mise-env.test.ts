@@ -339,6 +339,115 @@ describe("MiseEnvironmentTests", () => {
     }
   });
 
+  // rustup's own programs run its default version wherever RUSTUP_TOOLCHAIN is not set.
+  test.skipIf(MISE === null || process.platform === "win32")(
+    "the selected Rust becomes rustup's default when it is installed, and again when it already was",
+    () => {
+      if (MISE === null) {
+        return;
+      }
+      const parsed = Bun.TOML.parse(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "config", "mise", "config.toml"),
+          "utf8",
+        ),
+      );
+      if (
+        !isPlainRecord(parsed) ||
+        !isPlainRecord(parsed["tools"]) ||
+        !isPlainRecord(parsed["tools"]["rust"])
+      ) {
+        throw new Error("config/mise/config.toml must give rust as a table");
+      }
+      const { rust } = parsed["tools"];
+      const folder = makeTempDir("dotfiles-mise-rust-");
+      try {
+        const home = fs.realpathSync(folder);
+        const config = path.join(home, ".config", "mise", "config.toml");
+        const calls = path.join(home, "calls");
+        const cargoBin = path.join(home, "cargo", "bin");
+        for (const dir of [path.dirname(config), cargoBin]) {
+          fs.mkdirSync(dir, { recursive: true });
+        }
+        fs.mkdirSync(path.join(home, "rustup"));
+        fs.writeFileSync(path.join(home, "rustup", "settings.toml"), "");
+        for (const name of ["rustup", "rustc", "cargo"]) {
+          fs.writeFileSync(
+            path.join(cargoBin, name),
+            `#!/bin/sh\necho "${name} $*" >> '${calls}'\ncase "$*" in "show profile") echo minimal ;; "component list"*) printf 'cargo\\nrust-std\\nrustc\\n' ;; esac\n`,
+            { mode: 0o755 },
+          );
+        }
+        const install = (version: string) => {
+          fs.writeFileSync(calls, "");
+          fs.writeFileSync(
+            config,
+            `[tools]\nrust = ${formatTomlValue({ ...rust, version })}\n`,
+          );
+          const result = Bun.spawnSync([MISE, "--cd", home, "install"], {
+            cwd: home,
+            env: {
+              HOME: home,
+              PATH: "/usr/bin:/bin",
+              CARGO_HOME: path.join(home, "cargo"),
+              RUSTUP_HOME: path.join(home, "rustup"),
+              MISE_CEILING_PATHS: home,
+              MISE_OFFLINE: "1",
+              MISE_SYSTEM_CONFIG_DIR: path.join(home, "system_config"),
+              MISE_YES: "1",
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          expect(result.exitCode, result.stderr.toString()).toBe(0);
+          return fs
+            .readFileSync(calls, "utf8")
+            .split("\n")
+            .filter((line) =>
+              /^rustup (?:default|toolchain install)/u.test(line),
+            )
+            .map((line) => line.split(" ").slice(0, 4).join(" "));
+        };
+        for (const version of ["1.100.0", "1.100.1"]) {
+          expect(install(version)).toEqual([
+            `rustup toolchain install ${version}`,
+            `rustup default ${version}`,
+          ]);
+        }
+        expect(install("1.100.1")).toEqual(["rustup default 1.100.1"]);
+      } finally {
+        removeTempDir(folder);
+      }
+    },
+  );
+
+  test("the command that sets rustup's default gives cmd the installed version on Windows", () => {
+    const [, command] =
+      /^rust = .* run = "(.*?)"/mu.exec(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "config", "mise", "config.toml"),
+          "utf8",
+        ),
+      ) ?? [];
+    const onWindows = command?.replace(
+      /\{% if os\(\) == 'windows' %\}(.*)\{% else %\}.*\{% endif %\}/u,
+      "$1",
+    );
+    const variables: Record<string, string> = { MISE_TOOL_VERSION: "1.100.1" };
+    const result =
+      process.platform === "win32"
+        ? Bun.spawnSync(["cmd", "/c", `echo ${onWindows}`], {
+            env: { ...process.env, ...variables },
+          })
+            .stdout.toString()
+            .trim()
+        : onWindows?.replace(
+            /%(\w+)%/gu,
+            (whole, name: string) => variables[name] ?? whole,
+          );
+    expect(result).toBe("rustup default 1.100.1");
+  });
+
   test.skipIf(MISE === null)(
     "switches Bun to package.json packageManager and falls back to the global pin when absent or non-Bun",
     () => {

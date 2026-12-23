@@ -10,7 +10,8 @@ const NODES: Readonly<Record<string, Node>> = {
   "/app": {
     role: "application",
     name: "Google Chrome",
-    children: ["/f0", "/f1"],
+    // Chrome lists some parts twice, such as a prompt: by themselves and under their window.
+    children: ["/f0", "/f1", "/f0/bar"],
   },
   "/f0": { role: "frame", name: "Home - FT", children: ["/f0/bar", "/f0/doc"] },
   "/f0/bar": {

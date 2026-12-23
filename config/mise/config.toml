@@ -1,5 +1,6 @@
 [tools]
 # Keep this line before node. A mise shim runs the first tool in this table that offers a program, and node brings its own npm.
+# In a project whose own mise.toml pins node, a shim still runs that node's npm, because the project's tools come first.
 "npm:npm" = "12.2.3"
 go = "1.27.5"
 node = "26.15.1"
@@ -31,8 +32,10 @@ bun = "1.5.0"
 "npm:typescript" = "7.1.2"
 # @effect/tsgo tracks npm:typescript (7.1.2); bump the pair together.
 "npm:@effect/tsgo" = "0.79.0"
-# mise installs this toolchain through rustup, into ~/.rustup.
-rust = "1.100.1"
+# mise installs this toolchain through rustup, into ~/.rustup. rustup's own programs run its default version wherever
+# RUSTUP_TOOLCHAIN is not set, such as in a shell that inherits only PATH, so each install makes this version the default.
+# Windows runs the command in cmd. mise 2026.11.9 knows no {{ version }} here, so the command reads the variable.
+rust = { version = "1.100.1", postinstall = { run = "rustup default {% if os() == 'windows' %}%MISE_TOOL_VERSION%{% else %}$MISE_TOOL_VERSION{% endif %}", when = "always" } }
 shellcheck = "0.12.0"
 yq = "4.55.1"
 ruff = "0.17.8"

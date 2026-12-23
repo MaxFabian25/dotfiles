@@ -7,9 +7,10 @@ import { dumps, get, loads, parseInt, strip, tail } from "../../lib/py.ts";
 import { integer, parse, pick, text } from "../lib/session-argparse.ts";
 import type { Parser } from "../lib/session-argparse.ts";
 
-export const DESCRIPTION = `Attach to a throwaway Chrome several times and print how many attaches worked. For Linux.
+export const DESCRIPTION = `Attach to a throwaway Chrome several times and print how many attaches worked and ended with remote debugging off. For Linux.
 
-Run it after an agent-browser or Chrome version change, and after a change to ab_session.mjs or approve_attach.mjs:
+Run it after an agent-browser or Chrome version change, and after a change to ab_session.mjs, approve_attach.mjs or
+remote_debugging.mjs:
 
   bun --no-env-file --config=/dev/null attach_selftest.mjs [--cycles N] [--new-tab]
 
@@ -18,10 +19,13 @@ still behaves as the scripts expect. On 10 November 2026 Chrome ignored an Allow
 appeared, and only attaches to a real Chrome showed it.
 
 It makes a folder under ~/.local/state with a Chrome profile that has remote debugging switched on, starts the
-installed Chrome on it as a systemd user unit, readable by accessibility tools as approve_attach.mjs needs, and runs \`ab_session.mjs attach --approve\` and \`close\` N times. The user's
-own Chrome and profile are never touched, but a Chrome window opens on their desktop for the run. --new-tab
-starts Chrome on its New Tab page, which agent-browser's tab list leaves out. It stops that Chrome and removes
-the folder, and exits 0 when every attach worked.`;
+installed Chrome on it as a systemd user unit, readable by accessibility tools as approve_attach.mjs needs, and N
+times runs \`ab_session.mjs attach --approve\` and \`close\` and reads the setting back. Then it attaches two sessions
+and checks that the first close leaves the setting on and the second switches it off, that two closes at once switch
+it off, and that an attach whose prompt gets a Cancel exits 6. The user's own Chrome and profile are never touched,
+but a Chrome window opens on their desktop for the run. --new-tab starts Chrome on its New Tab page, which
+agent-browser's tab list leaves out. It stops that Chrome and removes the folder, and exits 0 when every step went
+as expected.`;
 
 const USAGE = `usage: attach_selftest.mjs [-h] [--cycles CYCLES] [--new-tab]
                            [--scripts SCRIPTS]
@@ -49,6 +53,10 @@ const HERE = import.meta.dir;
 const EXTENSION = path.extname(import.meta.path); // .ts from the sources, .mjs from the skill's bundle
 const ATTACH_LIMIT = Duration.seconds(90);
 const CLOSE_LIMIT = Duration.seconds(60);
+// remote_debugging.mjs status: the setting is off, or on while a connection is open
+const OFF = 0;
+const IN_USE = 3;
+const REFUSED = 6; // ab_session.mjs attach, after a Cancel
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -185,17 +193,6 @@ export const main = (
     const home = path.join(realHome, ".local/state", tag);
     const profile = path.join(home, ".config/google-chrome");
     fs.mkdirSync(profile, { recursive: true });
-    fs.writeFileSync(
-      path.join(profile, "Local State"),
-      dumps(
-        new Map([
-          [
-            "devtools",
-            new Map([["remote_debugging", new Map([["user-enabled", true]])]]),
-          ],
-        ]),
-      ),
-    );
     const mise = yield* Effect.result(
       run(["mise", "which", "agent-browser"], environment),
     );
@@ -230,11 +227,14 @@ export const main = (
       ...(newTab ? [] : ["about:blank"]),
     ];
     const session = bunScript(path.join(scripts, `ab_session${EXTENSION}`));
+    const setting = [
+      ...bunScript(path.join(scripts, `remote_debugging${EXTENSION}`)),
+      "status",
+    ];
+    const stopChrome = run(["systemctl", "--user", "stop", tag], environment);
 
     const cleanUp = Effect.gen(function* () {
-      yield* Effect.ignore(
-        run(["systemctl", "--user", "stop", tag], environment),
-      );
+      yield* Effect.ignore(stopChrome);
       fs.rmSync(home, { recursive: true, force: true });
       // agent-browser 0.42.0 leaves a closed session's .target file behind in its runtime folder.
       const runtime = path.join(
@@ -249,7 +249,22 @@ export const main = (
       }
     });
 
-    const cycle = Effect.gen(function* () {
+    // Starts Chrome with remote debugging switched on, as the user does before an attach, and gives its process ID.
+    const startChrome = Effect.gen(function* () {
+      fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
+      fs.writeFileSync(
+        path.join(profile, "Local State"),
+        dumps(
+          new Map([
+            [
+              "devtools",
+              new Map([
+                ["remote_debugging", new Map([["user-enabled", true]])],
+              ]),
+            ],
+          ]),
+        ),
+      );
       const started = yield* run(chrome, environment);
       if (Option.getOrElse(started.status, () => 1) !== 0) {
         return yield* Effect.fail(
@@ -265,42 +280,163 @@ export const main = (
         yield* Effect.sleep(Duration.millis(500));
         pid = chromePid(profile);
       }
-      let worked = 0;
-      for (let count = 1; count <= cycles; count += 1) {
-        const name = `${tag}-${String(count)}`;
-        const attach = yield* run(
-          [...session, "attach", `--approve=${String(pid)}`, name],
-          children,
-          ATTACH_LIMIT,
+      return pid;
+    });
+
+    // The exit status of one of the skill's scripts, with its output shown when that is not the one expected.
+    const expecting = Effect.fnUntraced(function* (
+      argv: ReadonlyArray<string>,
+      limit: Duration.Duration,
+      expected: number,
+    ) {
+      const ran = yield* run(argv, children, limit);
+      const status = Option.match(ran.status, {
+        onNone: () => "timeout",
+        onSome: String,
+      });
+      if (status === String(expected)) {
+        return undefined;
+      }
+      yield* stdio.out(`${tail(ran.output, 600)}\n`);
+      return status;
+    });
+    const attach = (pid: number, name: string) =>
+      expecting(
+        [...session, "attach", `--approve=${String(pid)}`, name],
+        ATTACH_LIMIT,
+        0,
+      );
+    const close = (name: string) =>
+      expecting([...session, "close", name], CLOSE_LIMIT, 0);
+    const reads = (expected: number) =>
+      expecting(setting, CLOSE_LIMIT, expected);
+
+    const single = Effect.fnUntraced(function* (count: number) {
+      const name = `${tag}-${String(count)}`;
+      const pid = yield* startChrome;
+      const failed = yield* attach(pid, name);
+      yield* close(name);
+      const left = failed === undefined ? yield* reads(OFF) : undefined;
+      if (chromePid(profile) === undefined) {
+        return yield* Effect.fail(
+          `Chrome stopped after attach ${String(count)}`,
         );
-        const status = Option.match(attach.status, {
-          onNone: () => "timeout",
-          onSome: String,
-        });
-        worked += status === "0" ? 1 : 0;
-        yield* stdio.out(
-          `attach ${String(count)}: ${status === "0" ? "ok" : `FAILED (${status})`}\n`,
-        );
-        if (status !== "0") {
-          yield* stdio.out(`${tail(attach.output, 600)}\n`);
-        }
-        const closed = yield* run(
-          [...session, "close", name],
-          children,
-          CLOSE_LIMIT,
-        );
-        if (Option.isNone(closed.status)) {
-          return yield* Effect.fail(
-            `the close of ${name} took more than 60 seconds`,
-          );
-        }
-        if (chromePid(profile) === undefined) {
-          return yield* Effect.fail(
-            `Chrome stopped after attach ${String(count)}`,
-          );
+      }
+      yield* stopChrome;
+      yield* stdio.out(
+        `attach ${String(count)}: ${failed !== undefined ? `FAILED (${failed})` : left !== undefined ? `FAILED, remote debugging not off (${left})` : "ok, remote debugging off"}\n`,
+      );
+      return failed === undefined && left === undefined;
+    });
+
+    // Runs steps on a fresh Chrome up to the first that fails, and says how it went.
+    const story = Effect.fnUntraced(function* (
+      title: string,
+      went: string,
+      steps: (
+        pid: number,
+      ) => ReadonlyArray<
+        readonly [string, Effect.Effect<string | undefined, string>]
+      >,
+    ) {
+      for (const [what, step] of steps(yield* startChrome)) {
+        const status = yield* step;
+        if (status !== undefined) {
+          yield* stdio.out(`${title}: FAILED at ${what} (${status})\n`);
+          yield* stopChrome;
+          return false;
         }
       }
-      return worked;
+      yield* stdio.out(`${title}: ok, ${went}\n`);
+      yield* stopChrome;
+      return true;
+    });
+    const [first, second] = [`${tag}-first`, `${tag}-second`];
+
+    const inOrder = story(
+      "two sessions",
+      "on until the second closed, then off",
+      (pid) => [
+        ["first attach", attach(pid, first)],
+        ["second attach", attach(pid, second)],
+        ["close of the first", close(first)],
+        ["remote debugging still on for the second", reads(IN_USE)],
+        ["close of the second", close(second)],
+        ["remote debugging off", reads(OFF)],
+      ],
+    );
+    const together = story("two closes at once", "off", (pid) => [
+      ["first attach", attach(pid, first)],
+      ["second attach", attach(pid, second)],
+      [
+        "the closes",
+        Effect.map(
+          Effect.all([close(first), close(second)], { concurrency: 2 }),
+          ([one, two]) => one ?? two,
+        ),
+      ],
+      ["remote debugging off", reads(OFF)],
+    ]);
+
+    // Presses Cancel as the user would, again until Chrome takes it.
+    const cancel = (pid: number) =>
+      Effect.gen(function* () {
+        for (;;) {
+          const pressed = yield* run(
+            [
+              ...bunScript(path.join(scripts, `atspi_do${EXTENSION}`)),
+              "--pid",
+              String(pid),
+              "--role",
+              "button",
+              "--name",
+              "^Cancel$",
+              "--action",
+              "press",
+              "--skip-documents",
+            ],
+            environment,
+            CLOSE_LIMIT,
+          );
+          if (Option.contains(pressed.status, 0)) {
+            yield* Effect.sleep(Duration.millis(700));
+          }
+        }
+      });
+    // agent-browser waits 5 seconds for the answer, which a busy machine can miss, so there are three tries.
+    const refused = Effect.gen(function* () {
+      for (const which of ["first", "second", "third"]) {
+        const right = yield* story(
+          `a Cancel, ${which} try`,
+          "the attach exits 6",
+          (pid) => [
+            [
+              "the attach",
+              Effect.raceFirst(
+                expecting(
+                  [...session, "attach", `--direct=${profile}`, first],
+                  ATTACH_LIMIT,
+                  REFUSED,
+                ),
+                cancel(pid),
+              ),
+            ],
+          ],
+        );
+        if (right) {
+          return true;
+        }
+      }
+      return false;
+    });
+
+    const cycle = Effect.gen(function* () {
+      let worked = 0;
+      for (let count = 1; count <= cycles; count += 1) {
+        worked += (yield* single(count)) ? 1 : 0;
+      }
+      const stories = [yield* inOrder, yield* together, yield* refused];
+      return { worked, stories: stories.every(Boolean) };
     });
 
     const outcome = yield* Effect.result(cycle).pipe(Effect.ensuring(cleanUp));
@@ -308,9 +444,9 @@ export const main = (
       return yield* stop(outcome.failure);
     }
     yield* stdio.out(
-      `${String(outcome.success)} of ${String(cycles)} attached\n`,
+      `${String(outcome.success.worked)} of ${String(cycles)} attached and switched off\n`,
     );
-    return outcome.success === cycles ? 0 : 1;
+    return outcome.success.worked === cycles && outcome.success.stories ? 0 : 1;
   });
 
 if (import.meta.main) {

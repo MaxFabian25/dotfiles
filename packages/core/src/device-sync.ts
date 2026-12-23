@@ -50,7 +50,7 @@ import type { TreeHashOptions } from "./host-observation.ts";
 import { lockHeldText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
 import { comparisonKey } from "./canonical-intent.ts";
-import { inspectProfilePlugins } from "./profile-plugins.ts";
+import { inspectProfilePlugins, profiles } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
 import { validateRuntime } from "./runtime-validation.ts";
@@ -416,9 +416,10 @@ export const applySync = Effect.fn("applySync")(function* (
     });
   const oldPlugins = new OldPlugins(device.roots, {
     warn,
+    homes: profiles(device.roots.home, current.accountHomes),
     processes: options?.codexProcesses,
   });
-  if (oldPlugins.any()) {
+  if (oldPlugins.due()) {
     yield* lock
       .withLock(
         lockPath,
