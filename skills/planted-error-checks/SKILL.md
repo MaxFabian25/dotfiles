@@ -76,7 +76,7 @@ case, report the gap and adjust the generator or add a separate fixed example.
   Start the full run only when nothing can still change what it reads: the user or a reviewer has seen the output, the last review's fixes
   are in, and no open question, probe or answer you wait for can change the files.
 - Write the results to a folder that survives a restart, such as the project's verification folder.
-  On WSL, `/tmp` is emptied at every boot. A restart of the agent app also cancels the shell tool's
+  Where `/tmp` is in memory, every restart empties it. A restart of the agent app also cancels the shell tool's
   background jobs, so start every `plant.mjs` run, and any other run longer than a few minutes, as a
   job that outlives the app. Where `agent-job` is installed, use `agent-job start NAME -- COMMAND`
   and wait with `agent-job wait NAME --timeout SECONDS` in background mode. Where `omarchy-run` is
