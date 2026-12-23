@@ -35,12 +35,15 @@ export class RuntimeValidationError extends Schema.TaggedError<
 
 const fail = (message: string) => new RuntimeValidationError({ message });
 
-/** Codex offers other models to another account, so a sync reports this and goes on. */
+/** Codex offers other models to another account, and refuses its configuration while it can't load the policy of its
+ * account's workspace, so a sync reports either and goes on. */
 export class ModelNotOffered extends Schema.TaggedError<
   ModelNotOffered,
   { readonly brand: unique symbol }
 >()("ModelNotOffered", {
   message: Schema.String,
+  /** False when only the configuration wasn't checked, which says nothing about the models file. */
+  aboutModels: Schema.Boolean,
 }) {}
 
 /** Names the launcher that runs Codex seats outside T3 on every host. */
@@ -232,7 +235,10 @@ const validateModels = Effect.fn("validateModels")(function* (
   }
   const source = `launcher: ${launcherCategory}, config: ${configLabel}`;
   if (refused !== null) {
-    return yield* new ModelNotOffered({ message: `${refused} (${source})` });
+    return yield* new ModelNotOffered({
+      message: `${refused} (${source})`,
+      aboutModels: true,
+    });
   }
   const wanted = Map.groupBy(
     lacking,
@@ -245,6 +251,7 @@ const validateModels = Effect.fn("validateModels")(function* (
   );
   return yield* new ModelNotOffered({
     message: `${problems.join("; ")} (${source}, catalog: ${String(models.size)} distinct ${models.size === 1 ? "model" : "models"})`,
+    aboutModels: true,
   });
 });
 
@@ -269,7 +276,17 @@ const validateCodex = Effect.fn("validateCodex")(function* (
       limit: ANSWER_LIMIT,
     },
     (codex) => codex.ask(configRead),
-  ).pipe(Effect.mapError(({ message }) => fail(message)));
+  ).pipe(
+    Effect.catchTags({
+      CodexRefused: ({ message, workspacePolicy }) =>
+        Effect.fail(
+          workspacePolicy
+            ? new ModelNotOffered({ message, aboutModels: false })
+            : fail(message),
+        ),
+      CodexGone: ({ message }) => Effect.fail(fail(message)),
+    }),
+  );
   const agents = config.features?.multi_agent_v2;
   const resolved = isPlainRecord(agents) ? agents[OVERRIDE_KEY] : undefined;
   if (resolved !== enabled) {
@@ -293,6 +310,7 @@ export const validateRuntime = Effect.fn("validateRuntime")(function* (
           Effect.catchTag("ModelNotOffered", Effect.succeed),
         )
       : null;
+  let unresolved: ModelNotOffered | null = null;
   if (
     runtime !== undefined &&
     !ConfigurationItem.$is("FileConfiguration")(runtime) &&
@@ -302,10 +320,20 @@ export const validateRuntime = Effect.fn("validateRuntime")(function* (
     const enabled = runtime.fields.find(
       ([fieldPath]) => fieldPathKey(fieldPath) === key,
     )?.[1];
-    yield* validateCodex(roots, enabled, options);
+    unresolved = yield* validateCodex(roots, enabled, options).pipe(
+      Effect.as(null),
+      Effect.catchTag("ModelNotOffered", Effect.succeed),
+    );
   }
-  if (notOffered !== null) {
-    return yield* notOffered;
+  if (notOffered !== null && unresolved !== null) {
+    return yield* new ModelNotOffered({
+      message: `${notOffered.message}; ${unresolved.message}`,
+      aboutModels: true,
+    });
+  }
+  const unchecked = notOffered ?? unresolved;
+  if (unchecked !== null) {
+    return yield* unchecked;
   }
 });
 

@@ -413,12 +413,14 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
       }),
     );
     if (!approvedResult.ok) {
-      seen.unread(
-        "codex hooks/list",
-        approvedResult.error,
-        ["hook"],
-        pluginsWithHooks,
-      );
+      const { error } = approvedResult;
+      if (error.online === true) {
+        seen.unreadOnline("codex hooks/list", error, pluginsWithHooks, [
+          "hook",
+        ]);
+      } else {
+        seen.unread("codex hooks/list", error, ["hook"], pluginsWithHooks);
+      }
     } else {
       for (const [id, defined] of hooksByPlugin.entries()) {
         let count = 0;

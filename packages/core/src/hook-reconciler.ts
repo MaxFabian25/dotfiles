@@ -718,7 +718,7 @@ const listManagedHooks = Effect.fnUntraced(function* (
   const { errors, warnings } = entry;
   if (errors.length > 0 || warnings.length > 0) {
     return yield* new HookReconcileError({
-      message: `hooks/list reported diagnostics: ${[...errors, ...warnings].join("; ")}`,
+      message: `hooks/list reported diagnostics: ${[...errors.map(({ text }) => text), ...warnings].join("; ")}`,
     });
   }
   return entry.hooks.flatMap((hook): ReadonlyArray<CodexHookTrustEntry> =>

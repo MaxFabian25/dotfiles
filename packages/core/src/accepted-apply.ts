@@ -33,6 +33,7 @@ import {
   bytesDigest,
   canonicalJsonDigest,
   errorMessage,
+  isLeftAlone,
   isPlainRecord,
   stringifyCanonicalJson,
   versionFolder,
@@ -603,6 +604,10 @@ export class AcceptedApply {
     const artifacts = this.owner.artifacts(observations);
     const needed: Array<Artifact> = [];
     for (const artifact of artifacts) {
+      const { key } = artifact;
+      if (key !== null && isLeftAlone(observations[key.host], key)) {
+        continue;
+      }
       const { kind, detail } = this.owner.assess(artifact);
       if (kind === "local-edit") {
         throw new ConcurrentEditError({

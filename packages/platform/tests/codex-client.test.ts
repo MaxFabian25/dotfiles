@@ -253,7 +253,10 @@ describe("codexSession", () => {
           expect(data[0]).toMatchObject({
             warnings: ['invalid type: string "***", expected a map'],
             errors: [
-              '/***/config.toml: invalid type: string "***", expected a map',
+              {
+                text: '/***/config.toml: invalid type: string "***", expected a map',
+                workspacePolicy: false,
+              },
             ],
           });
           const refusal = yield* Effect.flip(codex.ask(skillsList(["/w"])));
@@ -262,6 +265,54 @@ describe("codexSession", () => {
           );
         }).pipe(Effect.scoped),
     ));
+
+  // Codex 0.180.0-alpha.24 gives both kinds of refusal the code -32603 and no other data.
+  test.each([
+    [true, "Failed to load cloud config bundle (workspace-managed policies)."],
+    [true, "timed out waiting for cloud config bundle after 20s"],
+    [true, "timed out refreshing cloud config bundle"],
+    [true, "invalid cloud config bundle: invalid TOML"],
+    [true, "Managed configuration sign-in is required"],
+    [
+      true,
+      "Your authentication session could not be refreshed automatically. Please log out and sign in again.",
+    ],
+    [
+      true,
+      "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+    ],
+    [
+      true,
+      "Your access token could not be refreshed. Please log out and sign in again.",
+    ],
+    [false, "/h/.codex/config.toml:1:9: invalid type: integer `3`"],
+    // A fault in config.toml that repeats the words of the policy.
+    [
+      false,
+      "/h/.codex/config.toml:1:1: unknown key `Your access token could not be refreshed`",
+    ],
+    [false, "Failed to read config file /h/.codex/config.toml: denied"],
+  ])(
+    "whether the workspace's policy is what fails is %p for: %s",
+    (workspacePolicy, message) =>
+      run(
+        `  const message = ${JSON.stringify(message)};
+  say(msg.method === "hooks/list"
+    ? { id: msg.id, result: { data: [{ cwd: "/w", hooks: [], warnings: [], errors: [{ path: "/w", message }] }] } }
+    : { id: msg.id, error: { code: -32603, message: "failed to read configuration layers: " + message } });`,
+        (options) =>
+          Effect.gen(function* () {
+            const codex = yield* codexSession(options);
+            const refusal = yield* Effect.flip(codex.ask(echo("config/read")));
+            expect(refusal).toMatchObject({ workspacePolicy });
+            expect(refusal.message.includes("its workspace's policy")).toBe(
+              workspacePolicy,
+            );
+            const { data } = yield* codex.ask(hooksList(["/w"]));
+            expect(data[0]?.errors).toMatchObject([{ workspacePolicy }]);
+          }).pipe(Effect.scoped),
+      ),
+  );
 
   test("a program that is not there is an error with a name", () =>
     run("", (options, dir) =>

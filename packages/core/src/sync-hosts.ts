@@ -32,6 +32,7 @@ import {
   Pin,
   cloneUrl,
   factKeyId,
+  isLeftAlone,
   isPlainRecord,
   nativeCliEnvironment,
   pinsEqual,
@@ -417,11 +418,6 @@ class HostSteps {
     for (const state of this.device.hosts) {
       const host = state.host;
       const observation = this.current.observations[host];
-      const unread = new Set(
-        observation?.unknown.flatMap(({ online, subjects }) =>
-          online ? [...(subjects ?? [])] : [],
-        ),
-      );
       for (const name of [...this.packages].sort(compareCodePoints)) {
         const pkg: Package | undefined = this.setup.packages[name];
         const placement =
@@ -431,10 +427,11 @@ class HostSteps {
         }
         for (const install of placement.installs) {
           const identity = pluginId(name, install, host);
-          if (unread.has(identity)) {
+          const key: FactKey = { host, surface: "plugin", subject: identity };
+          if (isLeftAlone(observation, key)) {
             continue;
           }
-          const id = factKeyId({ host, surface: "plugin", subject: identity });
+          const id = factKeyId(key);
           const existing = observation?.facts.get(id);
           const value = pluginValue(existing?.value);
           if (!install.enabled) {
@@ -1028,11 +1025,18 @@ export class HostApply extends HostSteps {
 
   // Each engine catalog gets the entries of the packages built in this run. One that differs from what
   // the description wants is rewritten to list exactly its managed plugins. A package is built for both
-  // apps, so an app this device doesn't have gets no catalog.
+  // apps, so an app this device doesn't have gets no catalog, and one that a sync leaves alone keeps its own.
   private catalogSteps(prepared: Prepared): void {
     const hosts = new Set(this.device.hosts.map(({ host }) => host));
+    const forCodex =
+      hosts.has("codex") &&
+      !isLeftAlone(this.current.observations.codex, {
+        host: "codex",
+        surface: "marketplace",
+        subject: "personal",
+      });
     const entries: Array<Record<string, unknown>> = [];
-    for (const name of hosts.has("codex") ? Object.keys(prepared.built) : []) {
+    for (const name of forCodex ? Object.keys(prepared.built) : []) {
       const pkg = this.setup.packages[name];
       const install = pkg?.codex?.installs.find(
         (item) => Install.$is("EngineInstall")(item) && isInstallManaged(item),

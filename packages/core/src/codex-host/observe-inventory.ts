@@ -24,7 +24,7 @@ import {
   upstreamVersion,
 } from "../host-state.ts";
 import type { Commit, DeviceRoots, ObserveRequest } from "../host-state.ts";
-import { safeText } from "@dotfiles/platform/codex";
+import { isWorkspacePolicyError, safeText } from "@dotfiles/platform/codex";
 import { readRemoteCatalog } from "./app-server.ts";
 import type { RemoteCatalogObservation } from "./app-server.ts";
 import {
@@ -93,7 +93,11 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
       {
         timeoutMs: PLUGIN_LISTING_TIMEOUT_MS,
         env: homeEnv,
-        showError: safeText,
+        showError: (line) =>
+          isWorkspacePolicyError(line)
+            ? `Codex can't load its workspace's policy: ${safeText(line)}`
+            : safeText(line),
+        isOnline: isWorkspacePolicyError,
       },
     ).pipe(
       Effect.tap((stdout) =>
@@ -123,11 +127,22 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
       ),
       Effect.catch((error) =>
         Effect.sync(() => {
-          seen.unread(
-            "codex --disable remote_plugin plugin list --available --json",
-            error,
-            ["plugin", "tree", "hook", "skill"],
-          );
+          const source =
+            "codex --disable remote_plugin plugin list --available --json";
+          if (error.online === true) {
+            // Codex refuses to add a plugin or a marketplace as well. So a sync leaves both as they are, and the agent
+            // files that belong to a plugin's release with them.
+            seen.unreadOnline(source, error, null, [
+              "marketplace",
+              "plugin",
+              "tree",
+              "hook",
+              "skill",
+              "agent",
+            ]);
+          } else {
+            seen.unread(source, error, ["plugin", "tree", "hook", "skill"]);
+          }
           rawInventory = null;
           availableIds = [];
         }),

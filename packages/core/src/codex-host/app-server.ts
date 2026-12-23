@@ -50,6 +50,15 @@ export const readApprovedHooks = (
         ) {
           return yield* unread("hooks/list did not return the requested home");
         }
+        const policy = entry.errors.find(
+          ({ workspacePolicy }) => workspacePolicy,
+        );
+        if (policy !== undefined) {
+          return yield* new UnreadError({
+            message: `Codex can't load its workspace's policy: ${policy.text}`,
+            online: true,
+          });
+        }
         if (entry.errors.length > 0 || entry.warnings.length > 0) {
           return yield* unread(
             "hooks/list reported hook loading errors or warnings",
@@ -80,8 +89,12 @@ export const readApprovedHooks = (
         return approved;
       }),
   ).pipe(
-    Effect.mapError((error) =>
-      unread(`Native hook state is unreadable: ${error.message}`),
+    Effect.mapError(
+      (error) =>
+        new UnreadError({
+          message: `Native hook state is unreadable: ${error.message}`,
+          online: error instanceof UnreadError && error.online === true,
+        }),
     ),
   );
 

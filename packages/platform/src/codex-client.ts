@@ -17,6 +17,18 @@ import { safeErrorLines, safeText } from "./error-lines.ts";
 
 export { HIDDEN, safeText } from "./error-lines.ts";
 
+// What Codex says when it can't load the policy of its account's workspace, as version 0.180.0-alpha.24 words it. For a
+// Business, Enterprise or Edu account it loads that policy before it reads config.toml. A fault in config.toml gives the
+// same error code and no other data, but its text starts with the path of the file. A text that is missing here counts
+// as a fault of the setup, so a sync stops.
+// From codex-rs: cloud-config/src/{service,chatgpt,backend,validation}.rs and login/src/auth/manager.rs.
+const WORKSPACE_POLICY_ERROR =
+  /^(?:failed to read configuration layers: )?(?:Failed to load cloud config bundle|timed out (?:waiting for|refreshing) cloud config bundle|invalid cloud config bundle|Managed configuration sign-in is required|Your authentication session could not be refreshed|Your access token could not be refreshed)/u;
+
+/** Whether Codex failed because it can't load its workspace's policy, from its own words before any are hidden. */
+export const isWorkspacePolicyError = (words: string): boolean =>
+  WORKSPACE_POLICY_ERROR.test(words);
+
 /** Codex answered no. */
 export class CodexRefused extends Schema.TaggedError<
   CodexRefused,
@@ -26,9 +38,14 @@ export class CodexRefused extends Schema.TaggedError<
   code: Schema.Finite,
   /** Codex's own words, as safe text. */
   reason: Schema.String,
+  /** Codex can't load its workspace's policy, which depends on its account and not on the setup. */
+  workspacePolicy: Schema.Boolean,
 }) {
   override get message() {
-    return `Codex refused ${this.method} (code ${String(this.code)}): ${this.reason}`;
+    const why = this.workspacePolicy
+      ? " because it can't load its workspace's policy"
+      : "";
+    return `Codex refused ${this.method}${why} (code ${String(this.code)}): ${this.reason}`;
   }
 }
 
@@ -79,17 +96,37 @@ export interface CodexSessionOptions {
 }
 
 /** What Codex found wrong with a file, as safe text. It comes as text or with the path of the file. */
+const problemText = (problem: unknown): string =>
+  safeText(
+    Predicate.hasProperty(problem, "message")
+      ? `${Predicate.hasProperty(problem, "path") ? `${String(problem.path)}: ` : ""}${String(problem.message)}`
+      : String(problem),
+  );
 const Problem = Schema.Unknown.pipe(
   Schema.decodeTo(Schema.String, {
-    decode: SchemaGetter.transform((problem: unknown) =>
-      safeText(
-        Predicate.hasProperty(problem, "message")
-          ? `${Predicate.hasProperty(problem, "path") ? `${String(problem.path)}: ` : ""}${String(problem.message)}`
-          : String(problem),
-      ),
-    ),
+    decode: SchemaGetter.transform(problemText),
     encode: SchemaGetter.passthrough({ strict: false }),
   }),
+);
+
+/** Why Codex can't list the hooks of a folder. */
+const HooksError = Schema.Unknown.pipe(
+  Schema.decodeTo(
+    Schema.Struct({
+      text: Schema.String,
+      /** As in `CodexRefused`. */
+      workspacePolicy: Schema.Boolean,
+    }),
+    {
+      decode: SchemaGetter.transform((problem: unknown) => ({
+        text: problemText(problem),
+        workspacePolicy:
+          Predicate.hasProperty(problem, "message") &&
+          isWorkspacePolicyError(String(problem.message)),
+      })),
+      encode: SchemaGetter.passthrough({ strict: false }),
+    },
+  ),
 );
 
 const CodexHook = Schema.Struct({
@@ -111,7 +148,7 @@ const HooksList = Schema.Struct({
       cwd: Schema.String,
       hooks: Schema.Array(CodexHook),
       warnings: Schema.Array(Problem),
-      errors: Schema.Array(Problem),
+      errors: Schema.Array(HooksError),
     }),
   ),
 });
@@ -377,6 +414,7 @@ export const codexSession = Effect.fn("codexSession")(function* (
             refusal.message === undefined
               ? "no reason given"
               : safeText(refusal.message, REFUSAL_WIDTH),
+          workspacePolicy: isWorkspacePolicyError(refusal.message ?? ""),
         });
       }
       return yield* read(answer, message.result).pipe(

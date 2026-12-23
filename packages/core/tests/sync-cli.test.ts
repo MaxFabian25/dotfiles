@@ -234,14 +234,21 @@ echo '{"installed":[],"available":[]}'
   CHILD_RUNS,
 );
 
-/** A Codex that knows these answers. To every other question it says that ChatGPT rejects its sign-in. */
+/** A Codex that knows these answers. To every other question it says that ChatGPT rejects its sign-in. With a fault it
+ * can't load its configuration, so it refuses config/read and every \`codex plugin\` command. */
 const signedOutCodex = (
   home: string,
   answers: Readonly<Record<string, unknown>> = {},
+  fault: string | null = null,
 ): string => {
   const script = write(
     path.join(home, "codex.ts"),
-    `if (process.argv[2] !== "app-server") {
+    `const fault = ${JSON.stringify(fault)};
+if (process.argv[2] !== "app-server") {
+  if (fault !== null && process.argv.includes("plugin")) {
+    console.error("Error: failed to load configuration\\n\\nCaused by:\\n    " + fault);
+    process.exit(1);
+  }
   console.log('{"installed":[],"available":[]}');
   process.exit(0);
 }
@@ -249,7 +256,9 @@ const answers = ${JSON.stringify({ initialize: { userAgent: "fake" }, ...answers
 for await (const line of console) {
   const { id, method } = JSON.parse(line);
   if (id === undefined) continue;
-  console.log(JSON.stringify(method in answers
+  console.log(JSON.stringify(fault !== null && method === "config/read"
+    ? { id, error: { code: -32603, message: "failed to read configuration layers: " + fault } }
+    : method in answers
     ? { id, result: answers[method] }
     : { id, error: { code: -32603, message: "failed with status 401 Unauthorized" } }));
 }
@@ -268,30 +277,40 @@ const deviceWithSeats = () => {
   const d = device();
   const pstack = path.join(d.privateRoot, "..", "config", "pstack");
   write(path.join(pstack, "runtime.toml"), "spawn_overrides = true\n");
-  const resolveSpawnOverride = (value: boolean) =>
-    signedOutCodex(d.home, {
-      "model/list": {
-        data: [
-          {
-            model: "gpt-5.3-codex",
-            supportedReasoningEfforts: [{ reasoningEffort: "high" }],
-          },
-        ],
-        nextCursor: null,
-      },
-      "config/read": {
-        config: {
-          features: {
-            multi_agent_v2: { expose_spawn_agent_model_overrides: value },
+  const resolveSpawnOverride = (value: boolean, fault?: string) =>
+    signedOutCodex(
+      d.home,
+      {
+        "model/list": {
+          data: [
+            {
+              model: "gpt-5.3-codex",
+              supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+            },
+          ],
+          nextCursor: null,
+        },
+        "config/read": {
+          config: {
+            features: {
+              multi_agent_v2: { expose_spawn_agent_model_overrides: value },
+            },
           },
         },
       },
-    });
+      fault,
+    );
   const codex = resolveSpawnOverride(true);
+  const claude = write(
+    path.join(d.home, "claude"),
+    `#!/bin/sh\necho '{"installed":[],"available":[]}'\n`,
+  );
+  fs.chmodSync(claude, 0o700);
   return {
     ...d,
     resolveSpawnOverride,
-    hosts: { CODEX_CLI: codex, CLAUDE_CLI: codex },
+    failToLoadConfig: (fault: string) => resolveSpawnOverride(true, fault),
+    hosts: { CODEX_CLI: codex, CLAUDE_CLI: claude },
     models: path.join(pstack, "models.md"),
     installed: path.join(d.home, ".config", "pstack", "models.md"),
   };
@@ -363,6 +382,63 @@ test.skipIf(process.platform === "win32")(
     expect(edited.code).toBe(3);
     expect(edited.stderr).toContain(
       "Sync stopped: Missing Codex model for codex/worker: gpt-5.5-misspelled@high",
+    );
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a Codex that can't load its workspace's policy doesn't stop a sync, and one that refuses config.toml does",
+  () => {
+    const d = deviceWithSeats();
+    const { hosts } = d;
+    const ending = path.join(d.home, "ending.json");
+    const rules = path.join(d.home, ".codex", "AGENTS.md");
+    write(d.models, seats("gpt-5.3-codex"));
+    expect(d.run(["--apply"], hosts).code).toBe(0);
+    write(path.join(d.privateRoot, "rules", "AGENTS.md"), "Newer rules.\n");
+
+    // A mistake that only Codex finds, because the file itself is right TOML.
+    const config = path.join(d.home, ".codex", "config.toml");
+    const right = fs.readFileSync(config, "utf8");
+    write(config, `model = 3\n${right}`);
+    d.failToLoadConfig(
+      `${config}:1:9: invalid type: integer \`3\`, expected a string`,
+    );
+    const broken = d.run(["--apply"], hosts);
+    expect(broken.code).toBe(3);
+    expect(broken.stdout).toContain(
+      "Runtime configuration validation failed: Codex refused config/read (code -32603)",
+    );
+    expect(broken.stdout).not.toContain("not checked");
+    expect(fs.readFileSync(rules, "utf8")).toBe("Shared rules.\n");
+
+    write(config, right);
+    const models = write(d.models, seats("gpt-5.3-codex", "sonnet"));
+    const expired =
+      "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.";
+    d.failToLoadConfig(expired);
+    // A release that edits the models file stops only over its models.
+    expect(d.run(["--candidate"], hosts).code).toBe(0);
+    d.run(["--apply", "--ending", ending], hosts);
+    expect(fs.readFileSync(rules, "utf8")).toBe("Newer rules.\n");
+    expect(fs.readFileSync(d.installed, "utf8")).toBe(
+      fs.readFileSync(models, "utf8"),
+    );
+    const recorded = fs.readFileSync(ending, "utf8");
+    expect(JSON.parse(recorded)).toMatchObject({
+      status: 0,
+      report: {
+        managedChanges: 0,
+        blockingIssues: 0,
+        attention: [{ kind: "unread" }, { kind: "unread" }],
+      },
+    });
+    expect(recorded).toContain(
+      `Codex can't load its workspace's policy: ${expired}`,
+    );
+    expect(recorded).toContain(
+      "Codex refused config/read because it can't load its workspace's policy",
     );
   },
   CHILD_RUNS,

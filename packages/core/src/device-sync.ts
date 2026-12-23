@@ -27,7 +27,7 @@ import {
 } from "./drift.ts";
 import type { DeviceInfo, Difference, DiffResult } from "./drift.ts";
 import { defaultHostProfile } from "./host-profile.ts";
-import { factKeyId, requestOf } from "./host-state.ts";
+import { factKeyId, isLeftAlone, requestOf } from "./host-state.ts";
 import type {
   FactKey,
   FactSet,
@@ -272,7 +272,12 @@ const backupCandidates = Effect.fnUntraced(function* (
 
   // An upgrade can need a backup without being a blocker. Every actual blocker
   // must still correspond to an independently verified, movable edit.
-  const candidates = writes.owner.editedFolders(checked.observations);
+  const candidates = writes.owner
+    .editedFolders(checked.observations)
+    .filter(
+      ({ artifact: { key } }) =>
+        key === null || !isLeftAlone(checked.observations[key.host], key),
+    );
   const blocked = new Set(
     checked.blocked.map(({ key }) => key && factKeyId(key)),
   );
