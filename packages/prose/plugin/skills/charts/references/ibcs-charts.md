@@ -2,10 +2,10 @@
 
 Select this branch only when a user, organisation, or project requires IBCS notation for a chart,
 table, or dashboard. Write every title, label, and note with Prose's [IBCS
-notation](../../prose/references/ibcs-notation.md). That covers the finding with
-its three descriptive lines, scenario codes, signed variances, N/A for a relative variance against a zero or negative reference, and
-notes that define every abbreviation and scaled unit. An organisation's documented IBCS notation
-controls where it differs from the forms below.
+notation](../../prose/references/ibcs-notation.md). That covers the finding with its three
+descriptive lines, scenario codes, signed variances, N/A for a relative variance against a zero or
+negative reference, and notes that define every abbreviation and scaled unit. An organisation's
+documented IBCS notation controls where it differs from the forms below.
 
 - **Tiers.** Show a scenario comparison as tiers on one category axis: the base values, the absolute
   variance (ΔPL, ΔBU, ΔPY), and the relative variance (ΔPL%) as pins. Put time on a horizontal axis

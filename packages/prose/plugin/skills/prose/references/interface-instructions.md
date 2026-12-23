@@ -139,4 +139,5 @@ product term below.
 
 Complete this branch when each instruction names the task, necessary control, exact label or input,
 target state, and applicable input method. Every action verb and host term matches the operation.
-A product's own documentation gives each supported keyboard path.
+The number of ways to do each step fits the kind of text, and a product's own documentation gives
+each supported keyboard path.

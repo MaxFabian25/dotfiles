@@ -27,5 +27,6 @@ Authority `AUTH-IBCS-2` in [source provenance](source-manifest.md) is the standa
 - **Notes.** Define every abbreviation the page uses in its notes, including scenario codes,
   variance labels, and scaled units such as mEUR.
 
-Complete this branch when every chart title has its finding and three lines, and every key message, title, header, label, and note uses these forms or the
+Complete this branch when every chart title has its finding, or its topic for an exploratory chart,
+above the three lines, and every key message, title, header, label, and note uses these forms or the
 organisation's documented equivalent.
