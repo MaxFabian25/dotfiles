@@ -5,7 +5,7 @@ Thin owned skill pack for Codex, Claude Code, and Antigravity backed by the stan
 ## Skills
 
 - **`show-me`** (model-invoked): Explains how things work with concise sketches, annotated figures, worked examples and charts. In a thread, [one or two small pictures sit between the paragraphs of the reply](plugin/skills/show-me/references/thread.md). A page to share holds the full explanation, which also works on paper, with optional controls to explore a different case.
-- **`visual-pr`** (explicit-only): Explains a pull request on a page that somebody who reads no code can follow from top to bottom. This is the default for a pull request of any size since 22 December 2026. The interactive workbench with the diffs is made only when somebody asks for it. A third form is a concise GitHub Markdown description.
+- **`visual-pr`** (explicit-only): Explains a pull request on a page for somebody who reads no code, or as a diff workbench or a GitHub description. [Choose the output](plugin/skills/visual-pr/SKILL.md#choose-the-output) says when it makes which.
 
 ## Runtime dependency
 

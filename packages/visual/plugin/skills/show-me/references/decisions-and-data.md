@@ -6,7 +6,7 @@ Name the population, time window, unit and source before comparing values. Keep 
 
 Start with the goal and the hard limit. In the [workweek](workweek.json), the goal is five covered days. The budget is 22 hours. A day counts only if it meets the daily minimum.
 
-Show both the original answer and the case that reverses it on the untouched page. For two deadlines, [draw both cutoffs](alternatives.json) at the same scale. For a schedule, give the daily hours under each assumption. Leave the controls for a third case.
+For two deadlines, [draw both cutoffs](alternatives.json) at the same scale. For a schedule, give the daily hours under each assumption.
 
 1. **Show a plan that works.** With a four-hour minimum, **Balance weekdays** moves two hours from Tuesday to Monday and one from Thursday to Wednesday. The daily hours become 4, 4, 4, 4 and 6. All five days qualify. The original schedule covers three.
 2. **Change one assumption.** Raise the minimum to five hours. The same plan now covers only Friday. **Protect four days** gives 5, 5, 2, 5 and 5 hours. It covers four days within budget, one more than **Original**.

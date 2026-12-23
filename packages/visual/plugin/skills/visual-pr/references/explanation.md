@@ -24,29 +24,19 @@ In the notes, put a source beside every fact: a log, a run, the diff or the desc
 
 ## 3. Choose the figures
 
-Each figure answers one question, and a section holds at most one. The limit from step 1 decides how many there are, also where Look and words names another number. `effect-visual schema explanation` prints the fields and a complete example of each.
-
-| The reader asks | Figure |
-| --- | --- |
-| Do two parts belong together? | `Fit` |
-| In which order does it happen, and where does it stop? | `Steps` |
-| When does each thing happen, and in how many places? | `Timeline` |
-| How much is it, and is that too much? | `Amounts` |
-| What is it made of, and how do the parts connect? | `Layers` |
-| What does a person see? | `Views` |
-| What does the thing itself look like? | `Drawing` |
+Each figure answers one question, and a section holds at most one. The limit from step 1 decides how many there are, also where Look and words names another number. `effect-visual schema explanation` prints, for each figure, the question that it answers, its fields and a complete example.
 
 - **Draw the idea itself.** When a step moved, show the same steps in both orders. When a part changed, show it among its neighbours.
 - **Show before and now in one figure,** with the same scale and one difference.
 - **Use `Views` when people will see the change,** with a real screenshot or real output of both versions.
-- **Give `mark` one meaning on the whole page.** What is blue in the first figure is blue in the last.
+- **Set `mark` to draw a part in blue,** and follow the rule for [blue](../../show-me/references/look.md#colour) across the whole page.
 
 ## 4. Write the page
 
-- **Title:** names the subject, such as "Waiting for both halves of a change". Replace the title of the pull request, which names the code.
-- **Lead:** the answer in one or two sentences. Somebody who stops there knows what changed for them.
+- **Title:** replace the title of the pull request, which names the code, with one such as "Waiting for both halves of a change".
+- **Lead:** somebody who stops there knows what changed for them.
 - **Sections:** the real case, the idea, then the same case before and now. A small change needs one or two.
-- **Caption:** what the marks mean and where the facts come from. Say when a part is expected and hasn't been seen yet, or when somebody stepped in by hand.
+- **Caption:** add where the facts come from. Say when a part is expected and hasn't been seen yet, or when somebody stepped in by hand.
 - **Limits:** the points from question 4 that matter most, each with its consequence.
 - **Evidence:** what has been observed so far.
 - **Code names and measured values:** put `backticks` around them, and use few.

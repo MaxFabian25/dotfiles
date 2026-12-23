@@ -5,9 +5,9 @@ For “How much difference does a little extra speed make?”, the [two runs](br
 ## Choose a view
 
 1. **Name the likely alternative.** Treat it as a possibility. “The reply never came. Did the service ever receive the request?” Use the reader’s own case when you can establish what happened. When evidence is missing, show the competing explanations and the observation that would distinguish them.
-2. **Choose the comparison point.** Imagine two sketches: one of the whole process and one of the decisive moment. Keep the one that lets the reader point to the answer. A shared location works for braking. A shared time works for balances. A shared symptom works for a timeout. If the question is how the parts fit or what happened first, use a [cutaway or sequence](figures.md).
+2. **Choose the comparison point.** Imagine two sketches: one of the whole process and one of the decisive moment. Keep the one that lets the reader point to the answer. A shared location works for braking. A shared time works for balances. A shared symptom works for a timeout.
 3. **Expose the difference.** Remove a cover, enlarge a small part, or freeze the action. Hold the viewpoint and scale fixed. Put a rule through a common value or align the parts in two rows. Label what changes at that point. Identify enlarged symbols and schematic arrows. If more than one condition changed, say which comparisons isolate an effect.
-4. **Work through the cause.** Show the decisive step, the calculation or saved state, and the conclusion together. Give an alternative description that answers the same question. Put trials after the explanation. If the observation alone leaves the cause open, say so.
+4. **Work through the cause.** Show the decisive step, the calculation or saved state, and the conclusion together. Give an alternative description that answers the same question. If the observation alone leaves the cause open, say so.
 
 ## Start with facts
 
@@ -37,7 +37,7 @@ For a delayed train, show the scheduled and actual arrival times beside the same
 
 - **Calculation.** Check against an original record or a different method. Change one input far enough to change the answer. Then try equal cases and a value exactly at the boundary. An explanation can be internally consistent and still use the wrong formula.
 - **Picture.** Read positions back against the ticks, including at phone width. Check which end of each symbol denotes its position. In a disposable copy, move a measured edge or change a number and confirm that the relevant check fails. For custom work, independently check the wording, unmeasured shapes, and scale.
-- **Reading order.** Read both outputs without touching the controls. Print the explanation. Check that the question, both outcomes, the reason, the units, and the limits survive. Then explore any optional trial and reset it.
+- **Page.** Follow [Compile and inspect](html-kit.md#compile-and-inspect) for the first read, the print preview and the controls.
 
 ## Design references
 

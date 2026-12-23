@@ -14,7 +14,7 @@ Done when the paragraphs answer the question with the pictures covered, the pict
 - **Content:** the drawing with its labels. The title, the introduction, the caption, the source and the limits belong in the paragraphs.
 - **Size:** at most about 300 px tall at 728 px wide, so that the picture and its paragraph fit on one screen. When it needs more, split it, or make a page and link it.
 - **Space:** 12 px above and below the drawing, and none at the sides. The thread adds the rest.
-- **Surface:** the thread's own. Leave `html` and `body` without a background, and take colours and fonts from the theme variables. Let the content set the height.
+- **Surface:** the thread's own. Leave `html` and `body` without a background, take colours and fonts from the theme variables, and mix the lines from the text colour. Let the content set the height.
 - **Controls:** none, unless the movement is the point.
 - **Description:** one `aria-label` that says what the picture shows, with its values.
 

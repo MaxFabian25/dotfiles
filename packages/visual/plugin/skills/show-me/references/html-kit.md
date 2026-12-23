@@ -14,7 +14,7 @@ For plans, rates, paired changes, uneven dates, missing data, uncertainty, linke
 
 ## Compile and inspect
 
-In the commands below, `spec.json` is your input file. Compile the destinations you need. The first run of the compiler may install its dependencies. The resulting pages work offline.
+In the commands below, `spec.json` is your input file. Compile the destinations you need. The resulting pages work offline.
 
 ```bash
 effect-visual compile --input spec.json --mode standalone --output report.html --check
@@ -26,8 +26,9 @@ effect-visual check --browser report.html inline.html
 - **Standalone** gives the question more space and puts appearance settings at the end. Use `--style nova` (default), `vega` or `maia` for either destination. Each uses embedded Latin Geist and Geist Mono. Check fallback glyphs for other scripts.
 - **Validation.** Unknown fields fail strict decoding. Run `effect-visual schema` for the available models and blocks. If a name is missing, update the compiler before using the example. For a model, leave out `--title`. The static check regenerates the document from the embedded inputs and compares it with the saved result.
 - **Browser check.** With `agent-browser`, the checker samples the initial render in light and dark at 390 and 728 CSS pixels and tries a change on supported controls. It checks text size, contrast, accessible names, page overflow and chart evidence inside nested viewports. On a clipping or overlap diagnostic, shorten a label without losing its meaning, switch to horizontal bars or split the question. Keep visible text at least 12 px.
-- **First read.** Compare every figure with its source. The browser check flags hidden annotations, missing frames, empty paths, overlapping labels, and misplaced [measured edges](figures.md#measure-a-path). Verify unmeasured geometry and the claims yourself. Read the print preview to catch missing steps and awkward page breaks.
-- **Optional controls.** Try the keyboard and pointer yourself. Highlight a step or change an assumption. Compare the decisive values, units, labels, table and conclusion with the source in both outputs. Check the narrowest expected pane too. Reverse the change and check that the original values and focus still make sense.
+- **First read.** Read each output yourself at 390 and 728 px, from top to bottom, without clicking, hovering, changing tabs or playing anything. Compare every figure with its source. The browser check flags hidden annotations, missing frames, empty paths, overlapping labels, and misplaced [measured edges](figures.md#measure-a-path). Verify unmeasured geometry and the claims yourself.
+- **Print preview.** Check that the question, every outcome, the reason, the units and the limits survive on paper. Look for lost labels, missing steps and awkward page breaks, such as one that splits an illustration or parts it from its explanation.
+- **Optional controls.** Try the keyboard and pointer yourself. Highlight a step or change an assumption, and try a case that could disprove the claim. Compare the decisive values, units, labels, table and conclusion with the source in both outputs. Check the narrowest expected pane too. Reverse the change, try the reset, and check that the original values and focus still make sense.
 
 ## Give the page its own meaning
 
@@ -191,9 +192,9 @@ For motion, show the key [snapshots](snapshots.json) or give the positions at ea
 
 ## Make the evidence easy to inspect
 
-- Use two `hbar` series for an original and a trial on a common scale. Put the threshold in `referenceLine`: `{ "label": "Daily minimum", "value": 4 }`. The selected row shows its difference from the target. Keep differences meaningful even with color removed.
+- Use two `hbar` series for an original and a trial on a common scale. Put the threshold in `referenceLine`: `{ "label": "Daily minimum", "value": 4 }`. The selected row shows its difference from the target.
 - In a `Playground`, use a `Range` for many values, a `Toggle` for a switch or a `Select` with `"display": "radio"` for a few visible choices. Use a regular `Select` for a longer list. Compute outputs in order. Chart expressions and `feedback` rules can refer to controls and named outputs. Each matching rule adds a sentence. In the shift example, `{ "when": "covered == 5 && hours == 22", "text": "All five shifts fit the original budget." }` checks the result and cost together. Try **Add three hours** to make sure the sentence disappears.
-- Theme tokens carry color. Use a stable label, shape or position as a second cue. Keep aligned quantities beside their marks. Let text and rules group the figure instead of framing every section as a card.
+- Theme tokens carry color. Keep aligned quantities beside their marks.
 
 ## Bring a trial back to chat
 
