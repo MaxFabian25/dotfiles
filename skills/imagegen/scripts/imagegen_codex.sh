@@ -114,10 +114,13 @@ BEFORE="$(sum_of "$OUT_ABS")"
 
 echo "Generating via codex CLI (ChatGPT subscription). This can take a couple of minutes..." >&2
 
+# `codex exec` reads its input to the end before it starts, so an open pipe from the caller would hold it up.
+STATUS=0 ; ENDED=""
 if command -v timeout >/dev/null 2>&1; then
-  timeout "$TIMEOUT" "${CMD[@]}" || true
+  timeout "$TIMEOUT" "${CMD[@]}" </dev/null || STATUS=$?
+  [ "$STATUS" -ne 124 ] || ENDED="was stopped after $TIMEOUT seconds"
 else
-  "${CMD[@]}" || true
+  "${CMD[@]}" </dev/null || STATUS=$?
 fi
 
 if [ "$(sum_of "$OUT_ABS")" != "$BEFORE" ] && [ -f "$OUT_ABS" ]; then
@@ -125,7 +128,9 @@ if [ "$(sum_of "$OUT_ABS")" != "$BEFORE" ] && [ -f "$OUT_ABS" ]; then
   exit 0
 fi
 
-echo "Last codex message:" >&2
-cat "$LAST_MSG" >&2 || true
-err "codex finished but the expected output file was not created or changed: $OUT_ABS
-If codex could not reach the network in workspace-write mode, retry with --sandbox danger-full-access."
+if [ -s "$LAST_MSG" ]; then
+  echo "Last codex message:" >&2
+  cat "$LAST_MSG" >&2
+  echo >&2
+fi
+err "codex ${ENDED:-exited $STATUS} and did not create or change $OUT_ABS. Its own messages are above."
