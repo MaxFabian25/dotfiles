@@ -40,28 +40,41 @@ holds the probes behind this section.
   `~/.claude/plugins/installed_plugins.json`. It keeps the upstream `version`, because `claude plugin update` puts an
   entry with any other version back on the upstream folder. Every other entry stays as it is.
 
-The sync leaves the old folder in place, so a session that started on it can go on reading it. These are the known cases in
-which a session loses its folder:
+The sync leaves the old folder in place, so a session that started on it can go on reading it. Where it can't, on Codex,
+it [keeps a copy at the same path](#old-codex-plugin-folders). These are the known cases in which a session loses its
+folder:
 
-- **On Codex, the plugin's locked version changes,** even if only in the part after `+`. The native `codex plugin add`
-  that the sync runs first then removes the plugin's other version folders.
+- **On Codex on Windows, the plugin's locked version changes,** even if only in the part after `+`. The native
+  `codex plugin add` that the sync runs first then removes the plugin's other version folders.
 - **Codex refreshes the plugin from its catalog,** as [The personal Codex catalog](#the-personal-codex-catalog) describes.
 - **On Claude Code, the session reloads its plugins,** with `/reload-plugins` or because its app asks for it. Claude Code
   then skips the folder that the sync wrote and loads the upstream version folder, without the overlay. That folder can
   hold an earlier commit of the same version. If it is missing, Claude Code copies it from the marketplace again. A
   plugin without an overlay moves to its installed release instead. A plugin of `codex-aligned` comes back whole,
   because its overlay is part of the build that the marketplace names.
-- **The session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to its backup.
+- **On Windows, the session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to
+  its backup.
 - **Someone edited the folder that Codex loads.** An apply moves that folder to its backup, as
   [Inspect a device](../../README.md#inspect-a-device) says.
 - **Someone uninstalled the plugin from Claude Code by hand.** The next sync runs `claude plugin install`, which writes
-  the release into `<version>`, also while a session still reads an older release there.
+  the release into the folder that Claude Code names, such as `<version>`, also while a session still reads an older
+  release there.
 
-On Claude Code, a sync goes on from a folder that it can't account for: one edited by hand, or a release that an
-interrupted sync or a hand-run `claude plugin update` left. It first copies the folder to its backup, reads the copy
+On Claude Code, a sync goes on from a folder in the plugin cache that it can't account for: one edited by hand, or a
+release that an interrupted sync or a hand-run `claude plugin update` left. It first copies the folder to its backup, reads the copy
 back, and prints `Plugin folder backed up before the release replaces it:` with both paths. Then it writes the release
 beside the folder, which stays for the sessions that run from it. After a reload, a session can load an edited
-`<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync.
+`<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync. So does an edit in the
+build of `codex-aligned` that Claude Code runs a plugin from. An edited build in `personal-collections` blocks the sync
+too, until a release brings a new build of that plugin. The sync then leaves the edited one in the checkout, without a
+copy or a notice.
+
+When Claude Code's record doesn't name the plugin, as after an uninstall by hand, the sync looks at two folders: `<version>`,
+and the one that its own receipt names, whatever Claude Code called it. Each is copied or blocks the sync as above when it
+holds an edit.
+
+Claude Code deletes a version folder about two weeks after its record stopped naming it, unless a session still uses it.
+An edit in such a folder goes with it, unless a sync copied the folder after that edit.
 
 Claude Code names the folder that it installs a release into, and the sync takes the name from Claude Code's record. It
 accepts the folder only beside the plugin's other version folders and only with the bytes of the reviewed release.
@@ -98,6 +111,22 @@ marketplaces included, but sync points only the personal catalog at adapted buil
 anything when a Codex plugin from any other marketplace would get a folder of its own, and names the plugin and its
 marketplace. Such a plugin installs through the personal catalog instead (`via = "personal"`). Claude Code's
 copies are not affected.
+
+### Old Codex plugin folders
+
+A Codex session lists its skills by path and opens each file when it needs it. On Linux and macOS, a sync keeps those
+paths readable when it runs `codex plugin add` or replaces a copy in an account home. It first copies each version folder
+of the plugin to `~/.codex/dotfiles/old-plugins`. Once the new version is in place, it puts a link to the copy at each
+path that is gone. Codex loads versions from folders alone, so a new session gets the new version even when the old name
+sorts higher. The [decision record](../../docs/adr/0002-new-version-folder-per-build.md) holds the probe.
+
+With each copy the sync records the Codex processes that run at that moment, by PID and start time. A later
+`sync --apply` removes the link and the copy when none of them runs any more. The desktop app or an app server that stays
+open therefore holds its copies until it is closed. A session resumed in a new process gets a new list from Codex.
+
+If an update is killed after Codex deleted a folder, the path stays empty until the next `sync --apply` has made its plan
+and puts the link there. When the processes can't be listed, or a folder can't be copied, the update goes on and the sync
+prints the reason.
 
 ## Account homes
 

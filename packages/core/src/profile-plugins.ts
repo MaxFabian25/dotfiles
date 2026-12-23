@@ -38,6 +38,7 @@ import {
   image,
   isDirectory,
   isLinked,
+  isOldPluginLink,
   pathKey,
   physical,
   same,
@@ -278,6 +279,7 @@ function listed(folder: string, except: string): ReadonlyArray<string> {
     .filter((name) => !name.startsWith("."))
     .map((name) => path.join(folder, name))
     .filter((entry) => !samePath(entry, except))
+    .filter((entry) => !isOldPluginLink(entry))
     .sort(compareCodeUnits);
 }
 
@@ -729,6 +731,7 @@ export function applyMirrors(
         );
       };
       try {
+        if (isOldPluginLink(mirror.target)) fs.unlinkSync(mirror.target);
         for (const [from, planned] of copies) {
           if (fs.existsSync(from)) {
             unchangedCopy(from, planned);

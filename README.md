@@ -170,7 +170,8 @@ depends on the account that Codex is signed in to, and doesn't change the code:
   list or add plugins. A sync then installs everything else. It leaves Codex's plugins, their agents, their marketplaces,
   the switches of their skills and the pinned Codex runtime as they are. A pull that approves Codex's own hooks leaves a
   changed hook unapproved, so Codex doesn't run it until a pull after the next sign-in approves it. A broken
-  `config.toml` still stops a sync, and a pull still fails over a fault in the hooks.
+  `config.toml` still stops a sync, and a pull still fails over a fault in any other hooks. A fault in the hooks of a
+  Codex home without its policy shows only in the first pull after the sign-in.
 
 ### Profiles and the private checkout
 
@@ -193,8 +194,9 @@ bun packages/cli/src/index.ts sync --public ./setup --private ../dotfiles-privat
 The default is check-only, with the [exit codes](#exit-codes) listed above. When you edit a file the sync
 installed and recorded, such as the rules or `~/.config/pstack/models.md`, an apply saves and verifies a copy. It prints
 `Hand edit backed up before the release replaces it:` with the backup path and installs the release.
-Claude Code's plugin folders get the same copy, under `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/copied/`, and
-[the engine's page](packages/core/README.md#copied-installations) says what happens to the folder.
+A folder in Claude Code's plugin cache gets the same copy, under `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/copied/`.
+[The engine's page](packages/core/README.md#copied-installations) says what happens to the folder, and which edits still
+stop a sync.
 For edited Codex plugin folders and loose skill folders recorded at the same path,
 an apply checks for other blockers under the sync lock, then moves each edited folder to
 `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`. If a move or installation fails, sync restores missing
@@ -215,8 +217,8 @@ same policy as the canonical cache. Harness adaptations remain a separate instal
 A sync writes each new plugin build into a folder of its own and points the app there.
 [Copied installations](packages/core/README.md#copied-installations) says when a running session loses the folder it
 started on. When Windows refuses to move the new folder into place, the sync applies the rest of the release and exits 1,
-and the next pull tries again. An edited plugin copy counts as a local edit on Codex. On Claude Code, a sync backs it
-up and writes the release beside it. Python's `__pycache__` folders and Claude's own lease files don't count as edits.
+and the next pull tries again. [Inspect a device](#inspect-a-device) says what a sync does with an edited plugin
+copy. Python's `__pycache__` folders and Claude's own lease files don't count as edits.
 
 An account home is a separate Codex home that another app keeps. When the device file or the host profile lists one
 under `account_homes`, a sync updates plugins already installed there, and [Account homes](packages/core/README.md#account-homes)
@@ -339,6 +341,32 @@ the pull owns only its command and `CUA_DRIVER_BIN`. In Codex's `disabled_tools`
 process holds locked, stays as it is: the pull prints `MCP server left as it is` and exits 1. Without `--apply` it prints
 `MCP server to point` or `MCP server to hide` and exits 1. A pull writes the whole `cua-driver` entry of OpenCode and Antigravity: on Linux and
 macOS the wrapper once it is there, and on Windows the driver itself.
+
+### Warnings about another version
+
+A program or file that comes first can hide what a release installed. A pull with `--apply` therefore checks for that
+once the tools are installed, and prints these warnings. The check moves and deletes nothing, and a warning doesn't
+change the pull's exit code.
+
+- **`Not what the release chose: a new login shell runs …`** names a program whose version differs from the one in
+  `~/.config/mise/config.toml`, with both versions and both paths. The pull starts the account's login shell once, takes
+  its `PATH`, and asks a program for its version only where the path alone doesn't settle it. An order that only
+  interactive startup files set stays unseen.
+- **`Docker runs …`** says the same about the copy of a plugin that Docker takes first, and
+  **`Docker's plugin … leads to …`** names a link whose target is gone. The pull looks in `~/.docker/cli-plugins` and
+  in the folders that `cliPluginsExtraDirs` in `~/.docker/config.json` names. Link a plugin to mise's shim, which follows
+  the chosen version.
+- **`Git reads ~/.gitconfig after …`** appears when that file exists beside `~/.config/git/config`, and says how to move its
+  settings.
+- **`Chosen versions not checked`** gives the reason, such as a login shell that didn't finish within 20 seconds.
+
+When another copy comes first on purpose, turn mise's copy off on that device. Pulls never write this file:
+
+```toml
+# ~/.config/mise/config.local.toml
+[settings]
+disable_tools = ["docker-compose"]
+```
 
 ### Check the skills after a pull
 

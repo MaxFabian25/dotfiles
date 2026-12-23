@@ -14,7 +14,13 @@ import type {
 } from "./accepted-installations.ts";
 import { projectClaude } from "./claude-host.ts";
 import { inspectCodexRuntime } from "./codex-runtime.ts";
-import { observeCodex, projectCodex, readApprovedHooks } from "./codex-host.ts";
+import {
+  OldPlugins,
+  observeCodex,
+  projectCodex,
+  readApprovedHooks,
+} from "./codex-host.ts";
+import type { CodexProcesses } from "./codex-host.ts";
 import { observeClaude } from "./claude-host.ts";
 import { setupForPlatform, staleEntries } from "./description.ts";
 import type { Setup } from "./description.ts";
@@ -351,6 +357,7 @@ export interface ApplySyncOptions extends PlanOptions {
   readonly builder?: PackageBuilder | undefined;
   readonly installTools?: Effect.Effect<void, Error> | undefined;
   readonly installRuntime?: RuntimeInstaller | undefined;
+  readonly codexProcesses?: CodexProcesses | undefined;
   // The proposed runtime configuration's validation; validateRuntime with proposed by default.
   readonly validateProposed?: RuntimeValidator | undefined;
   readonly warn?: SyncWarning | undefined;
@@ -389,14 +396,45 @@ function differenceKey(difference: Difference): string {
   });
 }
 
-/** device_sync.apply: under the sync lock, the plan made again and compared with the reviewed one, then each host
- * step, then the plan once more. */
+/** device_sync.apply: under the sync lock, the old Codex plugin folders swept, whatever the plan says, then the plan
+ * made again and compared with the reviewed one, then each host step, then the plan once more. */
 export const applySync = Effect.fn("applySync")(function* (
   setup: Setup,
   device: DeviceInfo,
   current: Plan,
   options?: ApplySyncOptions,
 ) {
+  const lockPath = path.join(device.roots.codexHome, "dotfiles", "sync.lock");
+  const lock = yield* ProcessLock;
+  const holder = {
+    record: { command: options?.command ?? "dotfiles sync --apply" },
+  };
+  const warn =
+    options?.warn ??
+    ((line: string) => {
+      process.stderr.write(`${line}\n`);
+    });
+  const oldPlugins = new OldPlugins(device.roots, {
+    warn,
+    processes: options?.codexProcesses,
+  });
+  if (oldPlugins.any()) {
+    yield* lock
+      .withLock(
+        lockPath,
+        Effect.sync(() => {
+          oldPlugins.sweep();
+        }),
+        holder,
+      )
+      .pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            warn(`Old plugin folders not checked: ${failureText(error)}`);
+          }),
+        ),
+      );
+  }
   if (
     current.blocked.length > 0 &&
     (options?.backupEdits === undefined ||
@@ -418,8 +456,6 @@ export const applySync = Effect.fn("applySync")(function* (
     configurations,
     observations: options?.observe?.(),
   });
-  const lockPath = path.join(device.roots.codexHome, "dotfiles", "sync.lock");
-  const lock = yield* ProcessLock;
   const projected = setupForPlatform(setup, device.platform, {
     profile:
       options?.profile ?? defaultHostProfile(device.platform, device.wsl),
@@ -475,6 +511,7 @@ export const applySync = Effect.fn("applySync")(function* (
       epochNanos,
       installTools: options?.installTools,
       installRuntime: options?.installRuntime,
+      codexProcesses: options?.codexProcesses,
       warn: options?.warn,
       held: options?.held,
     });
@@ -520,9 +557,7 @@ export const applySync = Effect.fn("applySync")(function* (
       }),
   );
   return yield* lock
-    .withLock(lockPath, body, {
-      record: { command: options?.command ?? "dotfiles sync --apply" },
-    })
+    .withLock(lockPath, body, holder)
     .pipe(
       Effect.catchTag("LockHeldError", () =>
         Effect.fail(new SyncApplyError({ message: lockHeldText(lockPath) })),
