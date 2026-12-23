@@ -17,7 +17,9 @@ import {
   gitIn,
   listener,
   Pair,
+  readPullRun,
   releaseRemoval,
+  runIdOf,
   runPull,
 } from "./pull-fixtures.ts";
 
@@ -547,6 +549,31 @@ describe.skipIf(process.platform === "win32")(
       expect(hidden(s)).toEqual(["browser_click", "page", "zoom"]);
     });
 
+    test("and the pull's report counts that as a change that needs no attention", async () => {
+      const s = new Servers();
+      s.delivered();
+      s.toggle(false);
+      s.hide(filters);
+      const ending = await runPull(s.pair, {
+        runId: runIdOf("hidden-tools"),
+        apply: true,
+        platform: "linux",
+        sync: fakeSync(0).layer,
+      });
+      expect(ending.steps).toContainEqual({
+        step: "mcp-servers",
+        outcome: "changes",
+        detail: "1 changed, 0 left",
+      });
+      const receipt = readPullRun(s.pair, "hidden-tools");
+      if (receipt.status === "running") {
+        throw new Error("expected a finished pull");
+      }
+      expect(
+        receipt.attention.filter(({ step }) => step === "mcp-servers"),
+      ).toEqual([]);
+    });
+
     test("in the same pull that points the server, and also for a server in another shape", async () => {
       const s = new Servers();
       s.hide(filters);
@@ -651,6 +678,15 @@ describe("Codex's list of disabled tools", () => {
     expect(await reconcile(`${SERVER}${before}`)).toEqual({
       left: [],
       after: `${SERVER}${after}`,
+    });
+  });
+
+  test("written with dotted keys gains the names in its place", async () => {
+    const before =
+      '[mcp_servers]\ncua-driver.command = "/opt/cua-driver"\ncua-driver.args = ["mcp"]\ncua-driver.disabled_tools = ["zoom"] # mine\n';
+    expect(await reconcile(before)).toEqual({
+      left: [],
+      after: before.replace('["zoom"]', '["a", "b", "zoom"]'),
     });
   });
 
