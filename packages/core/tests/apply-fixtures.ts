@@ -39,6 +39,8 @@ import type {
   Setup,
 } from "../src/index.ts";
 import type { RuntimeValidator } from "../src/accepted-installations.ts";
+import { OldPlugins } from "../src/codex-host/old-plugins.ts";
+import type { CodexProcess } from "../src/codex-host/old-plugins.ts";
 import type { HeldRetries } from "../src/portable.ts";
 
 const made: Array<string> = [];
@@ -500,7 +502,7 @@ export async function sync(
         f.warnings.push(line);
       },
       held: f.held,
-      codexProcesses: () => running(f),
+      oldPlugins: oldPlugins(f),
     },
   );
   try {
@@ -521,8 +523,19 @@ export async function sync(
   };
 }
 
-export function running(f: Fixture): ReadonlyMap<string, string> {
-  return new Map(f.codexProcesses.map((id) => [id, "codex"]));
+export function oldPlugins(f: Fixture): OldPlugins {
+  return new OldPlugins(f.roots, {
+    warn: (line) => {
+      f.warnings.push(line);
+    },
+    processes: () => running(f),
+  });
+}
+
+export function running(f: Fixture): ReadonlyMap<string, CodexProcess> {
+  return new Map(
+    f.codexProcesses.map((id) => [id, { program: "codex", started: null }]),
+  );
 }
 
 /** The codex commands the stand-in ran, each as its argument list. */

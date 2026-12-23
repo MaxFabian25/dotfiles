@@ -40,9 +40,9 @@ holds the probes behind this section.
   `~/.claude/plugins/installed_plugins.json`. It keeps the upstream `version`, because `claude plugin update` puts an
   entry with any other version back on the upstream folder. Every other entry stays as it is.
 
-The sync leaves the old folder in place, so a session that started on it can go on reading it. Where it can't, on Codex,
-it [keeps a copy at the same path](#old-codex-plugin-folders). These are the known cases in which a session loses its
-folder:
+The sync leaves the old folder in place, so a session that started on it can go on reading it. On Codex it
+[removes the folder](#old-codex-plugin-folders) once no such session runs, except on Windows, where the folder stays.
+These are the known cases in which a session loses its folder:
 
 - **On Codex on Windows, the plugin's locked version changes,** even if only in the part after `+`. The native
   `codex plugin add` that the sync runs first then removes the plugin's other version folders.
@@ -114,21 +114,31 @@ copies are not affected.
 
 ### Old Codex plugin folders
 
-A Codex session lists its skills by path and opens each file when it needs it. On Linux and macOS, a sync keeps those
-paths readable when it runs `codex plugin add` or replaces a copy in an account home. If Codex runs, it first copies each
-version folder of the plugin to `~/.codex/dotfiles/old-plugins`. Once the new version is in place, it puts a link to the
-copy at each path that is gone. Codex loads versions from folders alone, so a new session gets the new version even when
-the old name sorts higher. The [decision record](../../docs/adr/0002-new-version-folder-per-build.md) holds the probe.
+A Codex session lists its skills by path and opens each file when it needs it. So on Linux and macOS, a sync keeps each
+old version folder of a plugin for the Codex processes that can need it, and removes it when none of them runs any more.
+A session resumed in a new process gets a new list from Codex. `~/.codex/dotfiles/old-plugins` holds a record for each old
+folder, with those processes by PID and start time. The list covers every Codex process on the machine, whichever home it
+uses. The desktop app or an app server that stays open therefore holds its folders until it is closed.
 
-With each copy the sync records the Codex processes that run at that moment, by PID and start time. A later
-`sync --apply` removes the link and the copy when none of them runs any more. The desktop app or an app server that stays
-open therefore holds its copies until it is closed. From the third day, each `sync --apply` prints the size of the copies
-and the processes that hold them. A session resumed in a new process gets a new list from Codex. An edit made through an
-old path goes into the copy and is deleted with it, without a backup.
+- **New content under the same version:** the old folder stays where it is.
+- **A new version, or a new copy in an account home:** `codex plugin add`, or the sync itself, takes the old folders away.
+  If Codex runs, the sync first copies each one into its record. Once the new version is in place, it puts a link to the
+  copy at each path that is gone. Codex loads versions from folders alone, so a new session gets the new version even when
+  the old name sorts higher. The [decision record](../../docs/adr/0002-new-version-folder-per-build.md) holds the probe.
 
-If an update is killed after Codex deleted a folder, the path stays empty until the next `sync --apply` has made its plan
-and puts the link there. When the processes can't be listed, or a folder can't be copied, the update goes on and the sync
-prints the reason.
+Each `sync --apply` looks at the old folders before it applies the plan and again after it. A plugin has its turn once
+its receipt and Codex name the same folder and that folder is whole, so an update that was killed keeps both. A folder
+without a record is one from before these records, or from a killed update. The sync records the processes that began before
+the next folder took over, by the time in that folder's name plus ten minutes for the copying. A start in the future
+counts as before. On WSL it records every process, because the clock there can jump when the PC wakes. It also records
+every process again when a record can't be read.
+
+A folder whose content isn't what the receipt recorded stays, and the sync names it once. It goes after the edit is
+undone. An edit made through a link goes into the copy and is deleted with it, without a backup. When the processes can't
+be listed, nothing is removed and the sync prints the reason. When a folder can't be copied, the update goes on and the
+sync prints that too. From the third day, each `sync --apply` prints the size of the old folders and the processes that
+hold them. If an update is killed after Codex deleted a folder, the path stays empty until the next `sync --apply` has
+made its plan and puts the link there.
 
 ## Account homes
 

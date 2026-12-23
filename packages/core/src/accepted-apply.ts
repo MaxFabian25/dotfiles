@@ -27,12 +27,14 @@ import type {
   Stop,
 } from "./accepted-installations.ts";
 import { resolveLoadedDir } from "./claude-host.ts";
+import type { LoadedPlugin } from "./codex-host.ts";
 import { patchFields } from "./configuration.ts";
 import { isInstallManaged } from "./description.ts";
 import {
   bytesDigest,
   canonicalJsonDigest,
   errorMessage,
+  factKeyId,
   isLeftAlone,
   isPlainRecord,
   stringifyCanonicalJson,
@@ -1025,6 +1027,50 @@ export class AcceptedApply {
       path.basename(where) === codex["version"] &&
       this.roots.treeDigestSync(where) === codex["digest"]
     );
+  }
+
+  /** The Codex plugins that load the folder their receipt names, for OldPlugins. Any other one waits for its sync. */
+  loadedPlugins(
+    observations: Readonly<Partial<Record<Host, Observation>>>,
+  ): ReadonlyArray<LoadedPlugin> {
+    return this.owner.artifacts(observations).flatMap((artifact) => {
+      const { key, current } = artifact;
+      if (
+        artifact.kind !== "plugin" ||
+        key?.host !== "codex" ||
+        !observations.codex?.details.has(
+          factKeyId({ ...key, surface: "plugin" }),
+        )
+      ) {
+        return [];
+      }
+      let receipt: Receipt | null;
+      try {
+        receipt = this.owner.receipt(artifact);
+      } catch {
+        // The plan names what is wrong with it.
+        return [];
+      }
+      const accepted = receipt?.accepted ?? null;
+      if (accepted === null || !samePath(accepted.path, current)) return [];
+      return [
+        {
+          loaded: current,
+          complete: () => same(this.read(artifact, current), accepted.image),
+          known: (version) => {
+            try {
+              return this.recordedVersion(
+                version,
+                codexVersionImage(version),
+                accepted,
+              );
+            } catch {
+              return false;
+            }
+          },
+        },
+      ];
+    });
   }
 
   private checkNativeCache(prepared: PreparedArtifact): void {
