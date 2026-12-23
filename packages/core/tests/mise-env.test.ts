@@ -421,6 +421,33 @@ describe("MiseEnvironmentTests", () => {
     },
   );
 
+  test("the command that sets rustup's default gives cmd the installed version on Windows", () => {
+    const [, command] =
+      /^rust = .* run = "(.*?)"/mu.exec(
+        fs.readFileSync(
+          path.join(REPO_ROOT, "config", "mise", "config.toml"),
+          "utf8",
+        ),
+      ) ?? [];
+    const onWindows = command?.replace(
+      /\{% if os\(\) == 'windows' %\}(.*)\{% else %\}.*\{% endif %\}/u,
+      "$1",
+    );
+    const variables: Record<string, string> = { MISE_TOOL_VERSION: "1.100.1" };
+    const result =
+      process.platform === "win32"
+        ? Bun.spawnSync(["cmd", "/c", `echo ${onWindows}`], {
+            env: { ...process.env, ...variables },
+          })
+            .stdout.toString()
+            .trim()
+        : onWindows?.replace(
+            /%(\w+)%/gu,
+            (whole, name: string) => variables[name] ?? whole,
+          );
+    expect(result).toBe("rustup default 1.100.1");
+  });
+
   test.skipIf(MISE === null)(
     "switches Bun to package.json packageManager and falls back to the global pin when absent or non-Bun",
     () => {
