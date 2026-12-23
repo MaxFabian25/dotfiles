@@ -2547,6 +2547,10 @@ describe("a Claude Code plugin", () => {
     const f = fixture({ plugin: false });
     const kit = updated(f, "1.0.0-0a025ec878cf");
     write(path.join(kit.loaded, "older.txt"), "Another release.\n");
+    write(
+      path.join(path.dirname(kit.loaded), "0.8.0", "older.txt"),
+      "One that no record names.\n",
+    );
     kit.apply();
     expect(read(path.join(kit.loaded, "older.txt"))).toBe("Another release.\n");
     expect(read(path.join(copied(f, kit.loaded), "older.txt"))).toBe(
@@ -2582,6 +2586,38 @@ describe("a Claude Code plugin", () => {
     expect(read(path.join(copied(f, kit.loaded), "older.txt"))).toBe(
       "Another release.\n",
     );
+  });
+
+  test("that was uninstalled is installed over an edited folder named for its commit, which goes to the backup", () => {
+    const f = fixture({ plugin: false });
+    const kit = claudeKit(
+      f,
+      "1.0.0",
+      () => {
+        fs.rmSync(commit, { recursive: true });
+        fs.cpSync(f.kitSource, commit, { recursive: true });
+        fs.writeFileSync(
+          kit.record,
+          JSON.stringify({
+            version: 2,
+            plugins: {
+              "kit@personal-collections": [
+                { scope: "user", installPath: commit, version: "0a025ec878cf" },
+              ],
+            },
+          }),
+        );
+      },
+      false,
+    );
+    const beside = (name: string) => path.join(path.dirname(kit.loaded), name);
+    const commit = beside("0a025ec878cf");
+    fs.renameSync(kit.loaded, commit);
+    fs.cpSync(commit, beside("0.8.0"), { recursive: true });
+    write(path.join(commit, "hand.txt"), "Mine.\n");
+    kit.apply();
+    expect(fs.existsSync(path.join(commit, "hand.txt"))).toBe(false);
+    expect(read(path.join(copied(f, commit), "hand.txt"))).toBe("Mine.\n");
   });
 
   test("stops the sync when its folder holds a node_modules folder", () => {

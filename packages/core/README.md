@@ -61,12 +61,17 @@ On Claude Code, a sync goes on from a folder in the plugin cache that it can't a
 release that an interrupted sync or a hand-run `claude plugin update` left. It first copies the folder to its backup, reads the copy
 back, and prints `Plugin folder backed up before the release replaces it:` with both paths. Then it writes the release
 beside the folder, which stays for the sessions that run from it. After a reload, a session can load an edited
-`<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync. So does an edit in a
-marketplace folder that Claude Code runs a plugin from, such as a build of `codex-aligned`.
+`<version>` folder again. A link, `.git` or `node_modules` in the folder still blocks the sync. So does an edit in the
+build of `codex-aligned` that Claude Code runs a plugin from. An edited build in `personal-collections` blocks the sync
+too, until a release brings a new build of that plugin. The sync then leaves the edited one in the checkout, without a
+copy or a notice.
 
-The copy covers only the folder that Claude Code's record names, and the one that `claude plugin install` writes into.
-After an uninstall by hand, Claude Code deletes the plugin's other version folders about two weeks later, with any edit
-in them.
+After an uninstall by hand, Claude Code's record names no folder. The sync then copies every version folder of the
+plugin that it can't account for, because `claude plugin install` can write into any of them. It leaves out a folder
+that holds a link, `.git` or `node_modules`, unless it is `<version>`, which blocks the sync.
+
+Once the record names another folder, Claude Code deletes the old one about two weeks later, unless a session still uses
+it. An edit made there after the copy goes with it.
 
 Claude Code names the folder that it installs a release into, and the sync takes the name from Claude Code's record. It
 accepts the folder only beside the plugin's other version folders and only with the bytes of the reviewed release.

@@ -1855,7 +1855,9 @@ export class AcceptedApply {
         message: `Catalog writer required: ${artifact.identity}`,
       });
     }
-    if (prepared.unaccounted) this.copyAside(prepared, files);
+    if (prepared.unaccounted) {
+      this.copyAside(artifact, artifact.current, prepared.before, files);
+    }
     let loaded = artifact.current;
     let retained = prepared.retained;
     if (artifact.native) {
@@ -1865,6 +1867,14 @@ export class AcceptedApply {
         });
       }
       if (key.host === "codex") this.checkNativeCache(prepared);
+      if (
+        key.host === "claude" &&
+        this.claudeInstall(artifact).entry === undefined
+      ) {
+        for (const [where, actual] of this.leftFolders(prepared)) {
+          this.copyAside(artifact, where, actual, files);
+        }
+      }
       native(key.host, key.subject);
       this.installing.delete(artifact.identity);
       loaded = this.installedFolder(artifact);
@@ -2034,9 +2044,42 @@ export class AcceptedApply {
     }
   }
 
-  private copyAside(prepared: PreparedArtifact, files: Files): void {
-    const { artifact, before } = prepared;
-    const { current } = artifact;
+  // The other version folders of a plugin that Claude Code has no record of, where the engine can't account for
+  // what they hold. Claude Code can install into one of them, because it picks the name, and it deletes the
+  // rest later.
+  private leftFolders(
+    prepared: PreparedArtifact,
+  ): ReadonlyArray<readonly [string, unknown]> {
+    const { artifact, receipt, pristine, target } = prepared;
+    const root = path.dirname(artifact.current);
+    if (!fs.existsSync(root)) return [];
+    return fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(root, entry.name))
+      .filter((where) => !samePath(where, artifact.current))
+      .map((where) => [where, this.read(artifact, where)] as const)
+      .filter(
+        ([where, actual]) =>
+          this.owner.copiedAside(artifact, actual) &&
+          !this.owner.accountedFor(
+            { ...artifact, current: where },
+            receipt?.accepted ?? null,
+            actual,
+            [
+              [where, pristine],
+              [where, target],
+            ],
+          ),
+      );
+  }
+
+  private copyAside(
+    artifact: Artifact,
+    current: string,
+    before: unknown,
+    files: Files,
+  ): void {
     const copy = files.copyFolderSync(
       current,
       path.join(artifact.key?.subject ?? "", path.basename(current)),
