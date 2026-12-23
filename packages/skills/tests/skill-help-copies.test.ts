@@ -25,10 +25,7 @@ const BLOCK_COMMENT: Readonly<Record<string, readonly [string, string]>> = {
   ".ps1": ["<#", "#>"],
 };
 
-const ALLOWED: Readonly<Record<string, string>> = {
-  "skills/excel-com-wsl|scripts/office-logs.ps1|references/office-logs.md":
-    "not in the review: restates the script's header in a reference read only when a log is left; on issue 238",
-};
+const ALLOWED: Readonly<Record<string, string>> = {};
 
 interface HelpCopy {
   readonly skill: string;
@@ -397,10 +394,8 @@ describe("HelpCopies", () => {
   }
 
   test("no skill copies a script's help", () => {
-    const found = foundInRepo();
-    expect(found.some((copy) => copy.key in ALLOWED)).toBe(true);
     expect(
-      found
+      foundInRepo()
         .filter((copy) => !(copy.key in ALLOWED))
         .map((copy) => describeCopy(copy)),
     ).toEqual([]);

@@ -1,21 +1,17 @@
 # Scoring and reporting planted-error runs
 
-Read this once a planted-error run finishes, before quoting any score or closing a MISSED, CRASHED, TIMED OUT, OUT OF MEMORY or "aimed check did not fire" result.
-
 Report CAUGHT, CRASHED, MISSED, TIMED OUT, OUT OF MEMORY, NOT APPLIED, NO CHANGE and "aimed check did not fire"
 separately, and the clean copies' result. The score is caught out of the plants that applied and changed the
 output. Fix or remove each NOT APPLIED and NO CHANGE plant before you quote a score.
 
 A plant that names the check it is aimed at, as step 2 asks, counts as CAUGHT only when that check
-fails. `plant.mjs` prints CRASHED for a run that fails without naming a failed test, such as a plant
-that breaks the import, and leaves it out of its count. It prints CAUGHT for any other non-zero
-exit, an error inside a test or a test that fails now and then on a busy machine included, and
+fails. `plant.mjs --help` says what each of its outcomes means. It prints CAUGHT whichever
+test failed, an error inside a test or a test that fails now and then on a busy machine included, and
 counts every such line in its closing "N of M plants caught" line and its exit status, so read the
 test names on each CAUGHT line and count the score yourself. A CAUGHT line names at most three tests, so when the aimed
-test is not among them, rerun that plant with `-- -k` (unittest) or `-- -t` (Bun, Vitest) and the
-test's name. When `plant.mjs` exits 2 after the last plant without that closing line, the unchanged copy no
-longer passes. A test then left something outside its copy or doesn't always pass, so fix that and
-rerun before you trust any CAUGHT line. When another check, a
+test is not among them, rerun that plant with a filter for that test, as
+[test-suites.md](test-suites.md) shows. When `plant.mjs` exits 2 after the last plant, trust no CAUGHT
+line: fix the test that failed on the unchanged copy, and rerun. When another check, a
 build guard or a crash catches the plant instead of the aimed check, or stops the run before the
 aimed check runs, report it as "aimed check did not fire", outside the caught count. Rerun the same
 plant in a copy without the check or guard that caught it. The plant is CAUGHT when the aimed check
