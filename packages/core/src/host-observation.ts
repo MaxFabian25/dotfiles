@@ -37,6 +37,8 @@ export class UnreadError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("UnreadError", {
   message: Schema.String,
+  /** As in `Unknown`. */
+  online: Schema.optional(Schema.Boolean),
 }) {}
 
 export interface TreeHashOptions {
@@ -170,6 +172,8 @@ export const runCliOutput = Effect.fn("runCliOutput")(function* (
     readonly cwd?: string | undefined;
     /** How to show the last line of the command's error output. As it is by default. */
     readonly showError?: ((line: string) => string) | undefined;
+    /** Whether that line says that the command failed because of the account that it is signed in to. */
+    readonly isOnline?: ((line: string) => boolean) | undefined;
   },
 ) {
   const runner = yield* CommandRunner;
@@ -201,7 +205,10 @@ export const runCliOutput = Effect.fn("runCliOutput")(function* (
       last !== undefined
         ? `${options?.showError?.(last) ?? last} (exit ${String(result.exitCode)} from ${cmd.join(" ")})`
         : `exit ${String(result.exitCode)} from ${cmd.join(" ")}`;
-    return yield* new UnreadError({ message: summary });
+    return yield* new UnreadError({
+      message: summary,
+      online: last !== undefined && options?.isOnline?.(last) === true,
+    });
   }
   return result.stdout.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 });
@@ -329,13 +336,14 @@ export class Observer {
   unreadOnline(
     source: string,
     reason: unknown,
-    subjects: ReadonlyArray<string>,
+    subjects: ReadonlyArray<string> | null,
+    surfaces: ReadonlyArray<Surface> = ["plugin", "skill"],
   ): void {
     this.unknown.push({
       source,
       reason: errorMessage(reason),
-      surfaces: new Set(["plugin", "skill"]),
-      subjects: new Set(subjects),
+      surfaces: new Set(surfaces),
+      subjects: subjects === null ? null : new Set(subjects),
       missingTree: null,
       online: true,
     });

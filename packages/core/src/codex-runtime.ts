@@ -657,8 +657,24 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
   const registered = [...offered].some((identity) =>
     identity.endsWith(`@${PRIMARY_RUNTIME}`),
   );
+  const unlisted = unknown.find(
+    (u) => u.surfaces.has("plugin") && u.subjects === null,
+  );
+  const unread = (cause: Unknown) => [
+    difference(
+      "incomplete",
+      expected,
+      null,
+      `${cause.source}: ${cause.reason}`,
+      cause,
+    ),
+  ];
   return State.$match(state, {
-    Absent: () => [difference("missing", expected, null)],
+    // A Codex that can't load its workspace's policy also refuses the marketplace of a new runtime.
+    Absent: () =>
+      unlisted?.online === true
+        ? unread(unlisted)
+        : [difference("missing", expected, null)],
     Unverified: ({ version, reason }) => [
       difference(
         "local-edit",
@@ -672,24 +688,12 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
     ],
     Verified: ({ copy }) => {
       const problem = verifiedProblem(pin, paths, receipt, copy);
-      if (copy.version === pin.version && problem === "") {
-        if (registered) {
-          return [];
-        }
-        const pluginListingFailure = unknown.find(
-          (u) => u.surfaces.has("plugin") && u.subjects === null,
-        );
-        if (pluginListingFailure !== undefined) {
-          return [
-            difference(
-              "incomplete",
-              expected,
-              null,
-              `${pluginListingFailure.source}: ${pluginListingFailure.reason}`,
-              pluginListingFailure,
-            ),
-          ];
-        }
+      const inPlace = copy.version === pin.version && problem === "";
+      if (inPlace && registered) {
+        return [];
+      }
+      if (unlisted !== undefined && (inPlace || unlisted.online)) {
+        return unread(unlisted);
       }
       return [
         difference(

@@ -193,7 +193,7 @@ export const runSync = Effect.fn("runSync")(function* (
         }).pipe(
           // A release that edits the models file is checked here for a misspelled model.
           Effect.catchTag("ModelNotOffered", (error) =>
-            changesModels(owner.configurations)
+            error.aboutModels && changesModels(owner.configurations)
               ? Effect.fail(error)
               : Effect.void,
           ),

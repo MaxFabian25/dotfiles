@@ -1043,7 +1043,20 @@ export interface Unknown {
   readonly online: boolean;
 }
 
-export function unknownCovers(unknown: Unknown, fact: Fact): boolean {
+/** Whether a sync writes nothing about this, because its state depends on the account that the host is signed in to. */
+export const isLeftAlone = (
+  observation: Observation | undefined,
+  key: FactKey,
+): boolean =>
+  observation?.unknown.some(
+    (unknown) =>
+      unknown.online && unknownCovers(unknown, { key, follows: null }),
+  ) === true;
+
+export function unknownCovers(
+  unknown: Unknown,
+  fact: Pick<Fact, "key" | "follows">,
+): boolean {
   if (!unknown.surfaces.has(fact.key.surface)) {
     return false;
   }

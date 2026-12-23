@@ -374,6 +374,37 @@ describe("validateRuntime", () => {
       "RuntimeValidationError",
       "Unconfirmed Claude alias for claude-code/judge: no-such-alias",
     ]);
+
+    const layers = "failed to read configuration layers: ";
+    const expired =
+      "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.";
+    const unloaded = `Codex refused config/read because it can't load its workspace's policy (code -32603): ${layers}${expired}`;
+    const policy = [{ refusal: layers + expired }];
+    const offered = ["gpt-5.4", "gpt-5.5"].map((model) => ({
+      model,
+      supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+    }));
+    expect(
+      await run(lines, {
+        "model/list": [{ data: offered, nextCursor: null }],
+        "config/read": policy,
+      }),
+    ).toEqual(["ModelNotOffered", unloaded]);
+    const both = await run(lines, {
+      "model/list": none,
+      "config/read": policy,
+    });
+    expect(both[0]).toBe("ModelNotOffered");
+    expect(both[1]).toStartWith("Missing Codex model for codex/worker");
+    expect(both[1]).toEndWith(`; ${unloaded}`);
+    const broken = await run(lines, {
+      "model/list": none,
+      "config/read": [
+        { refusal: `${layers}/h/config.toml:1:9: invalid type: integer` },
+      ],
+    });
+    expect(broken[0]).toBe("RuntimeValidationError");
+    expect(broken[1]).toContain("Codex refused config/read (code -32603)");
   });
 
   test("distinguishes an unsupported effort from a missing model", async () => {

@@ -1253,9 +1253,13 @@ describe("the engine catalogs", () => {
     ]);
   });
 
-  test.each(["codex", "claude"] as const)(
-    "a device with only %s installs a plugin both apps use, and nothing for the other app",
-    async (host) => {
+  test.each([
+    ["only codex", "codex", false],
+    ["only claude", "claude", false],
+    ["claude, and a codex whose plugins are left alone,", "claude", true],
+  ] as const)(
+    "a device with %s installs a plugin both apps use, and nothing for the other app",
+    async (_name, host, leavesCodexAlone) => {
       const f = fixture();
       const kit = f.setup.packages["kit"];
       const locked = f.setup.lock["kit"];
@@ -1299,22 +1303,45 @@ describe("the engine catalogs", () => {
           },
         },
       };
+      const { cli } = stand;
+      const unlisted: Observation = {
+        ...observation("codex"),
+        unknown: [
+          {
+            source: "codex plugin list",
+            reason: "Codex can't load its workspace's policy",
+            surfaces: new Set(["marketplace", "plugin", "tree"]),
+            subjects: null,
+            missingTree: null,
+            online: true,
+          },
+        ],
+      };
       await runSteps(
         operation(
           f,
-          hostPlan([
-            difference(
-              {
-                host,
-                surface: "plugin",
-                subject:
-                  host === "codex" ? "kit@personal" : "kit@codex-aligned",
-              },
-              null,
-              "kit",
-            ),
-          ]),
-          { ...f.device, hosts: [{ host, cli: stand.cli }] },
+          hostPlan(
+            [
+              difference(
+                {
+                  host,
+                  surface: "plugin",
+                  subject:
+                    host === "codex" ? "kit@personal" : "kit@codex-aligned",
+                },
+                null,
+                "kit",
+              ),
+            ],
+            leavesCodexAlone ? { codex: unlisted } : {},
+          ),
+          {
+            ...f.device,
+            hosts: [
+              ...(leavesCodexAlone ? [{ host: "codex" as const, cli }] : []),
+              { host, cli },
+            ],
+          },
         ),
       );
       const catalogs = {
@@ -1332,6 +1359,10 @@ describe("the engine catalogs", () => {
       });
       const other = host === "codex" ? f.roots.claudeHome : f.roots.agentsHome;
       expect(fs.existsSync(other)).toBe(false);
+      if (host === "claude") {
+        const switches = path.join(f.roots.codexHome, "config.toml");
+        expect(fs.existsSync(switches)).toBe(false);
+      }
     },
   );
 
