@@ -235,6 +235,52 @@ echo '{"installed":[],"available":[]}'
 );
 
 test.skipIf(process.platform === "win32")(
+  "sync --apply installs the release while ChatGPT rejects Codex's sign-in, and reports what it could not check",
+  () => {
+    const d = device();
+    const script = write(
+      path.join(d.home, "codex.ts"),
+      `if (process.argv[2] !== "app-server") {
+  console.log('{"installed":[],"available":[]}');
+  process.exit(0);
+}
+for await (const line of console) {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) continue;
+  console.log(JSON.stringify(method === "initialize"
+    ? { id, result: { userAgent: "fake" } }
+    : { id, error: { code: -32603, message: "failed with status 401 Unauthorized" } }));
+}
+`,
+    );
+    const codex = write(
+      path.join(d.home, "codex"),
+      `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`,
+    );
+    fs.chmodSync(codex, 0o700);
+    const ending = path.join(d.home, "ending.json");
+    d.run(["--apply", "--ending", ending], {
+      CODEX_CLI: codex,
+      CLAUDE_CLI: codex,
+    });
+    expect(
+      fs.readFileSync(path.join(d.home, ".codex", "AGENTS.md"), "utf8"),
+    ).toBe("Shared rules.\n");
+    const recorded = fs.readFileSync(ending, "utf8");
+    expect(JSON.parse(recorded)).toMatchObject({
+      status: 0,
+      report: {
+        managedChanges: 0,
+        blockingIssues: 0,
+        attention: [{ step: "sync", kind: "unread" }],
+      },
+    });
+    expect(recorded).toContain("401 Unauthorized");
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
   "a profile that lists no apps neither runs nor changes the ones it finds",
   () => {
     const d = device();

@@ -492,6 +492,11 @@ class HostSteps {
     for (const state of this.device.hosts) {
       const host = state.host;
       const observation = this.current.observations[host];
+      const unread = new Set(
+        observation?.unknown.flatMap(({ online, subjects }) =>
+          online ? [...(subjects ?? [])] : [],
+        ),
+      );
       for (const name of [...this.packages].sort(compareCodePoints)) {
         const pkg: Package | undefined = this.setup.packages[name];
         const placement =
@@ -501,6 +506,9 @@ class HostSteps {
         }
         for (const install of placement.installs) {
           const identity = pluginId(name, install, host);
+          if (unread.has(identity)) {
+            continue;
+          }
           const id = factKeyId({ host, surface: "plugin", subject: identity });
           const existing = observation?.facts.get(id);
           const value = pluginValue(existing?.value);

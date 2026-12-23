@@ -50,7 +50,8 @@ import { observeCodex, projectCodex } from "./codex-host.ts";
 import { observeClaude, projectClaude } from "./claude-host.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
 
-export type Verdict = "drift" | "attention";
+/** A sync fixes `drift`, stops at `attention`, and leaves `unread` as it is while it does the rest. */
+export type Verdict = "drift" | "attention" | "unread";
 
 export type DifferenceKind =
   | "missing"
@@ -63,7 +64,10 @@ export type DifferenceKind =
   | "host-absent"
   | "incomplete";
 
-export function verdictOf(kind: DifferenceKind): Verdict {
+export function verdictOf({
+  kind,
+  cause,
+}: Pick<Difference, "kind" | "cause">): Verdict {
   switch (kind) {
     case "missing":
     case "extra":
@@ -74,8 +78,9 @@ export function verdictOf(kind: DifferenceKind): Verdict {
     case "local-edit":
     case "stale-lock":
     case "host-absent":
-    case "incomplete":
       return "attention";
+    case "incomplete":
+      return cause?.online === true ? "unread" : "attention";
   }
 }
 
@@ -122,7 +127,7 @@ export function diffExitCode(diff: DiffResult): number {
     if (d.kind === "incomplete") {
       return 3;
     }
-    if (verdictOf(d.kind) === "attention") {
+    if (verdictOf(d) === "attention") {
       hasAttention = true;
     }
   }
@@ -951,7 +956,7 @@ export function diffToJsonObject(diff: DiffResult): Record<string, unknown> {
     compared: { ...diff.compared },
     trees: diff.trees,
     differences: diff.differences.map((d) => ({
-      verdict: verdictOf(d.kind),
+      verdict: verdictOf(d),
       kind: d.kind,
       host: d.key?.host ?? d.host ?? null,
       surface: d.key?.surface ?? null,
@@ -1023,7 +1028,7 @@ export function renderDiff(
 
   const foldedCounts = new Map<string, number>();
   for (const d of diff.differences) {
-    if (d.follows !== null && !full && verdictOf(d.kind) !== "attention") {
+    if (d.follows !== null && !full && verdictOf(d) === "drift") {
       const id = factKeyId(d.follows);
       foldedCounts.set(id, (foldedCounts.get(id) ?? 0) + 1);
     }
@@ -1036,7 +1041,7 @@ export function renderDiff(
   for (const [verdict, title] of sections) {
     const chosen = diff.differences.filter(
       (d) =>
-        verdictOf(d.kind) === verdict &&
+        verdictOf(d) === verdict &&
         (full || d.follows === null || verdict === "attention"),
     );
     if (chosen.length === 0) {
@@ -1099,6 +1104,21 @@ export function renderDiff(
     }
   }
 
+  const unread = Map.groupBy(
+    diff.differences.filter((d) => verdictOf(d) === "unread"),
+    (d) => d.detail,
+  );
+  if (unread.size > 0) {
+    lines.push(
+      "not checked (online plugins, which a sync leaves as they are while it does the rest)",
+    );
+    for (const [detail, rows] of unread) {
+      lines.push(
+        `  ${String(rows.length)} facts  ${detail} · if this stays, sign in again and pull`,
+      );
+    }
+  }
+
   if (showNotes) {
     lines.push("", "notes");
     const sortedNotes = [...diff.notes].sort((a, b) => {
@@ -1142,7 +1162,7 @@ export function renderDiff(
 
 export function driftDifferences(diff: DiffResult): ReadonlyArray<Difference> {
   return [...diff.differences]
-    .filter((d) => verdictOf(d.kind) === "drift")
+    .filter((d) => verdictOf(d) === "drift")
     .sort((a, b) => {
       const sA = a.key !== null ? SURFACE_ORDER[a.key.surface] : 10;
       const sB = b.key !== null ? SURFACE_ORDER[b.key.surface] : 10;

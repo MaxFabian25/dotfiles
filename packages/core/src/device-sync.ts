@@ -54,6 +54,8 @@ export interface Plan {
   readonly changes: ReadonlyArray<Difference>;
   // Attention rows: nothing applies while any is left.
   readonly blocked: ReadonlyArray<Difference>;
+  // What the host's online catalog did not answer for. Sync writes nothing about these and does the rest.
+  readonly unread: ReadonlyArray<Difference>;
   // Extra items that no entry names, which sync leaves alone.
   readonly unmanaged: ReadonlyArray<Difference>;
   readonly configurations: boolean;
@@ -78,7 +80,11 @@ export function planSummary(plan: Plan): string {
     plan.expected.length > 0
       ? `, plus ${String(plan.expected.length)} this device is expected to have`
       : "";
-  return `Managed changes: ${String(plan.changes.length)}; blocking issues: ${String(plan.blocked.length)}; unmanaged differences left untouched: ${String(plan.unmanaged.length)}${expected}.`;
+  const unread =
+    plan.unread.length > 0
+      ? `; not checked: ${String(plan.unread.length)}`
+      : "";
+  return `Managed changes: ${String(plan.changes.length)}; blocking issues: ${String(plan.blocked.length)}; unmanaged differences left untouched: ${String(plan.unmanaged.length)}${expected}${unread}.`;
 }
 
 // The surfaces whose drift rows the accepted installations replace.
@@ -228,9 +234,8 @@ export const planSync = Effect.fn("planSync")(function* (
     result,
     observations,
     changes: driftDifferences(result).filter((d) => !unmanagedSet.has(d)),
-    blocked: result.differences.filter(
-      (d) => verdictOf(d.kind) === "attention",
-    ),
+    blocked: result.differences.filter((d) => verdictOf(d) === "attention"),
+    unread: result.differences.filter((d) => verdictOf(d) === "unread"),
     unmanaged,
     configurations: configured,
     expected: [...known],
@@ -411,8 +416,13 @@ export const applySync = Effect.fn("applySync")(function* (
   });
   const apply = Effect.fnUntraced(function* (writes: AcceptedApply) {
     const checked = yield* planSync(setup, device, planOptions());
-    const before = current.result.differences.map(differenceKey);
-    const now = checked.result.differences.map(differenceKey);
+    // An online error can differ from one read to the next, and nothing below acts on those rows.
+    const reviewed = (plan: Plan) =>
+      plan.result.differences
+        .filter((d) => verdictOf(d) !== "unread")
+        .map(differenceKey);
+    const before = reviewed(current);
+    const now = reviewed(checked);
     if (
       before.length !== now.length ||
       before.some((key, at) => key !== now[at])

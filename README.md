@@ -158,7 +158,9 @@ bun packages/cli/src/index.ts schedule --public-only --install
 | 2 | Something needs you, such as a hook approval or a missing Codex or Claude Code, or an option is wrong |
 | 3 | The command stopped, or couldn't read something it needs, such as Google Chrome's path. An `--apply` that is blocked before it changes anything also exits 3 |
 
-Each row under `attention` in the output says what to do.
+Each row under `attention` in the output says what to do. `not checked` counts the settings of online
+plugins that Codex couldn't look up, for example because ChatGPT rejected its sign-in. A sync leaves those as they are
+and does the rest, so they don't change the code.
 
 ### Profiles and the private checkout
 

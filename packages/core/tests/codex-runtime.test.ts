@@ -285,6 +285,7 @@ describe("inspectCodexRuntime", () => {
       surfaces: new Set(["plugin", "tree", "hook", "skill"] as const),
       subjects: null,
       missingTree: null,
+      online: false,
     };
     const incompleteRows = await Effect.runPromise(
       inspectCodexRuntime(pin, home.roots, new Set(), "x86_64", [
@@ -303,6 +304,7 @@ describe("inspectCodexRuntime", () => {
       surfaces: new Set(["plugin", "skill"] as const),
       subjects: new Set(["gmail@openai-curated-remote"]),
       missingTree: null,
+      online: true,
     };
     const changedRows = await Effect.runPromise(
       inspectCodexRuntime(pin, home.roots, new Set(), "x86_64", [scopedCause]),
