@@ -170,7 +170,8 @@ depends on the account that Codex is signed in to, and doesn't change the code:
   list or add plugins. A sync then installs everything else. It leaves Codex's plugins, their agents, their marketplaces,
   the switches of their skills and the pinned Codex runtime as they are. A pull that approves Codex's own hooks leaves a
   changed hook unapproved, so Codex doesn't run it until a pull after the next sign-in approves it. A broken
-  `config.toml` still stops a sync, and a pull still fails over a fault in the hooks.
+  `config.toml` still stops a sync, and a pull still fails over a fault in any other hooks. A fault in the hooks of a
+  Codex home without its policy shows only in the first pull after the sign-in.
 
 ### Profiles and the private checkout
 
