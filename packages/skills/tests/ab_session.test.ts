@@ -9,6 +9,7 @@ import {
   close,
   daemonPid,
   describeClient,
+  ownedBy,
   REFUSED,
   STILL_ON,
   stopDaemon,
@@ -264,6 +265,10 @@ describe("a session", () => {
     },
   );
 
+  // What a script says of a system on which Google Chrome never ran.
+  const nothingRead = () =>
+    `ab_session: remote debugging may still be on in ${defaultProfile(root, {}, process.platform).folder}: it holds no Local State, so nothing was read\n`;
+
   unix(
     "a failed attach says agent-browser's error, closes the session and exits 3",
     () => {
@@ -274,6 +279,7 @@ describe("a session", () => {
       const environment = {
         ...process.env,
         HOME: root,
+        XDG_CONFIG_HOME: undefined,
         XDG_RUNTIME_DIR: root,
         PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
       };
@@ -281,8 +287,7 @@ describe("a session", () => {
       expect(done).toEqual({
         status: 3,
         stdout: "",
-        stderr:
-          "ab_session: mine is not attached: Chrome refused the connection\nab_session: remote debugging is off: it was off already\n",
+        stderr: `ab_session: mine is not attached: Chrome refused the connection\n${nothingRead()}`,
       });
       expect(fs.readFileSync(path.join(root, "closed"), "utf8")).toBe(
         "--session mine --auto-connect --pin-tab close\n",
@@ -327,6 +332,7 @@ describe("a session", () => {
         {
           ...process.env,
           HOME: root,
+          XDG_CONFIG_HOME: undefined,
           XDG_RUNTIME_DIR: root,
           PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
         },
@@ -335,8 +341,7 @@ describe("a session", () => {
       );
       expect(done).toEqual({
         status: 3,
-        stderr:
-          "ab_session: mine is not attached: stopped by SIGTERM\nab_session: remote debugging is off: it was off already\n",
+        stderr: `ab_session: mine is not attached: stopped by SIGTERM\n${nothingRead()}`,
       });
       expect(fs.readFileSync(path.join(root, "closed"), "utf8")).toEndWith(
         " close\n",
@@ -421,9 +426,9 @@ describe("a session", () => {
       };
     };
     const APPROVE = `--approve=${String(process.pid)}`;
-    const READ_BACK =
-      "remote debugging is off: read back as off, and the port refuses connections\n";
-    const OFF = `ab_session: ${READ_BACK}`;
+    const readBack = (folder = google()) =>
+      `remote debugging is off in ${folder}: read back as off, and the port refuses connections\n`;
+    const off = (folder?: string) => `ab_session: ${readBack(folder)}`;
 
     test("close switches the setting off over the session's own connection, without another prompt", async () => {
       const chrome = standInChrome(google());
@@ -435,7 +440,7 @@ describe("a session", () => {
       expect(await run("close", "one")).toEqual({
         status: 0,
         stdout: "",
-        stderr: OFF,
+        stderr: off(),
       });
       expect([chrome.savedOn(), chrome.prompts()]).toEqual([false, 1]);
     }, 30_000);
@@ -454,7 +459,7 @@ describe("a session", () => {
         expect(other.readyState).toBe(WebSocket.OPEN);
         expect(chrome.savedOn()).toBe(true);
         other.close();
-        expect((await run("close", "two")).stderr).toBe(OFF);
+        expect((await run("close", "two")).stderr).toBe(off());
       } finally {
         await chrome.stop();
       }
@@ -470,7 +475,7 @@ describe("a session", () => {
         run("close", "two"),
       ]);
       expect(both.map(({ status }) => status)).toEqual([0, 0]);
-      expect(both.filter(({ stderr }) => stderr === OFF)).toHaveLength(1);
+      expect(both.filter(({ stderr }) => stderr === off())).toHaveLength(1);
       expect(chrome.savedOn()).toBe(false);
     }, 30_000);
 
@@ -479,8 +484,39 @@ describe("a session", () => {
       const other = standInChrome(chromium());
       const { run } = scripts({ STAND_IN_JOINS: chromium() });
       expect((await run("attach", "mine")).status).toBe(0);
-      expect((await run("close", "mine")).stderr).toBe(OFF);
+      expect((await run("close", "mine")).stderr).toBe(off(chromium()));
       expect(other.savedOn()).toBe(false);
+    }, 30_000);
+
+    test("a port that Google Chrome used earlier does not make a session Google Chrome's", async () => {
+      const other = standInChrome(chromium());
+      fs.mkdirSync(google(), { recursive: true });
+      fs.writeFileSync(path.join(google(), "Local State"), "{}");
+      fs.writeFileSync(
+        path.join(google(), "DevToolsActivePort"),
+        `${String(other.port)}\n/devtools/browser/earlier`,
+      );
+      const { run } = scripts({ STAND_IN_JOINS: chromium() });
+      await run("attach", "mine");
+      expect((await run("close", "mine")).stderr).toBe(off(chromium()));
+      expect(other.savedOn()).toBe(false);
+    }, 30_000);
+
+    test("--approve=PID joins the browser that runs as PID, also beside a Google Chrome", async () => {
+      const chrome = standInChrome(google());
+      const lock = path.join(google(), "SingletonLock");
+      fs.unlinkSync(lock);
+      fs.symlinkSync(`host-${String(process.ppid)}`, lock);
+      const other = standInChrome(chromium());
+      try {
+        const { run } = scripts();
+        expect((await run("attach", APPROVE, "mine")).status).toBe(0);
+        expect([chrome.prompts(), other.prompts()]).toEqual([0, 1]);
+        expect((await run("close", "mine")).stderr).toBe(off(chromium()));
+        expect([chrome.savedOn(), other.savedOn()]).toEqual([true, false]);
+      } finally {
+        await chrome.stop();
+      }
     }, 30_000);
 
     test("a session in a browser it does not know is never called off", async () => {
@@ -508,12 +544,12 @@ describe("a session", () => {
       const done = await scripts({
         PATH: `${broken}${path.delimiter}${process.env["PATH"] ?? ""}`,
       }).run("attach", APPROVE, "mine");
-      expect([done.status, done.stdout]).toEqual([3, READ_BACK]);
+      expect([done.status, done.stdout]).toEqual([3, readBack()]);
       expect(chrome.savedOn()).toBe(false);
     }, 30_000);
 
     test("after a Cancel on the prompt of attach --approve, no script connects again, and it exits 6", async () => {
-      const chrome = standInChrome(google(), undefined, true);
+      const chrome = standInChrome(google(), undefined, "cancelled");
       try {
         const done = await scripts().run("attach", APPROVE, "mine");
         expect(done.status).toBe(REFUSED);
@@ -533,6 +569,9 @@ describe("a session", () => {
         expect(done.stderr.match(/is not on the accessibility bus/g)).toEqual([
           "is not on the accessibility bus",
         ]);
+        expect(done.stderr).toContain(
+          `ab_session: remote debugging is STILL ON in ${google()}: `,
+        );
       } finally {
         await chrome.stop();
       }
@@ -558,7 +597,7 @@ describe("a session", () => {
         process.kill(group ? -child.pid : child.pid, signal);
         const ended = await done;
         expect(end(`${waits}.pid`)).toBe(false);
-        expect([ended.status, ended.stdout]).toEqual([status, READ_BACK]);
+        expect([ended.status, ended.stdout]).toEqual([status, readBack()]);
         expect(chrome.savedOn()).toBe(false);
         expect(
           fs.readdirSync(
@@ -739,9 +778,19 @@ describe("closing", () => {
     const on: Outcome = { state: "on", reason: "x", unconnected: false };
     expect(closeAttached(on).result).toBe(STILL_ON);
     expect(closeAttached(on, 42).result).toBe(42);
+    expect(closeAttached({ state: "unknown", reason: "x" }).result).toBe(
+      STILL_ON,
+    );
     const kept = closeAttached({ state: "in-use", by: ["other task"] });
     expect(kept.result).toBe(0);
     expect(kept.said).toContain("another connection is open: other task.");
+  });
+
+  test("a client that the system hides is never the session's own, also when its pid file is gone", () => {
+    const hidden = { clientPort: 50000, pid: undefined, name: "unknown" };
+    expect(ownedBy(undefined)(hidden)).toBe(false);
+    expect(ownedBy(4711)(hidden)).toBe(false);
+    expect(ownedBy(4711)({ ...hidden, pid: 4711 })).toBe(true);
   });
 
   test("another connection is named by its agent-browser session where it has one", () => {

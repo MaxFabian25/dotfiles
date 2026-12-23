@@ -84,6 +84,8 @@ let chrome: ReturnType<typeof fakeChrome> | undefined;
 
 beforeEach(() => {
   profile = fs.mkdtempSync(path.join(os.tmpdir(), "cdp-insert-"));
+  // A Chrome that was never switched on.
+  fs.writeFileSync(path.join(profile, "Local State"), "{}");
 });
 
 afterEach(async () => {
@@ -246,6 +248,13 @@ test("exits 5 when the text is in and the setting could not be read back as off"
   expect(run.code).toBe(5);
   expect(run.out).toEndWith("field holds the text: True\n");
   expect(run.err).toContain("remote debugging is STILL ON: ");
+  fs.rmSync(path.join(profile, "Local State"));
+  const nothingRead = await insert(
+    { targets: [TAB], focus: "focused", keeps: true },
+    "x",
+  );
+  expect(nothingRead.code).toBe(5);
+  expect(nothingRead.err).toContain("remote debugging may still be on: ");
 });
 
 test("needs text on standard input", async () => {

@@ -15,14 +15,16 @@ const readCall = Schema.decodeUnknownSync(
 // A stand-in for a running Chrome whose user switched on remote debugging, without a browser: a profile folder with
 // Chrome's own files, and a DevTools port that answers the calls that open the inspect page. Pressing the setting
 // there does what Chrome does: it closes the port, cuts every connection, and saves the change a little later. A Chrome
-// that cancels answers each connection as a real one does when the user presses Cancel on its prompt.
+// whose prompt is cancelled answers each connection as a real one does when the user presses Cancel, and one whose
+// prompt is left unanswered keeps each connection waiting.
 export const standInChrome = (
   folder: string,
   answers: ReadonlyArray<string> = ["pressed"],
-  cancels = false,
+  prompt: "allowed" | "cancelled" | "unanswered" = "allowed",
 ) => {
   const route = "/devtools/browser/stand-in";
   const called: Array<string> = [];
+  const silent = new Set<string>();
   let prompts = 0;
   const save = (on: boolean) => {
     fs.writeFileSync(
@@ -44,12 +46,17 @@ export const standInChrome = (
   const server = Bun.serve<undefined>({
     hostname: "127.0.0.1",
     port: 0,
+    idleTimeout: 0, // a prompt waits for the user however long that takes
     fetch: (request, serving) => {
       if (new URL(request.url).pathname !== route) {
         return new Response("not found", { status: 404 });
       }
       prompts += 1;
-      return cancels || !serving.upgrade(request, { data: undefined })
+      if (prompt === "unanswered") {
+        return Promise.withResolvers<Response>().promise;
+      }
+      return prompt === "cancelled" ||
+        !serving.upgrade(request, { data: undefined })
         ? new Response("", { status: 403 })
         : undefined;
     },
@@ -57,6 +64,9 @@ export const standInChrome = (
       message(ws, message) {
         const { id, method } = readCall(String(message));
         called.push(method);
+        if (silent.has(method)) {
+          return;
+        }
         if (
           method === "Runtime.evaluate" &&
           (left[0] ?? "pressed") === "pressed"
@@ -83,6 +93,7 @@ export const standInChrome = (
     portFile,
     port: server.port ?? 0,
     called,
+    silent, // the calls that get no answer
     // How many connections asked to get in. Chrome shows the user a prompt for each.
     prompts: () => prompts,
     savedOn: () =>

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { runInNewContext } from "node:vm";
 import { CdpClient } from "@dotfiles/platform";
@@ -138,6 +139,7 @@ const pressed = Effect.succeed("pressed");
 describe("switching off", () => {
   test("a setting that was never on, or is off, needs nothing", async () => {
     const off = { state: "off", note: "it was off already" } as const;
+    fs.writeFileSync(path.join(root, "Local State"), "{}");
     expect((await switching("missing", pressed)).outcome).toEqual(off);
     save(false);
     expect(await switching("missing", pressed)).toEqual({
@@ -145,6 +147,25 @@ describe("switching off", () => {
       presses: 0,
     });
   });
+
+  test("a folder that holds no settings of Chrome's is never called off", async () => {
+    expect((await switching("missing", pressed)).outcome).toEqual({
+      state: "unknown",
+      reason: "it holds no Local State, so nothing was read",
+    });
+  });
+
+  unix(
+    "a setting that Chrome has not saved yet is not off while its port is open",
+    async () => {
+      running();
+      save(false);
+      expect((await switching(table(listening()))).outcome).toMatchObject({
+        state: "on",
+        unconnected: true,
+      });
+    },
+  );
 
   unix(
     "another open connection keeps it on, is named, and is not cut",
@@ -318,6 +339,31 @@ describe("switching off", () => {
     },
   );
 
+  unix(
+    "a port that neither takes nor refuses a connection is not off",
+    async () => {
+      running();
+      const hanging = spyOn(net, "createConnection").mockImplementation(
+        () => new net.Socket(),
+      );
+      try {
+        const outcome = await readingBack(
+          PORT,
+          Effect.sync(() => {
+            save(false);
+            return "pressed";
+          }),
+        );
+        expect(outcome.state === "on" && outcome.reason).toStartWith(
+          "its settings show it off and the port accepts connections",
+        );
+        expect(hanging).toHaveBeenCalled();
+      } finally {
+        hanging.mockRestore();
+      }
+    },
+  );
+
   unix("a port that another browser holds is not this Chrome's", async () => {
     running();
     save(false);
@@ -335,6 +381,15 @@ describe("switching off", () => {
       before.replace('"user-enabled":true', '"user-enabled":false'),
     );
     expect(fs.readdirSync(root)).toEqual(["Local State"]);
+  });
+
+  test("a settings file that shows the setting in two places is left as it is", async () => {
+    const file = path.join(root, "Local State");
+    const setting = '"remote_debugging":{"user-enabled":true}';
+    const before = `{"devtools":{${setting}},"other":{${setting}}}`;
+    fs.writeFileSync(file, before);
+    expect((await switching("missing")).outcome.state).toBe("on");
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
   });
 
   unix(
@@ -606,7 +661,7 @@ describe("one script at a time", () => {
         end: Effect.void,
       }).pipe(Effect.provide(answering("missing"))),
     );
-    expect(outcome.state).toBe("off");
+    expect(outcome.state).toBe("unknown");
     expect(fs.existsSync(folder)).toBe(false);
   });
 });
@@ -772,7 +827,7 @@ describe("what runs in Chrome's page", () => {
 });
 
 describe.skipIf(!LISTS_SOCKETS)("the script, on real sockets", () => {
-  const run = async (file: string, ...args: ReadonlyArray<string>) => {
+  const start = (file: string, ...args: ReadonlyArray<string>) => {
     const child = Bun.spawn(
       [
         process.execPath,
@@ -784,17 +839,97 @@ describe.skipIf(!LISTS_SOCKETS)("the script, on real sockets", () => {
       ],
       { stdin: new Blob(["text"]), stdout: "pipe", stderr: "pipe" },
     );
-    const [status, stdout, stderr] = await Promise.all([
+    const done = Promise.all([
       child.exited,
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
-    ]);
-    return { status, stdout: stdout.trim(), stderr };
+    ]).then(([status, stdout, stderr]) => ({
+      status,
+      stdout: stdout.trim(),
+      stderr,
+    }));
+    return { child, done };
   };
+  const run = (...args: Parameters<typeof start>) => start(...args).done;
   const script = async (command: string) => {
     const { status, stdout } = await run("remote_debugging.ts", command);
     return { status, stdout };
   };
+
+  type Command = readonly [string, ...Array<string>];
+  const OFF: Command = ["remote_debugging.ts", "off"];
+  const INSERT: Command = [
+    "cdp_insert_text.ts",
+    "--url-prefix",
+    "https://example.com/",
+    "--field",
+    "x",
+  ];
+
+  test("off never says off for a folder without Chrome's settings, and names it", async () => {
+    expect(await script("off")).toEqual({
+      status: 1,
+      stdout: `remote debugging may still be on in ${root}: it holds no Local State, so nothing was read`,
+    });
+    const { status, stdout } = await script("status");
+    expect(status).toBe(1);
+    expect(stdout).toStartWith('{"saved":"unknown",');
+  });
+
+  test.each([
+    ["off", "SIGTERM"],
+    ["off", "SIGINT"],
+    ["a text", "SIGTERM"],
+    ["a text", "SIGINT"],
+  ] as const)(
+    "%s stopped at the prompt by %s says that the setting is still on",
+    async (what, signal) => {
+      const command = what === "off" ? OFF : INSERT;
+      const chrome = standInChrome(root, undefined, "unanswered");
+      try {
+        const { child, done } = start(...command);
+        while (chrome.prompts() === 0) {
+          await Bun.sleep(20);
+        }
+        child.kill(signal);
+        const { status, stdout, stderr } = await done;
+        expect(status).toBe(1);
+        expect(stdout + stderr).toContain(`stopped by ${signal}`);
+        expect(stdout + stderr).toContain("remote debugging is STILL ON");
+        expect(chrome.savedOn()).toBe(true);
+      } finally {
+        await chrome.stop();
+      }
+    },
+  );
+
+  test("off reads the setting again when the user switched it off by hand at the prompt", async () => {
+    const chrome = standInChrome(root, undefined, "unanswered");
+    const { done } = start(...OFF);
+    while (chrome.prompts() === 0) {
+      await Bun.sleep(20);
+    }
+    save(false);
+    await chrome.stop();
+    const { status, stdout } = await done;
+    expect(status).toBe(0);
+    expect(stdout).toStartWith("remote debugging is off");
+  });
+
+  test("a text that is stopped once its connection was allowed still ends with the setting off", async () => {
+    const chrome = standInChrome(root);
+    chrome.silent.add("Target.getTargets");
+    const { child, done } = start(...INSERT);
+    while (!chrome.called.includes("Target.getTargets")) {
+      await Bun.sleep(20);
+    }
+    child.kill("SIGTERM");
+    const { status, stderr } = await done;
+    expect(status).toBe(1);
+    expect(stderr).toContain("remote debugging is off: read back as off");
+    expect(stderr).toContain("stopped by SIGTERM");
+    expect(chrome.savedOn()).toBe(false);
+  });
 
   test("two of them at once raise one prompt and both end with it off", async () => {
     const chrome = standInChrome(root);
@@ -806,15 +941,7 @@ describe.skipIf(!LISTS_SOCKETS)("the script, on real sockets", () => {
 
   test("two texts put in at once end with it off", async () => {
     const chrome = standInChrome(root);
-    const insert = () =>
-      run(
-        "cdp_insert_text.ts",
-        "--url-prefix",
-        "https://example.com/",
-        "--field",
-        "x",
-      );
-    const both = await Promise.all([insert(), insert()]);
+    const both = await Promise.all([run(...INSERT), run(...INSERT)]);
     expect(both.map(({ stderr }) => stderr).join("")).toContain(
       "remote debugging is off: read back as off",
     );
@@ -843,7 +970,7 @@ await Effect.runPromise(inTurn({ folder: ${JSON.stringify(root)}, where: "linux"
   });
 
   test("off gives up after a Cancel, and asks once", async () => {
-    const chrome = standInChrome(root, undefined, true);
+    const chrome = standInChrome(root, undefined, "cancelled");
     try {
       const done = await script("off");
       expect(done.status).toBe(1);
@@ -859,8 +986,7 @@ await Effect.runPromise(inTurn({ folder: ${JSON.stringify(root)}, where: "linux"
     expect((await script("status")).status).toBe(1);
     expect(await script("off")).toEqual({
       status: 0,
-      stdout:
-        "remote debugging is off: read back as off, and the port refuses connections",
+      stdout: `remote debugging is off in ${root}: read back as off, and the port refuses connections`,
     });
     expect(chrome.savedOn()).toBe(false);
     expect((await script("status")).status).toBe(0);
