@@ -196,6 +196,13 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
       const set = modesBySkill.get(name) ?? new Set<SkillMode>();
       set.add(mode);
       modesBySkill.set(name, set);
+    } else if (
+      !remoteListed &&
+      !request.skills.has(name) &&
+      !request.disables.has(name)
+    ) {
+      // It may belong to an online plugin of the same name, which couldn't be read.
+      continue;
     } else if (mode === "off") {
       seen.add(
         "skill",

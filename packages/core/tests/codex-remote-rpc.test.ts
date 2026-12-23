@@ -1295,6 +1295,99 @@ describe("Codex split listing and remote app-server RPC", () => {
       ),
     ));
 
+  test("a plugin that the online catalog lists but can't answer for doesn't stop a sync either", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-one-unread-", (dir) =>
+        Effect.gen(function* () {
+          const { cli } = writeFakeCodex(dir, {
+            marketplaces: [{ name: "openai-curated-remote", plugins: [] }],
+            pluginReadDefault: {
+              ok: false,
+              code: -32603,
+              message: "failed with status 401 Unauthorized",
+            },
+          });
+          const device: DeviceInfo = {
+            platform: "linux",
+            deviceList: "linux",
+            roots: makeRoots(dir),
+            hosts: [{ host: "codex", cli }],
+            absent: [],
+            wsl: false,
+          };
+          const plan = yield* planSync(
+            makeSetup(dir, { alpha: remotePkg("alpha", true) }),
+            device,
+            { configurations: false, approvedHooks: null },
+          );
+          expect(plan.changes).toEqual([]);
+          expect(plan.blocked).toEqual([]);
+          expect(plan.unread.map((d) => d.key?.subject)).toEqual([
+            "alpha@openai-curated-remote",
+          ]);
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
+  test("while the online catalog can't be read, a skill row that no entry names stays, since it may be an online plugin's", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-skill-row-", (dir) =>
+        Effect.gen(function* () {
+          const roots = makeRoots(dir);
+          fs.writeFileSync(
+            path.join(roots.codexHome, "config.toml"),
+            `[plugins."alpha@openai-bundled"]\nenabled = false\n\n[[skills.config]]\nname = "alpha:draw"\nenabled = false\n\n[[skills.config]]\nname = "alpha:run"\nenabled = false\n`,
+            "utf8",
+          );
+          const { cli } = writeFakeCodex(dir, {
+            localInstalled: [
+              {
+                pluginId: "alpha@openai-bundled",
+                name: "alpha",
+                marketplaceName: "openai-bundled",
+                version: "1.0.0",
+                enabled: false,
+                source: { source: "local", path: path.join(dir, "bundled") },
+              },
+            ],
+            pluginInstalledError: {
+              code: -32603,
+              message: "failed with status 401 Unauthorized",
+            },
+          });
+          const setup = makeSetup(dir, {
+            alpha: {
+              ...remotePkg("alpha", true),
+              modes: { run: "off" },
+              codex: {
+                installs: [
+                  Install.MarketplaceInstall({
+                    marketplace: "openai-bundled",
+                    enabled: false,
+                  }),
+                ],
+                hooks: "off",
+                roles: null,
+                adaptation: null,
+                windowsReplace: [],
+                replace: [],
+              },
+            },
+          });
+          const seen = yield* observeCodex(
+            roots,
+            cli,
+            requestOf(projectCodex(setup)),
+          );
+          expect(
+            [...seen.facts.values()]
+              .filter(({ key }) => key.surface === "skill")
+              .map(({ key }) => key.subject),
+          ).toEqual(["alpha:run"]);
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
   test("a value from the configuration stays out of what the inventory could not read", () =>
     Effect.runPromise(
       withTempDir("dotfiles-remote-hidden-", (dir) =>
