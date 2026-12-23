@@ -1,4 +1,6 @@
 [tools]
+# Keep this line before node. A mise shim runs the first tool in this table that offers a program, and node brings its own npm.
+"npm:npm" = "12.2.3"
 go = "1.27.5"
 node = "26.15.1"
 python = "3.14.11"
@@ -18,7 +20,6 @@ docker-cli = "29.10.2"
 docker-compose = "5.8.1"
 uv = "0.14.0"
 pnpm = "12.30.1"
-"npm:npm" = "12.2.3"
 "npm:@openai/codex" = "0.180.0-alpha.24"
 "npm:agent-browser" = "0.45.1"
 opencode = "2.6.6"
