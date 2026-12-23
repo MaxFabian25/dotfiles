@@ -28,10 +28,10 @@ supply a URL for content that is not publicly available.
 
 | Source | Notes and bibliography | Author-date |
 | --- | --- | --- |
-| Web page or site | Prefer text or a full note. Put the page title first in a note. If a bibliography entry is required, begin with the owner or sponsor. | Put the year after the owner or sponsor. When only an access date exists, use *n.d.* as the year and retain the access date in the entry. |
-| Blog, forum, or public social media post | Prefer text or a note. Begin a blog bibliography entry with the author of the post. Begin an electronic mailing list or forum entry with the correspondent. Social media posts, comments, and replies normally remain in text or notes. | A social media reference list entry may support repeated text citations. Cite comments and replies in text through the original post when possible. |
+| Web page or site | Prefer text or a full note. Put the page title first in a note. If a bibliography entry is required, begin with the owner or sponsor. | Put the year after the owner or sponsor. |
+| Blog, forum, or public social media post | Prefer text or a note. Begin a blog bibliography entry with the author of the post. Begin an electronic mailing list or forum entry with the correspondent. Social media posts, comments, and replies normally remain in text or notes. Add a bibliography entry only when repeated citation or governing policy makes it useful. | Usually cite posts, comments, and replies in text. Add a reference list entry only when repeated text citations or governing policy make it useful. |
 | Unpublished interview | Prefer text or a note. Include it in a bibliography only occasionally or when governing requirements call for an entry. | Usually cite in text as an unpublished interview or personal communication. Use a reference list entry only when governing requirements call for one. |
-| Published or broadcast interview | Treat it like an article or other item in a periodical. Cite it under the interviewee rather than the interviewer. For an interview consulted online, include the URL or database name and other relevant information. | Put the publication or posting year after the interviewee. Use the corresponding periodical, web, or multimedia reference list entry. |
+| Interview published, broadcast, or made available online | Treat it like an article or other item in a periodical. Cite it under the interviewee rather than the interviewer. For an interview consulted online, include the URL or database name and other relevant information. | Put the publication or posting year after the interviewee. Use the corresponding periodical, web, or multimedia reference list entry. |
 | Personal communication | Cite in text or a note, omitting a bibliography entry by default. | Cite in text with the person, *personal communication* or a more specific term, and the date when needed, omitting a reference list entry by default. |
 
 Choose the fields for the source type, then apply the selected system's name order, date position,
@@ -45,17 +45,15 @@ punctuation, short-title, and locator rules.
   type without quotation marks.
 - Record the page and site separately. Also record the owner or sponsor when it differs from the
   site title.
-- Prefer the publication date or date of the most recent update or revision. Use an access date
-  only when no publication, update, or revision date can be found or governing rules require it.
+- For the publication, revision, or access date, apply [Undated and forthcoming
+  works](chicago-source-forms.md#undated-and-forthcoming-works).
 - Add the displayed time and zone when a frequently updated page needs that precision.
-- Record the URL. For a page likely to change or become unavailable, retain a permitted copy.
-  Record a permanent, publicly available archive when one exists.
+- Record the URL. For a post, or a page likely to change or become unavailable, retain a permitted
+  copy. Record a permanent, publicly available archive when one exists.
 - When citing an archive, record its archive date and URL. Also record the original URL when the
   archive link does not expose it.
-- If the page changed, disappeared, or was deleted, state that condition. When a permanent,
+- If the page or post changed, disappeared, or was deleted, state that condition. When a permanent,
   publicly available archive exists, cite the archived version used.
-- In author-date, when only an access date exists, use *n.d.* under [Undated and forthcoming
-  works](chicago-source-forms.md#undated-and-forthcoming-works).
 
 ## Blog posts, electronic mailing lists and forums, and social media content
 
@@ -71,14 +69,12 @@ punctuation, short-title, and locator rules.
   spelling, punctuation, symbols, and emoji as [quoted text](quotations.md).
 - Describe a series of photos, video, repost, reply, or thread when that information affects
   identification or meaning.
-- Cite a comment or reply to the relevant original post. Use the wording on the site for the
-  commenter's identity and record the date.
-- Public posts usually remain in text or notes. Add a bibliography or reference list entry only when
-  repeated citation or governing policy makes it useful.
+- Cite a comment or reply through the relevant original post when possible. Use the wording on the
+  site for the commenter's identity and record the date.
 - Check whether the same information is available in a published source. Prefer that source when it
   better serves the reader.
-- Retain a permitted copy because a post can change or disappear. Mark a deleted post and cite a
-  permanent, publicly available archive when one exists.
+- Because a post can change or disappear, apply the retained-copy and archive rules in [Web pages
+  and websites](#web-pages-and-websites).
 - For private content, apply [Private sources](#private-sources).
 
 ## Interviews
@@ -91,9 +87,8 @@ punctuation, short-title, and locator rules.
 - If the interviewee remains unnamed, use brief identifying information appropriate in context,
   withhold any identity protected by a confidentiality agreement, and explain the decision in the
   work's method or source note.
-- Cite an interview that has been published or broadcast or made available online under the
-  interviewee. Record the interviewer. Then apply the rules for the periodical, website, or
-  recording consulted.
+- For an interview that has been published, broadcast, or made available online, record the
+  interviewer. Then apply the rules for the periodical, website, or recording consulted.
 - Distinguish the interview date from its publication, broadcast, or posting date. Record both when
   the distinction matters.
 - Verify permission before quoting unpublished interview material when permission is required.
@@ -109,8 +104,7 @@ punctuation, short-title, and locator rules.
   addresses unless one is needed in a specific context and its owner permits it.
 - Identify each cited person elsewhere in the text rather than using *et al.* to hide people in an
   author-date personal-communication citation.
-- Rarely place a personal communication in a bibliography or reference list. A private exchange
-  does not become available to readers merely because the author kept a copy.
+- A private exchange does not become available to readers merely because the author kept a copy.
 - Retain cited messages, recordings, or transcripts only when law, policy, security requirements,
   and any confidentiality agreement allow it. Record any permission to identify or quote.
 - A retained copy supports verification. It does not grant permission to publish private content.

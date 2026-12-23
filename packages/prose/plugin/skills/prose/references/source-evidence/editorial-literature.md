@@ -2,11 +2,6 @@
 
 ## Supporting editorial literature
 
-The Apple guide supplies supporting editorial evidence for instructions about user interfaces,
-inclusive wording, technical notation, and global-audience content. It governs Apple names and terminology only
-when Apple is the applicable product authority. It supplies established usage, not authority for
-the standards that it cites.
-
 The Microsoft guide supplies supporting editorial evidence for technical, interface, global,
 accessibility, and conversational content. It governs Microsoft names and terminology only when
 Microsoft is the applicable product authority.

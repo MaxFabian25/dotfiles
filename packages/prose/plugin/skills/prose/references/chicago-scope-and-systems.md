@@ -4,7 +4,9 @@ Select this branch only from an explicit user, publisher, journal, or project re
 stated scope.
 
 Use authority `AUTH-CMOS-18` from [source provenance](source-manifest.md) only within the recorded
-Chicago scope. Outside that scope, treat it as supporting editorial literature.
+Chicago scope. Outside that scope, treat it as supporting editorial literature. It does not govern
+APA, accessibility conformance, law, community naming, or the skill's global [authority
+order](../SKILL.md#authority-and-preservation).
 
 ## Scope
 
@@ -41,9 +43,8 @@ When the Chicago scope includes citations, select exactly one system for the wor
   than inferring a system from the work's discipline alone. When none names a system, ask the user
   to choose one and record the choice.
 - Keep one citation system throughout the work rather than combining both systems.
-- Explanatory notes may accompany author-date when the governing requirement permits them; keep
-  those notes to substantive commentary rather than turning them into a second notes-and-bibliography
-  system.
+- For explanatory notes beside author-date, apply [Author-date system with
+  notes](chicago-author-date.md#author-date-system-with-notes).
 
 ## APA boundary
 

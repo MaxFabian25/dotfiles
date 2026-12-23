@@ -77,8 +77,9 @@ supports British data prose within that scope.
 - Use *while* only for simultaneous events. Use *although*, *whereas*, *and*, or *but* for contrast.
   Use *because* for cause when *since* could mean time.
 - When choosing between *that* and *which*, use *that* for a restrictive clause and *which* for a
-  nonrestrictive clause. Retain *which* after a preposition. Set off a nonrestrictive clause with
-  commas.
+  nonrestrictive clause. Retain *which* after a preposition. Punctuate a
+  nonrestrictive clause under [Clauses, semicolons, and
+  commas](english-usage.md#clauses-semicolons-and-commas).
 - Where the [choice rule](reader-core.md#lists-comparisons-and-next-steps) requires an explicit
   boundary, state an inclusive choice as *A or B, or both* and an exclusive choice as *either A or
   B, but not both*.
@@ -161,8 +162,9 @@ supports British data prose within that scope.
   belongs to the quoted material; otherwise put it outside.
 - After a colon, capitalise the next word only when it begins a complete sentence.
 - Use one space after sentence-ending punctuation in original prose.
-- Italicise an authored word, phrase, or letter when referring to it as language. Keep plurals, past
-  tenses, and other grammatical changes outside italics.
+- Italicise an authored word, phrase, or letter when referring to it as language. For its
+  inflectional endings, apply [Typography and social
+  wording](reader-core.md#typography-and-social-wording).
 - Use consistent end punctuation within one list. End complete-sentence items with sentence
   punctuation. Leave fragment items unpunctuated unless the controlling style requires otherwise.
 - Begin a complete-sentence list item with a capital. Begin a fragment with lowercase unless its
@@ -186,9 +188,6 @@ role*. Prefer the direct verb, such as *analyse*, *reduce*, *restart*, *restore*
 empty action-noun phrase, such as *perform a restart*. Retain a noun that names an established
 technical concept or state. Remove needless *moreover*, *furthermore*, and *in addition*. Apply the
 [reader-core content check](reader-core.md#remove-wording-that-carries-no-content) to other filler.
-
-Run [scan_prose.mjs](../scripts/scan_prose.mjs) (with `--us-english` when keeping US English) on
-English prose longer than a few paragraphs and settle each finding in context.
 
 Complete the English edit when the applicable house choices hold: new prose uses British spelling
 (*-ise*/*-isation*, *licence* noun, *practise* verb), serial commas, logical quotation punctuation

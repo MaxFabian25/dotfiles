@@ -18,8 +18,7 @@ controls where it differs from the forms below.
   effect on the business. Draw a relative variance as a pin: a thin bar capped by a small square in
   the analysed scenario's fill. Where the relative variance is N/A, draw no pin and write N/A.
 - **Labels.** Label every column, bar, and pin next to its end: above or right for a positive value,
-  below or left for a negative one. Fit each chart label to three digits by choosing the unit, such
-  as mEUR with one decimal. Name the scenarios beside the first or last column of each series, and
+  below or left for a negative one. Name the scenarios beside the first or last column of each series, and
   leave out legend boxes, value axes, and gridlines.
 - **Tool forms.** In Excel, scale labels with a number format (`#,##0.0,,` shows millions with one
   decimal), hatch FC with the `dkUpDiag` pattern (xlsxwriter `dark_upward_diagonal`), and offset a

@@ -37,7 +37,7 @@ placement and style](references-and-citations.md#citation-placement-and-style).
   year, as in *2018a* or *n.d.-a*, and use the same suffix in the reference entry.
 - When a parenthetical citation ends a sentence, put the sentence's end punctuation after the
   closing parenthesis. After a run-in quotation, put the citation after the closing quotation mark
-  and omit the quotation's own full stop.
+  or at the end of the sentence, and omit the quotation's own full stop.
 - When other text shares the parentheses, put commas around the year when the text runs through the
   citation, as in *(see Koehler, 2016, for more detail)*, and put a semicolon between separate text
   and the citation, as in *(e.g., falsely balanced news coverage; Koehler, 2016)*, keeping all

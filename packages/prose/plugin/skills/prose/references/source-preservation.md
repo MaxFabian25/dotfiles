@@ -11,13 +11,13 @@ source](multilingual-source.md) module governs its additional treatment.
   non-breaking space, soft hyphen, or zero-width character that the original source does not
   contain. LaTeX `~` and spacing required by a governing number, locale, or quotation convention
   are authored spacing, not transfer damage.
-- Preserve source identity, lexical content, official spelling, and terminology defined or
-  designated by the source. When the user overrides fidelity to a source, such as by asking for a
-  changed quotation, comply in the documents they name and keep raw records such as transcripts
+- Preserve source identity, supplied author names, source order, dates, locators, lexical content,
+  official spelling, and terminology defined or designated by the source. When
+  the user overrides fidelity to a source, such as by asking for a changed quotation, comply in the documents they name and keep raw records such as transcripts
   verbatim unless they name those too. Name any clash with a style selected later among the
   departures from that style.
-- In a quotation, preserve capitalisation and punctuation except for a change that the applicable
-  quotation convention permits, and mark the change where that convention requires a mark.
+- For a change of capitalisation or punctuation inside a quotation, apply [Changes to quoted
+  text](quotations.md#changes-to-quoted-text).
 - In a citation or reference list entry, let the citation style control element order, title
   capitalisation, punctuation, italics, permitted omissions, and required additions. Treat that
   rendering as citation formatting rather than a change to source metadata.
@@ -32,8 +32,8 @@ source](multilingual-source.md) module governs its additional treatment.
   anglicising, or reversing right-to-left text merely to fit the surrounding English passage.
 - For passage language, script, and rendering metadata, use [Multilingual
   source](multilingual-source.md#basic-rules).
-- For a non-English title, preserve source-language spelling. Let the selected editorial or
-  citation style control capitalisation and typography.
+- For the capitalisation and typography of a non-English title in the text, apply [titles of
+  works](source-text.md#proper-nouns-and-adjectives-titles-and-offices-and-titles-of-works).
 - Stop and obtain qualified review before changing characters or forms in a language you cannot
   verify.
 

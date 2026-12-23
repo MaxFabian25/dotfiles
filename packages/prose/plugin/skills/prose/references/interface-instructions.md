@@ -100,8 +100,9 @@ product term below.
 - In user materials, describe what haptic feedback feels like when possible. Define *haptics* on
   first use when the term is necessary.
 - Use *connect* for joining devices, components, networks, or systems. Use *plug in* for inserting a
-  plug or connector into a port, socket, or outlet. For novice readers, identify an unfamiliar
-  connector by its function or a distinguishing physical feature.
+  plug or connector into a port, socket, or outlet. In user materials, identify a connector by its
+  function or a distinguishing physical feature, such as its shape, size, or icon. In other
+  materials, do so when the connector is unfamiliar to novice readers.
 
 ## Software and device actions
 

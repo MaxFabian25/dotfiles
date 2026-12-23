@@ -18,8 +18,10 @@ order](quantitative-prose.md#comparisons-and-statistical-claims) in quantitative
 
 ### Dates, times, and languages
 
-- Write machine-readable dates and dates governed by standard international conventions as
-  `YYYY-MM-DD`. Use a 24-hour clock with colons between time fields.
+- Write dates governed by standard international conventions as `YYYY-MM-DD`. For other
+  machine-readable dates, apply [Dates in technical
+  prose](technical-formats-and-code-samples.md#dates-in-technical-prose). Use a 24-hour clock with
+  colons between time fields.
 - Represent Coordinated Universal Time (UTC) with `Z`. Represent local time with an offset to UTC
   when the time must be unambiguous.
 - Write a language reference name in reader-facing prose unless the language identifier itself is

@@ -19,9 +19,8 @@ no-author, and locator mechanics.
 
 - Take the author's or editor's name and the title from the title page when possible. Verify
   uncertain bibliographic terms against a reliable library catalogue.
-- When an editor, compiler, or translator leads the entry, add the applicable abbreviated role.
-  Keep it in full notes, bibliographies, and author-date references. Omit it from shortened notes
-  and text citations.
+- When an editor, compiler, or translator leads the entry, add the applicable abbreviated role in
+  full notes, bibliographies, and author-date references.
 - When a contributor follows an author, place the contributor after the title. Abbreviate the role
   in a note and spell it out in a bibliography or reference-list entry.
 - Keep multiple contributor roles in the source's order. Include a foreword writer, illustrator,
@@ -29,7 +28,7 @@ no-author, and locator mechanics.
   source. Label the role accurately.
 - A first edition needs no edition statement. Put a later-edition label after the title and before
   any volume information.
-- For a chapter or other contribution, put the part title before *in* and the book title.
+- For a chapter or other contribution, put the part title before *in* and the italic book title.
   Quote a contribution title, but italicise a part that is itself a book-length work.
 - Keep the specific page reference in the full note or author-date text citation rather than adding
   a chapter's inclusive pages, ordinary specific book pages, or total page counts to a bibliography
@@ -57,8 +56,7 @@ no-author, and locator mechanics.
 - For one volume, record the volume number and title, the contributors responsible for that
   volume, and that volume's publication year. Record both collection and volume years when they
   differ and both are material.
-- Use Arabic volume numbers. Render a volume and page as `volume:page` with no spaces and without
-  *vol.* or *p.*. Retain *vol.* when a volume is cited without a page.
+- For volume numbers, with or without a page, apply [Locators](chicago-source-forms.md#locators).
 - Assign each general editor and volume editor to the title for which that person is responsible.
   If one volume occupies more than one physical book, record both the volume and book number.
 - Include series data only when it improves discovery or identification. Set a series title in

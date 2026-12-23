@@ -46,9 +46,9 @@ scope](source-evidence/plain-language.md#plain-language) when that designation m
 - Lead with the main point and its support. Keep a limiting condition with its claim; put it first
   when the main point would otherwise mislead. Present a narrative sequence chronologically unless
   the requested analytical order serves the reader better.
-- Put a prerequisite, permission, or access requirement before step 1 of a procedure rather than in
-  a closing note. Place a limiting distinction, such as a subset, scope boundary, or measurement
-  unit, in a chart's or table's title, legend, or note as well as in the surrounding prose.
+- Place what a procedure requires under [Prerequisites, paths, and
+  conditions](instructional-prose.md#prerequisites-paths-and-conditions). Place a limiting
+  distinction, such as a subset, scope boundary, or measurement unit, in a chart's or table's title, legend, or note as well as in the surrounding prose.
 - Give each paragraph a controlling idea. Split independent claims or conditions when their scope
   becomes hard to follow. Vary sentence length and retain a clear relationship between sentences;
   add a transition only when that relationship needs stating.
@@ -106,7 +106,8 @@ for other bracketed forms.
 ### Lists, comparisons, and next steps
 
 Let content determine the number of list items. Use prose for one item or a connected line of
-reasoning; use a list for a genuine set and a table for comparison across dimensions. State whether
+reasoning; use a list for a genuine set or sequence and a table only when row-and-column
+relationships carry meaning, as in a comparison across dimensions. State whether
 items are requirements, alternatives, or examples. Number them when order, rank, count, or later
 reference matters. Keep item syntax consistent, introduce the list's purpose, and nest only for a
 real parent-child relationship.
@@ -128,11 +129,13 @@ Present disagreement by stating what a source addresses and where it falls short
 
 ### Typography and social wording
 
-Use capitals for governed forms rather than emphasis. Use bold for useful structure, labels, or
+Use capitals for governed forms rather than emphasis. Set a word, heading, or sentence in all
+capitals only where an abbreviation, ticker symbol, status token, official mark, or other governed
+token requires it. Use bold for useful structure, labels, or
 scan points whose following text adds information. Use italics sparingly and follow the controlling
 convention for defined terms and words discussed as language. Format exact technical text as code.
-Keep punctuation and inflectional endings outside emphasis unless they belong to the emphasised
-material. Follow the locale or owning authority for personal names, addresses, dates, and suffixes.
+Keep punctuation and inflectional endings, such as plurals and past tenses, outside emphasis unless
+they belong to the emphasised material. Follow the locale or owning authority for personal names, addresses, dates, and suffixes.
 
 Use humour, greetings, agreement, and other social wording when they serve the reader or occasion.
 Keep instructions and consequential explanations clear.

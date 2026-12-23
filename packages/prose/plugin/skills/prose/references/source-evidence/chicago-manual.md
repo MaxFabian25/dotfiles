@@ -2,11 +2,8 @@
 
 ## Chicago Manual of Style
 
-Treat this manual as supporting editorial literature for general mechanisms. Treat it as the
-direct style authority only when a user or governing source explicitly selects Chicago. Apply
-that authority only to the selected editorial, quotation, or citation scope. It does not govern
-APA, accessibility conformance, law, community naming, or the skill's global authority
-hierarchy.
+[Chicago scope and systems](../chicago-scope-and-systems.md) states when this manual governs and what
+it does not govern.
 
 ### Publication and editing
 
@@ -81,10 +78,11 @@ rule of spelling out zero through one hundred globally. Section 9.9 supports *mi
 billions, and so forth*. Sections 9.14–9.19, 9.35–9.42, and 9.67–9.69 support physical
 quantities, units of measure, centuries, dates and times, noon and midnight, and Roman numerals.
 Sections 9.28–9.54 cover numbered divisions in books and other documents, numbers with proper
-names and titles, and addresses and thoroughfares. The live rules use only Chicago's guidance
-for postal addresses unless a selected authority calls for another listed form. Section 9.55
-supports plural numbers. Sections 9.62–9.66 cover inclusive numbers. The skill does not adopt
-Chicago's abbreviated inclusive-number forms globally. The [British English
+names and titles, and addresses and thoroughfares. They support the topics in [Document numbers and
+line references](../number-forms.md#document-numbers-and-line-references) and [Postal
+addresses](../number-forms.md#postal-addresses). Section 9.55 supports plural numbers. Sections
+9.62–9.66 cover inclusive numbers. The skill does not adopt Chicago's abbreviated
+inclusive-number forms globally. The [British English
 overlay](../english-core.md#british-english-spelling) and [authority
 order](../../SKILL.md#authority-and-preservation) remain controlling rather than Chicago's US
 dictionary and American spelling preference.
@@ -93,16 +91,14 @@ Sections 10.1–10.12 and 10.48–10.76 support acronyms, initialisms, contracti
 spaces, capitals, and lowercase letters. Their supported abbreviation guidance includes spelling
 out less familiar abbreviations at first occurrence and, when needed, in later major divisions;
 articles before abbreviations; and specialised abbreviations and symbols, including SI units.
-The skill retains its four-use house threshold outside an explicitly selected Chicago scope and
-reproduces no abbreviation table.
+[Abbreviations](../terminology-selection.md#abbreviations) states the house and Chicago thresholds for
+using an abbreviation. The skill reproduces no abbreviation table.
 
 ### Source text and other languages
 
-Sections 10.78 and 14.106 support the [quotations and quoted text](../quotations.md) treatment of emojis in
-source content. This includes retaining emojis and rendering each as a special character when
-the corresponding Unicode character is available, treating an emoji as art when no corresponding
-character exists, and using an in-line image with alternative text when precise historical
-rendering is required. These rules do not change the local rule for original prose.
+Sections 10.78 and 14.106 support the treatment of emojis in quoted or cited source text under
+[Typography and emoji](../quotations.md#typography-and-emoji). They do not change the local rule for
+original prose.
 
 Sections 11.2–11.12 and 11.79–11.106 support Unicode, words and phrases from other languages,
 and non-English proper nouns in an English context. They also support translations of terms from
@@ -121,9 +117,8 @@ added or original italics. They do not supply jurisdiction-specific reuse rights
 
 Sections 12.9–12.29 and 12.59–12.83 support choosing between run-in and block quotations, block
 quotations, poetry extracts, ellipses, bracketed clarifications, and attributing quotations in
-text. The skill confines Chicago's block convention (about 100 words or multiple paragraphs) to
-an explicitly selected Chicago quotation scope. Its Chicago-style ellipsis of three spaced
-periods and parenthetical source placement share that scope. Sections 12.39–12.58 support the
+text. The block threshold, ellipsis form, and parenthetical source placement stand in [Chicago
+quotation scope](../quotations.md#chicago-quotation-scope). Sections 12.39–12.58 support the
 [creative and dialogue branch](../creative-and-dialogue-prose.md).
 
 ### Citations and research records
@@ -141,15 +136,15 @@ permanent record.
 
 Sections 13.1–13.5 support the [Chicago scope and systems
 branch](../chicago-scope-and-systems.md) and its choice between notes and bibliography and
-author-date. The branch treats this manual as direct authority only when Chicago has been
-selected and never displaces APA without an explicit requirement.
+author-date.
 
 Sections 13.18–13.101 support [Chicago notes and
 bibliography](../chicago-notes-and-bibliography.md): Basic Format, Notes and Bibliography:
 Examples and Variations, Notes, Bibliographies, Author’s Name, and Title of Work. Sections
 13.102–13.128 support [Chicago author-date](../chicago-author-date.md): Basic Format,
 Author-Date: Examples and Variations, Author-Date Reference Lists, and Author-Date Text
-Citations.
+Citations. The rules on names, titles, list order, and locators that both systems share stand in
+[Chicago source forms](../chicago-source-forms.md).
 
 Section 13.81 was checked against the eighteenth edition on 6 September 2026, at printed pages
 822–823. When the author or editor is unknown, it normally places the title first in notes and
@@ -176,19 +171,15 @@ the supported fields are the author, post title, blog title, larger publication 
 URL; for social media posts, the name, handle, original post text, platform, date, and URL; for
 interviews, the person interviewed, interviewer, place or date, and location of any transcript
 or recording; and for personal communications, the person, communication, and date. These
-sections also support treating private content, including direct messages and posts on private
-accounts, as personal communication; omitting an email address or the like belonging to an
-individual; and retaining quoted wording and emoji.
+sections also support the treatment of private content, of an individual's email address or the
+like, and of quoted wording and emoji.
 
 Section 14.112 supports [Citing AI-generated content](../chicago-ai-sources.md), including
 disclosure of tool use, citation of specific content where it occurs, and identification of the
 tool and its publisher or developer. It also supports recording available version numbers, the
 generation date, and prompts; linking to publicly archived copies; and acknowledging edited or
-adapted AI-generated text. [Quotations and quoted text](../quotations.md) separately governs alterations, and
-[Rights, permissions, and credit
-lines](../references-and-citations.md#rights-permissions-and-credit-lines) separately governs
-rights. Section 14.112 does not establish AI-generated content as an authority or determine its
-rights status.
+adapted AI-generated text. Section 14.112 does not establish AI-generated content as an authority or
+determine its rights status.
 
 Sections 14.113–14.129 support [Papers, contracts, reports, and manuscript
 collections](../chicago-unpublished-and-archival-sources.md), including theses, dissertations,
@@ -196,18 +187,16 @@ unpublished manuscripts, conference work, working papers, reports, private docum
 manuscript collections, and manuscript collections. They also support recording whether other
 readers can consult the material. For items in manuscript collections, the supported fields are
 the item's title and date, series title when applicable, collection name, depository, and folio,
-page, series, and file numbers. These sections support notes beginning with the specific item.
-Bibliography entries may begin with the collection name, the author or authors of the items, or
-the depository.
+page, series, and file numbers. These sections also support the choice of lead element for notes and
+bibliography entries.
 
 ### Specialist and community sources
 
 Sections 14.130–14.132 support [Special types of references](../chicago-specialist-sources.md).
 They support resource and entry titles, the author of a signed entry, edition, publication,
-update, or access date, and URL. They also support citing well-known dictionaries and
-encyclopaedias in notes under the resource title, citing an entry rather than a volume or page,
-using *under* instead of *s.v.*, listing other reference works like books, and citing substantial
-signed entries by author.
+update, or access date, and URL. They also support the treatment of well-known dictionaries and
+encyclopaedias, the form of a citation to an entry, the listing of other reference works, and the
+treatment of substantial signed entries.
 
 Sections 14.133–14.135 support recording the artist, title or description, date of creation or
 completion, medium, location of the work, museum accession number, and URL. They also support
@@ -228,9 +217,8 @@ Section 14.159 supports the organisation, title, designation, edition, approval 
 date, cited clause, and URL for a standard.
 
 Section 14.160 supports citations taken from secondary sources. It supports distinguishing the
-unavailable original from the secondary source actually consulted. The module routes specialist
-form to its governing authority and copies no abbreviation or numbering table. Sections
-14.155–14.156 supply no rules in this module.
+unavailable original from the secondary source actually consulted. The module copies no abbreviation
+or numbering table. Sections 14.155–14.156 supply no rules in this module.
 
 Sections 14.136–14.137 support [Indigenous sources](../chicago-indigenous-sources.md), with
 distinct handling for secondary sources and information acquired directly from an Indigenous
@@ -238,8 +226,7 @@ Elder or other Indigenous Knowledge Keeper. The supported records include the na
 community, information or teaching, date of interaction, and optional treaty territory and where
 they live. These sections also support confirming whether the information is suitable for
 publication. They support additional protocol, additional permission, and any preference for a
-Traditional Name or legal name. The module gives these confirmations priority over generic
-Chicago formatting. It infers no permission and reproduces no citation template.
+Traditional Name or legal name. The module reproduces no citation template.
 
 ### Multimedia and legal sources
 
@@ -256,7 +243,7 @@ and public documents online. They cover cases and court decisions, constitutions
 legislative and executive documents. They also cover applicable citation guides for Canada, the
 United Kingdom, and international entities. They distinguish print sources, online versions
 authenticated by a government entity, official versions, exact copies of official versions, and
-commercial databases. The applicable citation guide or requirement controls citation form.
+commercial databases.
 
 ### Indexes and additional sources
 

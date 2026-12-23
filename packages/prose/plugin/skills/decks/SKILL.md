@@ -104,8 +104,8 @@ the words on and around it.
   it to check everything. Give it the rendered pages and the sources, and ask for each problem with
   its page and evidence.
 - **Reader as the audience.** Brief a second fresh reviewer with the rendered pages alone, to read
-  them as the audience will, as Prose's [reader
-  testing](../prose/references/readability-and-reader-testing.md#reader-testing) does, and to mark every
+  them as the audience will, as step 4 of Prose's [reader-core
+  workflow](../prose/references/reader-core.md#workflow) sets out, and to mark every
   line about the making.
 - **A correction names a class.** When the user overrides a recommendation or repeats a request,
   such as drawings over tables, take it as naming a class of pages. Have a fresh reviewer sweep

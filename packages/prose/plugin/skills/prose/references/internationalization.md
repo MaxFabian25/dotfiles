@@ -56,8 +56,9 @@ publication.
 
 - Use words in their primary sense when the subject permits it.
 - Use standard subject-verb-object order when it states the relationship accurately.
-- Include helper words such as *then*, *that*, and *of* when they prevent ambiguity.
-- Include articles and relative pronouns when omitting them could create ambiguity.
+- Include helper words such as *then* and *of* when they prevent ambiguity. In edited text, treat
+  *that*, relative pronouns, and articles the same way. In new prose, apply [Abbreviations and
+  grammatical forms](english-core.md#abbreviations-and-grammatical-forms).
 - Use no more than two nouns as modifiers of another noun. Preserve a longer governed technical
   designation and explain its relationships in the surrounding prose.
 - Replace a phrasal verb with a simpler verb when both forms have the same meaning. Retain an

@@ -10,8 +10,8 @@ notation](ibcs-notation.md) to the display's text.
 
 ## Table structure and editing
 
-- **Data tables.** Use a data table only when row-and-column relationships carry meaning. Use a
-  list for a sequence or one-dimensional set, and use the output format's layout and spacing
+- **Data tables.** Choose between a list and a table under [Lists, comparisons, and next
+  steps](reader-core.md#lists-comparisons-and-next-steps). Use the output format's layout and spacing
   controls for presentation rather than using a table for page or code layout or splitting a
   one-dimensional list across table columns.
 - **Procedures and tables.** Keep the primary numbered procedure outside tables, keep tables
@@ -75,8 +75,8 @@ notation](ibcs-notation.md) to the display's text.
 - **Introductory sentences.** Add a complete-sentence introduction before a table or figure when its
   heading, caption, and content do not make its purpose or context clear. Summarise its message in
   prose when readers need help interpreting it, without duplicating the display's details.
-- **Chart titles.** Write an explanatory chart title as a testable main message supported by the displayed data. Use a subtitle to identify any measure, scope, or period that the title and chart do not make clear. When the governing format fixes the figure elements, as APA Style does, give that information in the title, axis titles, or note instead of a subtitle. Use a neutral topic title for exploratory charts. For the ten-word title cap and supporting figures in subtitles on charts and dashboards, apply the [charts skill](../../charts/SKILL.md#delivery).
-- **Chart text alternatives.** For a chart's short text alternative, identify the chart type and key message. Put relationships, trends, material exceptions, and exact values that matter in a long description or accessible data table. Include only points that carry the message. For naming an above-zero value-axis start and format-specific placement, apply the [charts skill](../../charts/SKILL.md#delivery).
+- **Chart titles.** For what a chart title states, its ten-word cap, the topic title of an exploratory chart, and supporting figures in subtitles on charts and dashboards, apply the [charts skill](../../charts/SKILL.md#delivery). Support the title's message with the displayed data. Use a subtitle to identify any measure, scope, or period that the title and chart do not make clear. When the governing format fixes the figure elements, as APA Style does, give that information in the title, axis titles, or note instead of a subtitle.
+- **Chart text alternatives.** For a chart's short text alternative and its format-specific placement, apply the [charts skill](../../charts/SKILL.md#delivery). Put relationships, trends, material exceptions, and exact values that matter in a long description or accessible data table. Include only points that carry the message.
 
 ## Sources, credits, and stand-alone displays
 

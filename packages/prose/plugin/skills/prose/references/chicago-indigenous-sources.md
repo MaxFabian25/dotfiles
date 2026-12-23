@@ -36,13 +36,8 @@ this branch merely because a creator is Indigenous.
   communication.
 - Apply the additional requirements in this branch when the source is an Indigenous Elder or other
   Indigenous Knowledge Keeper.
-- Confirm the name of the Elder or Knowledge Keeper and the nation or community to which they
-  belong.
-- Confirm a brief description of the information or teaching shared and the date of the
-  interaction.
-- Confirm a treaty territory and where they live before including either one.
-- Confirm whether the Elder or Knowledge Keeper prefers a Traditional Name rather than a legal
-  name. Also confirm whether a legal name should be listed.
+- Confirm each applicable field under [Record information confirmed with the Elder or Knowledge
+  Keeper](#record-information-confirmed-with-the-elder-or-knowledge-keeper).
 - Cite a secondary source according to its source type, but use caution, especially with older
   materials.
 - Check whether a secondary source ignored Indigenous customary law or used Indigenous information
@@ -57,7 +52,7 @@ this branch merely because a creator is Indigenous.
 
 | Citation information | Record when applicable and confirmed |
 | --- | --- |
-| Elder or Knowledge Keeper | Name, preferred order and spelling, and whether a Traditional Name or legal name should be listed |
+| Elder or Knowledge Keeper | Name, preferred order and spelling, whether they prefer a Traditional Name rather than a legal name, and whether a legal name should be listed |
 | Nation or community | The nation or community to which the Elder or Knowledge Keeper belongs |
 | Information or teaching | A brief description of the information or teaching shared |
 | Date of interaction | Month, day, and year of the interaction |
@@ -77,7 +72,6 @@ the project to retain.
   translated, or described.
 - Confirm medium, audience, access level, duration, and reuse when an additional protocol
   distinguishes them.
-- Follow every additional protocol and obtain every additional permission before publication.
 - Apply each confirmed limit within its recorded scope.
 - If citation is permitted but disclosure is not, publish allowed attribution and omit restricted
   content.
@@ -94,10 +88,9 @@ the project to retain.
 - Build each citation only from information confirmed for publication.
 - Use the confirmed name form and order. Do not add a legal name when it should not be listed.
 - Preserve confirmed spelling, diacritics, capitalisation, and ordering.
-- Include the confirmed nation or community.
-- Include a brief description of the information or teaching shared and the date of interaction.
-- Include a treaty territory or where they live only when applicable and confirmed.
-- State that the communication was an interview only when that fact is unclear from the text.
+- Include the applicable confirmed fields from the table under [Record information confirmed with the
+  Elder or Knowledge Keeper](#record-information-confirmed-with-the-elder-or-knowledge-keeper),
+  except its suitability, protocol, and permission fields.
 - A personal-communication citation does not reduce the authority of the Traditional Knowledge and
   Oral Traditions passed down through an Elder or Knowledge Keeper.
 - Apply the selected Chicago citation system only after the information has been confirmed.

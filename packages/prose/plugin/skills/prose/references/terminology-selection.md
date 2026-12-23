@@ -10,11 +10,9 @@ defined scope; otherwise use established professional usage or a direct descript
 project-specific behaviour. Keep competing source schemes separate. Resolve a conflict explicitly
 rather than inventing a hybrid term.
 
-The authored rule module owns its operative guidance. The [Terminology
-Register](terminology-records.csv) and [Authority Register](source-authorities.csv) retain research
-on term scope, source identity, and selection evidence. Consult them when those facts affect the
-choice. A project may define narrower local vocabulary without changing an external source's
-attribution.
+Consult the registers under [Canonical records](source-manifest.md#canonical-records) when term
+scope, source identity, or selection evidence affects the choice. A project may define
+narrower local vocabulary without changing an external source's attribution.
 
 ## Official names, generic terms, and trademarks
 
@@ -59,8 +57,9 @@ short forms.
   from the four-use house threshold.
 - Introduce a needed abbreviation as the full term followed by the abbreviation in parentheses. If
   the full term is already parenthetical, put the abbreviation in square brackets.
-- Within an APA scope that includes writing style or mechanics, use only the abbreviation after its
-  definition, and define it again only in each table or figure. Otherwise, reintroduce the full term
+- Within an APA scope that includes writing style or mechanics, follow [APA's
+  rule](apa-mechanics.md#capitalisation-emphasis-and-abbreviations) on where to define an
+  abbreviation again. Otherwise, reintroduce the full term
   at first use in a new independently entered division when readers may not recall it, and after a
   long interval.
 - Count distinct unfamiliar abbreviations within each unit. Replace low-value short forms with full

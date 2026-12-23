@@ -86,7 +86,7 @@ bun mech-checks.ts maps-v4
   Office files and Vega-Lite specs to images.
 - `skill-usage.ts` lists, per run, which Prose loaded, the skills called and the skill files opened.
 - `blind.ts` copies the runs of one or more labels into lettered folders in a seeded random order.
-  Grade the folders before opening `key.json`. A seed gives the same order as the Python tool did,
+  A seed gives the same order as the Python tool did,
   so earlier rounds can be blinded again.
 - `measure.ts` reports each page's scroll width and smallest text at both widths, and with `--map`
   the map's region fills and outlines with their contrast. It takes labels or blinded folders. Its

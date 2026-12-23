@@ -90,9 +90,9 @@ A *code span* is an inline sequence of code-formatted characters in CommonMark.
 - Refer to a single status code with its number and name, such as an HTTP `400 Bad Request`
   status code. Call it a status code in ordinary documentation. Use *error* only when the protocol
   class and described situation establish an error.
-- When describing system behaviour and a precise verb names the operation, use that verb instead of
-  an action noun. For *message* or *output*, state whether the system sends, displays, writes, or
-  returns the content. Retain a verb established by the governing technical authority.
+- Describe system behaviour under [Verbs, subjects, and
+  voice](reader-core.md#verbs-subjects-and-voice). For *message* or *output*, state
+  whether the system sends, displays, writes, or returns the content. Retain a verb established by the governing technical authority.
 - In user materials, name the observable problem, consequence, and recovery action
   before unfamiliar technical terminology. Describe an unresponsive system or application as *not
   responding* or name its measured state (rather than *hang* after a system error), reserve *freeze*
@@ -113,8 +113,9 @@ A *code span* is an inline sequence of code-formatted characters in CommonMark.
 
 - Replace an impression about a system with observable behaviour, evidence, an example, or a
   measured result.
-- Support each factual technical claim with a source, observation, or measured result. Mark an
-  inference and state its basis.
+- Support each factual technical claim under step 3 of the [reader-core
+  workflow](reader-core.md#workflow). An observation or measured result also counts as support. State
+  the basis of each marked inference.
 - Use *quality* as a noun unless it belongs to an established compound. Name the relevant property,
   criterion, or context instead of making an unqualified quality claim. Support an evaluative
   quality claim with evidence.

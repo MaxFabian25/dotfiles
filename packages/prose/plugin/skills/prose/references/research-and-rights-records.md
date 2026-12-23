@@ -43,11 +43,8 @@ scope, collect the relevant fields below; mark missing evidence and unresolved r
 | Third-party material | Separate copyright owner, permission or other basis, scope of rights, and restrictions for each included item |
 | Verification | Verification date, evidence locator, verifier, expiry or renewal date, and unresolved restrictions |
 
-Verify the applicable licence or permission at its direct source. Resolve a missing grant or an
-uncertain scope with the owner, grantor, or applicable legal authority before the affected reuse.
-Record a legal assessment only when a qualified authority supplies it for the governing
-jurisdiction. Keep required credit wording and placement exact, including third-party material
-inside the item.
+Verify the applicable licence or permission at its direct source. Keep required credit wording and
+placement exact for third-party material inside the item too.
 
 Complete this branch when every archive or library record identifies the verified direct source with
 intact locators, backups precede plain-text conversion, and clearance covers only the uses that

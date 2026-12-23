@@ -55,8 +55,7 @@ Put a unit that applies to one column or row in its heading or stub entry, where
 as *$ millions* may stand without a numeral. State a unit that applies to the whole table in words in
 the general note, such as *Amounts are in millions of U.S. dollars*; within APA scope this replaces
 the table-title placement in [Table units](tables-and-figures.md#table-titles-notes-cells-and-units).
-The manual places units in headings and stub entries and gives the general note to information about
-the whole table; the general-note placement of a table-wide unit extends those rules.
+The general-note placement of a table-wide unit is a house extension of the manual.
 
 ## Sources, attributions, and accessibility
 

@@ -56,7 +56,8 @@ no-author, and locator mechanics.
 - For a magazine, use the complete issue date rather than volume and issue numbers. A note may give
   a specific page number, but a bibliography need not give the article's scattered inclusive pages.
 - A magazine department or regular feature is in roman type without quotation marks. Use the
-  magazine title as the lead element for an unsigned article or department when needed.
+  publication title as the lead element for an unsigned magazine article, department, or news
+  article when needed.
 - For a newspaper or news site, always record month, day, and year. Add edition, section, page,
   column, or posted time only when it identifies the cited version or place.
 - Convert a cited news headline to title case within Chicago scope. When a headline has a sentence
