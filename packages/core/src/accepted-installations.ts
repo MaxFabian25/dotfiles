@@ -75,7 +75,10 @@ import {
   canonicalPackage,
 } from "./canonical-intent.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
-import type { RuntimeValidationError } from "./runtime-validation.ts";
+import type {
+  ModelNotOffered,
+  RuntimeValidationError,
+} from "./runtime-validation.ts";
 
 const RENDERER = 1;
 // The work folder an engine stages a replacement in beside the version folder it replaces.
@@ -1514,6 +1517,16 @@ export class AcceptedInstallations {
               null,
               null,
               `Runtime configuration validation failed: ${errorMessage(error)}`,
+              error._tag === "ModelNotOffered"
+                ? {
+                    source: "codex app-server model/list",
+                    reason: error.message,
+                    surfaces: new Set(),
+                    subjects: null,
+                    missingTree: null,
+                    online: true,
+                  }
+                : null,
             ),
           ],
         }),
@@ -1598,7 +1611,7 @@ export class AcceptedInstallations {
 export type RuntimeValidator = (
   configurations: ReadonlyArray<ConfigurationItem>,
   roots: DeviceRoots,
-) => Effect.Effect<void, RuntimeValidationError>;
+) => Effect.Effect<void, RuntimeValidationError | ModelNotOffered>;
 
 export interface InspectResult {
   readonly artifacts: ReadonlyArray<Artifact>;

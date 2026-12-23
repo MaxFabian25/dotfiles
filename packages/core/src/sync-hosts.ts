@@ -769,6 +769,8 @@ export class HostApply extends HostSteps {
         ),
       );
       yield* validate(this.owner.configurations, this.roots).pipe(
+        // The plan after the sync reports it.
+        Effect.catchTag("ModelNotOffered", () => Effect.void),
         Effect.mapError(
           (error) => new HostStepError({ message: failureText(error) }),
         ),

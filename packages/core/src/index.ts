@@ -113,7 +113,9 @@ export type {
   ProfileInspection,
 } from "./profile-plugins.ts";
 export {
+  ModelNotOffered,
   RuntimeValidationError,
+  changesModels,
   validateRuntime,
 } from "./runtime-validation.ts";
 export {
