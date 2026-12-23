@@ -292,6 +292,10 @@ export const runSync = Effect.fn("runSync")(function* (
                 ...(entry === null ? {} : { entry: entry.name }),
                 ...(host === null ? {} : { host }),
               })),
+              ...Array.from(
+                new Set(plan.unread.map(({ detail }) => detail)),
+                (detail) => ({ step: "sync", kind: "unread", detail }),
+              ),
               ...backups.map((detail) => ({
                 step: "sync",
                 kind: "edited-backup",

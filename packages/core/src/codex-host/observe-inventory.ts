@@ -223,12 +223,9 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
           ...remoteResult.offered,
         ];
         for (const offerError of remoteResult.offerErrors) {
-          seen.unread(
-            "codex app-server plugin/read",
-            offerError.error,
-            ["plugin", "skill"],
-            [offerError.pluginId],
-          );
+          seen.unreadOnline("codex app-server plugin/read", offerError.error, [
+            offerError.pluginId,
+          ]);
         }
         remoteListed = true;
       } else if (remoteResult.status === "inactive") {
@@ -243,10 +240,9 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
         availableIds = availableIds.filter(
           (id) => !id.endsWith(CURATED_CATALOG_SUFFIX),
         );
-        seen.unread(
+        seen.unreadOnline(
           remoteResult.source,
           remoteResult.error,
-          ["plugin", "skill"],
           remoteFailureSubjects,
         );
       }

@@ -322,6 +322,22 @@ export class Observer {
       surfaces: new Set(surfaces),
       subjects: subjects === null ? null : new Set(subjects),
       missingTree,
+      online: false,
+    });
+  }
+
+  unreadOnline(
+    source: string,
+    reason: unknown,
+    subjects: ReadonlyArray<string>,
+  ): void {
+    this.unknown.push({
+      source,
+      reason: errorMessage(reason),
+      surfaces: new Set(["plugin", "skill"]),
+      subjects: new Set(subjects),
+      missingTree: null,
+      online: true,
     });
   }
 

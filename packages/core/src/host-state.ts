@@ -1039,6 +1039,8 @@ export interface Unknown {
   readonly surfaces: ReadonlySet<Surface>;
   readonly subjects: ReadonlySet<string> | null;
   readonly missingTree: FactKey | null;
+  /** The source is the host's online catalog. A sync leaves what this covers as it is and does the rest. */
+  readonly online: boolean;
 }
 
 export function unknownCovers(unknown: Unknown, fact: Fact): boolean {

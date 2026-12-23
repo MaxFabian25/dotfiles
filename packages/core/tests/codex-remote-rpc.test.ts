@@ -2,18 +2,21 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { CommandRunner } from "@dotfiles/platform";
-import { Effect } from "effect";
+import { CommandRunner, ProcessLock } from "@dotfiles/platform";
+import { Effect, Layer } from "effect";
 import {
   AcceptedInstallations,
   DeviceRoots,
   FactValue,
   Install,
+  applySync,
   diffSetup,
   factKeyId,
   observeCodex,
+  planSummary,
   planSync,
   projectCodex,
+  renderDiff,
   requestOf,
 } from "../src/index.ts";
 import type { DeviceInfo, Observation, Setup } from "../src/index.ts";
@@ -176,7 +179,11 @@ if (args[0] === "app-server" && args[1] === "--stdio") {
           console.log(JSON.stringify({
             jsonrpc: "2.0",
             id: msg.id,
-            error: { code: entry.code, message: entry.message },
+            error: {
+              code: entry.code,
+              message: entry.message.replace("{read}", () =>
+                String(fs.readFileSync(${JSON.stringify(logPath)}, "utf8").split("plugin/read").length - 1)),
+            },
           }));
         }
       }
@@ -886,6 +893,7 @@ describe("Codex split listing and remote app-server RPC", () => {
             surfaces: new Set(["plugin", "tree", "hook", "skill"] as const),
             subjects: null,
             missingTree: null,
+            online: false,
           };
           const mpKey = {
             host: "codex" as const,
@@ -1194,6 +1202,97 @@ describe("Codex split listing and remote app-server RPC", () => {
           expect(skillDiff?.kind).toBe("incomplete");
         }),
       ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
+  test("a rejected ChatGPT sign-in leaves the online plugins alone and does not stop the rest of a sync", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-signed-out-", (dir) =>
+        Effect.gen(function* () {
+          const roots = makeRoots(dir);
+          const config = path.join(roots.codexHome, "config.toml");
+          fs.writeFileSync(
+            config,
+            `[plugins."alpha@openai-bundled"]\nenabled = true\n`,
+            "utf8",
+          );
+          const { cli, logPath } = writeFakeCodex(dir, {
+            localInstalled: [
+              {
+                pluginId: "alpha@openai-bundled",
+                name: "alpha",
+                marketplaceName: "openai-bundled",
+                version: "1.0.0",
+                enabled: true,
+                source: { source: "local", path: path.join(dir, "bundled") },
+              },
+            ],
+            pluginReadDefault: {
+              ok: false,
+              code: -32603,
+              // The text differs on each read.
+              message: "failed with status 401 Unauthorized, error {read}",
+            },
+          });
+          // One package with a copy to turn off here and a copy in the catalog that can't be read.
+          const online = remotePkg("alpha", true);
+          const setup = makeSetup(dir, {
+            alpha: {
+              ...online,
+              codex: {
+                installs: [
+                  Install.MarketplaceInstall({
+                    marketplace: "openai-bundled",
+                    enabled: false,
+                  }),
+                  Install.MarketplaceInstall({
+                    marketplace: "openai-curated-remote",
+                    enabled: true,
+                  }),
+                ],
+                hooks: "off",
+                roles: null,
+                adaptation: null,
+                windowsReplace: [],
+                replace: [],
+              },
+            },
+          });
+          const device: DeviceInfo = {
+            platform: "linux",
+            deviceList: "linux",
+            roots,
+            hosts: [{ host: "codex", cli }],
+            absent: [],
+            wsl: false,
+          };
+          const options = { configurations: false, approvedHooks: null };
+
+          const plan = yield* planSync(setup, device, options);
+          expect(plan.changes.map((d) => d.key?.subject)).toEqual([
+            "alpha@openai-bundled",
+          ]);
+          expect(plan.blocked).toEqual([]);
+          expect(plan.unread.map((d) => d.key?.subject)).toEqual([
+            "alpha@openai-curated-remote",
+          ]);
+          expect(planSummary(plan)).toBe(
+            "Managed changes: 1; blocking issues: 0; unmanaged differences left untouched: 0; not checked: 1.",
+          );
+          const report = renderDiff(plan.result);
+          expect(report).toContain("not checked");
+          expect(report).toContain("401 Unauthorized");
+          expect(report).not.toContain("attention");
+
+          const applied = yield* applySync(setup, device, plan, options);
+          expect(applied.plan.blocked).toEqual([]);
+          expect(Bun.TOML.parse(fs.readFileSync(config, "utf8"))).toEqual({
+            plugins: { "alpha@openai-bundled": { enabled: false } },
+          });
+          expect(fs.readFileSync(logPath, "utf8")).not.toContain('"add"');
+        }),
+      ).pipe(
+        Effect.provide(Layer.merge(CommandRunner.layer, ProcessLock.layer)),
+      ),
     ));
 
   test("a value from the configuration stays out of what the inventory could not read", () =>
