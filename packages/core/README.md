@@ -55,7 +55,8 @@ which a session loses its folder:
 - **Someone edited the folder that Codex loads.** An apply moves that folder to its backup, as
   [Inspect a device](../../README.md#inspect-a-device) says.
 - **Someone uninstalled the plugin from Claude Code by hand.** The next sync runs `claude plugin install`, which writes
-  the release into `<version>`, also while a session still reads an older release there.
+  the release into the folder that Claude Code names, such as `<version>`, also while a session still reads an older
+  release there.
 
 On Claude Code, a sync goes on from a folder in the plugin cache that it can't account for: one edited by hand, or a
 release that an interrupted sync or a hand-run `claude plugin update` left. It first copies the folder to its backup, reads the copy
