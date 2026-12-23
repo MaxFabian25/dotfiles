@@ -124,6 +124,13 @@ const isRemoteDisabled = (error: CodexGone | CodexRefused): boolean =>
     error.reason,
   );
 
+// ChatGPT no longer accepts the account's sign-in, as when its token was revoked. Codex passes ChatGPT's answer on in
+// an error of its own. Any other failed request, such as a 502, says nothing about the sign-in.
+const isSignInRefused = (error: { readonly message: string }): boolean =>
+  /remote plugin catalog request to \S+ failed with status 401\b/iu.test(
+    error.message,
+  );
+
 // Not a JSON-RPC protocol error, such as -32601 Method not found, nor a "not found" about anything but a remote plugin.
 const isRemotePluginMissing = (error: CodexGone | CodexRefused): boolean =>
   error instanceof CodexRefused &&
@@ -170,22 +177,26 @@ type PluginReadOutcome =
 const probeRemotePlugin = (
   codex: Codex,
   pluginName: string,
-): Effect.Effect<PluginReadOutcome> =>
+): Effect.Effect<PluginReadOutcome, CodexGone | CodexRefused> =>
   codex.ask(remotePluginRead(pluginName)).pipe(
-    Effect.match({
-      // The catalog can list a plugin that `codex plugin add` then refuses, such as one outside a Free ChatGPT plan.
-      onSuccess: ({ plugin: { summary } }): PluginReadOutcome =>
-        summary?.availability === "DISABLED_BY_ADMIN" ||
-        summary?.installPolicy === "NOT_AVAILABLE"
-          ? { kind: "not-offered" }
-          : { kind: "found" },
-      onFailure: (error): PluginReadOutcome =>
-        isRemoteDisabled(error)
-          ? { kind: "disabled", error }
-          : isRemotePluginMissing(error)
-            ? { kind: "not-offered" }
-            : { kind: "error", error },
-    }),
+    // The catalog can list a plugin that `codex plugin add` then refuses, such as one outside a Free ChatGPT plan.
+    Effect.map(({ plugin: { summary } }): PluginReadOutcome =>
+      summary?.availability === "DISABLED_BY_ADMIN" ||
+      summary?.installPolicy === "NOT_AVAILABLE"
+        ? { kind: "not-offered" }
+        : { kind: "found" },
+    ),
+    Effect.catchIf(
+      (error) => !isSignInRefused(error),
+      (error) =>
+        Effect.succeed<PluginReadOutcome>(
+          isRemoteDisabled(error)
+            ? { kind: "disabled", error }
+            : isRemotePluginMissing(error)
+              ? { kind: "not-offered" }
+              : { kind: "error", error },
+        ),
+    ),
   );
 
 const nameOf = (pluginId: string) =>
@@ -223,6 +234,7 @@ export type RemoteCatalogObservation =
       }>;
     }
   | { readonly status: "inactive" }
+  | { readonly status: "sign-in-refused" }
   | {
       readonly status: "failed";
       readonly source: string;
@@ -321,7 +333,13 @@ export const readRemoteCatalog = (options: {
       };
     }),
   ).pipe(
-    Effect.mapError((error) => unread(error.message)),
+    Effect.catch((error) =>
+      isSignInRefused(error)
+        ? Effect.succeed<RemoteCatalogObservation>({
+            status: "sign-in-refused",
+          })
+        : Effect.fail(unread(error.message)),
+    ),
     // One limit for all the questions, because their number grows with the plugins this device wants.
     Effect.timeoutOrElse({
       duration: options.timeoutMs,

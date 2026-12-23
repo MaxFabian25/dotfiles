@@ -26,6 +26,7 @@ import {
   setupForPlatform,
   stateFolder,
   validateRuntime,
+  verdictOf,
 } from "@dotfiles/core";
 import type { Plan, SyncEnding } from "@dotfiles/core";
 import { DigestCache, HostInfo } from "@dotfiles/platform";
@@ -285,7 +286,12 @@ export const runSync = Effect.fn("runSync")(function* (
             blockingIssues: plan.blocked.length,
             summary: planSummary(plan),
             attention: [
-              ...plan.blocked.map(({ kind, detail, entry, host }) => ({
+              ...[
+                ...plan.blocked,
+                ...plan.result.differences.filter(
+                  ({ kind }) => verdictOf(kind) === "held",
+                ),
+              ].map(({ kind, detail, entry, host }) => ({
                 step: "sync",
                 kind,
                 detail,

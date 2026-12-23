@@ -502,6 +502,9 @@ class HostSteps {
         for (const install of placement.installs) {
           const identity = pluginId(name, install, host);
           const id = factKeyId({ host, surface: "plugin", subject: identity });
+          if (observation?.held?.has(identity) === true) {
+            continue;
+          }
           const existing = observation?.facts.get(id);
           const value = pluginValue(existing?.value);
           if (!install.enabled) {

@@ -154,11 +154,18 @@ bun packages/cli/src/index.ts schedule --public-only --install
 | Code | Meaning |
 | --- | --- |
 | 0 | Everything is in step |
-| 1 | Changes remain. This is normal for a `--check` before an install |
+| 1 | Changes remain, which is normal for a `--check` before an install, or [ChatGPT refused Codex's sign-in](#when-chatgpt-refuses-codexs-sign-in) |
 | 2 | Something needs you, such as a hook approval or a missing Codex or Claude Code, or an option is wrong |
 | 3 | The command stopped, or couldn't read something it needs, such as Google Chrome's path. An `--apply` that is blocked before it changes anything also exits 3 |
 
 Each row under `attention` in the output says what to do.
+
+### When ChatGPT refuses Codex's sign-in
+
+ChatGPT can stop accepting a sign-in, for example when its token was revoked. Codex then can't read the plugins that
+come from the ChatGPT account. `sync` and `pull` leave those plugins and their skills as they are, say so in one line and
+install everything else. Sign in again with `codex login`, then pull. A catalog that can't be read for any other reason,
+such as a server error, still blocks the sync.
 
 ### Profiles and the private checkout
 

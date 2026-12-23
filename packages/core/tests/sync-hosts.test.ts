@@ -1549,6 +1549,39 @@ describe("catalog plugins", () => {
     }
   });
 
+  test("one kept because ChatGPT refused the sign-in is neither added nor switched when its package changes", async () => {
+    const f = bare();
+    const identity = "pdf@openai-curated-remote";
+    f.setup = {
+      ...f.setup,
+      packages: { pdf: pdf("openai-curated-remote", true) },
+    };
+    const config = write(
+      path.join(f.roots.codexHome, "config.toml"),
+      `[plugins."${identity}"]\nenabled = false\n`,
+    );
+    await runSteps(
+      operation(
+        f,
+        hostPlan(
+          [
+            difference(
+              { host: "claude", surface: "skill", subject: "pdf:read" },
+              FactValue.SkillMode({ mode: "off" }),
+              "pdf",
+            ),
+          ],
+          {
+            codex: { ...observation("codex"), held: new Set([identity]) },
+            claude: observation("claude"),
+          },
+        ),
+      ),
+    );
+    expect(logged(f)).toEqual([]);
+    expect(read(config)).toBe(`[plugins."${identity}"]\nenabled = false\n`);
+  });
+
   test("a stale on in the file is turned off for one the description wants off (test_a_stale_on_in_the_file_is_turned_off_for_a_plugin_the_description_wants_off)", async () => {
     for (const [fileOn, written] of [
       [true, true],

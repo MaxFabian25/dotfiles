@@ -102,6 +102,7 @@ export const NoteKindSchema = Schema.Literals([
   "residue",
   "unmodeled",
   "device-local",
+  "held",
 ]);
 export type NoteKind = typeof NoteKindSchema.Type;
 export const ALL_NOTE_KINDS: ReadonlyArray<NoteKind> = [
@@ -110,6 +111,7 @@ export const ALL_NOTE_KINDS: ReadonlyArray<NoteKind> = [
   "residue",
   "unmodeled",
   "device-local",
+  "held",
 ];
 
 export const PRIMARY_RUNTIME = "openai-primary-runtime";
@@ -1062,6 +1064,18 @@ export interface Observation {
   readonly notes: ReadonlyArray<Note>;
   readonly unknown: ReadonlyArray<Unknown>;
   readonly details: ReadonlyMap<string, Detail>;
+  /** The plugins and skills that stay as they are because ChatGPT refused Codex's sign-in; absent when it didn't. */
+  readonly held?: ReadonlySet<string> | undefined;
+}
+
+/** Whether a fact, or the plugin that it follows, stays as it is because ChatGPT refused Codex's sign-in. */
+export function isHeld(observation: Observation, fact: Fact): boolean {
+  const { held } = observation;
+  return (
+    held !== undefined &&
+    (held.has(fact.key.subject) ||
+      (fact.follows !== null && held.has(fact.follows.subject)))
+  );
 }
 
 export interface ObserveRequest {

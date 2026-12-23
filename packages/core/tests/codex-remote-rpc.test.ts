@@ -12,6 +12,7 @@ import {
   diffSetup,
   factKeyId,
   observeCodex,
+  planExitCode,
   planSync,
   projectCodex,
   requestOf,
@@ -1023,6 +1024,79 @@ describe("Codex split listing and remote app-server RPC", () => {
       ).pipe(Effect.provide(CommandRunner.layer)),
     ));
 
+  test("a sign-in that ChatGPT refuses keeps the account's plugins as they are and blocks nothing, on every path", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-remote-refused-sign-in-", (dir) =>
+        Effect.gen(function* () {
+          const roots = makeRoots(dir);
+          fs.writeFileSync(
+            path.join(roots.codexHome, "config.toml"),
+            `[plugins."alpha@openai-curated-remote"]\nenabled = true\n\n[[skills.config]]\nname = "alpha:draw"\nenabled = false\n`,
+            "utf8",
+          );
+          const setup = makeSetup(dir, {
+            alpha: { ...remotePkg("alpha", true), modes: { run: "off" } },
+            beta: remotePkg("beta", true),
+          });
+          // Codex 0.180.0-alpha.24's own words for a revoked sign-in, with the account's data left out.
+          const refused = {
+            code: -32603,
+            message:
+              'read remote plugin details: remote plugin catalog request to https://chatgpt.com/backend-api/ps/plugins/alpha failed with status 401 Unauthorized: { "error": { "message": "Encountered invalidated oauth token for user, failing request", "code": "token_revoked" }, "status": 401 }',
+          };
+          const paths: Readonly<Record<string, FakeCodexBehavior>> = {
+            "left out of plugin/installed": {
+              pluginReadDefault: { ok: false, ...refused },
+            },
+            "refused in the middle": {
+              marketplaces: [{ name: "openai-curated-remote", plugins: [] }],
+              pluginReadByName: {
+                alpha: { ok: true },
+                beta: { ok: false, ...refused },
+              },
+            },
+            "named as a load error": {
+              marketplaceLoadErrors: [
+                {
+                  marketplaceName: "openai-curated-remote",
+                  message: refused.message,
+                },
+              ],
+            },
+            "refused at plugin/installed": { pluginInstalledError: refused },
+          };
+          for (const [name, behavior] of Object.entries(paths)) {
+            const sub = path.join(dir, name.replaceAll(/\W/gu, "-"));
+            fs.mkdirSync(sub);
+            const { cli } = writeFakeCodex(sub, behavior);
+            const device: DeviceInfo = {
+              platform: "linux",
+              deviceList: "linux",
+              roots,
+              hosts: [{ host: "codex", cli }],
+              absent: [],
+              wsl: false,
+            };
+            const plan = yield* planSync(setup, device, {
+              approvedHooks: null,
+              validate: () => Effect.void,
+            });
+            expect(plan.blocked).toEqual([]);
+            expect(plan.changes).toEqual([]);
+            expect(
+              plan.result.differences.map(({ kind, detail }) => [kind, detail]),
+            ).toEqual([
+              [
+                "sign-in-refused",
+                "ChatGPT refused Codex's sign-in, so the plugins from its catalog stay as they are · sign in to Codex again, then pull",
+              ],
+            ]);
+            expect(planExitCode(plan)).toBe(1);
+          }
+        }),
+      ).pipe(Effect.provide(CommandRunner.layer)),
+    ));
+
   test("failed remote RPC strips synthetic openai-curated entries, covers expected curated plugins as incomplete, and emits no curated residue", () =>
     Effect.runPromise(
       withTempDir("dotfiles-remote-fail-curated-", (dir) =>
@@ -1147,7 +1221,9 @@ describe("Codex split listing and remote app-server RPC", () => {
               broken: {
                 ok: false,
                 code: -32603,
-                message: "upstream 502 on plugin/read",
+                // The words of a refused sign-in, but for the status.
+                message:
+                  "read remote plugin details: remote plugin catalog request to https://chatgpt.com/backend-api/ps/plugins/broken failed with status 502 Bad Gateway",
               },
               unauth: {
                 ok: false,

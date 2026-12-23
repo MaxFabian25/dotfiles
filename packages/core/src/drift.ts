@@ -20,6 +20,7 @@ import {
   nativePlatform,
   pinsEqual,
   requestOf,
+  isHeld,
   unknownCovers,
 } from "./host-state.ts";
 import type {
@@ -50,7 +51,8 @@ import { observeCodex, projectCodex } from "./codex-host.ts";
 import { observeClaude, projectClaude } from "./claude-host.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
 
-export type Verdict = "drift" | "attention";
+// "held" neither blocks a sync nor is fixed by one: it waits for the user.
+export type Verdict = "drift" | "attention" | "held";
 
 export type DifferenceKind =
   | "missing"
@@ -61,7 +63,8 @@ export type DifferenceKind =
   | "local-edit"
   | "stale-lock"
   | "host-absent"
-  | "incomplete";
+  | "incomplete"
+  | "sign-in-refused";
 
 export function verdictOf(kind: DifferenceKind): Verdict {
   switch (kind) {
@@ -76,6 +79,8 @@ export function verdictOf(kind: DifferenceKind): Verdict {
     case "host-absent":
     case "incomplete":
       return "attention";
+    case "sign-in-refused":
+      return "held";
   }
 }
 
@@ -463,6 +468,9 @@ function noteDetail(
   if (kind === "unavailable") {
     return "its catalog is not offered on this device";
   }
+  if (kind === "held") {
+    return "stays as it is, because ChatGPT refused Codex's sign-in";
+  }
   if (
     kind === "device-local" &&
     observed !== undefined &&
@@ -737,11 +745,31 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
         usedCauses.add(cause);
         continue;
       }
+      const fact = want ?? have;
+      if (fact !== undefined && isHeld(observation, fact)) {
+        outcomes.set(id, ClassifyOutcome.Note({ kind: "held" }));
+        continue;
+      }
       const outcome = classifyPair(key, want?.value, have?.value, observation);
       outcomes.set(id, outcome);
       if (key.surface === "tree" && ClassifyOutcome.$is("Same")(outcome)) {
         trees += 1;
       }
+    }
+
+    if (observation.held !== undefined) {
+      differences.push({
+        kind: "sign-in-refused",
+        key: null,
+        expected: null,
+        observed: null,
+        entry: null,
+        follows: null,
+        host: deviceHost.host,
+        detail:
+          "ChatGPT refused Codex's sign-in, so the plugins from its catalog stay as they are · sign in to Codex again, then pull",
+        cause: null,
+      });
     }
 
     for (const cause of observation.unknown) {
@@ -780,7 +808,8 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
         ClassifyOutcome.$is("Note")(followsOutcome) &&
         (followsOutcome.kind === "unavailable" ||
           followsOutcome.kind === "residue" ||
-          followsOutcome.kind === "dormant")
+          followsOutcome.kind === "dormant" ||
+          followsOutcome.kind === "held")
       ) {
         continue;
       }
@@ -1032,6 +1061,7 @@ export function renderDiff(
   const sections: ReadonlyArray<readonly [Verdict, string]> = [
     ["drift", "drift (sync fixes these)"],
     ["attention", "attention"],
+    ["held", "waits for you (sync goes on without it)"],
   ];
   for (const [verdict, title] of sections) {
     const chosen = diff.differences.filter(

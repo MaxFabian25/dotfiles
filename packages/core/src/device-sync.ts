@@ -64,12 +64,15 @@ export interface Plan {
   readonly profileMirrors: ReadonlyArray<Mirror>;
 }
 
-// 0 in step, 1 managed changes remain, 2 blocked, 3 a source could not be read.
+// 0 in step, 1 managed changes remain or something waits for the user, 2 blocked, 3 a source could not be read.
 export function planExitCode(plan: Plan): 0 | 1 | 2 | 3 {
   if (plan.blocked.length > 0) {
     return plan.blocked.some((d) => d.kind === "incomplete") ? 3 : 2;
   }
-  return plan.changes.length > 0 ? 1 : 0;
+  return plan.changes.length > 0 ||
+    plan.result.differences.some((d) => verdictOf(d.kind) === "held")
+    ? 1
+    : 0;
 }
 
 // The line a sync prints under its plan.

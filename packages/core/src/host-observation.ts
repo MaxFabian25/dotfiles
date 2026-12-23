@@ -279,6 +279,7 @@ export class Observer {
   readonly notes: Array<Note> = [];
   readonly unknown: Array<Unknown> = [];
   readonly details = new Map<string, Detail>();
+  private held: ReadonlySet<string> | undefined;
 
   constructor(host: Host, roots: DeviceRoots) {
     this.host = host;
@@ -325,6 +326,11 @@ export class Observer {
     });
   }
 
+  /** Leaves these plugins and skills as they are, because ChatGPT refused Codex's sign-in. */
+  hold(subjects: ReadonlyArray<string>): void {
+    this.held = new Set(subjects);
+  }
+
   finish(version: string, offered: ReadonlySet<string>): Observation {
     return {
       host: this.host,
@@ -334,6 +340,7 @@ export class Observer {
       notes: this.notes,
       unknown: this.unknown,
       details: this.details,
+      held: this.held,
     };
   }
 }

@@ -418,7 +418,7 @@ export const pull = (options: PullOptions) =>
           ];
           if (status === 1 && options.apply) {
             yield* options.say.err(
-              "Dotfiles pull: managed changes remain after applying, listed above under drift; the pair is not recorded as applied, and the next pull retries them",
+              "Dotfiles pull: managed changes remain after applying, or something waits for you, as listed above; the pair is not recorded as applied, and the next pull retries them",
             );
           } else if (
             status === 0 &&

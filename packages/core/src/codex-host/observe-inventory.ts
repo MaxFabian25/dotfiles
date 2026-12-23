@@ -243,12 +243,16 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
         availableIds = availableIds.filter(
           (id) => !id.endsWith(CURATED_CATALOG_SUFFIX),
         );
-        seen.unread(
-          remoteResult.source,
-          remoteResult.error,
-          ["plugin", "skill"],
-          remoteFailureSubjects,
-        );
+        if (remoteResult.status === "sign-in-refused") {
+          seen.hold(remoteFailureSubjects);
+        } else {
+          seen.unread(
+            remoteResult.source,
+            remoteResult.error,
+            ["plugin", "skill"],
+            remoteFailureSubjects,
+          );
+        }
       }
     }
 
