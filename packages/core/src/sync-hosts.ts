@@ -830,7 +830,7 @@ export class HostApply extends HostSteps {
       const inspection = yield* inspectProfilePlugins(
         this.setup,
         this.roots,
-        this.setup.accountHomes[this.device.deviceList] ?? [],
+        this.current.accountHomes,
         (identity) => owner.accepted(identity),
         null,
       ).pipe(

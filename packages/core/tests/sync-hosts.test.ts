@@ -105,7 +105,13 @@ function hostPlan(
   changes: ReadonlyArray<Difference>,
   observations: HostPlan["observations"] = {},
 ): HostPlan {
-  return { changes, observations, configurations: false, profileMirrors: [] };
+  return {
+    changes,
+    observations,
+    configurations: false,
+    accountHomes: [],
+    profileMirrors: [],
+  };
 }
 
 function operation(

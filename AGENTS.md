@@ -18,7 +18,7 @@ Give each new issue one state label. Follow `docs/agents/triage-labels.md` in th
 
 ### Where docs go
 
-[`README.md`](README.md) says how to use and release the setup. [`packages/core/README.md`](packages/core/README.md) says how the engine changes a device, `docs/adr/` holds decisions, and each skill holds how to do its job. State a fact in one of them and link to it from the others. `bun run doctor` fails on a sentence of 14 words or more that stands in two files, and on a path into a temporary folder.
+[`README.md`](README.md) says how to use and release the setup. [`packages/core/README.md`](packages/core/README.md) says how the engine changes a device, `docs/adr/` holds decisions, and each skill holds how to do its job. State a fact in one of them and link to it from the others. `bun run doctor` fails on a sentence of 14 words or more that stands in two files, and on a link or path into a folder that `temporaryPaths` in `.effect-docs.json` names.
 
 ### Domain docs
 

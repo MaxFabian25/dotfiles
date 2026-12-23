@@ -11,6 +11,7 @@ import {
   Install,
   bindings,
   computeIntent,
+  defaultHostProfile,
   image,
   planExitCode,
   projectClaude,
@@ -120,6 +121,31 @@ describe("planSync", () => {
         "utf8",
       ),
     ).toContain("use the first reader");
+  });
+
+  test("an account home that only the host profile lists is brought up to date", async () => {
+    const f = fixture();
+    await sync(f);
+    const home = path.join(
+      f.roots.home,
+      ".local/share/orca/codex-accounts/account/home",
+    );
+    const copy = path.join(home, "plugins/cache/personal/kit/0.9.0");
+    fs.cpSync(installed(f) ?? "", copy, { recursive: true });
+    write(
+      path.join(home, "config.toml"),
+      '[plugins."kit@personal"]\nenabled = true\n',
+    );
+    const profile = defaultHostProfile("linux", false, undefined, {
+      accountHomes: ACCOUNT_HOMES,
+    });
+    const reviewed = await plan(f, profile);
+    expect(planExitCode(reviewed)).toBe(1);
+    await sync(f, reviewed);
+    expect(fs.readdirSync(path.dirname(copy))).toEqual([
+      path.basename(installed(f) ?? ""),
+    ]);
+    expect(planExitCode(await plan(f, profile))).toBe(0);
   });
 
   test("an account home whose cache is linked to ~/.codex's needs no copy (test_an_account_home_whose_cache_is_linked_to_codex_home_s_needs_no_copy)", async () => {

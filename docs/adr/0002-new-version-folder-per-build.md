@@ -1,6 +1,6 @@
 # A sync writes each plugin build into a new version folder
 
-A sync never writes into the plugin folder an app has loaded. It writes the new build into a version folder of its own and points the app there, so that a running session can read its old folder to the end. Codex is the exception when the upstream version changes, because its own `codex plugin add` then removes the old folder. How the sync does this is in [the engine's page](../../packages/core/README.md#copied-installations).
+A sync never writes into the plugin folder an app has loaded. It writes the new build into a version folder of its own and points the app there, so that a new build doesn't change the files under a running session. [The engine's page](../../packages/core/README.md#copied-installations) says how it does this, and when a session loses its old folder all the same.
 
 The names and catalog entries it uses answer what the two apps were seen to do:
 

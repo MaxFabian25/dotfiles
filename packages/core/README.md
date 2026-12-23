@@ -40,8 +40,11 @@ holds the probes behind this section.
   `~/.claude/plugins/installed_plugins.json`. It keeps the upstream `version`, because `claude plugin update` puts an
   entry with any other version back on the upstream folder. Every other entry stays as it is.
 
-A session that started on the old folder reads it to the end, except on Codex when the upstream version changes: the
-native `codex plugin add` that the sync runs first removes the plugin's other version folders.
+A session that started on the old folder reads it to the end, with two exceptions, both on Codex:
+
+- **The plugin's locked version changes,** even if only in the part after `+`. The native `codex plugin add` that the sync
+  runs first then removes the plugin's other version folders.
+- **The session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to its backup.
 
 A rerun that finds the app loading a folder with the reviewed bytes writes no folder. A copied installation whose
 name carries the digest of the bytes it holds counts as the sync's own unedited output, so a sync that stopped
