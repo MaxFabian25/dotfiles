@@ -485,7 +485,7 @@ async function measureInput(
 }
 
 const REPEAT =
-  "To repeat only the cut-off runs, run this tool with --rerun-cut-off OUT.json NEW.json and a higher --max-tools.";
+  "To repeat only the cut-off runs, run this tool with --rerun-cut-off OUT.json NEW.json. A higher --max-tools helps a run that reached the tool limit, but not one that reached the time limit.";
 const CUT_OFF_MEANS =
   "A run is cut off when it reaches the tool or time limit before it uses the skill. It is neither a hit nor a miss, so no rate counts it.";
 
@@ -559,7 +559,7 @@ describe("cut-off runs", () => {
     const repeated: Array<string> = [];
     const { lines, saved } = await measureInput(
       [
-        row("cut off", CUT_OFF),
+        row("cut off", { ...CUT_OFF, kind: "explicit" }),
         ...settled,
         withoutModel,
         row("failed", { ...FINISHED, error: true }),
@@ -659,5 +659,148 @@ emit({ type: "result", is_error: false, result: process.argv[process.argv.indexO
     expect(parseSkillTriggersArgs(["a", "b", "--max-tools", "0"])).toEqual({
       error: "--max-tools requires a positive integer",
     });
+  });
+});
+
+describe("the results file", () => {
+  const settledRow = (query: string) => ({
+    target: "prose",
+    query,
+    should_trigger: true,
+    run: 0,
+    model: "m",
+    ...FINISHED,
+    triggered: false,
+  });
+  const rerun = async (earlier: string, out: string, claudeCli?: string) => {
+    let err = "";
+    const code = await Effect.runPromise(
+      runSkillTriggersCli(
+        ["--rerun-cut-off", earlier, out],
+        {
+          stdout: () => undefined,
+          stderr: (text) => {
+            err += text;
+          },
+        },
+        { claudeCli },
+      ),
+    );
+    return { code, err };
+  };
+
+  test("never replaces the file that the runs come from", async () => {
+    const dir = makeTempDir("skill-trig-same-");
+    try {
+      const started = path.join(dir, "started");
+      const claudeCli = makeStandInClaude(
+        dir,
+        `require("node:fs").writeFileSync(${JSON.stringify(started)}, "");`,
+      );
+      const earlier = path.join(dir, "earlier.json");
+      const text = JSON.stringify([{ ...settledRow("q"), ...CUT_OFF }]);
+      fs.writeFileSync(earlier, text, "utf-8");
+      const hardLink = path.join(dir, "hard.json");
+      fs.linkSync(earlier, hardLink);
+      const names = [
+        earlier,
+        path.relative(process.cwd(), earlier),
+        [dir, "..", path.basename(dir), "earlier.json"].join(path.sep),
+        hardLink,
+      ];
+      if (process.platform !== "win32") {
+        const link = path.join(dir, "link.json");
+        fs.symlinkSync(earlier, link);
+        names.push(link);
+      }
+      for (const out of names) {
+        const { code, err } = await rerun(earlier, out, claudeCli);
+        expect({ out, code }).toEqual({ out, code: 2 });
+        expect(err).toContain("is the same file as");
+      }
+      expect(fs.existsSync(started)).toBe(false);
+      expect(fs.readFileSync(earlier, "utf-8")).toBe(text);
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  test("a rerun of a file without runs fails and says so", async () => {
+    const dir = makeTempDir("skill-trig-empty-");
+    try {
+      const earlier = path.join(dir, "earlier.json");
+      fs.writeFileSync(earlier, "[]", "utf-8");
+      const { code, err } = await rerun(earlier, path.join(dir, "out.json"));
+      expect(code).toBe(1);
+      expect(err).toContain(`The earlier results ${earlier} hold no runs.`);
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  // Windows has neither the file size limit nor /dev/null, and restricts links.
+  const testPosix = test.skipIf(process.platform === "win32");
+
+  testPosix("stays whole when a write fails halfway", () => {
+    const dir = makeTempDir("skill-trig-full-");
+    try {
+      const earlier = path.join(dir, "earlier.json");
+      const out = path.join(dir, "out.json");
+      const text = JSON.stringify([settledRow("q".repeat(8_000))]);
+      fs.writeFileSync(earlier, text, "utf-8");
+      fs.writeFileSync(out, "old results", "utf-8");
+      const run = Bun.spawnSync(
+        [
+          "sh",
+          "-c",
+          'ulimit -f 2 && exec "$@"',
+          "sh",
+          process.execPath,
+          "--no-env-file",
+          `--config=${os.devNull}`,
+          path.resolve(import.meta.dir, "../src/skill-triggers.ts"),
+          "--rerun-cut-off",
+          earlier,
+          out,
+        ],
+        {
+          env: {
+            HOME: dir,
+            PATH: process.env["PATH"],
+            BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+          },
+        },
+      );
+      expect(run.exitCode).toBe(1);
+      expect(run.stderr.toString()).toContain(`Cannot write output ${out}: `);
+      expect(fs.readFileSync(out, "utf-8")).toBe("old results");
+      expect(fs.readFileSync(earlier, "utf-8")).toBe(text);
+      expect(fs.readdirSync(dir).toSorted()).toEqual([
+        "earlier.json",
+        "out.json",
+      ]);
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  testPosix("goes through a link or into a device", async () => {
+    const dir = makeTempDir("skill-trig-link-");
+    try {
+      const earlier = path.join(dir, "earlier.json");
+      const target = path.join(dir, "target.json");
+      const link = path.join(dir, "link.json");
+      fs.writeFileSync(earlier, JSON.stringify([settledRow("q")]), "utf-8");
+      fs.writeFileSync(target, "old results", "utf-8");
+      fs.symlinkSync(target, link);
+      expect(await rerun(earlier, link)).toEqual({ code: 0, err: "" });
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(decodeJson(fs.readFileSync(target, "utf-8"))).toEqual([
+        settledRow("q"),
+      ]);
+      expect(await rerun(earlier, os.devNull)).toEqual({ code: 0, err: "" });
+    } finally {
+      removeTempDir(dir);
+    }
   });
 });

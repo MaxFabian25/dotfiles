@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
-import { decodeJson } from "@dotfiles/platform";
+import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect, Option, Result, Schema, Stream } from "effect";
 import type { TriggerQuery } from "./codex-triggers.ts";
 import {
@@ -18,6 +18,7 @@ import {
   parseEvent,
   resolveClaudeCli,
   runTool,
+  sameFile,
   startChild,
   stopChild,
   stringifyUnknown,
@@ -379,7 +380,7 @@ export function formatSkillTriggerSummary(
       );
     }
     lines.push(
-      "To repeat only the cut-off runs, run this tool with --rerun-cut-off OUT.json NEW.json and a higher --max-tools.",
+      "To repeat only the cut-off runs, run this tool with --rerun-cut-off OUT.json NEW.json. A higher --max-tools helps a run that reached the tool limit, but not one that reached the time limit.",
     );
   }
   return lines;
@@ -398,6 +399,7 @@ const readInput = Effect.fnUntraced(function* <A>(
   file: string,
   what: string,
   schema: Schema.Decoder<A>,
+  onExcessProperty: "error" | "ignore",
 ) {
   const rawJson: unknown = yield* Effect.try({
     try: (): unknown => decodeJson(fs.readFileSync(file, "utf-8")),
@@ -406,9 +408,10 @@ const readInput = Effect.fnUntraced(function* <A>(
         message: `Cannot read ${what} ${file}: ${error instanceof Error ? error.message : String(error)}`,
       }),
   });
-  return yield* Schema.decodeUnknownEffect(schema, {
-    onExcessProperty: "error",
-  })(rawJson).pipe(
+  // oxlint-disable-next-line anti-slop/require-excess-property-error -- older versions saved fields in their results that this one doesn't use
+  return yield* Schema.decodeUnknownEffect(schema, { onExcessProperty })(
+    rawJson,
+  ).pipe(
     Effect.mapError(
       (error) =>
         new SessionFailedError({
@@ -427,7 +430,13 @@ const planRuns = Effect.fnUntraced(function* (
       options.queriesPath,
       "earlier results",
       SavedRowsSchema,
+      "ignore",
     );
+    if (saved.length === 0) {
+      return yield* new SessionFailedError({
+        message: `The earlier results ${options.queriesPath} hold no runs.`,
+      });
+    }
     for (const { target, query, should_trigger, error, ...rest } of saved) {
       const item = { target, query, should_trigger };
       // The tool ran every session on Opus before its rows named the model.
@@ -446,6 +455,7 @@ const planRuns = Effect.fnUntraced(function* (
     options.queriesPath,
     "queries",
     TriggerQueryListSchema,
+    "error",
   )) {
     for (let run = 0; run < (options.runs ?? 2); run += 1) {
       plan.push({ item, run, model });
@@ -453,6 +463,17 @@ const planRuns = Effect.fnUntraced(function* (
   }
   return { model, plan };
 });
+
+/** Replace a file only once the new one is complete. A link stays a link, and a device such as /dev/null a device. */
+function writeResults(file: string, text: string): void {
+  if (!fs.existsSync(file)) {
+    writeAtomicFileSync(file, text);
+  } else if (fs.statSync(file).isFile()) {
+    writeAtomicFileSync(fs.realpathSync(file), text);
+  } else {
+    fs.writeFileSync(file, text, "utf-8");
+  }
+}
 
 export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
   function* (options: MeasureSkillTriggersOptions) {
@@ -497,11 +518,7 @@ export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
 
     yield* Effect.try({
       try: () => {
-        fs.writeFileSync(
-          options.outPath,
-          JSON.stringify(rows, null, 1),
-          "utf-8",
-        );
+        writeResults(options.outPath, JSON.stringify(rows, null, 1));
       },
       catch: (error) =>
         new SessionFailedError({
@@ -646,6 +663,12 @@ export const runSkillTriggersCli = Effect.fn("runSkillTriggersCli")(function* (
   const parsed = parseSkillTriggersArgs(argv);
   if ("error" in parsed) {
     io.stderr(`${parsed.error}\n`);
+    return 2;
+  }
+  if (sameFile(parsed.queriesPath, parsed.outPath)) {
+    io.stderr(
+      `${parsed.outPath} is the same file as ${parsed.queriesPath}, so the results would replace it. Name another file for the results.\n`,
+    );
     return 2;
   }
   const result = yield* Effect.result(

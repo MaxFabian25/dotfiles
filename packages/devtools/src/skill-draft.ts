@@ -5,7 +5,7 @@ import { CString, FFIType, dlopen, ptr, read } from "bun:ffi";
 import { which } from "@dotfiles/core";
 import { Effect, Result, Schema } from "effect";
 import type { CliIo } from "./stream-lines.ts";
-import { defaultCliIo } from "./stream-lines.ts";
+import { defaultCliIo, sameFile } from "./stream-lines.ts";
 
 const MS_RDONLY = 1n;
 const MS_NOSUID = 2n;
@@ -109,16 +109,6 @@ function lexistsSafe(targetPath: string): boolean {
   try {
     fs.lstatSync(targetPath);
     return true;
-  } catch {
-    return false;
-  }
-}
-
-function sameFile(a: string, b: string): boolean {
-  try {
-    const statA = fs.statSync(a);
-    const statB = fs.statSync(b);
-    return statA.dev === statB.dev && statA.ino === statB.ino;
   } catch {
     return false;
   }

@@ -46,6 +46,18 @@ export function stringifyUnknown(value: unknown): string {
   }
 }
 
+/** Whether two names lead to one existing file, also through a link or another spelling. */
+export function sameFile(a: string, b: string): boolean {
+  try {
+    // Windows file numbers are too long for a double, which would make two neighbouring files look like one.
+    const statA = fs.statSync(a, { bigint: true });
+    const statB = fs.statSync(b, { bigint: true });
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
 export function wrapWindowsCmd(
   command: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>>,
