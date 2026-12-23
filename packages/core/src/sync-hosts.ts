@@ -169,32 +169,6 @@ function pluginValue(value: FactValue | null | undefined) {
     : null;
 }
 
-function claudeUpdateOutcome(output: string): string | null {
-  const trimmed = output.trim();
-  if (trimmed === "") {
-    return null;
-  }
-  const candidates = [trimmed];
-  const last = trimmed.split("\n").at(-1)?.trim();
-  if (last !== undefined && last !== "" && last !== trimmed) {
-    candidates.push(last);
-  }
-  for (const candidate of candidates) {
-    try {
-      const parsed: unknown = decodeJson(candidate);
-      if (
-        isPlainRecord(parsed) &&
-        typeof parsed["updateOutcome"] === "string"
-      ) {
-        return parsed["updateOutcome"];
-      }
-    } catch {
-      // Non-JSON output leaves the update outcome unknown.
-    }
-  }
-  return null;
-}
-
 // A catalog plugin the description pins by version, held here at another version.
 function behind(
   wanted: FactValue | null | undefined,
@@ -381,7 +355,7 @@ class HostSteps {
           "--json",
         );
       } else {
-        const output = this.command(
+        this.command(
           host,
           "plugin",
           "update",
@@ -390,30 +364,6 @@ class HostSteps {
           "user",
           "--json",
         );
-        // Claude Code compares manifest version strings on `plugin update`, so a commit-pinned
-        // Git marketplace that advances without bumping `version` exits 0 with `up_to_date` and
-        // leaves the old cache and `gitCommitSha` in place.
-        if (this.needsClaudeReinstall(identity, existing.value, output)) {
-          this.command(
-            host,
-            "plugin",
-            "uninstall",
-            identity,
-            "--scope",
-            "user",
-            "--keep-data",
-            "--json",
-          );
-          this.command(
-            host,
-            "plugin",
-            "install",
-            identity,
-            "--scope",
-            "user",
-            "--json",
-          );
-        }
       }
     } catch (error) {
       if (kept) {
@@ -438,31 +388,6 @@ class HostSteps {
     if (kept) {
       this.enabled(host, identity, false);
     }
-  }
-
-  private needsClaudeReinstall(
-    identity: string,
-    existing: FactValue,
-    output: string,
-  ): boolean {
-    if (claudeUpdateOutcome(output) !== "up_to_date") {
-      return false;
-    }
-    const id = factKeyId({
-      host: "claude",
-      surface: "plugin",
-      subject: identity,
-    });
-    const difference = this.current.changes.find(
-      (item) => item.key !== null && factKeyId(item.key) === id,
-    );
-    const want = pluginValue(difference?.expected);
-    const have = pluginValue(existing);
-    return (
-      want !== null &&
-      Pin.$is("Pinned")(want.pin) &&
-      (have === null || !pinsEqual(have.pin, want.pin))
-    );
   }
 
   private hasSwitch(host: Host, identity: string): boolean {
