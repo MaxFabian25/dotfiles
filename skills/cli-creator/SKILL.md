@@ -16,7 +16,7 @@ Respect the user's choice and existing repo conventions. Explain the command des
 Load only the runtime reference you choose:
 
 - Default to [Effect 4 TypeScript on Bun](references/runtime-typescript.md), including for standalone commands. Use `bun build --compile` to ship a single executable.
-- Choose [Rust](references/runtime-rust.md) only for a native requirement that Effect with existing libraries or tools cannot meet, or when a representative run shows that it misses a speed or memory target.
+- Choose [Blood](references/runtime-blood.md) only for a native requirement that Effect with existing libraries or tools cannot meet, or when a representative run shows that it misses a speed or memory target.
 
 Load source guidance only when it applies:
 
