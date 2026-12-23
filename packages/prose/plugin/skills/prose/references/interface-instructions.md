@@ -47,8 +47,11 @@ product term below.
 
 - Use a verb that applies to every supported input method when the methods produce the same result.
   Name an input method or gesture only when it matters.
-- In product documentation, give readers a complete procedure for each supported input method.
-  Always document keyboard procedures, even when the interface indicates keyboard shortcuts.
+- Let the kind of text decide how many ways to do a step it gives:
+  - **A product's own documentation:** a complete procedure for each supported input method, always
+    with the keyboard, even when the interface indicates keyboard shortcuts.
+  - **Any other text,** such as a message or an internal guide: the shortest, simplest way. Add
+    another only when a stated reader constraint or a failure condition requires it.
 - Keep each alternative method complete. Put alternatives after the primary method or in parallel
   table columns.
 - In HTML, use the `kbd` element for a keyboard key or key combination. In non-HTML markup, use
@@ -136,4 +139,4 @@ product term below.
 
 Complete this branch when each instruction names the task, necessary control, exact label or input,
 target state, and applicable input method. Every action verb and host term matches the operation.
-Each supported keyboard path is documented.
+A product's own documentation gives each supported keyboard path.

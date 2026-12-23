@@ -2,8 +2,8 @@
 
 Select this branch only when a user, organisation, or project requires IBCS notation for a chart,
 table, or dashboard. Write every title, label, and note with Prose's [IBCS
-notation](../../prose/references/ibcs-notation.md). That covers the three title lines, scenario
-codes, signed variances, N/A for a relative variance against a zero or negative reference, and
+notation](../../prose/references/ibcs-notation.md). That covers the finding with
+its three descriptive lines, scenario codes, signed variances, N/A for a relative variance against a zero or negative reference, and
 notes that define every abbreviation and scaled unit. An organisation's documented IBCS notation
 controls where it differs from the forms below.
 
