@@ -46,7 +46,7 @@ The bridge writes the image to `--out`, then **view it with the Read tool** to v
 
 When a run fails, read Codex's own messages above the last error line:
 
-- **"The '…' model is not supported when using Codex with a ChatGPT account":** the account doesn't offer the model that `~/.codex/config.toml` names. While the sign-in works, `codex debug models` lists the ones it offers. Pass one whose `visibility` is `list` with `--model`.
+- **"The '…' model is not supported when using Codex with a ChatGPT account":** the account doesn't offer the model that `~/.codex/config.toml` names. While the sign-in works, `codex debug models | jq -r '.models[] | select(.visibility == "list").slug'` names the ones that it offers. Pass one of them with `--model`.
 - **The `image_gen` tool isn't available:** Codex doesn't offer it to an account on ChatGPT's free plan, whichever model you pass. Tell the user that the bridge needs a paid plan.
 - **A usage limit or a revoked sign-in:** tell the user what Codex said. A retry fails the same way until the limit resets or they sign in again.
 

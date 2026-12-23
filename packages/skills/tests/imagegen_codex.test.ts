@@ -137,16 +137,52 @@ posix.each([{ earlier: undefined }, { earlier: "an earlier image" }])(
     }),
 );
 
+posix("the bridge shows codex's last message when it made no image", () =>
+  withTempDir("imagegen-codex-", (root) => {
+    const done = runBridge(
+      root,
+      `while [ "$1" != -o ]; do shift; done\necho 'The image_gen tool is missing.' > "$2"`,
+      ["--out", path.join(root, "final.png"), "--prompt", "a lighthouse"],
+    );
+    expect(done.exitCode).toBe(1);
+    expect(done.stderr).toContain(
+      "Last codex message:\nThe image_gen tool is missing.\n",
+    );
+  }),
+);
+
+posix.each(["abc", "", "-5", "1.5"])(
+  "the bridge refuses the time limit '%s' before it starts codex",
+  (limit) =>
+    withTempDir("imagegen-codex-", (root) => {
+      const started = path.join(root, "started");
+      const done = runBridge(root, `touch '${started}'`, [
+        "--out",
+        path.join(root, "final.png"),
+        "--prompt",
+        "a lighthouse",
+        "--timeout",
+        limit,
+      ]);
+      expect(done.exitCode).toBe(1);
+      expect(done.stderr).toContain(
+        `--timeout takes a whole number of seconds, not '${limit}'.`,
+      );
+      expect(fs.existsSync(started)).toBe(false);
+    }),
+);
+
 posix("the bridge says when codex ran out of time", () =>
   withTempDir("imagegen-codex-", (root) => {
     const out = path.join(root, "final.png");
-    // macOS has no `timeout` of its own, so this one stands in and reports what the real one does.
+    // Stands in for `timeout`, which not every system has, and exits as the real one does when the time is up.
     const done = runBridge(
       root,
       "exit 0",
       ["--out", out, "--prompt", "a lighthouse", "--timeout", "7"],
-      { timeout: "exit 124" },
+      { timeout: 'echo "$1" > limit\nexit 124' },
     );
+    expect(fs.readFileSync(path.join(root, "limit"), "utf8")).toBe("7\n");
     expect(done.exitCode).toBe(1);
     expect(done.stderr).toContain(
       `codex was stopped after 7 seconds and did not create or change ${out}`,

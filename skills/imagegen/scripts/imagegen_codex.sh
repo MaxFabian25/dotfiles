@@ -53,6 +53,9 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$OUT" ] || err "--out is required."
+case "$TIMEOUT" in
+  ""|*[!0-9]*) err "--timeout takes a whole number of seconds, not '$TIMEOUT'.";;
+esac
 if [ -z "$PROMPT" ] && [ -n "$PROMPT_FILE" ]; then
   [ -f "$PROMPT_FILE" ] || err "prompt file not found: $PROMPT_FILE"
   PROMPT="$(cat "$PROMPT_FILE")"
