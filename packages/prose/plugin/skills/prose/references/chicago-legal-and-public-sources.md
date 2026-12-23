@@ -50,9 +50,9 @@ forms.
 Record every available field specified by the applicable citation guide or requirement. Never
 invent unavailable metadata.
 
-Use an existing source-type branch for a freestanding report, book, or article, including secondary
-scholarship. Do so when no legal citation guide or requirement governs its citation form and
-governing policy permits it.
+Use an existing source-type branch for a freestanding report, book, or article. Do so when no legal
+citation guide or requirement governs its citation form. Use ordinary Chicago source-type rules for
+secondary scholarship when governing policy permits.
 
 ## Record the citation guide and version consulted
 

@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { CommandRunner } from "@dotfiles/platform";
 import { Console, Effect, Match, Schema } from "effect";
 
 const ROOT = path.resolve(import.meta.dir, "..");
@@ -91,70 +92,14 @@ const runCmd = Effect.fn("runCmd")(function* (
   cmd: ReadonlyArray<string>,
   cwd: string,
 ) {
-  return yield* Effect.tryPromise({
-    try: async (signal) => {
-      const proc = Bun.spawn([...cmd], { cwd, stdout: "pipe", stderr: "pipe" });
-      const onAbort = () => {
-        proc.kill();
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        const exitCode = await proc.exited;
-        const stdout = await new Response(proc.stdout).text();
-        const stderr = await new Response(proc.stderr).text();
-        return { exitCode, output: `${stdout}\n${stderr}` };
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
-    },
-    catch: (error) =>
-      new FaultCheckError({
-        message: error instanceof Error ? error.message : String(error),
-      }),
-  });
+  const runner = yield* CommandRunner;
+  const result = yield* runner
+    .run({ cmd, cwd })
+    .pipe(Effect.timeout("10 minutes"));
+  return { ...result, output: `${result.stdout}\n${result.stderr}` };
 });
 
-const copyTree = Effect.fn("copyTree")(function* () {
-  return yield* Effect.uninterruptible(
-    Effect.tryPromise({
-      try: async () => {
-        const tmp = await fs.mkdtemp(
-          path.join(os.tmpdir(), "dotfiles-faults-"),
-        );
-        await fs.symlink(
-          path.join(ROOT, "node_modules"),
-          path.join(tmp, "node_modules"),
-        );
-        for (const item of [
-          "packages/platform",
-          "packages/core",
-          "packages/cli",
-          "packages/devtools",
-          "scripts",
-          "package.json",
-          "tsconfig.json",
-          ".oxlintrc.json",
-          "bunfig.toml",
-        ]) {
-          const dest = path.join(tmp, item);
-          await fs.mkdir(path.dirname(dest), { recursive: true });
-          await fs.cp(path.join(ROOT, item), dest, {
-            recursive: true,
-            filter: (src) => path.basename(src) !== "node_modules",
-          });
-        }
-        return tmp;
-      },
-      catch: (error) =>
-        new FaultCheckError({
-          message: error instanceof Error ? error.message : String(error),
-        }),
-    }),
-  );
-});
-
-// The docs check follows links to files of every kind, so it needs the whole checkout.
-const copyCheckout = Effect.fn("copyCheckout")(function* () {
+const listCheckout = Effect.fn("listCheckout")(function* () {
   const listed = yield* runCmd(
     ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
     ROOT,
@@ -162,25 +107,40 @@ const copyCheckout = Effect.fn("copyCheckout")(function* () {
   if (listed.exitCode !== 0) {
     return yield* new FaultCheckError({ message: listed.output });
   }
-  const files = listed.output.split("\0").filter((file) => file.trim() !== "");
+  // Git names a nested repository as a folder, with a slash at the end, and lists nothing inside it.
+  // A deleted file stays in Git's index until it is staged.
+  return listed.stdout
+    .split("\0")
+    .filter(
+      (file) =>
+        file !== "" && !file.endsWith("/") && existsSync(path.join(ROOT, file)),
+    );
+});
+
+const copyCheckout = Effect.fn("copyCheckout")(function* (
+  files: ReadonlyArray<string>,
+) {
   return yield* Effect.uninterruptible(
     Effect.tryPromise({
       try: async () => {
         const tmp = await fs.mkdtemp(
           path.join(os.tmpdir(), "dotfiles-faults-"),
         );
-        await fs.symlink(
-          path.join(ROOT, "node_modules"),
-          path.join(tmp, "node_modules"),
-        );
-        for (const file of files) {
-          // A deleted file stays in Git's index until it is staged.
-          if (!existsSync(path.join(ROOT, file))) continue;
-          const dest = path.join(tmp, file);
-          await fs.mkdir(path.dirname(dest), { recursive: true });
-          await fs.copyFile(path.join(ROOT, file), dest);
+        try {
+          await fs.symlink(
+            path.join(ROOT, "node_modules"),
+            path.join(tmp, "node_modules"),
+          );
+          for (const file of files) {
+            const dest = path.join(tmp, file);
+            await fs.mkdir(path.dirname(dest), { recursive: true });
+            await fs.copyFile(path.join(ROOT, file), dest);
+          }
+          return tmp;
+        } catch (error) {
+          await fs.rm(tmp, { recursive: true, force: true });
+          throw error;
         }
-        return tmp;
       },
       catch: (error) =>
         new FaultCheckError({
@@ -199,8 +159,9 @@ const removeDir = (dir: string) =>
   ).pipe(Effect.ignore);
 
 const main = Effect.gen(function* () {
+  const files = yield* listCheckout();
   const cleanResult = yield* Effect.acquireUseRelease(
-    copyTree(),
+    copyCheckout(files),
     (cleanDir) =>
       Effect.gen(function* () {
         const cleanCheck = yield* runCmd(
@@ -220,6 +181,11 @@ const main = Effect.gen(function* () {
           yield* Console.error(`CLEAN CHECK FAILED:\n${cleanCheck.output}`);
           return 1;
         }
+        const cleanDocs = yield* runCmd(DOCS_CHECK, cleanDir);
+        if (cleanDocs.exitCode !== 0) {
+          yield* Console.error(`CLEAN DOCS CHECK FAILED:\n${cleanDocs.output}`);
+          return 1;
+        }
         return 0;
       }),
     (cleanDir) => removeDir(cleanDir),
@@ -228,22 +194,12 @@ const main = Effect.gen(function* () {
     return cleanResult;
   }
 
-  const cleanDocs = yield* Effect.acquireUseRelease(
-    copyCheckout(),
-    (cleanDir) => runCmd(DOCS_CHECK, cleanDir),
-    (cleanDir) => removeDir(cleanDir),
-  );
-  if (cleanDocs.exitCode !== 0) {
-    yield* Console.error(`CLEAN DOCS CHECK FAILED:\n${cleanDocs.output}`);
-    return 1;
-  }
-
   let caught = 0;
   const failures: Array<string> = [];
 
   for (const plant of PLANTS) {
     yield* Effect.acquireUseRelease(
-      plant.kind === "docs" ? copyCheckout() : copyTree(),
+      copyCheckout(files),
       (dir) =>
         Effect.gen(function* () {
           const target = path.join(dir, plant.targetFile);
@@ -311,4 +267,6 @@ const main = Effect.gen(function* () {
   return 0;
 });
 
-process.exitCode = await Effect.runPromise(main);
+process.exitCode = await Effect.runPromise(
+  main.pipe(Effect.provide(CommandRunner.layer)),
+);

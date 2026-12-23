@@ -95,11 +95,12 @@ posix.each([
     }),
 );
 
-posix(
-  "the bridge fails and shows codex's own error when codex makes no image",
-  () =>
+posix.each([{ earlier: undefined }, { earlier: "an earlier image" }])(
+  "the bridge fails and shows codex's own error when codex makes no image over $earlier",
+  ({ earlier }) =>
     withTempDir("imagegen-codex-", (root) => {
       const out = path.join(root, "final.png");
+      if (earlier !== undefined) fs.writeFileSync(out, earlier);
       const done = runBridge(root, "echo 'Not logged in' >&2\nexit 1", [
         "--out",
         out,
@@ -109,7 +110,7 @@ posix(
       expect(done.exitCode).toBe(1);
       expect(done.stderr).toContain("Not logged in");
       expect(done.stderr).toContain(
-        `the expected output file was not created: ${out}`,
+        `the expected output file was not created or changed: ${out}`,
       );
     }),
 );

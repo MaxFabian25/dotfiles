@@ -15,8 +15,8 @@ Claude Code has no built-in image tool. This skill generates images two ways:
 ## Rules
 
 - Use the **codex bridge** by default for normal generation and editing.
-- Do not silently switch to the API-key fallback. Switch only when the codex CLI is missing or unavailable, the user asks for explicit CLI/API/model controls, or a confirmed `gpt-image-1.5` true-transparency request requires it — and tell the user it costs per image via `OPENAI_API_KEY`.
-- Ask the user before using the API `gpt-image-1.5 --background transparent` path, unless they already asked for `gpt-image-1.5`, `scripts/image_gen.mjs` or the CLI fallback. Explain that this path is needed because `gpt-image-2` does not support `background=transparent`, and that the default route is the one under [Transparent images](#transparent-images).
+- Do not silently switch to the API-key fallback. Switch only when the codex CLI is missing, the user asks for explicit CLI/API/model controls, or a confirmed `gpt-image-1.5` true-transparency request requires it — and tell the user it costs per image via `OPENAI_API_KEY`.
+- Use the API `gpt-image-1.5 --background transparent` path only after the user confirms it. Explain that this path is needed because `gpt-image-2` does not support `background=transparent`, and that the default route is the one under [Transparent images](#transparent-images).
 - Never modify `scripts/image_gen.mjs`, which is built from `packages/skills/src/imagegen/scripts/image_gen.ts` in the dotfiles repository. If something is missing, change that source and rebuild with `bun scripts/build-skills.ts imagegen` in that repository.
 
 ## Quick start (codex bridge)

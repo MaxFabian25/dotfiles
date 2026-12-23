@@ -46,9 +46,9 @@ For names and non-English titles in either citation system:
 
 - Keep a name that already uses family-name-first order in that order without inverting it.
 - Verify uncertain name order with the author or an authoritative source.
-- Preserve the source's name form unless a verified identification adjustment is needed. Preserve
-  its hyphenation and number forms except for verified Chicago citation adjustments. For spelling,
-  punctuation, and diacritics, apply [Source preservation](source-preservation.md).
+- Preserve the source's name form unless a verified identification adjustment is needed.
+- Preserve source spelling, hyphenation, punctuation, number forms, and diacritics except for
+  verified Chicago citation adjustments.
 - Use sentence case for non-English titles under the source language's capitalisation rules,
   obtaining language-qualified review before changing any unfamiliar capitalisation.
 - Retain an initial non-English definite article because it may govern following inflection.
@@ -115,9 +115,9 @@ apply [Reviews](chicago-review-sources.md#reviews). Preserve explicit source att
 - Give both the first and last number in a closed range rather than replacing the last number with
   *f.* or *ff.*. Use *ff.* only when the end cannot be stated usefully, and use *passim* only for
   scattered references within a stated range.
-- Give a bare book page number, or any page number in an author-date text citation, without *p.* or
-  *pp.* when it clearly denotes a page, adding a label when another number would make the locator
-  ambiguous.
+- Give a bare book page number without *p.* or *pp.* when it clearly denotes a page, adding a label
+  when another number would make the locator ambiguous. In an author-date text citation, give every
+  other page number without *p.* or *pp.* too.
 - Label chapters, sections, paragraphs, equations, books, notes, appendices, figures, tables, maps,
   plates, lines, folios, or other nonpage locations clearly. Preserve recto and verso distinctions
   for numbered leaves.

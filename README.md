@@ -37,7 +37,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | `config/mise/config.toml` | Reviewed tool versions, the PATH entry that keeps the selected npm ahead of Node's own, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
 | `config/npm/npmrc.toml` | Reviewed top-level keys for each device's `~/.npmrc`. Other lines, such as registry credentials, stay local |
 | `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
-| `config/agent-browser/chrome.toml` | Google Chrome's install paths, from which each device sets agent-browser's `executablePath`. A device without Google Chrome blocks its pull |
+| `config/agent-browser/chrome.toml` | Google Chrome's install paths, from which each device sets `executablePath`, and no other key, in `~/.agent-browser/config.json`. A device without Google Chrome blocks its pull |
 | [`packages/core/`](packages/core/README.md) | The engine that builds, compares and applies a release, and how it changes a device |
 | `packages/cli/` | The Bun command-line tools for building, inspecting, reconciling, and delivering releases |
 | `packages/devtools/` | Standalone tools for checking installed skills and testing skill drafts |

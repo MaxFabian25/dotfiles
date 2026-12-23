@@ -69,8 +69,8 @@ punctuation, short-title, and locator rules.
   spelling, punctuation, symbols, and emoji as [quoted text](quotations.md).
 - Describe a series of photos, video, repost, reply, or thread when that information affects
   identification or meaning.
-- Cite a comment or reply through the relevant original post when possible. Use the wording on the
-  site for the commenter's identity and record the date.
+- Cite a comment or reply to the relevant original post. In an author-date text citation, do so when
+  possible. Use the wording on the site for the commenter's identity and record the date.
 - Check whether the same information is available in a published source. Prefer that source when it
   better serves the reader.
 - Because a post can change or disappear, apply the retained-copy and archive rules in [Web pages

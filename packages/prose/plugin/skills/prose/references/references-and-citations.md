@@ -48,7 +48,7 @@ publication or revision date.
 - Name the destination or purpose in link text that makes sense alone, not a generic label such as
   *here*, *click here*, *more*, or *link*. Use an exact title or short unique description and link
   to the narrowest relevant heading. A bare URL is appropriate when the URL itself is content.
-- Keep useful local context. Repeat a
+- Keep useful local context. Link to the authoritative guide instead of recreating it. Repeat a
   link when a distant section or independent entry point needs it.
 - Keep punctuation outside link text unless it belongs to the title or literal. Include an
   introduced abbreviation with its full form. Give a linked command its description when needed

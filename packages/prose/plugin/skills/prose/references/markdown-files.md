@@ -62,8 +62,8 @@ formatter rules control their stated scope. Apply these portable defaults otherw
 ## Verification
 
 - Read the source text.
-- Render the document with the target renderer and apply the [post-change
-  checks](durable-document-structure.md#post-change-checks) to the output and the source.
+- Render the document with the target renderer and inspect the formatted output.
+- Run the project's configured Markdown formatter or linter when one exists.
 
 Complete this branch when the source text remains readable and portable. The rendered output must
 preserve every heading, list, code block, link, and required navigation element.

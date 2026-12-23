@@ -113,9 +113,8 @@ A *code span* is an inline sequence of code-formatted characters in CommonMark.
 
 - Replace an impression about a system with observable behaviour, evidence, an example, or a
   measured result.
-- Support each factual technical claim under step 3 of the [reader-core
-  workflow](reader-core.md#workflow). An observation or measured result also counts as support. State
-  the basis of each marked inference.
+- Support each factual technical claim with a source, observation, or measured result. Mark an
+  inference and state its basis.
 - Use *quality* as a noun unless it belongs to an established compound. Name the relevant property,
   criterion, or context instead of making an unqualified quality claim. Support an evaluative
   quality claim with evidence.

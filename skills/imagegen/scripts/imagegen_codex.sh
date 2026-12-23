@@ -108,6 +108,10 @@ if [ "$DRY" = "true" ]; then
   exit 0
 fi
 
+# A file from an earlier run may already be at the output path, so only a changed file counts as made.
+sum_of() { if [ -f "$1" ]; then cksum < "$1"; fi; }
+BEFORE="$(sum_of "$OUT_ABS")"
+
 echo "Generating via codex CLI (ChatGPT subscription). This can take a couple of minutes..." >&2
 
 if command -v timeout >/dev/null 2>&1; then
@@ -116,12 +120,12 @@ else
   "${CMD[@]}" || true
 fi
 
-if [ -f "$OUT_ABS" ]; then
+if [ "$(sum_of "$OUT_ABS")" != "$BEFORE" ] && [ -f "$OUT_ABS" ]; then
   echo "SAVED $OUT_ABS"
   exit 0
 fi
 
 echo "Last codex message:" >&2
 cat "$LAST_MSG" >&2 || true
-err "codex finished but the expected output file was not created: $OUT_ABS
+err "codex finished but the expected output file was not created or changed: $OUT_ABS
 If codex could not reach the network in workspace-write mode, retry with --sandbox danger-full-access, or use the image_gen.mjs API fallback."

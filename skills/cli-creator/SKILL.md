@@ -33,7 +33,7 @@ Read [CLI patterns](references/agent-cli-patterns.md) when designing multiple co
 
 Make `--help` describe the implemented capabilities and required inputs. Use stable machine-readable output where a future session needs to parse results, preserving native file or stream formats when those are the output. Document the output contract and meaningful error behavior in the README or equivalent.
 
-Write commands should perform one named action each, accept the narrowest stable resource ID, and offer a draft, preview, or dry-run mode where the service supports it. Do not hide writes inside broad commands such as `fix`, `debug`, or `auto`. Keep credentials out of output, logs, fixtures, and committed files. A live write used for verification must be covered by the user's authorization for that action; otherwise ask before executing it. Prefer reversible or draft actions for verification.
+Write commands should perform one named action each, accept the narrowest stable resource ID, and offer a draft, preview, or dry-run mode where the service supports it. Do not hide writes inside broad commands such as `fix`, `debug`, or `auto`. Keep credentials out of output, logs, fixtures, and committed files. If verification needs a live write, ask first and make it reversible or draft-only.
 
 ## Build and verify
 

@@ -118,6 +118,7 @@ with the rest of the old tree. A changed `.pyc` file therefore goes unnoticed.
 
 ## Home files and the cua-driver server
 
+`~/.local/state/dotfiles/home-files.json` records what a pull last delivered at each path.
 The comments on `deliverHomeFiles` in `src/home-files.ts` and `reconcileMcpServers` in `src/cua-mcp.ts` say how a pull
 decides what it may replace. What a reader sees is under
 [What a pull does with home files](../../README.md#what-a-pull-does-with-home-files) in the root README.

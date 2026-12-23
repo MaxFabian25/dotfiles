@@ -23,7 +23,7 @@ another connection. It exits with COMMAND's status.
   bun --no-env-file --config=/dev/null approve_attach.mjs --pid CHROME_PID -- bun --no-env-file --config=/dev/null ab_session.mjs attach NAME
 
 \`ab_session.mjs attach --approve NAME\` runs exactly that. Use it only after the user said yes to attaching in this
-task, or for a read that the browser skill exempts from that yes. CHROME_PID is Chrome's browser process, the one
+task. CHROME_PID is Chrome's browser process, the one
 without --type= in its arguments. --max caps the presses, and a prompt left over from a failed attempt stays on
 screen until someone cancels it. For Linux, WSLg's display :0 included.
 

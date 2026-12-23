@@ -88,7 +88,7 @@ charts](references/ibcs-charts.md) before drawing.
   figures, measure, and period in
   a subtitle. Give it the [source
   block](../prose/references/tables-and-figures.md#sources-credits-and-stand-alone-displays) that
-  Prose sets, naming the producer or system. On a dashboard, the headline follows the same
+  Prose sets, naming the producer or system and the data's date. On a dashboard, the headline follows the same
   limit and each panel title names its measure. The producer is the organisation or system that
   made the data. When the request does not name it, write a marked placeholder in its place, such
   as `Source: [producer to confirm], September 2026`, keep any file name as an extra detail, and
