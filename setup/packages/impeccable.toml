@@ -16,9 +16,7 @@ install = [{ via = "personal", enabled = true }, { via = "openai-curated-remote"
 hooks = "trusted"
 
 [claude]
-# The second entry switches off the installation that machines had before 23 December 2026. Drop it, and the marketplace in
-# setup/repos/impeccable.toml, once every machine has uninstalled that one. To go back, swap the two `enabled` values.
-install = [{ via = "codex-aligned", enabled = true }, { via = "impeccable", enabled = false }]
+install = [{ via = "codex-aligned", enabled = true }]
 
 [[replace]]
 path = 'skills/impeccable/scripts/impeccable.cmd'

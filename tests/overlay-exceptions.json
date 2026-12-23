@@ -1,33 +1,6 @@
 {
   "schema": 1,
   "exceptions": {
-    "impeccable:claude:replace:skills/impeccable/reference/animate.md#aacee909c922b55c": {
-      "reason": "The motion reviewer instruction must follow the first configured seat even across harnesses."
-    },
-    "impeccable:claude:replace:skills/impeccable/reference/live.md#8a8ba90562a773ba": {
-      "reason": "The manual editor instruction must follow the first configured seat even across harnesses."
-    },
-    "impeccable:claude:replace:skills/impeccable/reference/new-work-comp.md#eb19765b2c6472c1": {
-      "reason": "The asset producer instruction must follow the first configured seat even across harnesses."
-    },
-    "impeccable:claude:replace:skills/impeccable/reference/new-work-world.md#7ece6b9abd864248": {
-      "reason": "The parallel asset producer instruction must follow the first configured seat even across harnesses."
-    },
-    "impeccable:claude:replace:skills/impeccable/reference/new-work.md#5ecb4270a18778dd": {
-      "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
-    },
-    "impeccable:claude:replace:skills/impeccable/reference/new-work.md#98ca3cef911df61d": {
-      "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
-    },
-    "impeccable:claude:replace:skills/impeccable/reference/visualize.md#84ce2391da58fa06": {
-      "reason": "The asset producer can run in a different harness, so this instruction must point to the launch policy."
-    },
-    "impeccable:claude:replace:skills/impeccable/scripts/impeccable#fb78231682359cf1": {
-      "reason": "The setup allows no engine download on Windows, and an aligned Claude copy gets no Windows patches, so the guard checks the system itself."
-    },
-    "impeccable:claude:replace:skills/impeccable/scripts/impeccable.cmd#3e155d0e0c67a24f": {
-      "reason": "The setup allows no engine download on Windows, and an aligned Claude copy gets no Windows patches, so the guard is in every platform's copy."
-    },
     "impeccable:codex:replace:skills/impeccable/reference/animate.md#aacee909c922b55c": {
       "reason": "The motion reviewer instruction must follow the first configured seat even across harnesses."
     },
