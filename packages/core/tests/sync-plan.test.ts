@@ -9,6 +9,7 @@ import {
   AcceptedInstallations,
   EntrySource,
   Install,
+  STEPS,
   bindings,
   computeIntent,
   defaultHostProfile,
@@ -262,9 +263,9 @@ function aligned() {
     provenance: artifact.provenance,
     delivery: "directory",
   };
-  const save = (value: unknown) =>
-    write(owner.receiptPath(identity), JSON.stringify(value));
-  return { home, build, identity, check, accepted, save };
+  const receipt = owner.receiptPath(identity);
+  const save = (value: unknown) => write(receipt, JSON.stringify(value));
+  return { home, build, identity, check, accepted, receipt, save };
 }
 
 describe("an aligned build", () => {
@@ -311,7 +312,7 @@ describe("an aligned build", () => {
     ]);
     write(path.join(earlier, "skills/one/SKILL.md"), "My edit.\n");
     expect(await a.check()).toEqual([
-      `local-edit ${a.identity}: Previously accepted aligned content was edited: ${earlier}`,
+      `local-edit ${a.identity}: Previously accepted aligned content was edited: ${earlier} · ${STEPS.moveAside(earlier)}`,
     ]);
   });
 
@@ -325,7 +326,7 @@ describe("an aligned build", () => {
     });
     write(path.join(a.build, "skills/one/SKILL.md"), "My edit.\n");
     expect(await a.check()).toEqual([
-      `local-edit ${a.identity}: Previously accepted aligned content was edited: ${a.build}`,
+      `local-edit ${a.identity}: Previously accepted aligned content was edited: ${a.build} · ${STEPS.moveAside(a.receipt, a.build)}`,
     ]);
   });
 

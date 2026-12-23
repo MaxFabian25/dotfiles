@@ -54,6 +54,7 @@ import { inspectProfilePlugins, profiles } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
 import { validateRuntime } from "./runtime-validation.ts";
+import { STEPS, stopOf, stopText } from "./stop-steps.ts";
 import { backupDirectory, failureText } from "./sync-files.ts";
 import { HostApply } from "./sync-hosts.ts";
 import type { RuntimeInstaller } from "./sync-hosts.ts";
@@ -264,8 +265,11 @@ export class SyncApplyError extends Schema.TaggedError<
 
 const blockedSync = () =>
   new SyncApplyError({
-    message:
-      "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals or hosts that are not installed; no host files changed, and each attention row names its fix",
+    message: stopText({
+      problem:
+        "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals or hosts that are not installed; no host files changed",
+      step: STEPS.clearRows(),
+    }),
   });
 
 const backupCandidates = Effect.fnUntraced(function* (
@@ -310,7 +314,8 @@ const backupCandidates = Effect.fnUntraced(function* (
       if (edits.length > 0) writes.checkBeforeMoves(checked, edits, builder);
       return edits;
     },
-    catch: (error) => new SyncApplyError({ message: failureText(error) }),
+    catch: (error) =>
+      new SyncApplyError({ message: stopOf(error, failureText(error)) }),
   });
 });
 
@@ -396,6 +401,28 @@ function differenceKey(difference: Difference): string {
   });
 }
 
+// An online error can differ from one read to the next, and an apply acts on none of those rows.
+const reviewed = (plan: Plan) =>
+  plan.result.differences.filter((d) => verdictOf(d) !== "unread");
+
+/** What two plans disagree on, each row as "host surface subject", or as its own text when it has no key. */
+function changedRows(before: Plan, now: Plan): ReadonlyArray<string> {
+  const keys = [before, now].map(
+    (plan) => new Set(reviewed(plan).map(differenceKey)),
+  );
+  return [
+    ...new Set(
+      [...reviewed(before), ...reviewed(now)]
+        .filter((row) => !keys.every((set) => set.has(differenceKey(row))))
+        .map(({ key, detail, kind }) =>
+          key === null
+            ? detail || kind
+            : `${key.host} ${key.surface} ${key.subject}`,
+        ),
+    ),
+  ];
+}
+
 /** device_sync.apply: under the sync lock, the old Codex plugin folders swept, whatever the plan says, then the plan
  * made again and compared with the reviewed one, then each host step, then the plan once more, and the folders that
  * these steps left old. */
@@ -472,20 +499,17 @@ export const applySync = Effect.fn("applySync")(function* (
   });
   const apply = Effect.fnUntraced(function* (writes: AcceptedApply) {
     const checked = yield* planSync(setup, device, planOptions());
-    // An online error can differ from one read to the next, and nothing below acts on those rows.
-    const reviewed = (plan: Plan) =>
-      plan.result.differences
-        .filter((d) => verdictOf(d) !== "unread")
-        .map(differenceKey);
-    const before = reviewed(current);
-    const now = reviewed(checked);
+    const before = reviewed(current).map(differenceKey);
+    const now = reviewed(checked).map(differenceKey);
     if (
       before.length !== now.length ||
       before.some((key, at) => key !== now[at])
     ) {
       return yield* new SyncApplyError({
-        message:
-          "The device changed after planning; run sync again to review its current state",
+        message: stopText({
+          problem: `The device changed after planning: ${changedRows(current, checked).join("; ")}`,
+          step: STEPS.pullAgain(),
+        }),
       });
     }
     const epochNanos = yield* Clock.currentTimeNanos;

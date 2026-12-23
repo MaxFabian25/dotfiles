@@ -18,6 +18,7 @@ import {
   parseJson,
   stringifyJson,
 } from "./json-io.ts";
+import { STEPS, stopText } from "./stop-steps.ts";
 import { editToml } from "./toml-edit.ts";
 import type { TomlDocument } from "./toml-edit.ts";
 
@@ -35,8 +36,13 @@ export class ChangedDuringWriteError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("ChangedDuringWriteError", {
   path: Schema.String,
-  message: Schema.String,
-}) {}
+  problem: Schema.String,
+  step: Schema.String,
+}) {
+  override get message(): string {
+    return stopText(this);
+  }
+}
 
 function failure(target: string) {
   return (error: unknown) =>
@@ -184,7 +190,8 @@ export class Files {
     if (copy === undefined || !sameBytes(readIfFile(copy), expected)) {
       throw new ChangedDuringWriteError({
         path: resolved,
-        message: `The backup of a hand edit does not hold it: ${copy ?? resolved}`,
+        problem: `The backup of a hand edit does not hold it: ${copy ?? resolved}`,
+        step: STEPS.pullAgain(),
       });
     }
     return copy;
@@ -255,7 +262,8 @@ export class Files {
     const before = readIfFile(resolved);
     const changed = new ChangedDuringWriteError({
       path: resolved,
-      message: `Changed during sync: ${resolved}`,
+      problem: `Changed during sync: ${resolved}`,
+      step: STEPS.pullAgain(),
     });
     if (!sameBytes(before, expected)) {
       throw changed;
@@ -303,15 +311,7 @@ export class Files {
     change: (data: Record<string, unknown>) => void,
   ): boolean {
     const before = readIfFile(target);
-    const data = before === null ? {} : parseJson(decodeJsonBytes(before));
-    if (!isPlainRecord(data)) {
-      throw new FilesError({
-        path: target,
-        message: `${target}: the file holds no JSON object`,
-      });
-    }
-    const original = structuredClone(data);
-    change(data);
+    const { data, original } = changedJson(target, before, change);
     if (equalJson(data, original)) {
       return false;
     }
@@ -329,15 +329,7 @@ export class Files {
     before: Uint8Array | null,
     change: (data: Record<string, unknown>) => void,
   ): boolean {
-    const data = before === null ? {} : parseJson(decodeJsonBytes(before));
-    if (!isPlainRecord(data)) {
-      throw new FilesError({
-        path: target,
-        message: `${target}: the file holds no JSON object`,
-      });
-    }
-    const original = structuredClone(data);
-    change(data);
+    const { data, original } = changedJson(target, before, change);
     const after =
       before !== null && equalJson(data, original)
         ? before
@@ -374,6 +366,37 @@ export class RehearsalFiles extends Files {
   ): boolean {
     return !sameBytes(readIfFile(target), data);
   }
+}
+
+/** A file's JSON object as it was and as change leaves it. A failure that names no file gets this one's name. */
+function changedJson(
+  target: string,
+  before: Uint8Array | null,
+  change: (data: Record<string, unknown>) => void,
+) {
+  const inFile = (error: unknown) => {
+    const text = failureText(error);
+    return new FilesError({
+      path: target,
+      message: text.includes(target) ? text : `${target}: ${text}`,
+    });
+  };
+  let data: unknown;
+  try {
+    data = before === null ? {} : parseJson(decodeJsonBytes(before));
+  } catch (error) {
+    throw inFile(error);
+  }
+  if (!isPlainRecord(data)) {
+    throw inFile(new Error("the file holds no JSON object"));
+  }
+  const original = structuredClone(data);
+  try {
+    change(data);
+  } catch (error) {
+    throw inFile(error);
+  }
+  return { data, original };
 }
 
 // Strict UTF-8 decoding for managed TOML files, preserving a leading BOM unless dropped.

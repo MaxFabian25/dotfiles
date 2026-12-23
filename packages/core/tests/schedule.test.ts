@@ -7,6 +7,7 @@ import {
   resolveBun,
   schedule,
   scheduledCommand,
+  STEPS,
   SyncStep,
   windowsCommandLine,
 } from "../src/index.ts";
@@ -330,7 +331,7 @@ describe("schedule --install", () => {
     );
     expect([ending.exitCode, ending.stop]).toEqual([
       3,
-      `${p.private}: local changes; a release pull requires clean checkouts`,
+      `${p.private}: local changes in local-work; a release pull requires clean checkouts · ${STEPS.clearCheckout()}`,
     ]);
     expect(sync.requests).toEqual([]);
   });

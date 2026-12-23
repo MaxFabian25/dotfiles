@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { decodeJson, encodeCanonicalJson } from "@dotfiles/platform";
 import type { DigestCache, SnapshotOptions } from "@dotfiles/platform";
 import { Data, Effect, Schema } from "effect";
+import { STEPS, stopText } from "./stop-steps.ts";
 import { which } from "./which.ts";
 
 export const COMMIT_PATTERN = /^[0-9a-f]{40}$/u;
@@ -349,7 +350,10 @@ export function refuseLinkedAgentHomes(
         if (rootIsLink || targetIsLink) {
           const linked = targetIsLink ? target : root;
           throw new Error(
-            `${variable}=${root} is a linked shadow profile (${linked} is a symlink); rerun with \`env -u CODEX_HOME -u CLAUDE_CONFIG_DIR\` to target the canonical device home`,
+            stopText({
+              problem: `${variable}=${root} is a linked shadow profile (${linked} is a symlink)`,
+              step: STEPS.canonicalHome(),
+            }),
           );
         }
       }

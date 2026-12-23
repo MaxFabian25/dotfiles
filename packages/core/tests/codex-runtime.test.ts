@@ -9,6 +9,7 @@ import {
   DeviceRoots,
   FactValue,
   RUNTIME_PIN_FILE,
+  STEPS,
   bytesDigest,
   readRuntimePin,
 } from "../src/index.ts";
@@ -426,7 +427,7 @@ describe("inspectCodexRuntime", () => {
       observed: catalog(
         "26.1.1",
         true,
-        "edited: 1 changed (dependencies/node/node_modules/x/index.js); move it aside, then pull again",
+        `edited: 1 changed (dependencies/node/node_modules/x/index.js) · ${STEPS.moveAside(home.bundle)}`,
       ),
       detail: "",
     });
@@ -446,7 +447,7 @@ describe("inspectCodexRuntime", () => {
       catalog(
         "26.1.1",
         true,
-        "edited: 1 changed, 2 added, 4 removed (dependencies/python/share/terminfo/f/f100, aa/new.txt, zz/new.txt, docs/café ✓.txt, docs/del\u007f.txt); move it aside, then pull again",
+        `edited: 1 changed, 2 added, 4 removed (dependencies/python/share/terminfo/f/f100, aa/new.txt, zz/new.txt, docs/café ✓.txt, docs/del\u007f.txt) · ${STEPS.moveAside(home.bundle)}`,
       ),
     );
   });
@@ -466,7 +467,7 @@ describe("inspectCodexRuntime", () => {
       catalog(
         "26.1.1",
         true,
-        `edited: 1 changed (${file}); move it aside, then pull again`,
+        `edited: 1 changed (${file}) · ${STEPS.moveAside(home.bundle)}`,
       ),
     );
   });
@@ -495,7 +496,7 @@ describe("inspectCodexRuntime", () => {
       catalog(
         "26.1.1",
         true,
-        "edited: 1 changed (dependencies/node/node_modules/x/index.js); move it aside, then pull again",
+        `edited: 1 changed (dependencies/node/node_modules/x/index.js) · ${STEPS.moveAside(home.bundle)}`,
       ),
     );
   });
@@ -513,7 +514,7 @@ describe("inspectCodexRuntime", () => {
       catalog(
         "26.1.1",
         true,
-        `edited: 1 changed (${file}); move it aside, then pull again`,
+        `edited: 1 changed (${file}) · ${STEPS.moveAside(home.bundle)}`,
       ),
     );
   });
@@ -528,7 +529,7 @@ describe("inspectCodexRuntime", () => {
       catalog(
         "26.1.1",
         true,
-        "edited: 1 changed (dependencies/bin/node); move it aside, then pull again",
+        `edited: 1 changed (dependencies/bin/node) · ${STEPS.moveAside(home.bundle)}`,
       ),
     );
   });
@@ -542,7 +543,7 @@ describe("inspectCodexRuntime", () => {
       observed: catalog(
         "26.0.9",
         true,
-        "not installed by this device; move it aside, then pull again",
+        `not installed by this device · ${STEPS.moveAside(home.bundle)}`,
       ),
       detail: "",
     });
@@ -555,7 +556,7 @@ describe("inspectCodexRuntime", () => {
       catalog(
         "26.1.1",
         true,
-        "not installed by this device; move it aside, then pull again",
+        `not installed by this device · ${STEPS.moveAside(home.bundle)}`,
       ),
     );
   });
@@ -571,7 +572,7 @@ describe("inspectCodexRuntime", () => {
       catalog(
         "26.0.9",
         true,
-        "edited: runtime.json names 26.0.9; move it aside, then pull again",
+        `edited: runtime.json names 26.0.9 · ${STEPS.moveAside(home.bundle)}`,
       ),
     );
     for (const text of [
@@ -587,7 +588,7 @@ describe("inspectCodexRuntime", () => {
         catalog(
           text.includes('""') ? "" : null,
           true,
-          "edited: runtime.json names no version; move it aside, then pull again",
+          `edited: runtime.json names no version · ${STEPS.moveAside(home.bundle)}`,
         ),
       );
     }
@@ -613,7 +614,7 @@ describe("inspectCodexRuntime", () => {
         observed: catalog(
           null,
           true,
-          `{home}/${linked} is a link; move it aside, then pull again`,
+          `{home}/${linked} is a link · ${STEPS.moveAside(path.join(home.home, linked))}`,
         ),
         detail: "",
       });
@@ -628,7 +629,7 @@ describe("inspectCodexRuntime", () => {
       observed: catalog(
         null,
         true,
-        "not a folder; move it aside, then pull again",
+        `not a folder · ${STEPS.moveAside(home.bundle)}`,
       ),
       detail: "",
     });
@@ -1156,21 +1157,14 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
   });
 
   test("an archive or tree other than the pin's installs nothing and leaves no work folder", async () => {
+    const other = `does not match its pinned size and sha256 · ${STEPS.reachAddress()}`;
+    const tree = `unpacks to another tree than the pin names · ${STEPS.newerRelease()}`;
     const cases: ReadonlyArray<readonly [Partial<RuntimePin>, string]> = [
-      [
-        { archive: `sha256:${"0".repeat(64)}` },
-        "does not match its pinned size and sha256",
-      ],
-      [{ archiveBytes: 7 }, "does not match its pinned size and sha256"],
-      [{ archiveBytes: 1 << 20 }, "does not match its pinned size and sha256"],
-      [
-        { tree: `sha256:${"0".repeat(64)}` },
-        "unpacks to another tree than the pin names; a release must fix the pin",
-      ],
-      [
-        { version: "26.1.2" },
-        "unpacks to another tree than the pin names; a release must fix the pin",
-      ],
+      [{ archive: `sha256:${"0".repeat(64)}` }, other],
+      [{ archiveBytes: 7 }, other],
+      [{ archiveBytes: 1 << 20 }, other],
+      [{ tree: `sha256:${"0".repeat(64)}` }, tree],
+      [{ version: "26.1.2" }, tree],
     ];
     for (const [change, reason] of cases) {
       const home = makeHome();
@@ -1185,6 +1179,24 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
       expect(exists(home.work)).toBe(false);
       expect(only(await inspect(home, pin)).kind).toBe("missing");
     }
+  });
+
+  test("a download that fails names its address, and installs once the address answers", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const pin = server.publish("26.1.1");
+    class Away extends Server {
+      override readonly fetch = () => {
+        throw new CodexRuntimeError({
+          message: "HTTP Error 503: Service Unavailable",
+        });
+      };
+    }
+    expect((await refused(home, pin, new Away())).message).toBe(
+      `${pin.url}: HTTP Error 503: Service Unavailable · ${STEPS.reachAddress()}`,
+    );
+    await installed_(home, pin, server);
+    expect(await inspect(home, pin)).toEqual([]);
   });
 
   test("a bump replaces the tree and leaves one folder, even past a read-only folder", async () => {
@@ -1376,7 +1388,7 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
       Result.isFailure(result) && [result.failure._tag, result.failure.message],
     ).toEqual([
       "ConcurrentEditError",
-      `${home.bundle}: changed during the install; pull again`,
+      `${home.bundle}: changed during the install · ${STEPS.pullAgain()}`,
     ]);
     expect(runtimeVersion(home)).toBe("26.1.1");
     expect(fs.readFileSync(file, "utf8")).toBe("edited meanwhile\n");
@@ -1394,7 +1406,7 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
     const before = snapshot(home.bundle);
     expect(await refused(home, pin, server)).toEqual({
       tag: "ConcurrentEditError",
-      message: `${home.bundle}: not installed by this device; move it aside, then pull again`,
+      message: `${home.bundle}: not installed by this device · ${STEPS.moveAside(home.bundle)}`,
     });
     expect(snapshot(home.bundle)).toEqual(before);
     expect(server.calls).toEqual([]);
@@ -1444,7 +1456,7 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
     ]);
     expect(await refused(home, pin, server)).toEqual({
       tag: "ConcurrentEditError",
-      message: `${home.bundle}: edited: 1 changed (dependencies/node/node_modules/x/index.js); move it aside, then pull again`,
+      message: `${home.bundle}: edited: 1 changed (dependencies/node/node_modules/x/index.js) · ${STEPS.moveAside(home.bundle)}`,
     });
     expect(fs.readFileSync(file, "utf8")).toBe("module.exports = 2\n");
   });
@@ -1464,7 +1476,7 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
       fs.symlinkSync(elsewhere, target);
       expect(await refused(home, pin, server)).toEqual({
         tag: "ConcurrentEditError",
-        message: `${home.bundle}: {home}/${linked} is a link; move it aside, then pull again`,
+        message: `${home.bundle}: {home}/${linked} is a link · ${STEPS.moveAside(path.join(home.home, linked))}`,
       });
       expect(fs.readdirSync(elsewhere)).toEqual([]);
     }
@@ -1622,9 +1634,10 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
       const home = makeHome();
       expect((await run(`${base}/runtime.tar.xz`, home))._tag).toBe("Success");
       expect(await inspect(home, pin)).toEqual([]);
-      const missing = await run(`${base}/absent.tar.xz`, makeHome());
+      const absent = `${base}/absent.tar.xz`;
+      const missing = await run(absent, makeHome());
       expect(Result.isFailure(missing) && missing.failure.message).toBe(
-        "HTTP Error 404: Not Found",
+        `${absent}: HTTP Error 404: Not Found · ${STEPS.reachAddress()}`,
       );
       expect(agents).toEqual([
         "dotfiles-codex-runtime",

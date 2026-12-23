@@ -7,11 +7,13 @@ import {
   DeviceRoots,
   HostProfileError,
   HostRehearsal,
+  STEPS,
   applySync,
   changesModels,
   detectCurrentDevice,
   deviceForProfile,
   diffToJson,
+  errorCode,
   errorMessage,
   failureText,
   installTools,
@@ -26,11 +28,14 @@ import {
   samePath,
   setupForPlatform,
   stateFolder,
+  stopOf,
+  stopText,
   validateRuntime,
+  withStep,
 } from "@dotfiles/core";
 import type { Plan, SyncEnding } from "@dotfiles/core";
 import { DigestCache, HostInfo } from "@dotfiles/platform";
-import { Cause, Console, Effect, Schema } from "effect";
+import { Cause, Console, Effect, Predicate, Schema } from "effect";
 import { parseStandardOptions } from "../options.ts";
 import type { OptionSpec } from "../options.ts";
 import { BaseRuntimeLayer, resolvePublicOnlyFlag } from "../runtime.ts";
@@ -42,6 +47,42 @@ class SyncRefused extends Schema.TaggedError<
 >()("SyncRefused", {
   message: Schema.String,
 }) {}
+
+interface Stopped {
+  readonly status: 3;
+  readonly stop: string;
+}
+
+const REPLAN_LIMIT = "5 minutes";
+
+function causeText(cause: Cause.Cause<unknown>): string {
+  const error = Cause.squash(cause);
+  // A step that throws, rather than fails, still names its file when its error is a system's or this engine's own.
+  const known =
+    Cause.hasFails(cause) ||
+    errorCode(error) !== "" ||
+    Predicate.hasProperty(error, "_tag");
+  return known
+    ? stopOf(error, failureText(error))
+    : withStep(Cause.pretty(cause), STEPS.crashed());
+}
+
+const sayStop = (cause: Cause.Cause<unknown>): Effect.Effect<Stopped> => {
+  const stop = causeText(cause);
+  return Effect.as(Console.error(`Sync stopped: ${stop}`), { status: 3, stop });
+};
+
+/** Print what blocks the machine once an update has stopped, from a plan made after the stop. */
+const sayBlockers = (plan: Plan, json: boolean) => {
+  if (json) return Console.log(diffToJson(plan.result));
+  const rows =
+    plan.blocked.length === 0
+      ? "A new plan after the stop finds nothing that blocks this machine; the stop's own step still holds."
+      : renderDiff({ ...plan.result, differences: plan.blocked }).trimEnd();
+  return Console.log(
+    `What blocks this machine after the stop:\n${rows}\n${planSummary(plan)}`,
+  );
+};
 
 const SYNC_SPEC: OptionSpec = {
   values: ["--public", "--private", "--install-root", "--ending", "--profile"],
@@ -153,7 +194,10 @@ export const runSync = Effect.fn("runSync")(function* (
       !candidate
     ) {
       return yield* new SyncRefused({
-        message: `this device installs from the checkout at ${installed}, whose plugin builds this engine at ${engineDir} cannot see; run bun packages/cli/src/index.ts sync or bun packages/cli/src/index.ts pull from that checkout`,
+        message: stopText({
+          problem: `this device installs from the checkout at ${installed}, whose plugin builds this engine at ${engineDir} cannot see`,
+          step: STEPS.thatCheckout(),
+        }),
       });
     }
     const detected = detectCurrentDevice({ roots: deviceRoots, env });
@@ -226,14 +270,30 @@ export const runSync = Effect.fn("runSync")(function* (
           ),
           command: ["dotfiles", ...args].join(" ").slice(0, 300),
         }).pipe(
-          Effect.tapError(() =>
-            current.blocked.length > 0 && !jsonOutput
-              ? Console.log(
-                  renderDiff(current.result, { notes: showNotes }).trimEnd(),
-                )
-              : Effect.void,
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              // Said before the new plan, which can fail or take minutes.
+              const stopped = yield* sayStop(cause);
+              const now = yield* planSync(setup, device, treeOptions).pipe(
+                Effect.timeout(REPLAN_LIMIT),
+                Effect.catchCause((why) =>
+                  Effect.as(
+                    Console.error(
+                      `Sync could not plan again after the stop, so what blocks this machine now is not known: ${causeText(why)}`,
+                    ),
+                    null,
+                  ),
+                ),
+              );
+              if (now !== null) {
+                assessment.plan = now;
+                yield* sayBlockers(now, jsonOutput);
+              }
+              return stopped;
+            }),
           ),
         );
+        if ("stop" in applied) return applied;
         current = applied.plan;
         assessment.plan = current;
         if (applied.backup !== null) {
@@ -245,6 +305,7 @@ export const runSync = Effect.fn("runSync")(function* (
       }
       return current;
     }).pipe(Effect.provide(DigestCache.makeLayer(cacheDbPath)));
+    if ("stop" in plan) return plan;
     if (jsonOutput) {
       yield* Console.log(diffToJson(plan.result));
     } else {
@@ -261,20 +322,7 @@ export const runSync = Effect.fn("runSync")(function* (
 
   const result = yield* runEffect.pipe(
     Effect.provide(BaseRuntimeLayer),
-    Effect.catch((error) =>
-      Effect.gen(function* () {
-        const stop = errorMessage(error);
-        yield* Console.error(`Sync stopped: ${stop}`);
-        return { status: 3, stop } as const;
-      }),
-    ),
-    Effect.catchCause((cause) =>
-      Effect.gen(function* () {
-        const stop = Cause.pretty(cause);
-        yield* Console.error(`Sync stopped: ${stop}`);
-        return { status: 3, stop } as const;
-      }),
-    ),
+    Effect.catchCause(sayStop),
   );
   for (const detail of backups) {
     yield* Console.error(detail);

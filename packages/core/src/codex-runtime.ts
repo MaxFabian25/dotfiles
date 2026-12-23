@@ -33,6 +33,7 @@ import {
   runtimeUrlProblem,
 } from "./runtime-pin.ts";
 import type { RuntimePin } from "./runtime-pin.ts";
+import { STEPS, withStep } from "./stop-steps.ts";
 
 // OpenAI's Codex workspace runtime on Linux, as codex_runtime.py inspects and installs it. The bundle's
 // identity is a manifest of its files and links; the receipt records each file's sha256 and lstat stamp, so
@@ -99,6 +100,8 @@ type State = Data.TaggedEnum<{
   readonly Unverified: {
     readonly version: string | null;
     readonly reason: string;
+    /** What has to go before a pull can install the runtime. */
+    readonly place: string;
   };
 }>;
 const State = Data.taggedEnum<State>();
@@ -507,14 +510,16 @@ function bundleState(
     return State.Unverified({
       version: null,
       reason: `${roots.tokens(link)} is a link`,
+      place: link,
     });
   }
+  const place = paths.bundle;
   const bundle = probe(paths.bundle, true);
   if (bundle === undefined) {
     return State.Absent();
   }
   if (!bundle.isDirectory()) {
-    return State.Unverified({ version: null, reason: "not a folder" });
+    return State.Unverified({ version: null, reason: "not a folder", place });
   }
   const found = bundleVersion(paths.bundle);
   const copies = [receipt.pending, receipt.accepted].filter(
@@ -530,6 +535,7 @@ function bundleState(
         receipt.accepted !== null
           ? `edited: runtime.json names ${found || "no version"}`
           : "not installed by this device",
+      place,
     });
   }
   const { manifest, stamps } = survey(paths.bundle, known(copies));
@@ -544,11 +550,13 @@ function bundleState(
     return State.Unverified({
       version: found,
       reason: "not installed by this device",
+      place,
     });
   }
   return State.Unverified({
     version: found,
     reason: `edited: ${changes(receipt.accepted.manifest, manifest)}`,
+    place,
   });
 }
 
@@ -675,14 +683,14 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
       unlisted?.online === true
         ? unread(unlisted)
         : [difference("missing", expected, null)],
-    Unverified: ({ version, reason }) => [
+    Unverified: ({ version, reason, place }) => [
       difference(
         "local-edit",
         expected,
         FactValue.RuntimeCatalog({
           version,
           registered,
-          problem: `${reason}; move it aside, then pull again`,
+          problem: withStep(reason, STEPS.moveAside(place)),
         }),
       ),
     ],
@@ -1124,7 +1132,16 @@ async function prepare(
     say(
       `Codex runtime ${pin.version}: downloading ${megabytes(BigInt(pin.archiveBytes))}`,
     );
-    await fetchArchive(fetch, pin, archive, signal);
+    await fetchArchive(fetch, pin, archive, signal).catch((error: unknown) => {
+      if (!(error instanceof CodexRuntimeError)) throw error;
+      const { message } = error;
+      throw new CodexRuntimeError({
+        message: withStep(
+          message.includes(pin.url) ? message : `${pin.url}: ${message}`,
+          STEPS.reachAddress(),
+        ),
+      });
+    });
     refuseLinkedStage();
     touchedStaged = true;
     deleteTree(paths.staged);
@@ -1136,7 +1153,10 @@ async function prepare(
       bundleVersion(paths.staged) !== pin.version
     ) {
       throw new CodexRuntimeError({
-        message: `${pin.url} unpacks to another tree than the pin names; a release must fix the pin`,
+        message: withStep(
+          `${pin.url} unpacks to another tree than the pin names`,
+          STEPS.newerRelease(),
+        ),
       });
     }
     return { version: pin.version, tree: pin.tree, manifest, stamps };
@@ -1227,7 +1247,8 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
       let state = yield* guarded(() => bundleState(pin, roots, paths, receipt));
       if (State.$is("Unverified")(state)) {
         return yield* new ConcurrentEditError({
-          message: `${paths.bundle}: ${state.reason}; move it aside, then pull again`,
+          problem: `${paths.bundle}: ${state.reason}`,
+          step: STEPS.moveAside(state.place),
         });
       }
       if (State.$is("Absent")(state)) {
@@ -1260,7 +1281,8 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
       });
       if (!sameState(again, state)) {
         return yield* new ConcurrentEditError({
-          message: `${paths.bundle}: changed during the install; pull again`,
+          problem: `${paths.bundle}: changed during the install`,
+          step: STEPS.pullAgain(),
         });
       }
       yield* guarded(() => {

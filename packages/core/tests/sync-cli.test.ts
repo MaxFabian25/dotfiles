@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { STEPS } from "../src/index.ts";
 import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
 import { dig } from "./pull-fixtures.ts";
 
@@ -318,6 +319,95 @@ const deviceWithSeats = () => {
 const seats = (worker: string, reviewer = "opus") =>
   `## codex\nworker: ${worker}@high\n## claude-code\nreviewer: ${reviewer}@high\n`;
 
+/** A device with a loose skill to install, on which Codex writes text into file once a sync has taken its lock. */
+const deviceThatChanges = (
+  change: (d: ReturnType<typeof deviceWithSeats>) => [string, string],
+) => {
+  const d = deviceWithSeats();
+  write(d.models, seats("gpt-5.3-codex"));
+  write(path.join(d.engine, "skills", "loose", "SKILL.md"), "Released.\n");
+  write(
+    path.join(d.publicRoot, "skills", "loose.toml"),
+    `public = true\n[source]\nlocal = "skills/loose"\ntree = "sha256:${"0".repeat(64)}"\n[place]\nagents = true\n`,
+  );
+  const build = path.join(d.home, "build");
+  const refresh = `--refresh-owned --write --entry loose --output`.split(" ");
+  const lock = d.command("lock", [...refresh, build]);
+  expect([lock.code, lock.stderr]).toEqual([0, ""]);
+  const [file, text] = change(d);
+  const held = path.join(d.home, ".codex", "dotfiles", "sync.lock");
+  const script = path.join(d.home, "codex.ts");
+  write(
+    script,
+    `import * as fs from "node:fs";
+import * as path from "node:path";
+if (fs.existsSync(${JSON.stringify(held)}) && !fs.existsSync(${JSON.stringify(`${script}.done`)})) {
+  fs.writeFileSync(${JSON.stringify(`${script}.done`)}, "");
+  fs.mkdirSync(path.dirname(${JSON.stringify(file)}), { recursive: true });
+  fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(text)});
+}
+${fs.readFileSync(script, "utf8")}`,
+  );
+  const ending = path.join(d.home, "ending.json");
+  const run = d.run(["--apply", "--ending", ending], d.hosts);
+  const record: unknown = JSON.parse(fs.readFileSync(ending, "utf8"));
+  return { d, file, run, record };
+};
+
+test.skipIf(process.platform === "win32")(
+  "a sync that stops prints what blocks the machine then, which its own plan did not have",
+  () => {
+    const { d, file, run, record } = deviceThatChanges(({ home }) => [
+      path.join(home, ".agents", "skills", "loose", "SKILL.md"),
+      "Written during the sync.\n",
+    ]);
+    const skill = path.dirname(file);
+    expect(run.stderr).toStartWith(
+      "Sync stopped: The device changed after planning: ",
+    );
+    const [, shown = ""] = run.stdout.split(
+      "What blocks this machine after the stop:\n",
+    );
+    expect(shown).toContain(`${STEPS.moveAside(skill)}\n`);
+    expect(shown).toContain("blocking issues: 1;");
+    expect(shown).not.toContain("drift (sync fixes these)");
+    expect(record).toMatchObject({
+      status: 3,
+      stop: run.stderr.trimEnd().slice("Sync stopped: ".length),
+      report: { blockingIssues: 1 },
+    });
+    expect(dig(record, "report", "attention")).toContainEqual(
+      expect.objectContaining({ kind: "local-edit", entry: "loose" }),
+    );
+    fs.renameSync(skill, path.join(d.home, "aside"));
+    const next = d.run(["--apply"], d.hosts);
+    expect(next.stderr).not.toContain("Sync stopped");
+    expect(next.code).toBe(0);
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a sync whose second plan fails still says first what stopped it",
+  () => {
+    const { file, run, record } = deviceThatChanges(({ privateRoot }) => [
+      path.join(privateRoot, "..", "config", "pstack", "runtime.toml"),
+      "spawn_overrides = \n",
+    ]);
+    expect(run.code).toBe(0);
+    const [first = "", second = ""] = run.stderr.split("\n");
+    expect(first).toStartWith("Sync stopped: ");
+    expect(first).toContain(path.basename(file));
+    expect(second).toStartWith("Sync could not plan again after the stop, ");
+    expect(run.stdout).not.toContain("What blocks this machine");
+    expect(record).toMatchObject({
+      status: 3,
+      stop: first.slice("Sync stopped: ".length),
+    });
+  },
+  CHILD_RUNS,
+);
+
 test.skipIf(process.platform === "win32")(
   "a fault of the setup stops a sync, both in the release and in what is installed",
   () => {
@@ -595,7 +685,7 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       expect([refused.code, refused.stdout, refused.stderr]).toEqual([
         3,
         "",
-        `Sync stopped: this device installs from the checkout at ${other}, whose plugin builds this engine at ${d.engine} cannot see; run bun packages/cli/src/index.ts sync or bun packages/cli/src/index.ts pull from that checkout\n`,
+        `Sync stopped: this device installs from the checkout at ${other}, whose plugin builds this engine at ${d.engine} cannot see · ${STEPS.thatCheckout()}\n`,
       ]);
       write(
         path.join(d.home, ".claude", "plugins", "known_marketplaces.json"),

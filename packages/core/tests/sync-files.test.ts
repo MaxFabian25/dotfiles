@@ -6,6 +6,7 @@ import {
   ChangedDuringWriteError,
   Files,
   RehearsalFiles,
+  STEPS,
   installTools,
 } from "../src/index.ts";
 import {
@@ -147,7 +148,7 @@ describe("Files", () => {
       ),
     );
     expect(Result.isFailure(outcome) && outcome.failure.message).toBe(
-      `Changed during sync: ${settings}`,
+      `Changed during sync: ${settings} · ${STEPS.pullAgain()}`,
     );
     expect(fs.readFileSync(settings, "utf8")).toBe("edited elsewhere\n");
   });
@@ -174,7 +175,7 @@ describe("Files", () => {
       ),
     );
     expect(Result.isFailure(outcome) && outcome.failure.message).toBe(
-      `Changed during sync: ${settings}`,
+      `Changed during sync: ${settings} · ${STEPS.pullAgain()}`,
     );
     expect(fs.readFileSync(settings, "utf8")).toBe("edited elsewhere\n");
     expect(
@@ -506,7 +507,7 @@ describe("Files edits", () => {
       files.jsonSync(invalidTarget, (data) => {
         data["flag"] = true;
       }),
-    ).toThrow(JsonParseError);
+    ).toThrow(`${invalidTarget}: `);
     expect(() => readFields(invalidUtf8, [["a"]], "json")).toThrow(
       ConfigurationError,
     );
@@ -636,7 +637,7 @@ describe("Files edits", () => {
         files.jsonSync(target, (data) => {
           data["flag"] = true;
         }),
-      ).toThrow(JsonParseError);
+      ).toThrow(`${target}: `);
       expect(fs.readFileSync(target, "utf8")).toBe(text);
     }
     expect(fs.existsSync(path.join(dir, "backups"))).toBe(false);
@@ -1017,10 +1018,10 @@ describe("installTools", () => {
   });
 
   test("a failed install fails, and the next pull retries it", async () => {
-    const { install, called } = setUp();
+    const { config, install, called } = setUp();
     const failed = await install(1);
     expect(Result.isFailure(failed) && failed.failure.message).toBe(
-      "mise install exited 1; the next pull retries it",
+      `mise install, for the tools that ${config} pins, exited 1 · ${STEPS.lookAbove("mise")}`,
     );
     await install();
     expect(called().length).toBe(2);

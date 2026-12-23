@@ -4,7 +4,14 @@ import * as path from "node:path";
 import { LockHeldError, ProcessLock, processStart } from "@dotfiles/platform";
 import { Effect, Fiber, Layer, Result } from "effect";
 import { TestClock } from "effect/testing";
-import { clean, fetchOrigin, git, update, withPullLock } from "../src/index.ts";
+import {
+  STEPS,
+  clean,
+  fetchOrigin,
+  git,
+  update,
+  withPullLock,
+} from "../src/index.ts";
 import {
   bun,
   commit,
@@ -18,6 +25,9 @@ import {
   runWithLock as run,
   tempRoot,
 } from "./pull-fixtures.ts";
+
+const localCommits = (tree: string) =>
+  `${tree}: selected release would discard local commits, which main lacks; no checkout was advanced · ${STEPS.keepCommits()}`;
 
 const pairs: Array<Pair> = [];
 function pair(): Pair {
@@ -193,7 +203,9 @@ describe("update", () => {
       );
     expect(
       failure(await run(update(p.public, p.private, { env: ENV, fetch }))),
-    ).toContain("changed during pull");
+    ).toBe(
+      `${p.private}: local changes in release.toml; they appeared during pull, and no device files changed · ${STEPS.clearCheckout()}`,
+    );
     expect(fs.readFileSync(draft, "utf8")).toBe("editing");
     expect([p.head(p.public), p.head(p.private)]).toEqual([
       p.initial,
@@ -382,7 +394,7 @@ describe("update", () => {
           }),
         ),
       ),
-    ).toBe(`${p.private}: changed during pull; no device files changed`);
+    ).toBe(localCommits(p.private));
   });
 
   test("an origin without a tested branch, or with one outside main, moves no checkout", async () => {
@@ -402,7 +414,7 @@ describe("update", () => {
     gitIn(p.publicOrigin, "switch", "-q", "main");
     p.setTested(p.publicOrigin, unmerged);
     expect(failure(await run(update(p.public, p.private, { env: ENV })))).toBe(
-      `${p.public}: origin/tested is not a commit on origin/main; no checkout was advanced`,
+      `${p.public}: origin/tested is not a commit on origin/main; no checkout was advanced · ${STEPS.moveTested()}`,
     );
     expect([p.head(p.public), p.head(p.private)]).toEqual([
       p.initial,
@@ -453,14 +465,12 @@ describe("update", () => {
     const p = pair();
     const local = commit(p.public, "content", "an unreviewed local commit");
     const outcome = await run(update(p.public, p.private, { env: ENV }));
-    expect(failure(outcome)).toBe(
-      `${p.public}: selected release would discard local commits; no checkout was advanced`,
-    );
+    expect(failure(outcome)).toBe(localCommits(p.public));
     expect(p.head(p.public)).toBe(local);
     // The same once main has moved on, so that neither commit holds the other.
     commit(p.publicOrigin, "content", "second");
     expect(failure(await run(update(p.public, p.private, { env: ENV })))).toBe(
-      `${p.public}: selected release would discard local commits; no checkout was advanced`,
+      localCommits(p.public),
     );
     expect(p.head(p.public)).toBe(local);
   });
@@ -470,11 +480,19 @@ describe("update", () => {
     const second = commit(p.publicOrigin, "content", "second");
     await run(update(p.public, p.private, { env: ENV }));
     expect(p.head(p.public)).toBe(second);
-    for (const [change, head] of [
+    for (const [change, head, stop] of [
       // A file that appears in the checkout.
-      [() => fs.writeFileSync(path.join(p.public, "new-work"), "mine"), second],
+      [
+        () => fs.writeFileSync(path.join(p.public, "new-work"), "mine"),
+        second,
+        `local changes in new-work; they appeared during pull, and no device files changed · ${STEPS.clearCheckout()}`,
+      ],
       // HEAD moved back to a commit the release holds, which the ancestry check alone would let through.
-      [() => gitIn(p.public, "reset", "-q", "--hard", p.initial), p.initial],
+      [
+        () => gitIn(p.public, "reset", "-q", "--hard", p.initial),
+        p.initial,
+        `its HEAD moved from ${second.slice(0, 7)} to ${p.initial.slice(0, 7)} during pull; no device files changed · ${STEPS.pullAgain()}`,
+      ],
     ] as const) {
       commit(p.publicOrigin, "content", `next ${head}`);
       let changed = false;
@@ -492,9 +510,7 @@ describe("update", () => {
       const outcome = await run(
         update(p.public, p.private, { env: ENV, fetch }),
       );
-      expect(failure(outcome)).toBe(
-        `${p.public}: changed during pull; no device files changed`,
-      );
+      expect(failure(outcome)).toBe(`${p.public}: ${stop}`);
       expect(p.head(p.public)).toBe(head);
       fs.rmSync(path.join(p.public, "new-work"), { force: true });
       gitIn(p.public, "reset", "-q", "--hard", second);
@@ -520,12 +536,9 @@ describe("update", () => {
       }),
     );
     const stop = failure(outcome);
-    const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
-    expect(stop).toStartWith(`Command '[${repr(bun)}, '-e', `);
-    expect(stop).toContain(
-      `, '-C', ${repr(p.public)}, 'merge-base', '--is-ancestor', `,
+    expect(stop).toBe(
+      `${p.public}: git merge-base did not finish within 5 seconds · ${STEPS.pullAgain()}`,
     );
-    expect(stop).toEndWith("]' timed out after 5 seconds");
     expect(p.head(p.public)).toBe(p.initial);
   });
 
@@ -580,7 +593,6 @@ describe("git", () => {
 
   test("output that is not UTF-8 stops with the checkout's name, and a failure keeps git's own words", async () => {
     const root = tempRoot();
-    const name = path.basename(root);
     const badOut = await run(
       git(root, ["status"], {
         env: ENV,
@@ -588,7 +600,7 @@ describe("git", () => {
       }),
     );
     expect(failure(badOut)).toBe(
-      `${name}: git status output is not valid UTF-8`,
+      `${root}: git status output is not valid UTF-8 · ${STEPS.fixNamed()}`,
     );
     const failed = await run(
       git(root, ["status"], {
@@ -599,7 +611,7 @@ describe("git", () => {
       }),
     );
     expect(failure(failed)).toBe(
-      `${name}: git status failed: fatal: \ufffd\nx`,
+      `${root}: git status failed · ${STEPS.fixBelow("Git")}\nfatal: \ufffd\nx`,
     );
     const slow = await run(
       git(root, ["fetch"], {
@@ -608,8 +620,8 @@ describe("git", () => {
         timeoutSeconds: 1,
       }),
     );
-    expect(failure(slow)).toBe(
-      `${name}: git fetch did not finish within 1 seconds`,
+    expect(failure(slow)).toStartWith(
+      `${root}: could not read the newest release from origin: git fetch did not finish within 1 seconds · ${STEPS.reachOrigin(root)}\n`,
     );
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -631,7 +643,9 @@ describe("git", () => {
     );
     expect(
       failure(await run(fetchOrigin(root, { env: ENV, git: alwaysFails }))),
-    ).toContain("git fetch failed: error: cannot lock ref");
+    ).toBe(
+      `${root}: could not read the newest release from origin: git fetch failed · ${STEPS.reachOrigin(root)}\nerror: cannot lock ref`,
+    );
     expect(fs.readFileSync(calls, "utf8")).toBe("xxyy");
     const hangs = fakeGit(
       `require("node:fs").appendFileSync(${JSON.stringify(calls)}, "z"); setTimeout(() => {}, 30000)`,

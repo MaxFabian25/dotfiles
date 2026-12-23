@@ -165,7 +165,7 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
       (kind !== "git" && kind !== "github")
     ) {
       return yield* new UnreadError({
-        message: `Native marketplace source disagrees with settings: ${name}`,
+        message: `Native marketplace source disagrees with settings: ${name} in ${path.join(roots.claudeHome, "plugins", "known_marketplaces.json")} and in ${path.join(roots.claudeHome, "settings.json")}`,
       });
     }
     const rawUrl =
@@ -186,7 +186,7 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
       fs.realpathSync(root) !== path.resolve(root)
     ) {
       return yield* new UnreadError({
-        message: `Native marketplace has an unexpected cache path: ${name}`,
+        message: `Native marketplace has an unexpected cache path: ${name} is at ${root || "no path"}, and Claude Code keeps it in the plain folder ${expected}`,
       });
     }
     const manifestRel =
@@ -196,7 +196,7 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
       manifestRel.split(/[/\\]+/u).includes("..")
     ) {
       return yield* new UnreadError({
-        message: `Native marketplace manifest leaves its checkout: ${name}`,
+        message: `Native marketplace manifest leaves its checkout: ${name}: ${manifestRel} in ${path.join(roots.claudeHome, "settings.json")}`,
       });
     }
     const manifestPath = path.join(root, manifestRel);
@@ -209,37 +209,37 @@ export const inspectNativeMarketplace = Effect.fn("inspectNativeMarketplace")(
       fs.realpathSync(manifestPath) !== path.resolve(manifestPath)
     ) {
       return yield* new UnreadError({
-        message: `Native marketplace has a linked Git directory or manifest: ${name}`,
+        message: `Native marketplace has a missing or linked Git directory or manifest: ${name}: ${gitDir} or ${manifestPath}`,
       });
     }
     const manifestData: unknown = yield* Effect.try({
       try: (): unknown => decodeJson(readUtf8Strict(manifestPath)),
       catch: (error) =>
         new UnreadError({
-          message: `Cannot read native marketplace ${name}: ${errorMessage(error)}`,
+          message: `Cannot read native marketplace ${name}: ${manifestPath}: ${errorMessage(error)}`,
         }),
     });
     if (!isPlainRecord(manifestData) || manifestData["name"] !== name) {
       return yield* new UnreadError({
-        message: `Native marketplace manifest has a different name: ${name}`,
+        message: `Native marketplace manifest has a different name: ${name}: ${manifestPath}`,
       });
     }
     const found = yield* inspectCheckout(root).pipe(
       Effect.mapError(
         (error) =>
           new UnreadError({
-            message: `Cannot read native marketplace ${name}: ${error.message}`,
+            message: `Cannot read native marketplace ${name}: ${root}: ${error.message}`,
           }),
       ),
     );
     if (found === null || found.url !== url) {
       return yield* new UnreadError({
-        message: `Native marketplace checkout has a different origin: ${name}`,
+        message: `Native marketplace checkout has a different origin: ${name}: ${root}`,
       });
     }
     if (!found.clean) {
       return yield* new UnreadError({
-        message: `Native marketplace checkout has local changes: ${name}`,
+        message: `Native marketplace checkout has local changes: ${name}: ${root}`,
       });
     }
     const headText = yield* Effect.try({

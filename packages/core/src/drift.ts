@@ -49,6 +49,7 @@ import { which } from "./which.ts";
 import { observeCodex, projectCodex } from "./codex-host.ts";
 import { observeClaude, projectClaude } from "./claude-host.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
+import { STEPS, withStep } from "./stop-steps.ts";
 
 /** A sync fixes `drift`, stops at `attention`, and leaves `unread` as it is while it does the rest. */
 export type Verdict = "drift" | "attention" | "unread";
@@ -88,9 +89,6 @@ const APPROVE_HINT =
   ' · verify the installed hooks against the exact merged release before trusting them, as dotfiles-private\'s skills/release-dotfiles/references/pulls.md says under "Trusted Codex hooks"';
 const PUBLIC_APPROVE_HINT =
   " · Codex runs these hooks only after you trust them: start codex, enter /hooks, read the command of each hook, trust the hooks, then run this command again";
-const KEEP_HINT =
-  " · an applying pull backs up edits to recorded files, plugin folders and loose skills; preserve unrecorded content and reconcile only the managed part of a shared file before retrying";
-const REREAD_HINT = " · fix the read this names, then pull again";
 
 export interface EntryRef {
   readonly name: EntryName;
@@ -651,7 +649,7 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
       },
       follows: null,
       host: null,
-      detail: `${finding.reason}; run ${finding.refreshCommand}`,
+      detail: withStep(finding.reason, STEPS.relock(finding.refreshCommand)),
       cause: null,
     });
   }
@@ -989,14 +987,17 @@ function shortHome(p: string | null): string {
   return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
 }
 
-function fixHint(kind: DifferenceKind, roots: DiffResult["roots"]): string {
+/** A row's text with the step that clears it. */
+function withFix(
+  text: string,
+  kind: DifferenceKind,
+  roots: DiffResult["roots"],
+): string {
   if (kind === "approval") {
     const standalone = roots.public !== null && roots.private === null;
-    return standalone ? PUBLIC_APPROVE_HINT : APPROVE_HINT;
+    return text + (standalone ? PUBLIC_APPROVE_HINT : APPROVE_HINT);
   }
-  if (kind === "local-edit") return KEEP_HINT;
-  if (kind === "incomplete") return REREAD_HINT;
-  return "";
+  return kind === "incomplete" ? withStep(text) : text;
 }
 
 export function renderDiff(
@@ -1060,7 +1061,7 @@ export function renderDiff(
         } else if (d.kind === "stale-lock") {
           what = d.detail;
         } else {
-          what = `${d.host ?? ""}  ${d.detail}${fixHint(d.kind, diff.roots)}`;
+          what = `${d.host ?? ""}  ${withFix(d.detail, d.kind, diff.roots)}`;
         }
         lines.push(`  ${label.padEnd(30)} ${d.kind.padEnd(11)} ${what}`);
         continue;
@@ -1093,9 +1094,8 @@ export function renderDiff(
           change += ` · ${d.detail}`;
         }
       }
-      change += fixHint(d.kind, diff.roots);
       lines.push(
-        `  ${label.padEnd(30)} ${d.key.host.padEnd(6)} ${d.key.surface.padEnd(11)} ${d.key.subject}  ${d.kind}  ${change}`,
+        `  ${label.padEnd(30)} ${d.key.host.padEnd(6)} ${d.key.surface.padEnd(11)} ${d.key.subject}  ${d.kind}  ${withFix(change, d.kind, diff.roots)}`,
       );
       const foldCount = foldedCounts.get(factKeyId(d.key)) ?? 0;
       if (foldCount > 0) {

@@ -23,6 +23,7 @@ import {
   platformOfNode,
 } from "./pull/ending.ts";
 import type {
+  Ending,
   PullOptions,
   PullOutcome,
   ReleaseCommits,
@@ -36,6 +37,7 @@ import {
   update,
 } from "./pull/git-adapter.ts";
 import type { GitOptions } from "./pull/git-adapter.ts";
+import { rememberStop } from "./pull/last-stop.ts";
 import { interruptOnStopSignals, withPullLock } from "./pull/lock-signals.ts";
 import { waitForPair } from "./pull/pair-wait.ts";
 import {
@@ -52,6 +54,7 @@ import {
 } from "./pull/post-sync.ts";
 import { SyncStep, syncTimeoutSeconds } from "./pull/sync-step.ts";
 import type { SyncEnding } from "./pull/sync-step.ts";
+import { STEPS, withStep } from "./stop-steps.ts";
 
 export { pruneStaleIsolatedNodeModules } from "./pull/bun-deps.ts";
 export {
@@ -62,7 +65,6 @@ export {
   StepRecord,
   endingOf,
   helpEnding,
-  quoteCommandArg,
   usageEnding,
 } from "./pull/ending.ts";
 export type { PullOptions, Say } from "./pull/ending.ts";
@@ -113,12 +115,31 @@ export const pull = (options: PullOptions) =>
     const { runId } = options;
     const stop = (
       status: "stopped" | "failed",
-      reason: string,
-    ): Effect.Effect<PullOutcome> =>
-      Effect.as(options.say.err(`Dotfiles pull stopped: ${reason}`), {
+      text: string,
+    ): Effect.Effect<PullOutcome> => {
+      const reason = withStep(text);
+      return Effect.as(options.say.err(`Dotfiles pull stopped: ${reason}`), {
         status,
         ending: endingOf("pull", 3, steps, reason),
       });
+    };
+    const markChangedStop = Effect.fnUntraced(function* (ending: Ending) {
+      const text =
+        ending.exitCode === 3
+          ? [
+              ending.stop ?? syncEnding?.stop ?? "",
+              ...(syncEnding?.report?.attention ?? [])
+                .filter(({ kind }) => kind !== "edited-backup")
+                .map(({ detail }) => detail),
+            ].join("\n")
+          : null;
+      const last = yield* rememberStop(state, text);
+      if (last !== null) {
+        yield* options.say.err(
+          `Dotfiles pull: this stop differs from the last one, which was: ${last}`,
+        );
+      }
+    });
     const run = Effect.gen(function* () {
       if (runId !== undefined) {
         yield* Effect.uninterruptible(
@@ -530,7 +551,10 @@ export const pull = (options: PullOptions) =>
       Effect.catchDefect((defect) =>
         stop(
           "failed",
-          `dotfiles pull crashed with ${Cause.pretty(Cause.die(defect))}`,
+          withStep(
+            `dotfiles pull crashed with ${Cause.pretty(Cause.die(defect))}`,
+            STEPS.crashed(),
+          ),
         ),
       ),
     );
@@ -598,6 +622,12 @@ export const pull = (options: PullOptions) =>
         }),
       ),
       Effect.catch((error) => stop("failed", error.message)),
+      Effect.tap(({ ending }) =>
+        // A pull that never got the lock says nothing of what blocks the machine.
+        options.apply && steps.length > 0
+          ? markChangedStop(ending)
+          : Effect.void,
+      ),
       Effect.map(({ ending }) => ending),
     );
   });

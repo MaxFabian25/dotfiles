@@ -580,6 +580,7 @@ export {
   whileHeld,
 } from "./portable.ts";
 export type { HeldRetries } from "./portable.ts";
+export { STEPS, stopOf, stopText, withStep } from "./stop-steps.ts";
 export {
   clean,
   Ending,

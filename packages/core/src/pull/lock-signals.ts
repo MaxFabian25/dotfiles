@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { ProcessLock } from "@dotfiles/platform";
 import { Cause, Clock, Context, Effect, Option, Runtime } from "effect";
 import type { Exit } from "effect";
+import { STEPS, stopText } from "../stop-steps.ts";
 import { PullError } from "./ending.ts";
 import type { Say } from "./ending.ts";
 
@@ -163,7 +164,10 @@ export const withPullLock = <A, E, R>(
             : `PID ${String(holder.pid)} since ${holder.since.slice(11, 16)}: ${holder.command.slice(0, 160)}`;
         if ((yield* Clock.currentTimeMillis) >= deadline) {
           return yield* new PullError({
-            message: `another pull still runs on this machine after ${String(patienceSeconds)} seconds (${who}); pull again once it has ended`,
+            message: stopText({
+              problem: `another pull still runs on this machine after ${String(patienceSeconds)} seconds (${who})`,
+              step: STEPS.waitForLock(),
+            }),
           });
         }
         // A pull that ends removes its note just before it frees the lock, so a note that went missing is no news.

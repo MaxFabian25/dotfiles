@@ -1,16 +1,18 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Schema } from "effect";
-import { readFields } from "./configuration.ts";
+import { ConfigurationError, readFields } from "./configuration.ts";
 import type { FieldEntry, FieldPath } from "./configuration.ts";
 import {
   bytesDigest,
   canonicalJsonDigest,
   compareCodeUnits,
   errorCode,
+  errorMessage,
   isPlainRecord,
 } from "./host-state.ts";
 import { comparisonKey } from "./canonical-intent.ts";
+import { STEPS, stopText, withStep } from "./stop-steps.ts";
 
 // What a sync refuses to touch because someone else may have written it. Its message is the plan's
 // local-edit detail.
@@ -18,8 +20,15 @@ export class ConcurrentEditError extends Schema.TaggedError<
   ConcurrentEditError,
   { readonly brand: unique symbol }
 >()("ConcurrentEditError", {
-  message: Schema.String,
-}) {}
+  /** What was found, with the file or state that it was read from. */
+  problem: Schema.String,
+  /** One of STEPS. */
+  step: Schema.String,
+}) {
+  override get message(): string {
+    return stopText(this);
+  }
+}
 
 export type FieldSyntax = "toml" | "json" | "npmrc";
 
@@ -218,7 +227,8 @@ function walk(root: string, codexVersion: boolean): ReadonlyArray<string> {
             !name.endsWith(".pyc")))
       ) {
         throw new ConcurrentEditError({
-          message: `Unowned tree content preserved: ${full}`,
+          problem: `Unowned tree content preserved: ${full}`,
+          step: STEPS.moveAside(full),
         });
       }
       if (stat.isDirectory()) {
@@ -289,10 +299,18 @@ export function readFieldsImage(
 ): Image {
   if (exists(target) && !isFile(target)) {
     throw new ConcurrentEditError({
-      message: `Managed ${syntax} path is not a file: ${target}`,
+      problem: `Managed ${syntax} path is not a file: ${target}`,
+      step: STEPS.moveAside(target),
     });
   }
-  return fieldsImageOf(contents(target), fields, syntax);
+  const data = contents(target);
+  try {
+    return fieldsImageOf(data, fields, syntax);
+  } catch (error) {
+    throw new ConfigurationError({
+      message: withStep(`${target} can't be read: ${errorMessage(error)}`),
+    });
+  }
 }
 
 // The image of the managed fields in a file's bytes, null for no file.
@@ -346,7 +364,8 @@ export function image(
   }
   if (isLinked(target)) {
     throw new ConcurrentEditError({
-      message: `Refusing a linked working copy: ${target}${shadowHomeHint(target)}`,
+      problem: `Refusing a linked working copy: ${target}${shadowHomeHint(target)}`,
+      step: STEPS.moveAside(target),
     });
   }
   if (fields !== undefined && fields !== null) {
@@ -361,7 +380,8 @@ export function image(
   }
   if (!stat.isDirectory()) {
     throw new ConcurrentEditError({
-      message: `Unsupported installed entry: ${target}`,
+      problem: `Unsupported installed entry: ${target}`,
+      step: STEPS.moveAside(target),
     });
   }
   return treeImage(target, false);
@@ -370,7 +390,8 @@ export function image(
 export function codexVersionImage(target: string): Image {
   if (!fs.lstatSync(target).isDirectory()) {
     throw new ConcurrentEditError({
-      message: `Unverified plugin cache entry preserved: ${target}`,
+      problem: `Unverified plugin cache entry preserved: ${target}`,
+      step: STEPS.moveAside(target),
     });
   }
   return treeImage(target, true);
@@ -383,7 +404,8 @@ function treeImage(target: string, codexVersion: boolean): Image {
     const entry = fs.lstatSync(full);
     if (entry.isSymbolicLink()) {
       throw new ConcurrentEditError({
-        message: `Refusing a linked tree entry: ${full}`,
+        problem: `Refusing a linked tree entry: ${full}`,
+        step: STEPS.moveAside(full),
       });
     }
     if (
@@ -398,7 +420,8 @@ function treeImage(target: string, codexVersion: boolean): Image {
       entries[relative] = fileEntry(full);
     } else {
       throw new ConcurrentEditError({
-        message: `Unsupported installed entry: ${full}`,
+        problem: `Unsupported installed entry: ${full}`,
+        step: STEPS.moveAside(full),
       });
     }
   }
@@ -437,10 +460,18 @@ export function treeEntries(value: unknown): Readonly<Record<string, unknown>> {
   return isPlainRecord(entries) ? entries : {};
 }
 
+/** The first folder in a tree that no release owns, such as .git, or undefined. */
+export function unownedEntry(value: unknown): string | undefined {
+  for (const entry of Object.keys(treeEntries(value))) {
+    const parts = partsOf(entry);
+    const at = parts.findIndex(unownedPart);
+    if (at !== -1) return parts.slice(0, at + 1).join("/");
+  }
+  return undefined;
+}
+
 export function hasUnowned(value: unknown): boolean {
-  return Object.keys(treeEntries(value)).some((entry) =>
-    partsOf(entry).some(unownedPart),
-  );
+  return unownedEntry(value) !== undefined;
 }
 
 // pathlib's resolve(): links followed as far as the path exists, the rest kept as written.

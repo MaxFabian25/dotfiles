@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { processStart } from "@dotfiles/platform";
 import { Effect, Layer, Schema } from "effect";
-import { Ending, MiseInstallError, SyncStep } from "../src/index.ts";
+import { Ending, MiseInstallError, STEPS, SyncStep } from "../src/index.ts";
 import {
   bun,
   commit,
@@ -527,6 +527,46 @@ describe("pull", () => {
     expect(installs).toBe(2);
   });
 
+  test("an applying pull says when its stop differs from the last one, and not when the same stop repeats", async () => {
+    const p = pair();
+    const marks = async (stop: string | null, blocker = "") => {
+      const heard = listener();
+      const report = {
+        managedChanges: 0,
+        blockingIssues: 1,
+        summary: "",
+        attention: [{ step: "sync", kind: "local-edit", detail: blocker }],
+      };
+      await runPull(p, {
+        apply: true,
+        heard,
+        sync: Layer.succeed(
+          SyncStep,
+          SyncStep.of({
+            run: () =>
+              Effect.succeed(
+                stop === null ? { status: 0 } : { status: 3, stop, report },
+              ),
+          }),
+        ),
+      });
+      return heard.err.filter((line) => line.includes("the last one"));
+    };
+    const mark = (last: string) => [
+      `Dotfiles pull: this stop differs from the last one, which was: ${last}`,
+    ];
+    const staged = (id: string) => `refused: .sync-${id}/staged`;
+    expect(await marks(staged("cebca25d1d26"))).toEqual([]);
+    expect(await marks(staged("0f3b9a7712ce"))).toEqual([]);
+    expect(await marks("blocked\nbelow", "one")).toEqual(
+      mark(staged("0f3b9a7712ce")),
+    );
+    expect(await marks("blocked\nbelow", "one")).toEqual([]);
+    expect(await marks("blocked\nbelow", "two")).toEqual(mark("blocked"));
+    expect(await marks(null)).toEqual([]);
+    expect(await marks("another")).toEqual([]);
+  });
+
   test("a failed final mise install leaves the previous release receipt intact", async () => {
     const p = pair();
     expect((await runPull(p, { apply: true })).exitCode).toBe(0);
@@ -534,7 +574,7 @@ describe("pull", () => {
     const publicCommit = commit(p.publicOrigin, "content", "second");
     const privateCommit = commit(p.privateOrigin, "note", "new private half");
     const sync = fakeSync(0);
-    const message = "mise install exited 17; the next pull retries it";
+    const message = `mise install exited 17 · ${STEPS.lookAbove("mise")}`;
     let installs = 0;
     const ending = await runPull(p, {
       update: true,
@@ -563,7 +603,7 @@ describe("pull", () => {
       private: commit(p.privateOrigin, "note", "new private half"),
     };
     const failed = runIdOf("failed-install");
-    const message = "mise install exited 17; the next pull retries it";
+    const message = `mise install exited 17 · ${STEPS.lookAbove("mise")}`;
     let installs = 0;
     const ending = await runPull(p, {
       runId: failed,
@@ -863,7 +903,10 @@ describe("pull", () => {
       });
       expect(ending.exitCode).toBe(3);
       expect(ending.status).toBe("stopped");
-      expect(heard.err.at(-1)).toStartWith("Dotfiles pull stopped: ");
+      expect(heard.err).toContain(`Dotfiles pull stopped: ${ending.stop}`);
+      expect(ending.stop?.split("\n")[0]).toEndWith(
+        ` · ${kind === "crash" ? STEPS.crashed() : STEPS.fixNamed()}`,
+      );
       if (kind === "crash") {
         expect(ending.stop).toContain("dotfiles pull crashed with");
         expect(ending.stop).toContain("'list' object has no attribute 'get'");
