@@ -2424,7 +2424,15 @@ describe("a Claude Code plugin", () => {
     const f = fixture({ plugin: false });
     const { apply, record } = updated(f, "../other/1.0.0");
     expect(apply).toThrow("Unknown native output preserved");
-    expect(read(record)).toContain(path.join("other", "1.0.0"));
+    expect(
+      field(
+        JSON.parse(read(record)),
+        "plugins",
+        "kit@personal-collections",
+        0,
+        "installPath",
+      ),
+    ).toEndWith(path.join("other", "1.0.0"));
   });
 
   test("is refused when its record doesn't name the folder that holds the release", () => {
