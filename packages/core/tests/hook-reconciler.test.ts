@@ -423,7 +423,10 @@ rl.on("line", (line) => {
                   cwd: tmp,
                   hooks: [],
                   warnings,
-                  errors: errors.map((message) => ({ path: tmp, message })),
+                  errors: errors.map((message) => ({
+                    path: "hooks.json",
+                    message,
+                  })),
                 },
               ],
             },
@@ -444,10 +447,10 @@ rl.on("line", (line) => {
         return error.message;
       };
       expect(await failure([policy])).toBe(
-        `Codex can't load its workspace's policy: /***: ${policy}`,
+        `Codex can't load its workspace's policy: hooks.json: ${policy}`,
       );
       const diagnostics = "hooks/list reported diagnostics: ";
-      expect(await failure([other])).toBe(`${diagnostics}/***: ${other}`);
+      expect(await failure([other])).toBe(`${diagnostics}hooks.json: ${other}`);
       expect(await failure([policy, other])).toStartWith(diagnostics);
       expect(await failure([policy], [other])).toStartWith(diagnostics);
     } finally {
