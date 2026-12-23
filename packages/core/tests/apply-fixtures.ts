@@ -130,6 +130,8 @@ export interface Fixture {
   setup: Setup;
   configurations: boolean;
   held: HeldRetries | undefined;
+  // The Codex processes that run on the device.
+  codexProcesses: ReadonlyArray<string>;
   readonly warnings: Array<string>;
 }
 
@@ -247,6 +249,7 @@ export function fixture(options?: { readonly plugin?: boolean }): Fixture {
     setup,
     configurations: false,
     held: undefined,
+    codexProcesses: [],
     warnings: [],
   };
   reviseLoose(f, "A loose skill.\n");
@@ -315,14 +318,15 @@ export function reviseKit(
 }
 
 /** The version folder Codex loads a plugin from: the highest name that does not start with a dot, as
- * test_accepted_installations.py's codex_loads has it for the folders these tests make. */
+ * test_accepted_installations.py's codex_loads has it for the folders these tests make. A link is no version to Codex
+ * 0.180.0-alpha.24, whatever it points at. */
 export function codexLoads(folder: string): string | null {
   if (!fs.existsSync(folder)) {
     return null;
   }
   const names = fs
     .readdirSync(folder)
-    .filter((name) => fs.statSync(path.join(folder, name)).isDirectory())
+    .filter((name) => fs.lstatSync(path.join(folder, name)).isDirectory())
     .sort();
   const named = names.filter((name) => !name.startsWith("."));
   const order = (name: string) => {
@@ -496,6 +500,7 @@ export async function sync(
         f.warnings.push(line);
       },
       held: f.held,
+      codexProcesses: () => f.codexProcesses,
     },
   );
   try {

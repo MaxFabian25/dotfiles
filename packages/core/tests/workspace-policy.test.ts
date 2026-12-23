@@ -121,6 +121,7 @@ const applied = (f: Fixture, device: DeviceInfo) =>
       return yield* applySync(f.setup, device, plan, {
         ...OPTIONS,
         backupEdits: () => {},
+        codexProcesses: () => [],
       });
     }).pipe(Effect.provide(HOST_LAYERS)),
   );

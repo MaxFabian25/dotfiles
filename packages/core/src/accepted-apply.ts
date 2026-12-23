@@ -54,6 +54,7 @@ import {
   isFile,
   isLinked,
   isMissing,
+  isOldPluginLink,
   same,
   samePath,
   treeEntries,
@@ -950,10 +951,9 @@ export class AcceptedApply {
       return fs
         .readdirSync(root)
         .sort(compareCodePoints)
-        .map((name) => {
-          const where = path.join(root, name);
-          return [where, codexVersionImage(where)] as const;
-        });
+        .map((name) => path.join(root, name))
+        .filter((where) => !isOldPluginLink(where))
+        .map((where) => [where, codexVersionImage(where)] as const);
     } catch (error) {
       if (error instanceof ConcurrentEditError) throw error;
       throw new ConcurrentEditError({
