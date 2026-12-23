@@ -693,7 +693,8 @@ function parsePackage(
       installs: claudeInstalls,
       modes: parseClaudeModes(claudeTable.sub("skills")),
       windowsReplace: [
-        ...(applySharedToClaude ? sharedWindowsReplace : []),
+        // Not skipped for an aligned install, as `replace` is: it gets those edits from the Codex build, but no Windows patch.
+        ...sharedWindowsReplace,
         ...parseReplaces(claudeTable, "windows_replace"),
       ],
       replace: [

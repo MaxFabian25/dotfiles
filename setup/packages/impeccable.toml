@@ -16,18 +16,22 @@ install = [{ via = "personal", enabled = true }, { via = "openai-curated-remote"
 hooks = "trusted"
 
 [claude]
-install = [{ via = "impeccable", enabled = true }]
+# The second entry switches off the installation that machines had before 23 December 2026. Drop it, and the marketplace in
+# setup/repos/impeccable.toml, once every machine has uninstalled that one. To go back, swap the two `enabled` values.
+install = [{ via = "codex-aligned", enabled = true }, { via = "impeccable", enabled = false }]
 
-[[windows_replace]]
+[[replace]]
 path = 'skills/impeccable/scripts/impeccable.cmd'
 find = '''where $PATH:curl.exe >nul 2>nul'''
 replace = '''echo impeccable: no engine found, and this setup never downloads one on Windows; install the pinned npm:impeccable with mise. 1>&2 & exit /b 1'''
 
-[[windows_replace]]
+[[replace]]
 path = 'skills/impeccable/scripts/impeccable'
 find = '''if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then'''
-replace = '''echo "impeccable: this setup never downloads an engine on Windows; install the pinned npm:impeccable with mise." >&2
+replace = '''if [ "$os" = windows ]; then
+echo "impeccable: this setup never downloads an engine on Windows; install the pinned npm:impeccable with mise." >&2
 exit 1
+fi
 if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then'''
 
 [[replace]]
