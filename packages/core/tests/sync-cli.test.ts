@@ -263,20 +263,13 @@ for await (const line of console) {
   return codex;
 };
 
-test.skipIf(process.platform === "win32")(
-  "sync installs a models file whose model this account lacks, and a candidate stops only when it edits that file",
-  () => {
-    const d = device();
-    const pstack = path.join(d.privateRoot, "..", "config", "pstack");
-    const models = path.join(pstack, "models.md");
-    const name = (model: string) =>
-      write(
-        models,
-        `## codex\nworker: ${model}@high\n## claude-code\nreviewer: opus@high\n`,
-      );
-    name("gpt-5.4");
-    write(path.join(pstack, "runtime.toml"), "spawn_overrides = true\n");
-    const codex = signedOutCodex(d.home, {
+/** A device whose setup names agent seats, and whose account offers only gpt-5.3-codex. */
+const deviceWithSeats = () => {
+  const d = device();
+  const pstack = path.join(d.privateRoot, "..", "config", "pstack");
+  write(path.join(pstack, "runtime.toml"), "spawn_overrides = true\n");
+  const resolveSpawnOverride = (value: boolean) =>
+    signedOutCodex(d.home, {
       "model/list": {
         data: [
           {
@@ -289,20 +282,70 @@ test.skipIf(process.platform === "win32")(
       "config/read": {
         config: {
           features: {
-            multi_agent_v2: { expose_spawn_agent_model_overrides: true },
+            multi_agent_v2: { expose_spawn_agent_model_overrides: value },
           },
         },
       },
     });
-    const hosts = { CODEX_CLI: codex, CLAUDE_CLI: codex };
+  const codex = resolveSpawnOverride(true);
+  return {
+    ...d,
+    resolveSpawnOverride,
+    hosts: { CODEX_CLI: codex, CLAUDE_CLI: codex },
+    models: path.join(pstack, "models.md"),
+    installed: path.join(d.home, ".config", "pstack", "models.md"),
+  };
+};
+const seats = (worker: string, reviewer = "opus") =>
+  `## codex\nworker: ${worker}@high\n## claude-code\nreviewer: ${reviewer}@high\n`;
+
+test.skipIf(process.platform === "win32")(
+  "a fault of the setup stops a sync, both in the release and in what is installed",
+  () => {
+    const d = deviceWithSeats();
+    const { hosts } = d;
+    const wrong = "Unconfirmed Claude alias for claude-code/reviewer: opuss";
+    const right = seats("gpt-5.3-codex");
+    write(d.models, right);
+    expect(d.run(["--apply"], hosts).code).toBe(0);
+    write(d.models, seats("gpt-5.3-codex", "opuss"));
+    const applied = d.run(["--apply"], hosts);
+    expect(applied.code).toBe(3);
+    expect(applied.stderr).toContain(wrong);
+    expect(fs.readFileSync(d.installed, "utf8")).toBe(right);
+
+    write(d.models, right);
+    d.resolveSpawnOverride(false);
+    const unresolved =
+      "Codex did not resolve the requested spawn override setting";
+    const checked = d.run(["--check"], hosts);
+    expect(checked.code).toBe(3);
+    expect(checked.stdout).toContain(unresolved);
+    expect(checked.stdout).toContain("blocking issues: 1;");
+    const candidate = d.run(["--candidate"], hosts);
+    expect(candidate.code).toBe(3);
+    expect(candidate.stderr).toContain(`Sync stopped: ${unresolved}`);
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
+  "sync installs a models file whose model this account lacks, and a candidate stops only when it edits that file",
+  () => {
+    const d = deviceWithSeats();
+    const { hosts, models } = d;
+    const name = (model: string) => write(models, seats(model));
+    name("gpt-5.4");
     const ending = path.join(d.home, "ending.json");
+    const neverInstalled = d.run(["--candidate"], hosts);
+    expect(neverInstalled.code).toBe(3);
+    expect(neverInstalled.stderr).toContain(
+      "Sync stopped: Missing Codex model for codex/worker: gpt-5.4@high",
+    );
     d.run(["--apply", "--ending", ending], hosts);
-    expect(
-      fs.readFileSync(
-        path.join(d.home, ".config", "pstack", "models.md"),
-        "utf8",
-      ),
-    ).toBe(fs.readFileSync(models, "utf8"));
+    expect(fs.readFileSync(d.installed, "utf8")).toBe(
+      fs.readFileSync(models, "utf8"),
+    );
     const recorded = fs.readFileSync(ending, "utf8");
     expect(JSON.parse(recorded)).toMatchObject({
       status: 0,
