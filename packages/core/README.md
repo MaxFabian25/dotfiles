@@ -46,6 +46,11 @@ which a session loses its folder:
 - **On Codex, the plugin's locked version changes,** even if only in the part after `+`. The native `codex plugin add`
   that the sync runs first then removes the plugin's other version folders.
 - **Codex refreshes the plugin from its catalog,** as [The personal Codex catalog](#the-personal-codex-catalog) describes.
+- **On Claude Code, the session reloads its plugins,** with `/reload-plugins` or because its app asks for it. Claude Code
+  then skips the folder that the sync wrote and loads the upstream version folder, without the overlay. That folder can
+  hold an earlier commit of the same version. If it is missing, Claude Code copies it from the marketplace again. A
+  plugin without an overlay moves to its installed release instead. A plugin of `codex-aligned` comes back whole,
+  because its overlay is part of the build that the marketplace names.
 - **The session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to its backup.
 - **Someone edited the folder that the app loads,** on Codex or Claude Code. An apply moves that folder to its backup, as
   [Inspect a device](../../README.md#inspect-a-device) says.
@@ -114,8 +119,8 @@ whose hooks are `trusted` blocks the sync until its hooks are approved in each h
 Claude's root `.in_use` leases and `.orphaned_at` timestamp are native cache state, not plugin content,
 and a sync leaves both unread, since Claude Code writes them while it runs. This distinction applies only to
 installed Claude plugins. Other unknown entries and links still block reconciliation. A running Claude
-session holds back no change, since the sync leaves the folder it runs from as it is. Source builds and staged
-replacements remain strict raw trees.
+session holds back no change, also in the cases where it [loses its folder](#copied-installations). Source builds and
+staged replacements remain strict raw trees.
 
 Python writes a `__pycache__` folder beside any module it imports. Comparisons of installed, accepted
 and staged trees leave out these folders and the regular files in them, as the tree digests do, so a
