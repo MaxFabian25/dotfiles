@@ -350,10 +350,12 @@ change the pull's exit code.
   `~/.config/mise/config.toml`, with both versions and both paths. The pull starts the account's login shell once, takes
   its `PATH`, and asks a program for its version only where the path alone doesn't settle it. An order that only
   interactive startup files set stays unseen.
-- **`Docker runs …`** and **`Docker's plugin … leads to …`** say the same about the plugins in `~/.docker/cli-plugins` and
+- **`Docker runs …`** says the same about the copy of a plugin that Docker takes first, and
+  **`Docker's plugin … leads to …`** names a link whose target is gone. The pull looks in `~/.docker/cli-plugins` and
   in the folders that `cliPluginsExtraDirs` in `~/.docker/config.json` names. Link a plugin to mise's shim, which follows
   the chosen version.
-- **`Git reads ~/.gitconfig after …`** appears when that file exists beside `~/.config/git/config`.
+- **`Git reads ~/.gitconfig after …`** appears when that file exists beside `~/.config/git/config`, and says how to move its
+  settings.
 - **`Chosen versions not checked`** gives the reason, such as a login shell that didn't finish within 20 seconds.
 
 When another copy comes first on purpose, turn mise's copy off on that device. Pulls never write this file:

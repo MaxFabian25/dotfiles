@@ -597,7 +597,7 @@ export const warnAboutShadowed = Effect.fn("warnAboutShadowed")(function* (
   }
   if (programs.length > 0) {
     yield* options.say.err(
-      "Dotfiles pull: the programs above were left as they are. Remove or update the copy that comes first, or put mise's folders ahead of it on PATH. If it comes first on purpose, add its tool to disable_tools under [settings] in ~/.config/mise/config.local.toml",
+      "Dotfiles pull: the programs above were left as they are. Remove or update the copy that comes first, or put mise's folders ahead of it on PATH. Link a Docker plugin to its shim in ~/.local/share/mise/shims, which follows the chosen version. If a copy comes first on purpose, add its tool to disable_tools under [settings] in ~/.config/mise/config.local.toml",
     );
   }
   return {

@@ -24,7 +24,8 @@ const TOOLS_SECONDS = 90;
 const SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /** Printed before the environment, because a startup file can print lines of its own. */
 const MARK = "dotfiles-login-environment";
-/** This check only reads, but a mise shim and a rustup program would install a missing version. */
+/** This check only reads, but a mise shim or a rustup program that it or a startup file runs would install a missing
+ * version. */
 const NO_INSTALL = { MISE_AUTO_INSTALL: "false", RUSTUP_AUTO_INSTALL: "0" };
 
 export interface ShadowCheckOptions {
@@ -34,6 +35,7 @@ export interface ShadowCheckOptions {
   /** The account's login shell, unless a test names another. */
   readonly loginShell?: string | undefined;
   readonly loginShellTimeoutSeconds?: number | undefined;
+  readonly toolsTimeoutSeconds?: number | undefined;
 }
 
 interface ToolReport {
@@ -95,6 +97,14 @@ function namesIn(folder: string): ReadonlyArray<string> {
   }
 }
 
+function identical(a: string, b: string): boolean {
+  try {
+    return fs.readFileSync(a).equals(fs.readFileSync(b));
+  } catch {
+    return false;
+  }
+}
+
 const run = (
   what: string,
   cmd: ReadonlyArray<string>,
@@ -106,7 +116,7 @@ const run = (
     Effect.catchTags({
       TreeTimeoutError: () =>
         new ShadowCheckError({
-          message: `${what} did not finish within ${String(timeoutSeconds)} seconds`,
+          message: `${what} did not finish within ${String(timeoutSeconds)} seconds, or a program that it left in the background still held its output`,
         }),
       TreeSpawnError: (error) =>
         new ShadowCheckError({
@@ -123,7 +133,7 @@ function shadowedGitConfig(home: string): ReadonlyArray<string> {
     fs.existsSync(managed) &&
     realPath(first) !== realPath(managed)
     ? [
-        `Git reads ${first} after ${managed}, so its settings win, and git config --global writes there. Move the settings you want to keep into ${managed}, then delete ${first}`,
+        `Git reads ${first} after ${managed}, so its settings win, and git config --global writes there. Move the settings you want to keep to the end of ${managed}, so that they still win. Change relative include paths among them, because Git reads those from the file's own folder. Then delete ${first}`,
       ]
     : [];
 }
@@ -172,7 +182,7 @@ const miseEnvironment = Effect.fnUntraced(function* (
     "mise env",
     [mise, "--cd", home, "env", "--json"],
     home,
-    { ...base, ...NO_INSTALL },
+    base,
     MISE_SECONDS,
   );
   const decoded = decodeMiseEnv(text(result.stdout));
@@ -242,13 +252,19 @@ const versionOf = Effect.fnUntraced(function* (
     file,
     [file, name === "go" ? "version" : "--version"],
     home,
+    // A startup file can have set these again.
     { ...env, ...NO_INSTALL },
     VERSION_SECONDS,
   ).pipe(Effect.option);
-  return Option.isSome(result) && result.value.exitCode === 0
-    ? (/\d+(?:\.\d+)+(?:[-+][\w.+-]+)?/u.exec(text(result.value.stdout))?.[0] ??
-        null)
-    : null;
+  if (Option.isNone(result) || result.value.exitCode !== 0) {
+    return null;
+  }
+  const { stdout, stderr } = result.value;
+  return (
+    /\d+(?:\.\d+)+(?:[-+][\w.+-]+)?/u.exec(
+      `${text(stdout)}\n${text(stderr)}`,
+    )?.[0] ?? null
+  );
 });
 
 const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
@@ -262,6 +278,7 @@ const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
     SHELL: loginShell,
     TERM: "dumb",
     PATH: SYSTEM_PATH,
+    ...NO_INSTALL,
   };
   const login = yield* loginEnvironment(options, base, loginShell);
   const find = (name: string, env: Env) =>
@@ -272,7 +289,8 @@ const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
   }
   const miseEnv = yield* miseEnvironment(mise, home, base);
   const chosenByName = chosenPrograms(miseEnv["PATH"] ?? "");
-  const { folders, unchecked } = yield* dockerPluginFolders(home);
+  const docker = yield* dockerPluginFolders(home);
+  const unchecked: Array<string> = [...docker.unchecked];
   const programs: Array<string> = [];
   const copies: Array<Copy> = [];
   for (const [name, { file: chosen, offers }] of chosenByName) {
@@ -296,7 +314,9 @@ const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
       copies.push(copy);
     }
   }
-  for (const folder of folders) {
+  // Docker takes the first working copy of a plugin, so a later one is unused.
+  const taken = new Set<string>();
+  for (const folder of docker.folders) {
     for (const name of namesIn(folder)) {
       const chosen = chosenByName.get(name)?.file;
       const runs = path.join(folder, name);
@@ -304,11 +324,25 @@ const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
         continue;
       }
       if (!fs.existsSync(runs)) {
-        programs.push(
-          `Docker's plugin ${runs} leads to ${fs.readlinkSync(runs)}, which is gone. The chosen copy is ${chosen}`,
+        yield* Effect.try({
+          try: () => fs.readlinkSync(runs),
+          catch: (error) =>
+            new ShadowCheckError({ message: osErrorText(error) }),
+        }).pipe(
+          Effect.match({
+            onSuccess: (target) =>
+              programs.push(
+                `Docker's plugin ${runs} leads to ${target}, which is gone. The chosen copy is ${chosen}`,
+              ),
+            onFailure: ({ message }) =>
+              unchecked.push(`Docker's plugin ${runs}: ${message}`),
+          }),
         );
-      } else if (![realPath(mise), realPath(chosen)].includes(realPath(runs))) {
-        copies.push({ name, runs, chosen, by: "Docker" });
+      } else if (which(runs) !== null && !taken.has(name)) {
+        taken.add(name);
+        if (![realPath(mise), realPath(chosen)].includes(realPath(runs))) {
+          copies.push({ name, runs, chosen, by: "Docker" });
+        }
       }
     }
   }
@@ -338,7 +372,9 @@ const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
       ({ runs, chosen }) => runs !== null && chosen !== null,
     );
     const different = (readable.length > 0 ? readable : group).filter(
-      ({ runs, chosen }) => runs === null || runs !== chosen,
+      ({ copy, runs, chosen }) =>
+        runs !== chosen ||
+        (runs === null && !identical(copy.runs, copy.chosen)),
     );
     const lead =
       different.find(
@@ -375,14 +411,19 @@ export const findShadowed = Effect.fn("findShadowed")(function* (
     programs: [],
     unchecked: [reason],
   });
+  const seconds = options.toolsTimeoutSeconds ?? TOOLS_SECONDS;
   const tools = yield* checkTools(options).pipe(
-    Effect.timeoutOption(TOOLS_SECONDS * 1000),
+    Effect.timeoutOption(seconds * 1000),
     Effect.map(
       Option.getOrElse(() =>
-        notChecked(`it took more than ${String(TOOLS_SECONDS)} seconds`),
+        notChecked(`it took more than ${String(seconds)} seconds`),
       ),
     ),
     Effect.catch((error) => Effect.succeed(notChecked(error.message))),
+    // A fault of the check itself must not stop the update.
+    Effect.catchDefect((defect) =>
+      Effect.succeed(notChecked(osErrorText(defect))),
+    ),
   );
   return { settings, ...tools };
 });

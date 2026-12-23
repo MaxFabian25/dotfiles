@@ -185,6 +185,62 @@ describe.skipIf(process.platform === "win32")("programs", () => {
     ]);
   });
 
+  test("copies that name no version raise nothing when they are the same file, and stderr counts", async () => {
+    const device = new Device();
+    for (const folder of ["chosen", "copy"]) {
+      device.script(`${folder}/demo-gofmt`, "exit 2");
+    }
+    device.chose(["chosen"]);
+    device.login(["copy"]);
+    expect(await device.find()).toEqual(NONE);
+    device.script("chosen/demo-gofmt", "echo demo 1.27.5 >&2");
+    device.script("copy/demo-gofmt", "echo demo 1.26.0 >&2");
+    expect((await device.find()).programs).toEqual([
+      expect.stringMatching(/demo-gofmt 1\.26\.0 .* is 1\.27\.5 at/u),
+    ]);
+  });
+
+  test("neither the startup files nor a program that is asked for its version may install anything", async () => {
+    const device = olderUv();
+    const heard = 'echo "$MISE_AUTO_INSTALL $RUSTUP_AUTO_INSTALL"';
+    device.script("old/demo-uv", `${heard} > "$HOME/asked"; echo 0.13.6`);
+    device.login(
+      ["old"],
+      `${heard} > "$HOME/started"; unset MISE_AUTO_INSTALL RUSTUP_AUTO_INSTALL`,
+    );
+    expect((await device.find()).programs).toHaveLength(1);
+    for (const file of ["started", "asked"]) {
+      expect(fs.readFileSync(device.at(file), "utf8")).toBe("false 0\n");
+    }
+  });
+
+  test("of two copies of a Docker plugin only the first working one is Docker's", async () => {
+    const device = new Device();
+    const chosen = device.script("chosen/docker-compose", "echo v5.8.1");
+    device.chose(["chosen"]);
+    device.login(["chosen"]);
+    device.write(
+      ".docker/config.json",
+      JSON.stringify({ cliPluginsExtraDirs: [device.at("extra")] }),
+    );
+    const own = ".docker/cli-plugins/docker-compose";
+    device.script(own, "echo v5.5.1");
+    device.link("extra/docker-compose", chosen);
+    expect(await device.find()).toEqual(NONE);
+    fs.rmSync(device.at("extra/docker-compose"));
+    device.write("extra/docker-compose", "not a program");
+    expect((await device.find()).programs).toEqual([
+      expect.stringContaining(`docker-compose 5.5.1 from ${device.at(own)}`),
+    ]);
+    fs.rmSync(device.at("extra/docker-compose"));
+    device.script("extra/docker-compose", "echo v5.3.1");
+    fs.rmSync(device.at(own));
+    fs.symlinkSync(chosen, device.at(own));
+    expect((await device.find()).programs).toEqual([
+      expect.stringContaining("docker-compose 5.3.1 from"),
+    ]);
+  });
+
   test("Docker's plugin links are followed in both folders, and one that leads nowhere is named", async () => {
     const device = new Device();
     const chosen = device.script(
@@ -255,12 +311,56 @@ describe.skipIf(process.platform === "win32")("the login shell", () => {
     device.login(["old"], "sleep 600");
     expect(await device.find({ loginShellTimeoutSeconds: 1 })).toEqual({
       ...NONE,
-      unchecked: ["the login shell /bin/sh did not finish within 1 seconds"],
+      unchecked: [
+        "the login shell /bin/sh did not finish within 1 seconds, or a program that it left in the background still held its output",
+      ],
     });
     const missing = device.at("no-shell");
     expect((await device.find({ loginShell: missing })).unchecked).toEqual([
       expect.stringContaining(`the login shell ${missing} did not start: `),
     ]);
+  });
+
+  test("the whole check has a limit of its own", async () => {
+    const device = olderUv();
+    device.login(["old"]);
+    device.script("old/demo-uv", "sleep 600");
+    expect(await device.find({ toolsTimeoutSeconds: 1 })).toEqual({
+      ...NONE,
+      unchecked: ["it took more than 1 seconds"],
+    });
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a plugin folder that can't be entered is named",
+    async () => {
+      const device = olderUv();
+      device.login([UV]);
+      device.script(".docker/cli-plugins/demo-uv", "echo 0.14.0");
+      const folder = device.at(".docker/cli-plugins");
+      fs.chmodSync(folder, 0o444);
+      try {
+        expect((await device.find()).unchecked).toEqual([
+          expect.stringMatching(/^Docker's plugin .*Permission denied/u),
+        ]);
+      } finally {
+        fs.chmodSync(folder, 0o755);
+      }
+    },
+  );
+
+  test("a fault of the check itself is a reason, not a crash", async () => {
+    const device = olderUv();
+    device.login(["old"]);
+    fs.rmSync(device.at("bin/mise"));
+    device.write(".profile", `PATH='${device.at("system")}'; export PATH\n`);
+    device.link("system/env", fs.realpathSync("/usr/bin/env"));
+    const env = {
+      get PATH(): string {
+        throw new Error("planted fault");
+      },
+    };
+    expect((await device.find({ env })).unchecked).toEqual(["planted fault"]);
   });
 
   test("a mise that fails or isn't installed is named", async () => {
@@ -290,11 +390,13 @@ describe("~/.gitconfig", () => {
     expect(await device.find()).toEqual({
       ...NONE,
       settings: [
-        `Git reads ${first} after ${managed}, so its settings win, and git config --global writes there. Move the settings you want to keep into ${managed}, then delete ${first}`,
+        `Git reads ${first} after ${managed}, so its settings win, and git config --global writes there. Move the settings you want to keep to the end of ${managed}, so that they still win. Change relative include paths among them, because Git reads those from the file's own folder. Then delete ${first}`,
       ],
     });
     expect(fs.readFileSync(first, "utf8")).toBe("");
     fs.rmSync(first);
+    expect(await device.find()).toEqual(NONE);
+    fs.symlinkSync(managed, first);
     expect(await device.find()).toEqual(NONE);
   });
 });
