@@ -47,9 +47,10 @@ which a session loses its folder:
   that the sync runs first then removes the plugin's other version folders.
 - **Codex refreshes the plugin from its catalog,** as [The personal Codex catalog](#the-personal-codex-catalog) describes.
 - **On Claude Code, the session reloads its plugins,** with `/reload-plugins` or because its app asks for it. Claude Code
-  then ignores `installPath` and loads the upstream version folder, without the overlay. That folder can hold an
-  earlier commit of the same version. If it is missing, Claude Code copies it from the marketplace again. A plugin of
-  `codex-aligned` comes back whole, because its overlay is part of the build that the marketplace names.
+  then skips the folder that the sync wrote and loads the upstream version folder, without the overlay. That folder can
+  hold an earlier commit of the same version. If it is missing, Claude Code copies it from the marketplace again. A
+  plugin without an overlay moves to its installed release instead. A plugin of `codex-aligned` comes back whole,
+  because its overlay is part of the build that the marketplace names.
 - **The session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to its backup.
 - **Someone edited the folder that the app loads,** on Codex or Claude Code. An apply moves that folder to its backup, as
   [Inspect a device](../../README.md#inspect-a-device) says.
