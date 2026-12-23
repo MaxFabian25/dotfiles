@@ -707,6 +707,18 @@ export class AcceptedInstallations {
       cacheVersion,
     );
     let current = install !== null ? install.root : destination;
+    const repository =
+      pkg.source !== null && EntrySource.$is("RepoSource")(pkg.source)
+        ? this.setup.repos[pkg.source.repo]
+        : undefined;
+    if (key.host === "claude" && install === null && repository) {
+      // Claude Code installs a plugin without a version into a folder named for the pinned commit.
+      const named = path.join(
+        path.dirname(destination),
+        repository.commit.slice(0, 12),
+      );
+      if (fs.existsSync(named)) current = named;
+    }
     const placement = packagePlacement(pkg, key.host);
     const chosen = placement?.installs.find(
       (i) => pluginId(pkg.name, i, key.host) === key.subject,
@@ -759,7 +771,6 @@ export class AcceptedInstallations {
       paths: devicePaths,
     };
     if (pkg.source !== null && EntrySource.$is("RepoSource")(pkg.source)) {
-      const repository = this.setup.repos[pkg.source.repo];
       if (repository === undefined) {
         throw new ReadError({ message: `'${pkg.source.repo}'` });
       }
@@ -1289,6 +1300,13 @@ export class AcceptedInstallations {
           return assessed(
             "local-edit",
             `The folder Claude Code runs it from, ${this.roots.tokens(artifact.loaded)}, differs from its locked release`,
+          );
+        }
+        // An uninstall by hand takes the plugin out of Claude Code's record and leaves its folder.
+        if (isClaudeCache(artifact) && artifact.native) {
+          return assessed(
+            "missing",
+            "Install the release, which Claude Code doesn't name as installed",
           );
         }
         return this.catalogStep(artifact, accepted);

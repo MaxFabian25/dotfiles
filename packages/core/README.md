@@ -66,12 +66,12 @@ build of `codex-aligned` that Claude Code runs a plugin from. An edited build in
 too, until a release brings a new build of that plugin. The sync then leaves the edited one in the checkout, without a
 copy or a notice.
 
-After an uninstall by hand, Claude Code's record names no folder. The sync then copies every version folder of the
-plugin that it can't account for, because `claude plugin install` can write into any of them. It leaves out a folder
-that holds a link, `.git` or `node_modules`, unless it is `<version>`, which blocks the sync.
+When Claude Code's record doesn't name the plugin, as after an uninstall by hand, the sync looks at the folder that
+`claude plugin install` writes into. That is `<version>`, or the first 12 digits of the pinned commit for a plugin without
+a version.
 
-Once the record names another folder, Claude Code deletes the old one about two weeks later, unless a session still uses
-it. An edit made there after the copy goes with it.
+Claude Code deletes a version folder about two weeks after its record stopped naming it, unless a session still uses it.
+An edit in such a folder goes with it, unless a sync copied the folder after that edit.
 
 Claude Code names the folder that it installs a release into, and the sync takes the name from Claude Code's record. It
 accepts the folder only beside the plugin's other version folders and only with the bytes of the reviewed release.
