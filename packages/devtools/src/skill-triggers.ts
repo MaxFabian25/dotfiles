@@ -5,7 +5,10 @@ import { isPlainRecord } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
 import { Effect, Option, Result, Schema, Stream } from "effect";
 import type { TriggerQuery } from "./codex-triggers.ts";
-import { TriggerQueryListSchema } from "./codex-triggers.ts";
+import {
+  TriggerQueryListSchema,
+  TriggerQuerySchema,
+} from "./codex-triggers.ts";
 import type { CliIo } from "./stream-lines.ts";
 import {
   childLines,
@@ -48,16 +51,33 @@ export interface SkillTriggerRow {
   readonly model: string;
   readonly tools: ReadonlyArray<string>;
   readonly skills: ReadonlyArray<string>;
-  readonly end: "result" | "limit";
+  readonly end?: "result" | "limit" | undefined;
   readonly text?: string | undefined;
   readonly triggered: boolean;
 }
 
+const SavedRowsSchema = Schema.Array(
+  Schema.Struct({
+    ...TriggerQuerySchema.fields,
+    run: Schema.Finite,
+    model: Schema.optionalKey(Schema.String),
+    tools: Schema.Array(Schema.String),
+    skills: Schema.Array(Schema.String),
+    end: Schema.optionalKey(Schema.Literals(["result", "limit"])),
+    error: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+    text: Schema.optionalKey(Schema.String),
+    triggered: Schema.Boolean,
+  }),
+);
+
+/** `_n` counts the runs that settled, as a hit or a miss. `_cut` counts the runs cut off before either. */
 export interface SkillTriggerSummary {
   readonly pos_hit: number;
   readonly pos_n: number;
+  readonly pos_cut: number;
   readonly neg_hit: number;
   readonly neg_n: number;
+  readonly neg_cut: number;
 }
 
 export interface SkillTriggerMeasurement {
@@ -79,7 +99,9 @@ export interface SkillTriggerRunOptions {
 }
 
 export interface MeasureSkillTriggersOptions extends SkillTriggerRunOptions {
+  /** The prompts, or with `rerunCutOff` the results of an earlier measurement. */
   readonly queriesPath: string;
+  readonly rerunCutOff?: boolean | undefined;
   readonly outPath: string;
   readonly runs?: number | undefined;
   readonly workers?: number | undefined;
@@ -140,6 +162,11 @@ class SessionLog {
   result: Readonly<Record<string, unknown>> | undefined;
   private currentTool: string | undefined;
   private partialJson = "";
+
+  /** Whether the session has made `maxTools` calls and named the skill if the last one loads a skill. */
+  reached(maxTools: number): boolean {
+    return this.tools.length >= maxTools && this.currentTool !== "Skill";
+  }
 
   add(line: string): void {
     const event = parseEvent(line);
@@ -249,7 +276,7 @@ export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(
           "Bash,Edit,Write,NotebookEdit",
           "--no-session-persistence",
           "--max-turns",
-          "6",
+          String(maxTools + 1),
           "--output-format",
           "stream-json",
           "--verbose",
@@ -269,7 +296,7 @@ export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(
         Effect.andThen(Effect.sleep(exitedWaitMs)),
       );
       const unsettled = () =>
-        log.result === undefined && log.tools.length < maxTools;
+        log.result === undefined && !log.reached(maxTools);
       const read = yield* childLines(proc).pipe(
         Stream.interruptWhen(ended),
         Stream.runForEachWhile((line) =>
@@ -317,64 +344,148 @@ export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(
   ),
 );
 
+const isUnknown = (settled: number, cutOff: number): boolean =>
+  settled === 0 && cutOff > 0;
+
+function formatCounts(hits: number, settled: number, cutOff: number): string {
+  return isUnknown(settled, cutOff)
+    ? `unknown, all ${String(cutOff)} cut off`
+    : `${String(hits)}/${String(settled)}, ${String(cutOff)} cut off`;
+}
+
 export function formatSkillTriggerSummary(
   measurement: SkillTriggerMeasurement,
 ): ReadonlyArray<string> {
   const lines = [`model: ${measurement.model}`];
-  for (const [target, counts] of Object.entries(measurement.summary)) {
+  const summaries = Object.entries(measurement.summary);
+  for (const [target, counts] of summaries) {
     lines.push(
-      `${target}: should-trigger ${String(counts.pos_hit)}/${String(counts.pos_n)}, near-miss false triggers ${String(counts.neg_hit)}/${String(counts.neg_n)}`,
+      `${target}: should-trigger ${formatCounts(counts.pos_hit, counts.pos_n, counts.pos_cut)}; near-miss false triggers ${formatCounts(counts.neg_hit, counts.neg_n, counts.neg_cut)}`,
+    );
+  }
+  if (summaries.some(([, counts]) => counts.pos_cut + counts.neg_cut > 0)) {
+    lines.push(
+      "A run is cut off when it reaches the tool or time limit before it uses the skill. It is neither a hit nor a miss, so no rate counts it.",
+    );
+    if (
+      summaries.some(
+        ([, counts]) =>
+          isUnknown(counts.pos_n, counts.pos_cut) ||
+          isUnknown(counts.neg_n, counts.neg_cut),
+      )
+    ) {
+      lines.push(
+        "Unknown means that every run was cut off, so this measurement doesn't show whether the skill triggers. Don't read it as 0.",
+      );
+    }
+    lines.push(
+      "To repeat only the cut-off runs, run this tool with --rerun-cut-off OUT.json NEW.json and a higher --max-tools.",
     );
   }
   return lines;
 }
 
+const isSettled = (row: Pick<SkillTriggerRow, "triggered" | "end">): boolean =>
+  row.triggered || row.end === "result";
+
+interface SkillTriggerJob {
+  readonly item: TriggerQuery;
+  readonly run: number;
+  readonly model: string;
+}
+
+const readInput = Effect.fnUntraced(function* <A>(
+  file: string,
+  what: string,
+  schema: Schema.Decoder<A>,
+) {
+  const rawJson: unknown = yield* Effect.try({
+    try: (): unknown => decodeJson(fs.readFileSync(file, "utf-8")),
+    catch: (error) =>
+      new SessionFailedError({
+        message: `Cannot read ${what} ${file}: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+  });
+  return yield* Schema.decodeUnknownEffect(schema, {
+    onExcessProperty: "error",
+  })(rawJson).pipe(
+    Effect.mapError(
+      (error) =>
+        new SessionFailedError({
+          message: `Invalid ${what} JSON: ${String(error)}`,
+        }),
+    ),
+  );
+});
+
+const planRuns = Effect.fnUntraced(function* (
+  options: MeasureSkillTriggersOptions,
+) {
+  const plan: Array<SkillTriggerRow | SkillTriggerJob> = [];
+  if (options.rerunCutOff === true) {
+    const saved = yield* readInput(
+      options.queriesPath,
+      "earlier results",
+      SavedRowsSchema,
+    );
+    for (const { target, query, should_trigger, error, ...rest } of saved) {
+      const item = { target, query, should_trigger };
+      // The tool ran every session on Opus before its rows named the model.
+      const model = rest.model ?? "opus";
+      plan.push(
+        isSettled(rest) && error !== true
+          ? { ...item, ...rest, model }
+          : { item, run: rest.run, model },
+      );
+    }
+    const models = new Set(plan.map((entry) => entry.model));
+    return { model: [...models].join(", "), plan };
+  }
+  const model = options.model ?? readSessionModel(options.homeDir);
+  for (const item of yield* readInput(
+    options.queriesPath,
+    "queries",
+    TriggerQueryListSchema,
+  )) {
+    for (let run = 0; run < (options.runs ?? 2); run += 1) {
+      plan.push({ item, run, model });
+    }
+  }
+  return { model, plan };
+});
+
 export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
   function* (options: MeasureSkillTriggersOptions) {
-    const runs = options.runs ?? 2;
     const workers = options.workers ?? 6;
     const permissionMode = options.permissionMode ?? "bypassPermissions";
-    const model = options.model ?? readSessionModel(options.homeDir);
-
-    const rawJson: unknown = yield* Effect.try({
-      try: (): unknown =>
-        decodeJson(fs.readFileSync(options.queriesPath, "utf-8")),
-      catch: (error) =>
-        new SessionFailedError({
-          message: `Cannot read queries ${options.queriesPath}: ${error instanceof Error ? error.message : String(error)}`,
-        }),
-    });
-    const items: ReadonlyArray<TriggerQuery> =
-      yield* Schema.decodeUnknownEffect(TriggerQueryListSchema, {
-        onExcessProperty: "error",
-      })(rawJson).pipe(
-        Effect.mapError(
-          (error) =>
-            new SessionFailedError({
-              message: `Invalid queries JSON: ${String(error)}`,
-            }),
-        ),
-      );
-
-    const jobs: Array<{ readonly item: TriggerQuery; readonly run: number }> =
-      [];
-    for (const item of items) {
-      for (let run = 0; run < runs; run += 1) {
-        jobs.push({ item, run });
-      }
-    }
+    const { model, plan } = yield* planRuns(options);
 
     const runner = options.runOne ?? runSkillTriggerOnce;
-    const results = yield* tempFolder("skill-triggers-").pipe(
+    const rows: ReadonlyArray<SkillTriggerRow> = yield* tempFolder(
+      "skill-triggers-",
+    ).pipe(
       Effect.flatMap((folder) =>
         Effect.forEach(
-          jobs,
-          (job) =>
-            runner(job.item.query, folder, {
-              ...options,
-              permissionMode,
-              model,
-            }).pipe(Effect.map((result) => ({ job, result }))),
+          plan,
+          (entry) =>
+            "item" in entry
+              ? runner(entry.item.query, folder, {
+                  ...options,
+                  permissionMode,
+                  model: entry.model,
+                }).pipe(
+                  Effect.map((result) => ({
+                    ...entry.item,
+                    run: entry.run,
+                    model: entry.model,
+                    ...result,
+                    triggered: matchesSkillTarget(
+                      entry.item.target,
+                      result.skills,
+                    ),
+                  })),
+                )
+              : Effect.succeed(entry),
           { concurrency: workers },
         ),
       ),
@@ -383,14 +494,6 @@ export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
         Effect.fail(new SessionFailedError({ message })),
       ),
     );
-
-    const rows: Array<SkillTriggerRow> = results.map(({ job, result }) => ({
-      ...job.item,
-      run: job.run,
-      model,
-      ...result,
-      triggered: matchesSkillTarget(job.item.target, result.skills),
-    }));
 
     yield* Effect.try({
       try: () => {
@@ -408,21 +511,23 @@ export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
 
     const summary: Record<
       string,
-      { pos_hit: number; pos_n: number; neg_hit: number; neg_n: number }
+      { -readonly [Key in keyof SkillTriggerSummary]: number }
     > = {};
     for (const row of rows) {
       const counts = (summary[row.target] ??= {
         pos_hit: 0,
         pos_n: 0,
+        pos_cut: 0,
         neg_hit: 0,
         neg_n: 0,
+        neg_cut: 0,
       });
-      if (row.should_trigger) {
-        counts.pos_n += 1;
-        counts.pos_hit += row.triggered ? 1 : 0;
+      const kind = row.should_trigger ? "pos" : "neg";
+      if (isSettled(row)) {
+        counts[`${kind}_n`] += 1;
+        counts[`${kind}_hit`] += row.triggered ? 1 : 0;
       } else {
-        counts.neg_n += 1;
-        counts.neg_hit += row.triggered ? 1 : 0;
+        counts[`${kind}_cut`] += 1;
       }
     }
 
@@ -437,16 +542,20 @@ export interface SkillTriggersCliArgs {
   readonly workers: number;
   readonly permissionMode: string;
   readonly model: string | undefined;
+  readonly maxTools: number | undefined;
+  readonly rerunCutOff: boolean;
 }
 
 export function parseSkillTriggersArgs(
   argv: ReadonlyArray<string>,
 ): SkillTriggersCliArgs | { readonly error: string } {
   const positionals: Array<string> = [];
-  let runs = 2;
+  let runs: number | undefined;
   let workers = 6;
   let permissionMode = "bypassPermissions";
   let model: string | undefined;
+  let maxTools: number | undefined;
+  let rerunCutOff = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -460,17 +569,23 @@ export function parseSkillTriggersArgs(
       }
       runs = Number.parseInt(raw, 10);
       i += 1;
-    } else if (arg === "--workers") {
+    } else if (arg === "--workers" || arg === "--max-tools") {
       const raw = argv[i + 1];
       if (
         raw === undefined ||
         !/^\d+$/u.test(raw) ||
         Number.parseInt(raw, 10) < 1
       ) {
-        return { error: "--workers requires a positive integer" };
+        return { error: `${arg} requires a positive integer` };
       }
-      workers = Number.parseInt(raw, 10);
+      if (arg === "--workers") {
+        workers = Number.parseInt(raw, 10);
+      } else {
+        maxTools = Number.parseInt(raw, 10);
+      }
       i += 1;
+    } else if (arg === "--rerun-cut-off") {
+      rerunCutOff = true;
     } else if (arg === "--permission-mode") {
       const raw = argv[i + 1];
       if (raw === undefined) {
@@ -501,16 +616,25 @@ export function parseSkillTriggersArgs(
   ) {
     return {
       error:
-        "usage: skill-triggers QUERIES.json OUT.json [--runs N] [--workers N] [--permission-mode MODE] [--model MODEL]",
+        "usage: skill-triggers QUERIES.json OUT.json [--runs N] [--model MODEL] [--max-tools N] [--workers N] [--permission-mode MODE]\n" +
+        "       skill-triggers --rerun-cut-off EARLIER_OUT.json OUT.json [--max-tools N] [--workers N] [--permission-mode MODE]",
+    };
+  }
+  if (rerunCutOff && (runs !== undefined || model !== undefined)) {
+    return {
+      error:
+        "--rerun-cut-off repeats the saved runs on their saved model, so it takes neither --runs nor --model",
     };
   }
   return {
     queriesPath,
     outPath,
-    runs,
+    runs: runs ?? 2,
     workers,
     permissionMode,
     model,
+    maxTools,
+    rerunCutOff,
   };
 }
 
@@ -533,6 +657,8 @@ export const runSkillTriggersCli = Effect.fn("runSkillTriggersCli")(function* (
       workers: parsed.workers,
       permissionMode: parsed.permissionMode,
       model: parsed.model ?? extraOptions.model,
+      maxTools: parsed.maxTools ?? extraOptions.maxTools,
+      rerunCutOff: parsed.rerunCutOff,
     }),
   );
   if (Result.isFailure(result)) {

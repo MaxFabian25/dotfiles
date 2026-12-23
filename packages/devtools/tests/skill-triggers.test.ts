@@ -7,11 +7,17 @@ import { decodeJson } from "@dotfiles/platform";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Fiber, Result } from "effect";
 import { TestClock } from "effect/testing";
-import type { CliIo, SkillTriggerRunResult } from "../src/index.ts";
+import type {
+  CliIo,
+  MeasureSkillTriggersOptions,
+  SkillTriggerRunResult,
+} from "../src/index.ts";
 import {
   SessionFailedError,
+  formatSkillTriggerSummary,
   matchesSkillTarget,
   measureSkillTriggers,
+  parseSkillTriggersArgs,
   readSessionModel,
   runSkillTriggerOnce,
   runSkillTriggersCli,
@@ -199,6 +205,28 @@ await new Promise((resolve) => setTimeout(resolve, 60000));
     });
   });
 
+  test("a skill loaded by the last call within the limit is recorded", async () => {
+    const skillCall = FAKE_SCRIPT.slice(
+      FAKE_SCRIPT.indexOf("stream({"),
+      FAKE_SCRIPT.indexOf("const mode"),
+    );
+    const result = await runWithStandIn(`
+const emit = (v: unknown) => process.stdout.write(JSON.stringify(v) + "\\n");
+const stream = (event: unknown) => emit({ type: "stream_event", event });
+for (let i = 0; i < 4; i += 1) {
+  stream({ type: "content_block_start", content_block: { type: "tool_use", name: "Read" } });
+  stream({ type: "content_block_stop" });
+}
+${skillCall}
+await new Promise((resolve) => setTimeout(resolve, 60000));
+`);
+    expect(result).toEqual({
+      tools: ["Read", "Read", "Read", "Read", "Skill"],
+      skills: ["prose:prose"],
+      end: "limit",
+    });
+  });
+
   test("an unanswered session at the time limit reports its last retry", async () => {
     const cases: ReadonlyArray<readonly [number | null, string, string]> = [
       [429, "rate_limit", "status 429: rate_limit"],
@@ -321,8 +349,10 @@ describe("readSessionModel and measureSkillTriggers", () => {
           expect(measurement.summary["prose"]).toEqual({
             pos_hit: 1,
             pos_n: 1,
+            pos_cut: 0,
             neg_hit: 1,
             neg_n: 2,
+            neg_cut: 0,
           });
           const rawRows: unknown = decodeJson(
             fs.readFileSync(outPath, "utf-8"),
@@ -409,4 +439,225 @@ describe("readSessionModel and measureSkillTriggers", () => {
         }
       }),
     ));
+});
+
+const FINISHED: SkillTriggerRunResult = {
+  tools: [],
+  skills: [],
+  end: "result",
+};
+const CUT_OFF: SkillTriggerRunResult = {
+  tools: ["Read"],
+  skills: [],
+  end: "limit",
+};
+const HIT_THEN_CUT_OFF: SkillTriggerRunResult = {
+  tools: ["Skill", "Read"],
+  skills: ["prose:prose"],
+  end: "limit",
+};
+
+async function measureInput(
+  input: unknown,
+  runOne: NonNullable<MeasureSkillTriggersOptions["runOne"]>,
+  options: Partial<MeasureSkillTriggersOptions> = {},
+) {
+  const dir = makeTempDir("skill-trig-cut-");
+  try {
+    const queriesPath = path.join(dir, "in.json");
+    const outPath = path.join(dir, "out.json");
+    fs.writeFileSync(queriesPath, JSON.stringify(input), "utf-8");
+    const measurement = await Effect.runPromise(
+      measureSkillTriggers({
+        queriesPath,
+        outPath,
+        runs: 1,
+        model: "m",
+        runOne,
+        ...options,
+      }),
+    );
+    const saved: unknown = decodeJson(fs.readFileSync(outPath, "utf-8"));
+    return { lines: formatSkillTriggerSummary(measurement), saved };
+  } finally {
+    removeTempDir(dir);
+  }
+}
+
+const REPEAT =
+  "To repeat only the cut-off runs, run this tool with --rerun-cut-off OUT.json NEW.json and a higher --max-tools.";
+const CUT_OFF_MEANS =
+  "A run is cut off when it reaches the tool or time limit before it uses the skill. It is neither a hit nor a miss, so no rate counts it.";
+
+describe("cut-off runs", () => {
+  const measureOutcomes = (
+    positive: ReadonlyArray<SkillTriggerRunResult>,
+    negative: ReadonlyArray<SkillTriggerRunResult>,
+  ) => {
+    const outcomes = [...positive, ...negative];
+    return measureInput(
+      outcomes.map((_, index) => ({
+        target: "prose",
+        query: String(index),
+        should_trigger: index < positive.length,
+      })),
+      (query) => Effect.succeed(outcomes[Number(query)] ?? FINISHED),
+    );
+  };
+
+  test("stand beside the rates, and a skill used before the cut is a hit", async () => {
+    const { lines } = await measureOutcomes(
+      [HIT_THEN_CUT_OFF, FINISHED, CUT_OFF, CUT_OFF],
+      [HIT_THEN_CUT_OFF, FINISHED, FINISHED, CUT_OFF],
+    );
+    expect(lines).toEqual([
+      "model: m",
+      "prose: should-trigger 1/2, 2 cut off; near-miss false triggers 1/3, 1 cut off",
+      CUT_OFF_MEANS,
+      REPEAT,
+    ]);
+  });
+
+  test("leave the rate unknown when no run settled", async () => {
+    const { lines } = await measureOutcomes([CUT_OFF, CUT_OFF], [CUT_OFF]);
+    expect(lines).toEqual([
+      "model: m",
+      "prose: should-trigger unknown, all 2 cut off; near-miss false triggers unknown, all 1 cut off",
+      CUT_OFF_MEANS,
+      "Unknown means that every run was cut off, so this measurement doesn't show whether the skill triggers. Don't read it as 0.",
+      REPEAT,
+    ]);
+  });
+
+  test("need no explanation when there are none", async () => {
+    const { lines } = await measureOutcomes([HIT_THEN_CUT_OFF, FINISHED], []);
+    expect(lines).toEqual([
+      "model: m",
+      "prose: should-trigger 1/2, 0 cut off; near-miss false triggers 0/0, 0 cut off",
+    ]);
+  });
+
+  test("are the only saved runs that a rerun repeats", async () => {
+    const row = (query: string, rest: object) => ({
+      target: "prose",
+      query,
+      should_trigger: true,
+      run: 1,
+      model: "saved-model",
+      triggered: false,
+      ...rest,
+    });
+    const { model: _model, ...withoutModel } = row("no end or model", {
+      tools: [],
+      skills: [],
+    });
+    const settled = [
+      row("miss", { ...FINISHED, text: "Done" }),
+      row("hit", { ...HIT_THEN_CUT_OFF, triggered: true }),
+      row("hit without end", { tools: [], skills: ["prose"], triggered: true }),
+    ];
+    const repeated: Array<string> = [];
+    const { lines, saved } = await measureInput(
+      [
+        row("cut off", CUT_OFF),
+        ...settled,
+        withoutModel,
+        row("failed", { ...FINISHED, error: true }),
+      ],
+      (query, _folder, options) => {
+        repeated.push(`${query} on ${String(options.model)}`);
+        return Effect.succeed(
+          query === "cut off" ? HIT_THEN_CUT_OFF : FINISHED,
+        );
+      },
+      { rerunCutOff: true, model: undefined },
+    );
+    expect(repeated.toSorted()).toEqual([
+      "cut off on saved-model",
+      "failed on saved-model",
+      "no end or model on opus",
+    ]);
+    expect(lines).toEqual([
+      "model: saved-model, opus",
+      "prose: should-trigger 3/6, 0 cut off; near-miss false triggers 0/0, 0 cut off",
+    ]);
+    expect(saved).toEqual([
+      row("cut off", { ...HIT_THEN_CUT_OFF, triggered: true }),
+      ...settled,
+      { ...withoutModel, ...FINISHED, model: "opus" },
+      row("failed", FINISHED),
+    ]);
+  });
+
+  test("get more tool calls and turns from --max-tools", async () => {
+    const dir = makeTempDir("skill-trig-cli-");
+    try {
+      const claudeCli = makeStandInClaude(
+        dir,
+        `
+const emit = (v: unknown) => process.stdout.write(JSON.stringify(v) + "\\n");
+for (let i = 0; i < 8; i += 1) {
+  emit({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "tool_use", name: "Read" } } });
+}
+emit({ type: "result", is_error: false, result: process.argv[process.argv.indexOf("--max-turns") + 1] });
+`,
+      );
+      const earlier = path.join(dir, "earlier.json");
+      const out = path.join(dir, "out.json");
+      const saved = {
+        target: "prose",
+        query: "Proofread this",
+        should_trigger: true,
+        run: 0,
+        model: "m",
+        ...CUT_OFF,
+        triggered: false,
+      };
+      fs.writeFileSync(earlier, JSON.stringify([saved]), "utf-8");
+      let printed = "";
+      const io: CliIo = {
+        stdout: (text) => {
+          printed += text;
+        },
+        stderr: (text) => {
+          printed += text;
+        },
+      };
+      const code = await Effect.runPromise(
+        runSkillTriggersCli(
+          ["--rerun-cut-off", earlier, out, "--max-tools", "9"],
+          io,
+          { claudeCli },
+        ),
+      );
+      expect(printed).toBe(
+        "model: m\nprose: should-trigger 0/1, 0 cut off; near-miss false triggers 0/0, 0 cut off\n",
+      );
+      expect(code).toBe(0);
+      expect(decodeJson(fs.readFileSync(out, "utf-8"))).toEqual([
+        {
+          ...saved,
+          tools: Array.from({ length: 8 }, () => "Read"),
+          end: "result",
+          text: "10",
+        },
+      ]);
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  test("a rerun refuses what the saved runs already settle", () => {
+    for (const extra of [
+      ["--runs", "3"],
+      ["--model", "m"],
+    ]) {
+      expect(
+        parseSkillTriggersArgs(["--rerun-cut-off", "a", "b", ...extra]),
+      ).toHaveProperty("error");
+    }
+    expect(parseSkillTriggersArgs(["a", "b", "--max-tools", "0"])).toEqual({
+      error: "--max-tools requires a positive integer",
+    });
+  });
 });

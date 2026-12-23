@@ -390,6 +390,14 @@ bun packages/devtools/src/skill-triggers.ts QUERIES.json OUT.json
 bun packages/devtools/src/codex-triggers.ts QUERIES.json OUT.json
 ```
 
+`skill-triggers.ts` counts a Claude Code run that reaches its tool or time limit before it uses the skill
+as cut off, apart from hits and misses. Repeat only those runs with a higher limit than the default of 5
+tool calls:
+
+```sh
+bun packages/devtools/src/skill-triggers.ts --rerun-cut-off OUT.json NEW.json --max-tools 10
+```
+
 On Linux, `bun packages/devtools/src/skill-draft.ts DRAFT_SKILL.md -- COMMAND` runs either tool with
 the draft in place of the installed copy and leaves the installed files unchanged. Add `--new` before
 `--` to test a skill that is not installed yet.
