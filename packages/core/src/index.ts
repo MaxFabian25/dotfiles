@@ -533,6 +533,7 @@ export {
 } from "./runtime-pin.ts";
 export type { RuntimePin } from "./runtime-pin.ts";
 export {
+  CUA_FILTERS,
   CUA_SWITCH,
   CuaMcpError,
   mcpLines,
