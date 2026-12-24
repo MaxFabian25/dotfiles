@@ -1,34 +1,23 @@
 [tools]
-# Keep this line before node. A mise shim runs the first tool in this table that offers a program, and node brings its own npm.
-# In a project whose own mise.toml pins node, a shim still runs that node's npm, because the project's tools come first.
-"npm:npm" = "12.2.3"
-go = "1.27.5"
+# npm and npx come with node, so no other tool here offers them.
 node = "26.15.1"
 python = "3.14.11"
-dotnet = "11.0.101"
 gh = "2.108.0"
 op = "2.44.0"
 jq = "1.8.2"
 rg = "16.0.0"
 fd = "10.5.2"
-fzf = "0.76.0"
-bat = "0.27.0"
-delta = "0.25.0"
-just = "1.60.0"
 actionlint = { version = "1.7.12", os = ["linux", "macos"] }
 gitleaks = "8.30.1"
 docker-cli = "29.10.2"
 docker-compose = "5.8.1"
-uv = "0.14.0"
 pnpm = "12.30.1"
 "npm:@openai/codex" = "0.181.0-alpha.6"
 "npm:agent-browser" = "0.45.1"
 opencode = "2.6.7"
 # bun does not read ~/.npmrc, so config/bun/bunfig.toml gives it the same one-day limit as minimumReleaseAge.
 bun = "1.5.0"
-"npm:ctx7" = "0.13.8"
 "npm:impeccable" = "4.13.20"
-"npm:pyright" = "1.1.414"
 "npm:typescript" = "7.1.2"
 # @effect/tsgo tracks npm:typescript (7.1.2); bump the pair together.
 "npm:@effect/tsgo" = "0.79.0"
@@ -37,21 +26,12 @@ bun = "1.5.0"
 # Windows runs the command in cmd. mise 2026.11.9 knows no {{ version }} here, so the command reads the variable.
 rust = { version = "1.100.1", postinstall = { run = "rustup default {% if os() == 'windows' %}%MISE_TOOL_VERSION%{% else %}$MISE_TOOL_VERSION{% endif %}", when = "always" } }
 shellcheck = "0.12.0"
-yq = "4.55.1"
-ruff = "0.17.8"
-duckdb = "2.0.1"
 restic = { version = "0.20.0", os = ["macos"] }
 age = { version = "1.4.0", os = ["macos"] }
 
 [env]
 # Activate the agent shell environment in non-interactive bash shells without touching interactive terminals or overriding caller BASH_ENV.
 BASH_ENV = "{% if env.BASH_ENV is defined %}{{ env.BASH_ENV }}{% else %}{{ config_root }}/.config/agent-env/bash-env{% endif %}"
-
-# Keep the selected npm ahead of Node's bundled npm, including after directory changes.
-# mise resolves an empty entry to config_root, the home folder here, so the else branch names a missing folder.
-[env._.path]
-path = ['{% if tools["npm:npm"] %}{{ tools["npm:npm"].path }}/node_modules/.bin{% else %}{{ config_root }}/.config/mise/npm-not-installed{% endif %}']
-tools = true
 
 [settings]
 # Switch Bun automatically to each repository's package.json packageManager pin when present.
