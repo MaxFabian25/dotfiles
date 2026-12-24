@@ -476,8 +476,12 @@ To run only the Bun test suite:
 bun run test
 ```
 
-To run one test file, start Bun in the repository root, for example `bun test packages/core/tests/test-scope.test.ts`.
-Each test then gets 60 seconds. Inside a package folder Bun doesn't find `bunfig.toml`, and a test gets only 5 seconds.
+To run one test file, start Bun in the repository root or in a package's folder, for example
+`bun test packages/core/tests/test-scope.test.ts`. On Windows, use `bun run test:paths FILE`. Each test gets 60 seconds.
+
+Tests run with an empty home folder and without your session's variables, so they can't change your files or see your
+keys. `packages/platform/testing/isolated-run.ts` starts the run that way, lists the variables that stay, and removes the
+folder afterwards. `bun test --parallel` needs that start too, so use `bun run test:paths` with files or folders.
 
 Use `packages/cli/src/index.ts` for setup commands and the standalone scripts shown above for skill
 checks. The `setup/` trees remain the source of configuration; lower-level modules implement it.

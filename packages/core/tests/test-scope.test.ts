@@ -209,12 +209,12 @@ test("a tracked link or a submodule requires the full suite", () => {
   });
 });
 
-test("the time limit that every test file preloads keeps every suite", () => {
+test.each([
+  "packages/platform/testing/default-timeout.ts",
+  "packages/platform/testing/isolated-run.ts",
+])("%s, which every test file preloads, keeps every suite", (preload) => {
   withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(
-      root,
-      "packages/platform/testing/default-timeout.ts",
-    );
+    const { repo, base, head } = merge(root, preload);
     expect(scope(repo, base, head).output).toBe("");
   });
 });
