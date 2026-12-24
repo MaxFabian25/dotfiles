@@ -16,6 +16,7 @@ import {
   Result,
   Schema,
 } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { bunScript, runScript, splitLines, Stdio } from "../../lib/cli.ts";
 import {
   flagValue,
@@ -153,6 +154,7 @@ export class ReadPageError extends Schema.TaggedError<
 const fail = (message: string) => Effect.fail(new ReadPageError({ message }));
 
 export type Json = Record<string, unknown>;
+type ToolArgs = { readonly [key: string]: Schema.Json };
 export type Env = Readonly<Record<string, string | undefined>>;
 
 export interface Completed {
@@ -340,7 +342,7 @@ export interface Driver {
   readonly uia: boolean; // cua-driver.exe on WSL drives Windows
   call: (
     tool: string,
-    args?: Json,
+    args?: ToolArgs,
   ) => Effect.Effect<Json, ReadPageError, ReadPageSystem>;
   // Chrome's windows without its popups. Windows reports a minimized window 20 high; it still reads.
   windows: (
@@ -349,7 +351,7 @@ export interface Driver {
   tree: (
     pid: number,
     window: number,
-    args?: Json,
+    args?: ToolArgs,
   ) => Effect.Effect<Json, ReadPageError, ReadPageSystem>;
 }
 
@@ -382,7 +384,7 @@ export const makeDriver = (
         const options =
           driver.socket === undefined ? [] : ["--socket", driver.socket];
         const result = yield* system.run([command, "call", ...options, tool], {
-          input: JSON.stringify({ session, ...args }),
+          input: jsonText({ session, ...args }),
           timeout: 180,
         });
         const parsed = parseJson(result.stdout, true);
@@ -1447,10 +1449,11 @@ export const close = (driver: Driver, pid: number, window: number) =>
         `window ${String(window)} has no button named Close; ask the user to close it`,
       );
     }
+    const token = field(button, "element_token");
     yield* driver.call("click", {
       pid,
       window_id: window,
-      element_token: field(button, "element_token"),
+      ...(Predicate.isString(token) ? { element_token: token } : {}),
     });
   });
 

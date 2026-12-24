@@ -256,7 +256,7 @@ export const runCodexAppServerRpc = async (options: {
   readonly codexHome?: string | undefined;
   readonly requests: ReadonlyArray<{
     readonly method: string;
-    readonly params: Readonly<Record<string, unknown>>;
+    readonly params: Schema.JsonObject;
   }>;
 }): Promise<ReadonlyArray<unknown>> => {
   const exit = await Effect.runPromiseExit(

@@ -77,12 +77,15 @@ test("jsonText's type refuses a value that may have no JSON text", () => {
   expect(texts).toHaveLength(16);
   // `any` can be all of these.
   type Any = ReturnType<typeof JSON.parse>;
+  type LooseTree =
+    string | number | boolean | null | LooseTree[] | { [key: string]: Any };
   type Fits<A> = [A] extends [PlainJson<A>] ? true : false;
-  const fits: [Fits<Any>, Fits<{ rows: Any }>, Fits<Any[]>, Fits<Row>] = [
-    false,
-    false,
-    false,
-    true,
-  ];
-  expect(fits).toEqual([false, false, false, true]);
+  const fits: [
+    Fits<Any>,
+    Fits<{ rows: Any }>,
+    Fits<Any[]>,
+    Fits<LooseTree>,
+    Fits<Row>,
+  ] = [false, false, false, false, true];
+  expect(fits).toEqual([false, false, false, false, true]);
 });

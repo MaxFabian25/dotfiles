@@ -8,6 +8,7 @@ import {
 } from "@dotfiles/core";
 import { HostInfo } from "@dotfiles/platform";
 import { Cause, Console, Effect } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { parseStandardOptions } from "../options.ts";
 import type { OptionSpec } from "../options.ts";
 import { BaseRuntimeLayer } from "../runtime.ts";
@@ -75,7 +76,7 @@ export const runClaims = Effect.fn("runClaims")(function* (
 
     if (sub === "status") {
       const active = yield* listActiveClaims(claimsDir);
-      yield* Console.log(JSON.stringify(active, null, 2));
+      yield* Console.log(jsonText(active, 2));
       return 0;
     }
     if (sub === "take") {
@@ -92,7 +93,7 @@ export const runClaims = Effect.fn("runClaims")(function* (
         hours,
         note,
       });
-      yield* Console.log(JSON.stringify(record, null, 2));
+      yield* Console.log(jsonText(record, 2));
       return 0;
     }
     if (sub === "release") {
@@ -101,7 +102,7 @@ export const runClaims = Effect.fn("runClaims")(function* (
         return 2;
       }
       const released = yield* releaseClaim(claimsDir, nameFlag, whoFlag);
-      yield* Console.log(JSON.stringify({ released }));
+      yield* Console.log(jsonText({ released }));
       return 0;
     }
     if (sub === "wait") {
@@ -119,7 +120,7 @@ export const runClaims = Effect.fn("runClaims")(function* (
         timeoutSeconds,
         pollIntervalMs,
       });
-      yield* Console.log(JSON.stringify(result, null, 2));
+      yield* Console.log(jsonText(result, 2));
       if (result.status === "timeout") {
         yield* Console.error(
           `Claim ${result.claim} is still held by ${result.holder.who} until ${result.holder.until}`,

@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Duration, Effect, Option, Result } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { bunScript, runScript, Stdio } from "../../lib/cli.ts";
 import { dumps, get, loads, parseInt, strip, tail } from "../../lib/py.ts";
 import { integer, parse, pick, text } from "../lib/session-argparse.ts";
@@ -281,7 +282,7 @@ export const main = (
       const started = yield* run(chrome, environment);
       if (Option.getOrElse(started.status, () => 1) !== 0) {
         return yield* Effect.fail(
-          `Command ${JSON.stringify(chrome)} returned non-zero exit status ${String(Option.getOrElse(started.status, () => 1))}.`,
+          `Command ${jsonText(chrome)} returned non-zero exit status ${String(Option.getOrElse(started.status, () => 1))}.`,
         );
       }
       const deadline = performance.now() + 30_000;

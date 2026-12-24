@@ -13,6 +13,7 @@ import {
   Stream,
 } from "effect";
 import { ChildProcess } from "effect/process";
+import { jsonText } from "./plain-json.ts";
 import { safeErrorLines, safeText } from "./error-lines.ts";
 
 export { HIDDEN, safeText } from "./error-lines.ts";
@@ -72,7 +73,7 @@ export class CodexGone extends Schema.TaggedError<
 /** One question to Codex, with the shape of its answer. An answer may hold more fields than the shape names. */
 export interface CodexRequest<Answer> {
   readonly method: string;
-  readonly params?: Readonly<Record<string, unknown>> | undefined;
+  readonly params?: Schema.JsonObject | undefined;
   readonly answer: Schema.ConstraintDecoder<Answer>;
 }
 
@@ -194,7 +195,7 @@ export const skillsList = (
 export const configUpsert = (edit: {
   readonly filePath: string;
   readonly keyPath: string;
-  readonly value: unknown;
+  readonly value: Schema.Json;
 }): CodexRequest<unknown> => ({
   method: "config/value/write",
   params: { ...edit, mergeStrategy: "upsert" },
@@ -369,8 +370,11 @@ export const codexSession = Effect.fn("codexSession")(function* (
       errorLines: why === "unreadable" ? [] : errorLines(),
     });
 
-  const send = (message: Readonly<Record<string, unknown>>) =>
-    Queue.offer(outbox, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  const send = (message: {
+    readonly id?: number;
+    readonly method: string;
+    readonly params?: Schema.JsonObject | undefined;
+  }) => Queue.offer(outbox, `${jsonText({ jsonrpc: "2.0", ...message })}\n`);
 
   let nextId = 0;
   const ask: Codex["ask"] = Effect.fnUntraced(function* ({
