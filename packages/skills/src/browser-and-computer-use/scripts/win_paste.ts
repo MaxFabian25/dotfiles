@@ -464,12 +464,7 @@ export const paste = (request: Request, using: Dependencies) =>
       // From here on every way out, expected or not, goes through the wait and the restore below.
       let failure: string | undefined;
       let wait = 0;
-      const keys = request.replace
-        ? [
-            ["ctrl", "a"],
-            ["ctrl", "v"],
-          ]
-        : [["ctrl", "v"]];
+      const keys = request.replace ? ["a", "v"] : ["v"]; // each with Ctrl
       const pasted = yield* Effect.exit(
         endable(
           Effect.gen(function* () {
@@ -487,9 +482,9 @@ export const paste = (request: Request, using: Dependencies) =>
             // driver brings the window forward for each combination and then puts the user's window back.
             const steps = [
               { tool: "click", args: { x: request.x, y: request.y } },
-              ...keys.map((combination) => ({
-                tool: "hotkey",
-                args: { keys: combination, delivery_mode: "foreground" },
+              ...keys.map((key) => ({
+                tool: "press_key",
+                args: { key, modifiers: ["ctrl"], delivery_mode: "foreground" },
               })),
             ];
             wait = Math.max(request.settle, using.unsureWait); // until the driver has answered, the steps may still be running
@@ -512,7 +507,7 @@ export const paste = (request: Request, using: Dependencies) =>
               });
             }
             yield* say(
-              `sent the click and ${keys.map((combination) => combination.join("+")).join(" then ")}`,
+              `sent the click and ${keys.map((key) => `ctrl+${key}`).join(" then ")}`,
             );
           }),
         ),

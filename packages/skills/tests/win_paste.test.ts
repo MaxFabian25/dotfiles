@@ -56,6 +56,8 @@ const refused = { error_code: "clipboard_unavailable", status: "unavailable", su
 const save = () => fs.writeFileSync(path.join(box, "state.json"), JSON.stringify(state));
 const now = () => Date.now() / 1000;
 const pause = (seconds) => Bun.sleepSync(seconds * 1000);
+// What a step of cua-driver 0.86.0's run_steps may name. That release dropped hotkey.
+const STEP_TOOLS = ["click", "drag", "press_key", "scroll", "set_value", "type_text"];
 
 if (state.due && now() >= state.due) {
   // a late paste that has landed by now
@@ -98,14 +100,16 @@ if (tool === "clipboard_read") {
     state.types = ["CF_UNICODETEXT", "CF_TEXT"];
     state.text = args.text;
   }
+} else if (tool === "run_steps" && args.steps.some((step) => !STEP_TOOLS.includes(step.tool))) {
+  reply = refused; // before the first step
 } else if (tool === "run_steps") {
   const steps = [];
   args.steps.forEach((step, index) => {
     const ok = !((has("fail-step") || has("fail-step-only")) && index === args.steps.length - 1);
-    const keys = JSON.stringify(step.args.keys);
-    if (ok && keys === '["ctrl","a"]') state.field = "";
-    if (keys === '["ctrl","v"]' && has("late")) state.due = now() + 1;
-    else if (ok && keys === '["ctrl","v"]') state.field += state.text ?? "";
+    const keys = step.tool === "press_key" ? [...(step.args.modifiers ?? []), step.args.key].join("+") : "";
+    if (ok && keys === "ctrl+a") state.field = "";
+    if (keys === "ctrl+v" && has("late")) state.due = now() + 1;
+    else if (ok && keys === "ctrl+v") state.field += state.text ?? "";
     steps.push({ index, ok, tool: step.tool });
   });
   if (has("user-copies")) Object.assign(state, { types: ["CF_UNICODETEXT"], text: "NEWER" });
@@ -479,8 +483,8 @@ describe.skipIf(process.platform === "win32")(
       expect(batch["steps"]).toEqual([
         { tool: "click", args: { x: 40, y: 50 } },
         {
-          tool: "hotkey",
-          args: { keys: ["ctrl", "v"], delivery_mode: "foreground" },
+          tool: "press_key",
+          args: { key: "v", modifiers: ["ctrl"], delivery_mode: "foreground" },
         },
       ]);
       expect([read["session"], read["include_accessibility_tree"]]).toEqual([
@@ -496,11 +500,19 @@ describe.skipIf(process.platform === "win32")(
       expect(
         Array.isArray(steps)
           ? steps.map(
-              (step: { readonly args: { readonly keys?: unknown } }) =>
-                step.args.keys,
+              (step: {
+                readonly args: {
+                  readonly key?: unknown;
+                  readonly modifiers?: unknown;
+                };
+              }) => [step.args.modifiers, step.args.key],
             )
           : [],
-      ).toEqual([undefined, ["ctrl", "a"], ["ctrl", "v"]]);
+      ).toEqual([
+        [undefined, undefined],
+        [["ctrl"], "a"],
+        [["ctrl"], "v"],
+      ]);
     });
 
     test("a clipboard that holds more than plain text is left alone", async () => {
