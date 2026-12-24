@@ -1,24 +1,42 @@
-# Tells the PowerPoint that a job started from every other one. measure.ps1 loads these functions to count and to
-# record it, and powerpoint.mjs runs this script with -End after a job without a result.
+# Tells the PowerPoint that a job started from every other one, and is the one place that decides whether it may be
+# stopped. measure.ps1 loads the functions to count and to record it. powerpoint.mjs runs this script with -End after
+# each job that recorded one. Nothing here calls Quit(), because that also closes a window that the user opened in the
+# same process. PowerPoint ends by itself once its last deck is closed and each script that held it has ended normally.
+#
+# -End prints what became of the job's PowerPoint: ended, stopped, running (it outlived the stop), or why it was left:
+# window, second (another POWERPNT process), decks, unread (Windows or PowerPoint gave no usable answer) or unknown (the
+# job recorded none). "deck" after that says that the job's deck may still be open in it, and "silent" that it was
+# stopped without an answer about its decks.
 param([string]$End)
 
 if (-not ('PptCom.Win' -as [type])) {
-  Add-Type -Namespace PptCom -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace PptCom {
+  public static class Win {
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    public static object Attach() { return Marshal.GetActiveObject("PowerPoint.Application"); }
+  }
+}
+'@
 }
 
-# How many POWERPNT processes run, or $null when Windows gave no process list twice. A real list holds this PowerShell.
-function Measure-PowerPoint {
+# How long PowerPoint gets to answer, and to end by itself, in milliseconds.
+$Patience = 20000
+$Grace = 5000
+
+# Windows' process list, asked for once more when it is empty. A real list holds this PowerShell.
+function Get-Processes {
   foreach ($ask in 1, 2) {
     $all = @(Get-Process -ErrorAction SilentlyContinue)
-    if (@($all | ForEach-Object { $_.Id }) -contains $PID) { return @($all | Where-Object { $_.ProcessName -eq 'POWERPNT' }).Count }
+    if (@($all | ForEach-Object { $_.Id }) -contains $PID) { return $all }
   }
-  return $null
+  throw 'Windows gave no process list twice'
 }
 
-function Get-WindowProcess($window) { $id = [uint32]0; [void][PptCom.Win]::GetWindowThreadProcessId([IntPtr]$window, [ref]$id); [int]$id }
-
-# Whether a process shows a window. The window of a hidden PowerPoint doesn't count.
-function Test-Window([int]$id) { [int64](Get-Process -Id $id -ErrorAction SilentlyContinue).MainWindowHandle -ne 0 }
+# How many POWERPNT processes run, or $null when Windows gave no process list.
+function Measure-PowerPoint { try { @(Get-Processes | Where-Object { $_.ProcessName -eq 'POWERPNT' }).Count } catch { $null } }
 
 function Save-Record([string]$dir, $record) { [IO.File]::WriteAllText((Join-Path $dir 'powerpoint.json'), ($record | ConvertTo-Json -Compress)) }
 
@@ -30,7 +48,8 @@ function New-Record($before) { @{ before = $before; shell = @{ pid = $PID; start
 # Adds the PowerPoint behind $app to the record, for a job that found none running.
 function Add-Own($record, $app) {
   try {
-    $process = Get-Process -Id (Get-WindowProcess $app.HWND) -ErrorAction Stop
+    $id = [uint32]0; [void][PptCom.Win]::GetWindowThreadProcessId([IntPtr]$app.HWND, [ref]$id)
+    $process = Get-Process -Id ([int]$id) -ErrorAction Stop
     if ($process.ProcessName -ne 'POWERPNT') { throw "its window belongs to $($process.ProcessName)" }
     $record.powerpoint = @{ pid = $process.Id; started = (Get-StartTicks $process) }
   } catch { $record.reason = $_.Exception.Message }
@@ -38,51 +57,82 @@ function Add-Own($record, $app) {
 
 # The recorded process, or nothing once it has ended, also when its ID belongs to another process by now.
 function Find-Recorded($recorded, [string]$name) {
-  $process = Get-Process -Id $recorded.pid -ErrorAction SilentlyContinue
-  if ($process -and $process.ProcessName -eq $name -and (Get-StartTicks $process) -eq $recorded.started) { $process }
+  Get-Processes | Where-Object { $_.Id -eq $recorded.pid -and $_.ProcessName -eq $name -and (Get-StartTicks $_) -eq $recorded.started }
 }
 
-# Closes the job's deck and quits a PowerPoint that it leaves without decks. Gives how many decks are left. Gives $null
-# when no deck was open, and when PowerPoint did not answer within 20 s, because a call to one that hangs never returns.
-# The object it attaches to has no window handle to compare, so the deck's path is what proves that it is the job's.
+# Closes the job's deck by its path and counts the decks that are left, those in Protected View too, which PowerPoint
+# keeps apart. It asks again while PowerPoint refuses. A call to a PowerPoint that is busy or hangs doesn't return, so
+# the call runs beside this script, and no answer in time counts as silent.
 function Close-OwnDeck([string]$dir) {
-  $shell = [PowerShell]::Create().AddScript({
-      param($folder)
-      $app = [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
-      $own = @($app.Presentations | Where-Object { $_.FullName -like "*\$folder\deck.pptx" })
-      $own | ForEach-Object { $_.Close() }
-      $left = $app.Presentations.Count
-      if ($own -and $left -eq 0) { $app.Quit() }
-      if ($own -or $left -gt 0) { $left }
-    }).AddArgument((Split-Path -Leaf $dir))
-  $asked = $shell.BeginInvoke()
-  if (-not $asked.AsyncWaitHandle.WaitOne(20000)) { return $null }
-  try { $shell.EndInvoke($asked) | Select-Object -First 1 } catch { $null }
+  $caller = [PowerShell]::Create().AddScript({
+      param($folder, $patience)
+      $until = [DateTime]::UtcNow.AddMilliseconds($patience)
+      while ($true) {
+        try {
+          $app = [PptCom.Win]::Attach()
+          foreach ($deck in @($app.Presentations)) { if ($deck.FullName -like "*\$folder\deck.pptx") { $deck.Close() } }
+          $deck = $null
+          $count = $app.Presentations.Count
+          $names = @($app.Presentations | ForEach-Object { $_.FullName })
+          $views = $app.ProtectedViewWindows.Count
+          if ($null -eq $count -or $null -eq $views -or $names.Count -ne $count -or $names -contains $null) { throw 'PowerPoint gave no list of its decks' }
+          $own = @($names | Where-Object { $_ -like "*\$folder\deck.pptx" }).Count
+          return @{ open = $own -gt 0; others = $count - $own + $views }
+        } catch {
+          $cause = $_.Exception.GetBaseException()
+          # 0x80010001 and 0x8001010A are PowerPoint's refusals while it is busy.
+          if ([DateTime]::UtcNow -ge $until) { return @{ open = $true; silent = $cause.HResult -in 0x80010001, 0x8001010A; unread = $true } }
+          Start-Sleep -Milliseconds 250
+        }
+      }
+    }).AddArgument((Split-Path -Leaf $dir)).AddArgument($Patience)
+  $asked = $caller.BeginInvoke()
+  if (-not $asked.AsyncWaitHandle.WaitOne($Patience + 2000)) { return @{ open = $true; silent = $true } }
+  $caller.EndInvoke($asked) | Select-Object -First 1
+  $caller.Dispose()
 }
 
-# Ends the job's PowerShell, which would go on with the deck, and then the recorded PowerPoint. Someone who opens
-# PowerPoint while the job runs gets a window in this same process, so a PowerPoint with a window stays, and so does
-# one that holds another deck.
+# Why the job's PowerPoint has to stay, or 'free' when it may be stopped. Someone who opens PowerPoint while the job
+# runs gets a window in the job's process, or, while that is busy, a second process that waits for it.
+function Get-Hold($record, $decks) {
+  try {
+    if (-not $record.powerpoint) { return 'unknown' }
+    $process = Find-Recorded $record.powerpoint 'POWERPNT'
+    if (-not $process) { return 'ended' }
+    if ($null -eq $process.MainWindowHandle) { return 'unread' }
+    if ([int64]$process.MainWindowHandle -ne 0) { return 'window' }
+    if (@(Get-Processes | Where-Object { $_.ProcessName -eq 'POWERPNT' }).Count -gt 1) { return 'second' }
+    if ($decks.others -gt 0) { return 'decks' }
+    if ($decks.unread -and -not $decks.silent) { return 'unread' }
+    'free'
+  } catch { 'unread' }
+}
+
 function Stop-Own([string]$dir) {
   $record = Get-Content -Raw -LiteralPath (Join-Path $dir 'powerpoint.json') | ConvertFrom-Json
   $shell = Find-Recorded $record.shell 'powershell'
-  if ($shell) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue; [void]$shell.WaitForExit(10000) }
-  if (-not $record.powerpoint) { return 'unknown' }
-  $process = Find-Recorded $record.powerpoint 'POWERPNT'
-  if (-not $process) { return 'gone' }
-  if (Test-Window $process.Id) { return 'window' }
-  $decks = Close-OwnDeck $dir
-  if ($decks -gt 0) { return 'decks' }
-  if ($null -ne $decks -and $process.WaitForExit(5000)) { return 'quit' }
-  $process = Find-Recorded $record.powerpoint 'POWERPNT'
-  if (-not $process) { return 'quit' }
-  if (Test-Window $process.Id) { return 'window' }
-  Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-  if ($process.WaitForExit(60000)) { 'stopped' } else { 'running' }
+  if ($shell) {
+    # Without its deck the job's script fails and ends normally. A PowerShell that is stopped keeps PowerPoint alive.
+    [void](Close-OwnDeck $dir)
+    if ($shell.Id -ne $PID -and -not $shell.WaitForExit($Grace)) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue; [void]$shell.WaitForExit($Grace) }
+  }
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+  $process = if ($record.powerpoint) { Find-Recorded $record.powerpoint 'POWERPNT' }
+  if ($process -and $process.WaitForExit($Grace)) { return 'ended' }
+  $decks = if ($process -or -not $record.powerpoint) { Close-OwnDeck $dir }
+  $state = Get-Hold $record $decks
+  if ($state -eq 'free') {
+    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+    $state = if ($process.WaitForExit(60000)) { 'stopped' } else { 'running' }
+  }
+  if ($decks.open -and $state -notin 'ended', 'stopped') { $state += ' deck' }
+  if ($decks.silent -and $state -eq 'stopped') { $state += ' silent' }
+  $state
 }
 
 if ($End) {
-  [Console]::Out.WriteLine((Stop-Own $End))
-  # A call that still waits for PowerPoint must not go on after this answer.
-  [Environment]::Exit(0)
+  [Console]::Out.WriteLine($(try { Stop-Own $End } catch { 'unread deck' }))
+  # A call that still waits for PowerPoint would keep this PowerShell open. The job's own PowerShell goes on.
+  $inJob = try { (Get-Content -Raw -LiteralPath (Join-Path $End 'powerpoint.json') | ConvertFrom-Json).shell.pid -eq $PID } catch { $false }
+  if (-not $inJob) { [Environment]::Exit(0) }
 }

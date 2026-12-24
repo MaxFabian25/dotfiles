@@ -215,11 +215,11 @@ test("a job past its limit has its own PowerPoint ended", async () => {
 
 test("a job without a deck.json has its own PowerPoint ended", async () => {
   const done = await powerpoint([deck], {
-    script: failing(OWN, { status: 0 }, { status: 0, stdout: "quit\r\n" }),
+    script: failing(OWN, { status: 0 }, { status: 0, stdout: "ended\r\n" }),
   });
   expect(done.status).toBe(1);
   expect(done.err).toBe(
-    `powerpoint.mjs: PowerPoint could not measure ${deck}: PowerShell printed no error\nThe job's PowerPoint (process 4242) has quit.\n`,
+    `powerpoint.mjs: PowerPoint could not measure ${deck}: PowerShell printed no error\nThe job's PowerPoint (process 4242) has ended.\n`,
   );
   expect(ends(done.calls)).toHaveLength(1);
   expect(done.kills).toEqual([]);
@@ -227,10 +227,13 @@ test("a job without a deck.json has its own PowerPoint ended", async () => {
 
 test("says when the job's PowerPoint was left, or its stop failed", async () => {
   for (const [answer, said] of [
-    [{ stdout: "gone" }, "(process 4242) had already ended."],
+    [{ stdout: "stopped silent" }, "It gave no answer about its decks"],
     [{ stdout: "running" }, "did not stop and is still running."],
     [{ stdout: "window" }, "was left running, because it shows a window"],
+    [{ stdout: "window deck" }, "\\deck.pptx, without a window."],
+    [{ stdout: "second" }, "because a second PowerPoint process"],
     [{ stdout: "decks" }, "was left running, because it holds another deck"],
+    [{ stdout: "unread" }, "Windows or PowerPoint did not say"],
     [
       { stderr: "no record" },
       "may be left, because its stop failed: no record",
@@ -261,6 +264,50 @@ test("where PowerPoint was or may have been open before the job, nothing is stop
       fake?.cleanup();
     }
   }
+});
+
+test("after a job that finished, only a PowerPoint that did not end by itself is reported", async () => {
+  for (const [answer, said] of [
+    ["ended", ""],
+    [
+      "window",
+      "powerpoint.mjs: The job's PowerPoint (process 4242) was left running, because it shows a window that may be the user's.\n",
+    ],
+  ] as const) {
+    const done = await powerpoint([deck], {
+      script: (script, work) =>
+        script.endsWith("\\own-powerpoint.ps1")
+          ? { status: 0, stdout: answer }
+          : measure({ "deck.json": DECK, "powerpoint.json": OWN })(
+              script,
+              work,
+            ),
+    });
+    expect(done.status).toBe(0);
+    expect(done.out).toContain("2 pages");
+    expect(done.err).toBe(said);
+    expect(ends(done.calls)).toHaveLength(1);
+    fake?.cleanup();
+  }
+});
+
+test("a job that finished in a PowerPoint that was open before ends nothing", async () => {
+  const done = await powerpoint([deck, "--allow-running"], {
+    script: measure({
+      "deck.json": DECK,
+      "powerpoint.json": `{"before":1,${SHELL}}`,
+    }),
+  });
+  expect(done.status).toBe(0);
+  expect(done.err).toBe("");
+  expect(ends(done.calls)).toEqual([]);
+});
+
+test("a negative limit counts as 0", async () => {
+  const done = await powerpoint([deck, "--job-timeout=-5"], {
+    script: measure({ "deck.json": DECK }),
+  });
+  expect(done.limits).toEqual([0]);
 });
 
 test("a PowerPoint whose process ID the job could not read is reported", async () => {

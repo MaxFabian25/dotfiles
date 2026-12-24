@@ -1,15 +1,47 @@
 # Runs measure.ps1 and own-powerpoint.ps1 against stand-ins for Windows' processes and for PowerPoint, and prints what
-# each case did as JSON. own-powerpoint.test.ts starts it. It touches no real process.
-param([string]$Scripts, [string]$Work)
+# each case did as JSON. own-powerpoint.test.ts starts it once for each part. It touches no real process.
+param([string]$Scripts, [string]$Work, [ValidateSet('end', 'measure')][string]$Part)
 $ErrorActionPreference = 'Stop'
 
-# The window handle of each stand-in is its process ID.
-Add-Type -TypeDefinition 'using System; namespace PptCom { public static class Win { public static uint GetWindowThreadProcessId(IntPtr h, out uint p) { p = (uint)h.ToInt64(); return 1; } } }'
+# PowerPoint as own-powerpoint.ps1 sees it. It is compiled, because Close-OwnDeck asks it beside the script.
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Threading;
+namespace PptCom {
+  public class Deck {
+    public string FullName;
+    public void Close() { if (Win.KeepsDeck) { throw new COMException("the deck stays"); } Win.Closed.Add(FullName.Split('\\')[1]); Win.Decks.Remove(this); }
+  }
+  public class Views { public object Count { get { return Win.Views; } } }
+  public class App {
+    public List<Deck> Presentations { get { return Win.Decks; } }
+    public Views ProtectedViewWindows { get { return new Views(); } }
+    public void Quit() { Win.Quits++; }
+  }
+  public static class Win {
+    public static List<Deck> Decks; public static List<string> Closed; public static object Views;
+    public static int Quits, Refusals, Code, BusyMs, WindowAfterMs; public static bool KeepsDeck; public static long Window;
+    public static void Reset(params string[] decks) {
+      Decks = new List<Deck>(); foreach (string d in decks) { Decks.Add(new Deck { FullName = d }); }
+      Closed = new List<string>(); Views = 0; Quits = 0; Refusals = 0; BusyMs = 0; WindowAfterMs = 0; KeepsDeck = false; Window = 0;
+    }
+    // The window handle of each stand-in is its process ID.
+    public static uint GetWindowThreadProcessId(IntPtr h, out uint p) { p = (uint)h.ToInt64(); return 1; }
+    public static object Attach() {
+      if (Refusals-- > 0) { throw new COMException("refused", Code); }
+      int busy = BusyMs; BusyMs = 0; Thread.Sleep(busy);
+      if (WindowAfterMs > 0) { Window = 77; }
+      return new App();
+    }
+  }
+}
+'@
 
 function New-Stand($id, $name, $second, $window = 0) {
   [pscustomobject]@{ Id = $id; ProcessName = $name; StartTime = [DateTime]::new(2026, 1, 1, 0, 0, $second, [DateTimeKind]::Utc); MainWindowHandle = $window } |
-    Add-Member -PassThru ScriptMethod WaitForExit { param($ms) $world.waited += $this.Id; -not ($world.processes | Where-Object Id -EQ $this.Id) }
+    Add-Member -PassThru ScriptMethod WaitForExit { param($ms) if ($this.Id -in $world.ends) { Remove-Stand $this.Id }; -not ($world.processes | Where-Object Id -EQ $this.Id) }
 }
+# The job's PowerPoint, which shows a window once the stand-in for its COM object says so.
+function New-Own { New-Stand 4242 'POWERPNT' 5 | Add-Member -Force -PassThru ScriptProperty MainWindowHandle { [PptCom.Win]::Window } }
 $self = New-Stand $PID 'powershell' 0
 
 function Get-Process {
@@ -19,51 +51,66 @@ function Get-Process {
     if (-not $found -and $ErrorAction -eq 'Stop') { throw "no process $Id" }
     return $found
   }
-  if ($Name) { return $world.processes | Where-Object ProcessName -EQ $Name }
   $world.asked++
   if ($world.asked -le $world.empty) { return }
   @($self) + $world.processes
 }
 function Stop-Process { param($Id, [switch]$Force, $ErrorAction) $world.stopped += $Id; if (-not $world.stuck) { Remove-Stand $Id } }
-function Start-Sleep { }
 function Remove-Stand($id) { $world.processes = @($world.processes | Where-Object Id -NE $id) }
 
-function New-World { @{ processes = @(); asked = 0; empty = 0; stopped = @(); waited = @(); stuck = $false; started = 0; closed = 0; quit = 0 } }
+# A world: the processes that run, those that end by themselves when waited for, and what happened to them.
+function New-World { @{ processes = @(); ends = @(); asked = 0; empty = 0; stopped = @(); stuck = $false; started = 0; closed = 0; quit = 0 } }
 
 $results = [ordered]@{}
 
-# Cases of -End: a record of the PowerPoint 4242 and of the job's PowerShell 999, the processes that run by then, and what Close-OwnDeck finds.
-function Test-End($name, $processes, $decks, $then = {}, $stuck = $false) {
+# Cases of -End for a job in the folder pptcom-1 that recorded the PowerPoint 4242 and the PowerShell 999. $setUp changes
+# the world: by default PowerPoint holds the job's deck, the job's PowerShell has ended, and nothing ends by itself.
+function Test-End($name, $setUp = {}, $jobShell = 999) {
   $script:world = New-World
-  $world.processes = @($processes); $world.stuck = $stuck
-  . (Join-Path $Scripts 'own-powerpoint.ps1')
-  function Close-OwnDeck { $world.closed++; & $then; $decks }
-  $dir = Join-Path $Work $name; [void](New-Item -ItemType Directory $dir)
-  $record = @{ before = 0; shell = @{ pid = 999; started = (Get-StartTicks $shell) } }
-  if ($name -ne 'unknown') { $record.powerpoint = @{ pid = 4242; started = (Get-StartTicks (New-Stand 4242 'POWERPNT' 5)) } }
+  $world.processes = @(New-Own)
+  [PptCom.Win]::Reset('T:\pptcom-1\deck.pptx')
+  $recorded = @{ pid = 4242; started = (Get-StartTicks (New-Own)) }
+  . $setUp
+  $dir = Join-Path $Work "$name/pptcom-1"; [void](New-Item -ItemType Directory $dir)
+  $record = @{ before = 0; shell = @{ pid = $jobShell; started = (Get-StartTicks $(if ($jobShell -eq $PID) { $self } else { $shell })) } }
+  if ($recorded) { $record.powerpoint = $recorded }
   Save-Record $dir $record
-  $results[$name] = [ordered]@{ outcome = (Stop-Own $dir); stopped = $world.stopped; closed = $world.closed; waited = $world.waited.Count }
+  $said = try { Stop-Own $dir } catch { "threw $($_.Exception.Message)" }
+  $results[$name] = [ordered]@{ said = $said; stopped = $world.stopped; closed = [PptCom.Win]::Closed; quits = [PptCom.Win]::Quits }
 }
-$own = New-Stand 4242 'POWERPNT' 5
+. (Join-Path $Scripts 'own-powerpoint.ps1')
+$Patience = 600; $Grace = 1
 $user = New-Stand 7 'POWERPNT' 1 77
 $shell = New-Stand 999 'powershell' 4
-Test-End 'shell' @($shell, $own, $user) $null
-Test-End 'reused-shell' @((New-Stand 999 'powershell' 8), $own) $null
-Test-End 'unknown' @($shell, $own) $null
-Test-End 'hangs' @($own, $user) $null
-Test-End 'quits' @($own, $user) 0 { Remove-Stand 4242 }
-Test-End 'lingers' @($own) 0
-Test-End 'stuck' @($own) $null {} $true
-Test-End 'gone' @($user) $null
-Test-End 'reused-by-another-program' @((New-Stand 4242 'notepad' 5)) $null
-Test-End 'reused-by-a-later-powerpoint' @((New-Stand 4242 'POWERPNT' 6)) $null
-Test-End 'reused-while-it-closed' @($own) $null { $world.processes = @(New-Stand 4242 'POWERPNT' 9) }
-Test-End 'window' @((New-Stand 4242 'POWERPNT' 5 99)) $null
-Test-End 'window-meanwhile' @($own) $null { $world.processes = @(New-Stand 4242 'POWERPNT' 5 99) }
-Test-End 'other-deck' @($own) 1
+if ($Part -eq 'end') {
+  Test-End 'lingers'
+  Test-End 'ends' { $world.ends = @(4242) }
+  Test-End 'stuck' { $world.stuck = $true }
+  Test-End 'gone' { $world.processes = @() }
+  Test-End 'reused-by-another-program' { $world.processes = @(New-Stand 4242 'notepad' 5) }
+  Test-End 'reused-by-a-later-powerpoint' { $world.processes = @(New-Stand 4242 'POWERPNT' 6) }
+  Test-End 'shell-ends' { $world.processes += $shell; $world.ends = @(999, 4242) }
+  Test-End 'shell-hangs' { $world.processes += $shell }
+  Test-End 'shell-reused' { $world.processes += New-Stand 999 'powershell' 8 }
+  Test-End 'own-shell' { } $PID
+  Test-End 'unknown' { $recorded = $null }
+  Test-End 'window' { [PptCom.Win]::Window = 77; [PptCom.Win]::Decks.Add([PptCom.Deck]@{ FullName = 'T:\user\deck.pptx' }) }
+  Test-End 'window-while-busy' { [PptCom.Win]::BusyMs = 300; [PptCom.Win]::WindowAfterMs = 1 }
+  Test-End 'window-and-deck-stays' { [PptCom.Win]::Window = 77; [PptCom.Win]::KeepsDeck = $true }
+  Test-End 'other-deck' { [PptCom.Win]::Decks.Add([PptCom.Deck]@{ FullName = 'T:\pptcom-2\deck.pptx' }) }
+  Test-End 'protected-view' { [PptCom.Win]::Views = 1 }
+  Test-End 'second-process' { $world.processes += $user }
+  Test-End 'hangs' { [PptCom.Win]::BusyMs = 6000 }
+  Test-End 'refuses-once' { [PptCom.Win]::Refusals = 1; [PptCom.Win]::Code = 0x80010001 }
+  Test-End 'refuses' { [PptCom.Win]::Refusals = 99; [PptCom.Win]::Code = 0x80010001 }
+  Test-End 'no-usable-answer' { [PptCom.Win]::Refusals = 99; [PptCom.Win]::Code = 0x800401E3 }
+  Test-End 'views-unread' { [PptCom.Win]::Views = $null }
+  Test-End 'window-unread' { $world.processes = @(New-Own | Add-Member -Force -PassThru NoteProperty MainWindowHandle $null) }
+  Test-End 'no-process-list' { $world.empty = 99 }
+}
 
 # Cases of measure.ps1: the PowerPoints that ran before, and a PowerPoint that opens a deck of no slides, or fails to open or export it.
-function Test-Measure($name, $before, [switch]$AllowRunning, $empty = 0, $fails = '', $window = 0) {
+function Test-Measure($name, $before, [switch]$AllowRunning, $empty = 0, $fails = '') {
   $script:world = New-World
   $world.processes = @($before); $world.empty = $empty; $world.decks = 0
   $dir = Join-Path $Work $name; [void](New-Item -ItemType Directory $dir)
@@ -74,12 +121,12 @@ function Test-Measure($name, $before, [switch]$AllowRunning, $empty = 0, $fails 
   $decks = New-Object psobject | Add-Member -PassThru ScriptProperty Count { $world.decks } |
     Add-Member -PassThru ScriptMethod Open { if ($fails -eq 'open') { throw 'the open failed' }; $world.decks++; $opened }
   $app = [pscustomobject]@{ HWND = $(if ($before) { 7 } else { 4242 }); Version = '16.0'; Build = '1'; Presentations = $decks } |
-    Add-Member -PassThru ScriptMethod Quit { $world.quit++; Remove-Stand 4242 }
+    Add-Member -PassThru ScriptMethod Quit { $world.quit++ }
   function New-Object {
     param($TypeName, $ArgumentList, $ComObject)
     if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
     $world.started++
-    if (-not @($world.processes | Where-Object ProcessName -EQ 'POWERPNT')) { $world.processes = @($world.processes) + (New-Stand 4242 'POWERPNT' 5 $window) }
+    if (-not @($world.processes | Where-Object ProcessName -EQ 'POWERPNT')) { $world.processes = @($world.processes) + (New-Stand 4242 'POWERPNT' 5) }
     $app
   }
   $problem = $null; $global:LASTEXITCODE = 0
@@ -88,15 +135,16 @@ function Test-Measure($name, $before, [switch]$AllowRunning, $empty = 0, $fails 
   $record = if (Test-Path $file) { Get-Content -Raw $file | ConvertFrom-Json }
   $results[$name] = [ordered]@{ exit = $LASTEXITCODE; problem = $problem; record = $record; started = $world.started; closed = $world.closed; quit = $world.quit; asked = $world.asked; report = (Test-Path (Join-Path $dir 'deck.json')) }
 }
-Test-Measure 'measures' @()
-Test-Measure 'fails-to-open' @() -fails open
-Test-Measure 'fails-to-export' @() -fails pdf
-Test-Measure 'open-before' @($user)
-Test-Measure 'open-before-and-allowed' @($user) -AllowRunning
-Test-Measure 'open-before-and-fails' @($user) -AllowRunning -fails pdf
-Test-Measure 'one-empty-count' @() -empty 1
-Test-Measure 'empty-counts' @() -empty 2
-Test-Measure 'empty-counts-and-allowed' @() -AllowRunning -empty 2
-Test-Measure 'opened-meanwhile' @() -window 99
+if ($Part -eq 'measure') {
+  Test-Measure 'measures' @()
+  Test-Measure 'fails-to-open' @() -fails open
+  Test-Measure 'fails-to-export' @() -fails pdf
+  Test-Measure 'open-before' @($user)
+  Test-Measure 'open-before-and-allowed' @($user) -AllowRunning
+  Test-Measure 'open-before-and-fails' @($user) -AllowRunning -fails pdf
+  Test-Measure 'one-empty-count' @() -empty 1
+  Test-Measure 'empty-counts' @() -empty 2
+  Test-Measure 'empty-counts-and-allowed' @() -AllowRunning -empty 2
+}
 
 $results | ConvertTo-Json -Depth 5 -Compress

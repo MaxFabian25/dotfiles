@@ -26,11 +26,11 @@ and column widths; links, layout, and section. It stops with exit 3 when PowerPo
 running, because the user may be working in it, and `--allow-running` measures in that instance
 without closing it.
 
-A job without a result, or past `--job-timeout` (900 s), exits 1 and says on stderr what became of
-its PowerPoint. The script ends only the PowerPoint that the job started, by its process ID and start
-time. When PowerPoint was open before the job, or the job's PowerPoint shows a window or holds
-another deck by then, it stays and stderr says what may be left. Look at that PowerPoint with
-[references/own-scripts.md](references/own-scripts.md) before you close anything.
+A job without a result, or past `--job-timeout` (900 s), exits 1. The PowerPoint that a job started
+ends by itself after the job, or is stopped by its process ID. One that was open before the job stays,
+and so does one that someone may be using by then. Stderr then names the process, why it stayed and
+the job's deck when that may still be open in it. Read
+[references/own-scripts.md](references/own-scripts.md) before you close anything there.
 
 Run one job at a time. Where the `work-across-tailscale-machines` skill is installed, take the
 `windows-desktop` claim it asks for before a job, with a note that says what the job leaves free, so
@@ -42,5 +42,5 @@ the screen'`.
 
 Before writing or debugging your own PowerShell COM script for PowerPoint, opening a deck for the user, checking a repair, testing slide-show links, checking installed fonts, or closing a leftover or user PowerPoint instance, read [references/own-scripts.md](references/own-scripts.md).
 
-The job is done when the results are saved outside the job folder, the job folder is gone, and no
-PowerPoint of the job is left (the user's may come and go).
+The job is done when the results are saved outside the job folder, the job folder is gone, and stderr
+names no PowerPoint that was left.

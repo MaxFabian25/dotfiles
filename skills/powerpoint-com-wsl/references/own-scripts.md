@@ -1,29 +1,49 @@
 # Rules for your own PowerPoint COM scripts
 
 - **One PowerPoint, one job.** `New-Object -ComObject PowerPoint.Application` attaches to a running
-  PowerPoint when there is one, so every job shares the user's instance. Count `POWERPNT` processes
-  before the job, and call `Quit()` only when the count was 0. After
-  `Quit()`, wait until the count is 0 again before the next job, because PowerPoint takes a few
-  seconds to exit. It stays as long as your script holds one of its objects, so set their variables to
-  `$null` and call `[GC]::Collect(); [GC]::WaitForPendingFinalizers()` right after `Quit()`.
-- **Get the process ID from the object that `New-Object` gave.** `GetWindowThreadProcessId` turns its
-  `HWND` into the ID. An object from `GetActiveObject` gives no `HWND`.
-- **Record your own PowerPoint.** `scripts/own-powerpoint.ps1` holds the functions that `measure.ps1`
-  loads for this, so use them as it does: `Measure-PowerPoint`, `New-Record` and `Save-Record` before
-  `New-Object`, and `Add-Own` right after it when the count was 0. After a failure, run
-  `own-powerpoint.ps1 -End $dir` with the deck saved as `deck.pptx` in `$dir`.
-- **End a job's leftover PowerPoint.** A job that timed out or was killed can leave PowerPoint
-  running after `Quit()`, hidden or in a slide show, with the job's temporary deck open. Find it by
-  a process ID the job recorded, or by the job's own deck: attach with
-  `[Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')` and check that
-  its only open presentation's `FullName` lies in the job's folder, such as `pptcom-…` for
-  `powerpoint.mjs`. A slide show's `MainWindowTitle` that names the job's deck helps you find it,
-  and a start time close to the job's helps too, but neither proves it, because the user may have
-  opened PowerPoint since. When the check holds, `Close()` that presentation and `Quit()`. When
-  another presentation is open too, close only the job's and leave PowerPoint running. If the
-  process stays with no presentation open, `Stop-Process -Id` that process alone, after checking
-  that it is still `POWERPNT` and has no window (`MainWindowHandle` 0). When `powershell.exe`
-  returns nothing for a process count, count once more before you act on it.
+  PowerPoint when there is one, so every job shares the user's instance. Someone who opens PowerPoint
+  during a job gets a window in the job's process. Count `POWERPNT` processes before the job, and wait
+  until the count is 0 again before the next one.
+- **Close your deck and leave out `Quit()`,** which also closes a window that the user opened meanwhile.
+  PowerPoint ends by itself once its last deck is closed and each script that held it has ended
+  normally. It stays while a window is open, and after a script that was stopped.
+- **Record your own PowerPoint, and let `scripts/own-powerpoint.ps1` end it.** That script decides
+  whether a PowerPoint may be stopped. Copy it and the deck, as `deck.pptx`, into a new folder in the
+  Windows user's temp folder whose name no other job uses, and put your script beside them:
+
+  ```powershell
+  $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+  . "$dir\own-powerpoint.ps1"
+  $before = Measure-PowerPoint
+  if ($before -ne 0) { exit 3 } # PowerPoint is open, or $null: Windows gave no count
+  $record = New-Record $before
+  Save-Record $dir $record
+  $app = New-Object -ComObject PowerPoint.Application
+  Add-Own $record $app
+  Save-Record $dir $record
+  try {
+    $deck = $app.Presentations.Open("$dir\deck.pptx", -1, 0, 0)
+    # your work
+  } finally {
+    $deck = $app = $null # and each other variable that holds a PowerPoint object
+    & "$dir\own-powerpoint.ps1" -End $dir
+  }
+  ```
+
+  `-End` closes the deck. It prints one line and exits 0 whatever that says: `ended` and `stopped`
+  mean that the job's PowerPoint is gone, and the script's header explains the other words. After a
+  time limit that stopped your script, run `-End` from another PowerShell.
+- **The process ID comes from the object that `New-Object` gave.** `Add-Own` reads it from that
+  object's `HWND`. An object from `GetActiveObject` gives no `HWND`.
+- **End a job's leftover PowerPoint.** A job that was killed can leave PowerPoint running, hidden or in
+  a slide show, with the job's temporary deck open. When the job's folder holds a `powerpoint.json`,
+  run `own-powerpoint.ps1 -End <folder>`. Otherwise attach with
+  `[Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')` and `Close()` the
+  presentation whose `FullName` lies in the job's folder. A window title that names the deck and a
+  start time close to the job's help you find it, but neither proves it, because the user may have
+  opened PowerPoint since. If the process then stays, `Stop-Process -Id` it alone, and only when it
+  passes each check of `Get-Hold` in `own-powerpoint.ps1`. When `powershell.exe` returns nothing for
+  a process count, count once more before you act on it.
 - **The user's PowerPoint.** Every job runs in the user's one PowerPoint, so while a job runs, give
   a user who asks to see the deck its PDF. Once the job is done, copy the deck to a folder of its
   own in the Windows user's temp folder and open the copy with `Start-Process`, which keeps the

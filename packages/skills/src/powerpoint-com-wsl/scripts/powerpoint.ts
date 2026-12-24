@@ -5,9 +5,9 @@
 //
 // Copies the deck and its PowerShell scripts to a job folder in the Windows user's temp folder, runs measure.ps1
 // there, copies the results out, and deletes the job folder. Stops with exit 3 when PowerPoint is already running,
-// unless --allow-running is given. Exits 2 for wrong arguments and 1 when PowerPoint could not measure the deck: it
-// then ends the PowerPoint that this job started, by its process ID, and says on stderr what became of it. It never
-// ends one that was open before the job, or one that shows a window by then.
+// unless --allow-running is given. Exits 2 for wrong arguments and 1 when PowerPoint could not measure the deck.
+// After each job, own-powerpoint.ps1 sees to it that the PowerPoint the job started ends, or decides that it has to
+// stay. Unless it ended by itself, stderr says what became of it.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -119,32 +119,37 @@ const PowerPointRecord = Schema.fromJsonString(
   }),
 );
 
-const recorded = (work: string) =>
-  Option.liftThrowable(() =>
-    fs.readFileSync(path.join(work, "powerpoint.json"), "utf8"),
-  )().pipe(
-    Option.flatMap(
-      Schema.decodeOption(PowerPointRecord, { onExcessProperty: "error" }),
-    ),
-  );
+const recorded = Effect.fn("recorded")(
+  function* (work: string) {
+    const text = yield* Effect.try({
+      try: () => fs.readFileSync(path.join(work, "powerpoint.json"), "utf8"),
+      catch: () => new ScriptExit({ message: "no record yet", status: 1 }),
+    });
+    return yield* Schema.decodeEffect(PowerPointRecord, {
+      onExcessProperty: "error",
+    })(text);
+  },
+  // Not written yet, or half written.
+  Effect.option,
+  Effect.map(Option.getOrUndefined),
+);
 
 // Waits for the process ID of a PowerPoint that is still starting: with PowerShell gone, nothing could find it.
 const waitForRecord = Effect.fn("waitForRecord")(function* (
   work: string,
   driver: Running,
 ) {
-  const starting = () => {
-    const record = Option.getOrUndefined(recorded(work));
-    return (
+  const starting = Effect.map(
+    recorded(work),
+    (record) =>
       record === undefined ||
       (record.before === 0 &&
         record.powerpoint === undefined &&
-        record.reason === undefined)
-    );
-  };
+        record.reason === undefined),
+  );
   const deadline = (yield* Clock.currentTimeMillis) + 60_000;
   while (
-    starting() &&
+    (yield* starting) &&
     driver.running() &&
     (yield* Clock.currentTimeMillis) < deadline
   ) {
@@ -152,30 +157,38 @@ const waitForRecord = Effect.fn("waitForRecord")(function* (
   }
 });
 
-const ENDED: Readonly<Record<string, string>> = {
-  gone: "had already ended",
-  quit: "has quit",
+// What each answer of own-powerpoint.ps1 -End means. Its header lists them.
+const ANSWERS: Readonly<Record<string, string>> = {
+  ended: "has ended",
   stopped: "was stopped",
   running: "did not stop and is still running",
   window: "was left running, because it shows a window that may be the user's",
+  second:
+    "was left running, because a second PowerPoint process may be the user's",
   decks: "was left running, because it holds another deck",
+  unread:
+    "was left running, because Windows or PowerPoint did not say whether someone uses it",
 };
 
-// Ends the PowerPoint that a job without a result started, and says what became of it or what may be left.
+// Ends the PowerPoint that a job started, once it may, and says what became of it or what may be left.
 const endPowerPoint = Effect.fn("endPowerPoint")(function* (
   work: string,
   workWin: string,
 ) {
-  const record = Option.getOrUndefined(recorded(work));
+  const record = yield* recorded(work);
   if (record === undefined) {
-    return "The job recorded no PowerPoint, so none was stopped.";
+    return {
+      ended: false,
+      said: "The job recorded no PowerPoint, so none was stopped.",
+    };
   }
+  const deck = `It may still hold the job's deck ${workWin}\\deck.pptx, without a window.`;
   if (record.before !== 0) {
     const open =
       record.before === null
         ? "Windows gave no count of the PowerPoints running before the job, so one may have been open"
         : "PowerPoint was open before the job";
-    return `${open}, so nothing was stopped. It may still hold the job's deck ${workWin}\\deck.pptx, without a window.`;
+    return { ended: false, said: `${open}, so nothing was stopped. ${deck}` };
   }
   const processes = yield* Processes;
   const done = yield* processes.run(
@@ -199,10 +212,22 @@ const endPowerPoint = Effect.fn("endPowerPoint")(function* (
       strip(decodeReplace(ended.stdout)) ||
       tail(strip(decodeReplace(ended.stderr)), 300),
   });
-  if (record.powerpoint === undefined) {
-    return `A hidden PowerPoint may be left: the job started one and got no process ID${record.reason === undefined ? "" : ` (${record.reason})`}.`;
-  }
-  return `The job's PowerPoint (process ${String(record.powerpoint.pid)}) ${ENDED[answer] ?? `may be left, because its stop failed: ${answer}`}.`;
+  const [state = "", ...more] = answer.split(" ");
+  const became = ANSWERS[state];
+  const subject =
+    record.powerpoint === undefined
+      ? `A hidden PowerPoint may be left: the job started one and got no process ID${record.reason === undefined ? "" : ` (${record.reason})`}.`
+      : `The job's PowerPoint (process ${String(record.powerpoint.pid)}) ${became ?? `may be left, because its stop failed: ${answer}`}.`;
+  const said = [
+    subject,
+    ...(more.includes("deck") ? [deck] : []),
+    ...(more.includes("silent")
+      ? [
+          "It gave no answer about its decks, so one of another job would have been closed with it.",
+        ]
+      : []),
+  ].join(" ");
+  return { ended: state === "ended", said };
 });
 
 export const measure = Effect.fn("measure")(function* (
@@ -241,7 +266,7 @@ export const measure = Effect.fn("measure")(function* (
     const finished = yield* driver.wait(Duration.seconds(jobTimeout));
     if (Option.isNone(finished)) {
       yield* waitForRecord(work, driver);
-      const said = yield* endPowerPoint(work, workWin);
+      const { said } = yield* endPowerPoint(work, workWin);
       // This ends only the WSL side of powershell.exe. The Windows side goes on where PowerPoint was open before, and
       // closes the job's deck there when it ends.
       yield* driver.kill;
@@ -258,12 +283,18 @@ export const measure = Effect.fn("measure")(function* (
     if (finished.value !== 0 || !fs.existsSync(report)) {
       const why = err === "" ? "PowerShell printed no error" : tail(err, 800);
       return yield* new ScriptExit({
-        message: `${PROG}: PowerPoint could not measure ${deck}: ${why}\n${yield* endPowerPoint(work, workWin)}`,
+        message: `${PROG}: PowerPoint could not measure ${deck}: ${why}\n${(yield* endPowerPoint(work, workWin)).said}`,
         status: 1,
       });
     }
     if (pdf !== undefined) {
       fs.copyFileSync(path.join(work, "deck.pdf"), pdf);
+    }
+    if ((yield* recorded(work))?.before === 0) {
+      const end = yield* endPowerPoint(work, workWin);
+      if (!end.ended) {
+        yield* stdio.err(`${PROG}: ${end.said}\n`);
+      }
     }
     return loads(decodeUtf8Sig(fs.readFileSync(report)));
   });

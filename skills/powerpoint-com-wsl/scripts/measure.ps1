@@ -1,6 +1,6 @@
 # Open a deck in desktop PowerPoint without a window and report where PowerPoint put everything.
 # powerpoint.mjs copies the deck beside this script and runs it. It stops when PowerPoint is already
-# running unless -AllowRunning is given, and it quits only a PowerPoint it started.
+# running unless -AllowRunning is given. It never quits PowerPoint: own-powerpoint.ps1 says how that ends.
 param([Parameter(Mandatory = $true)][string]$Name, [switch]$Pdf, [switch]$AllowRunning)
 $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -14,7 +14,7 @@ if ($before -ne 0 -and -not $AllowRunning) {
 }
 $record = New-Record $before
 Save-Record $dir $record
-# New-Object attaches to a running PowerPoint when there is one, so Quit() is only for an instance this script started.
+# New-Object attaches to a running PowerPoint when there is one, so only a job that found none records what it gives.
 $app = New-Object -ComObject PowerPoint.Application
 if ($before -eq 0) { Add-Own $record $app; Save-Record $dir $record }
 # ReadOnly, not Untitled, no window.
@@ -84,12 +84,4 @@ $report = @{ width = [double]$deck.PageSetup.SlideWidth; height = [double]$deck.
 # 32 is ppSaveAsPDF.
 if ($Pdf) { $deck.SaveAs((Join-Path $dir "$Name.pdf"), 32) }
 $deck.Close()
-# Someone who opened PowerPoint meanwhile has a window in this same process, and Quit() would close it.
-if ($before -eq 0 -and $app.Presentations.Count -eq 0 -and -not (Test-Window (Get-WindowProcess $app.HWND))) {
-  $app.Quit()
-  # PowerPoint stays until this script lets go of its objects.
-  $deck = $slide = $shape = $frame = $table = $link = $app = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-  # POWERPNT can take a few seconds to exit after Quit(), so wait for it before the next job starts.
-  for ($i = 0; $i -lt 60 -and @(Get-Process POWERPNT -ErrorAction SilentlyContinue).Count -ne 0; $i++) { Start-Sleep -Milliseconds 500 }
-}
 "measured $($pages.Count) pages"
