@@ -37,6 +37,10 @@ path = 'skills/impeccable/scripts/impeccable'
 find = '''set -eu'''
 replace = '''set -eu
 
+# Dotfiles owns this skill's version and the agents' rule files. Without these switches, the engine tells
+# the agent to offer `npx impeccable update`, and writes an Impeccable account's settings into those files.
+export IMPECCABLE_NO_UPDATE_CHECK=1 IMPECCABLE_NO_SWITCH_SYNC=1
+
 # Skip PostToolUse design checks on scratch/task artifacts and non-UI files
 # before starting the engine (which also prevents Stop deep passes on them).
 # Set IMPECCABLE_HOOK_ALL_PATHS=1 to check all paths.
