@@ -41,6 +41,8 @@ The script copies the workbook and `scripts/excel-job.ps1` into a Windows temp j
 | `busy_retries` | count of busy-Excel wait retries |
 | `runner` | `timed_out` and `stopped` process outcomes |
 | `excel` | Excel `version`, `build`, `os`, `pid`, Office log `session`, and `session_reason` if absent |
+| `killed_after_quit` | true when Excel still ran 15 s after its quit and the job stopped it |
+| `stop_error` | why that stop failed; this Excel may still run, also when `ok` is true |
 | `office_logs`, `runner.office_logs` | session Office logs deleted (`session`, `removed`, `bytes`, `left`, `reason`) |
 | `timings_ms` | milliseconds since the job started, taken at the end of each step, so subtract the step before it to get one step's own time |
 

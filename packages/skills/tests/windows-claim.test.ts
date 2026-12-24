@@ -140,6 +140,17 @@ const jobStarted = async () => {
   }
 };
 
+// The process IDs of a stand-in that has got as far as its plan says, and of the excel.mjs that waits for it.
+const announced = async () => {
+  const file = path.join(root, "starting");
+  while (!fs.existsSync(file)) await Bun.sleep(20);
+  const [standIn = 0, excelScript = 0] = fs
+    .readFileSync(file, "utf8")
+    .split(" ")
+    .map(Number);
+  return { standIn, excelScript };
+};
+
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
@@ -170,7 +181,7 @@ describe.skipIf(IS_WINDOWS)("the windows-desktop claim", () => {
     expect(held.who).toMatch(/^excel-com-wsl test_fixtures\.mjs [0-9a-f]{8}$/);
     expect(held.note).toContain("the test suite of excel-com-wsl");
     const left = Date.parse(held.until) - Date.now();
-    expect(left).toBeGreaterThan(0);
+    expect(left).toBeGreaterThan(1_500_000);
     expect(left).toBeLessThanOrEqual(1_800_000);
     expect(fs.existsSync(claim)).toBe(false);
   });
@@ -191,31 +202,60 @@ describe.skipIf(IS_WINDOWS)("the windows-desktop claim", () => {
       command.includes(`Stop-Process -Id ${String(EXCEL_PID)}`),
     );
     expect(stop?.claim).toBe(held);
-    expect(
-      calls().some(({ command }) =>
-        command.includes(`Stop-Process -Id ${String(driver)}`),
-      ),
-    ).toBe(true);
+    const jobWin = `C:\\T\\${path.basename(folder)}`;
+    for (const command of [
+      `Stop-Process -Id ${String(driver)}`,
+      `${jobWin}\\office-logs.ps1 -Dir ${jobWin}`,
+    ]) {
+      expect(
+        calls()
+          .map((call) => call.command)
+          .join("\n"),
+      ).toContain(command);
+    }
     expect(fs.readdirSync(path.join(root, "temp"))).toEqual([]);
     expect(fs.existsSync(claim)).toBe(false);
   });
 
   test("is given back after a stop only once the job's excel.mjs can start no Excel anymore", async () => {
     const run = suite({ JOBS: "starting" });
-    const file = path.join(root, "starting");
-    while (!fs.existsSync(file)) await Bun.sleep(20);
-    const [asking = 0, excelScript = 0] = fs
-      .readFileSync(file, "utf8")
-      .split(" ")
-      .map(Number);
+    const { standIn, excelScript } = await announced();
     try {
       run.child.kill("SIGTERM");
       expect((await run.done).status).not.toBe(0);
       expect(alive(excelScript)).toBe(false);
       expect(fs.existsSync(claim)).toBe(false);
     } finally {
-      process.kill(asking);
+      process.kill(standIn);
     }
+  });
+
+  test("is given back after a stop while Excel starts only once that Excel has its ID and has ended", async () => {
+    const run = suite({ JOBS: "late" });
+    const { excelScript } = await announced();
+    run.child.kill("SIGTERM");
+    // From here on only the suite can stop the job's Excel.
+    while (alive(excelScript)) await Bun.sleep(20);
+    fs.writeFileSync(path.join(root, "go"), "");
+    expect((await run.done).status).not.toBe(0);
+    const stop = calls().find(({ command }) =>
+      command.includes(`Stop-Process -Id ${String(EXCEL_PID)}`),
+    );
+    expect(readClaim(stop?.claim ?? "").who).toContain("test_fixtures.mjs");
+    expect(fs.readdirSync(path.join(root, "temp"))).toEqual([]);
+    expect(fs.existsSync(claim)).toBe(false);
+  });
+
+  test("stays after an error when the Excel of a job that ended still runs", async () => {
+    const { status, err } = await suite({
+      JOBS: "ends,dies",
+      PROCESSES: processes([EXCEL_PID, COM]),
+    }).done;
+    expect(status).toBe(1);
+    expect(err).toMatch(
+      /the Excel of \w+ \(process 4242\) may still run, so excel-com-wsl test_fixtures\.mjs [0-9a-f]{8} keeps the windows-desktop claim/,
+    );
+    expect(fs.existsSync(claim)).toBe(true);
   });
 
   test("stays after a stop when Windows did not end the run's Excel", async () => {
@@ -273,12 +313,20 @@ describe.skipIf(IS_WINDOWS)("a --no-excel run", () => {
     fs.mkdirSync(path.join(temp, "xlcom-0a1b2c3d"));
     fs.mkdirSync(path.join(temp, "xlbusy-0a1b2c3d-4e5f6a7b"));
     const { out } = await suite(
-      { PROCESSES: processes([777, COM], [778, '"EXCEL.EXE" "book.xlsx"']) },
+      {
+        PROCESSES: [
+          processes([777, COM]),
+          processes([777, COM], [778, '"EXCEL.EXE" "book.xlsx"'], [779, COM]),
+        ].join("\n"),
+      },
       ["--no-excel"],
     ).done;
     for (const name of [...LEFT, SPARED]) {
       expect(out).toContain(`PASS  ${name}\n`);
     }
+    expect(out).toContain(
+      "NOTE  COM started an Excel during this run that no job of the run recorded, process 779\n",
+    );
     expect(jobCalls()).toEqual([]);
     expect(calls().every((call) => call.claim === OTHERS)).toBe(true);
     expect(fs.readFileSync(claim, "utf8")).toBe(OTHERS);

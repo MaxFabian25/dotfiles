@@ -282,4 +282,9 @@ foreach ($case in @(@('stopped', -1), @('refused', -2))) {
   $left = [pscustomobject]@{ Id = $case[1] } | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($limit) $true } -PassThru
   Stop-LeftExcel $left $stops[$case[0]]
 }
-[ordered]@{ reads = (Read-Refs $workbook @($ranges.Keys)); scans = $scans; quoted = $quoted; name_lookups = $lookups; refused_lookups = $refusedLookups; failed_lookups = $failedLookups; sets = $sets; quoted_again = $quotedAgain; stops = $stops } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Log -Encoding UTF8
+# Which process with the ID of the job's Excel counts as that Excel: name and start time have to match.
+$began = [datetime]'2026-01-01T00:00:00'
+$byId = @{ 1 = @('EXCEL', $began); 2 = @('EXCEL', $began.AddSeconds(1)); 3 = @('notepad', $began) }
+function Get-Process($Id, $ErrorAction) { if ($byId[$Id]) { [pscustomobject]@{ Id = $Id; ProcessName = $byId[$Id][0]; StartTime = $byId[$Id][1] } } }
+$own = @(foreach ($id in 1..4) { Get-OwnExcel $id $began | ForEach-Object { $_.Id } })
+[ordered]@{ reads = (Read-Refs $workbook @($ranges.Keys)); scans = $scans; quoted = $quoted; name_lookups = $lookups; refused_lookups = $refusedLookups; failed_lookups = $failedLookups; sets = $sets; quoted_again = $quotedAgain; stops = $stops; own_excel = $own } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Log -Encoding UTF8

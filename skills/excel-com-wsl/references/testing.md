@@ -10,7 +10,8 @@ A full run takes about 3 to 12 minutes, and a restart of the agent app cancels a
 
 Each run holds the claim under a name of its own and takes it again before each job, for half an hour at a time. A run that lost the claim to another task stops before its next job and leaves that task's claim alone.
 
-- **After an error, `SIGTERM`, `SIGINT` or `SIGHUP`** the run first ends the Excel and PowerShell of its unfinished job and deletes that job's folder, then releases the claim. When it can't tell that this Excel ended, it says so and the claim stays until it runs out.
+- **After an error, `SIGTERM`, `SIGINT` or `SIGHUP`** the run first ends the Excel and PowerShell of its unfinished job and deletes that job's folder, then releases the claim.
+- **When an Excel of the run still runs or can't be seen to have ended**, also at a normal end, the run says so and the claim stays until it runs out.
 - **After `SIGKILL`** nothing is cleaned up: the claim runs out within half an hour, and a folder `xlcom-TAG-…` in the Windows temp folder, with the tag from the claim's name, holds the job's `excel.pid`.
 
 The checks at the end look at this run's own job folders, helper folders and recorded Excel processes, and at an Excel process only when COM started it. A `NOTE` line names an Excel that COM started during the run and no job recorded: another program's, or one whose job ended before it wrote the ID.

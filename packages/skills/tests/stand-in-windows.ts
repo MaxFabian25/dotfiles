@@ -8,9 +8,10 @@ import * as path from "node:path";
 export interface Plan {
   // What each job does in turn, with commas between: ends with a result, dies without one, or hangs until it is
   // stopped. After "lost" another task holds the claim, and after "expired" the run's own claim has run out.
-  // "starting" alone keeps the first job's excel.mjs from getting as far as a job folder.
+  // "late" writes the ID of its Excel once the file go is in STAND_IN. "starting" alone keeps the first job's
+  // excel.mjs from getting as far as a job folder. Both say in the file starting that they got there.
   readonly JOBS?: string;
-  readonly PROCESSES?: string; // the JSON of Windows' process list
+  readonly PROCESSES?: string; // the JSON of Windows' process list, one line per question, the last for all after it
   readonly STOP?: string; // what the stop of a process prints
   readonly WIPES?: "logs"; // the deletion takes every log in the real Office log folder
   readonly LEAVES?: "all"; // the run leaves an Excel, a job folder and a helper folder
@@ -32,13 +33,31 @@ const hang = () => {
   setTimeout(() => undefined, 120_000);
 };
 
-const runJob = (mode: string | undefined, claim: string) => {
+// Leaves the process IDs of this stand-in and of the excel.mjs that waits for it.
+const announce = (root: string) => {
+  const file = path.join(root, "starting");
+  fs.writeFileSync(`${file}.new`, `${process.pid} ${process.ppid}`);
+  fs.renameSync(`${file}.new`, file);
+};
+
+const runJob = (root: string, mode: string | undefined, claim: string) => {
   const write = (name: string, content: string) => {
     fs.writeFileSync(name, content);
   };
   write("ps.pid", String(process.pid));
   if (mode === "hangs") {
     hang();
+  }
+  if (mode === "late") {
+    announce(root);
+    hang();
+    const asking = setInterval(() => {
+      if (fs.existsSync(path.join(root, "go"))) {
+        clearInterval(asking);
+        write("excel.pid", String(EXCEL_PID));
+      }
+    }, 20);
+    return;
   }
   write("excel.pid", String(EXCEL_PID));
   if (mode === "dies") {
@@ -105,17 +124,17 @@ const answer = (root: string, program: string, args: ReadonlyArray<string>) => {
   if (command.includes("GetTempPath")) {
     // The suite asks first, and then the excel.mjs of its first job, before that has a job folder.
     if (JOBS === "starting" && lines(calls).length > 3) {
-      const file = path.join(root, "starting");
-      fs.writeFileSync(`${file}.new`, `${process.pid} ${process.ppid}`);
-      fs.renameSync(`${file}.new`, file);
+      announce(root);
       hang();
       return;
     }
     console.log("C:\\T\\");
   } else if (command.includes("Win32_Process")) {
-    console.log(PROCESSES);
+    const listed = PROCESSES.split("\n");
+    const asked = lines(calls).filter((line) => line.includes("Win32_Process"));
+    console.log(listed[asked.length - 1] ?? listed.at(-1));
   } else if (command.includes("excel-job.ps1 -Job")) {
-    runJob(JOBS.split(",")[jobsBefore], claim);
+    runJob(root, JOBS.split(",")[jobsBefore], claim);
   } else if (command.includes("Stop-Process -Id")) {
     const id = Number(/Get-Process -Id (\d+)/.exec(command)?.[1]);
     if (lines(path.join(root, "jobs.pid")).includes(String(id))) {
@@ -133,7 +152,15 @@ const answer = (root: string, program: string, args: ReadonlyArray<string>) => {
   } else if (command.includes("entries.ps1")) {
     const logs = path.join(temp, "Diagnostics", "EXCEL");
     for (const name of fs.readdirSync(logs)) {
-      if (process.env["WIPES"] === "logs" || name.includes("OTHER-SESSION")) {
+      // As Office does when another session's Excel starts, and that session's own job when its Excel has ended.
+      const onlyZeros = fs
+        .readFileSync(path.join(logs, name))
+        .every((byte) => byte === 0);
+      if (
+        process.env["WIPES"] === "logs" ||
+        onlyZeros ||
+        name.includes("OTHER-SESSION")
+      ) {
         fs.rmSync(path.join(logs, name));
       }
     }

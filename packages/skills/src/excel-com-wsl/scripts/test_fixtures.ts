@@ -999,7 +999,7 @@ const readJob = (folder: string, wanted: Uint8Array) => {
     ) {
       return undefined;
     }
-    const [excel, driver] = ["excel.pid", "ps.pid"].map((file) => {
+    const [excel] = ["excel.pid", "ps.pid"].map((file) => {
       const id = strip(
         new TextDecoder().decode(fs.readFileSync(path.join(folder, file))),
       );
@@ -1008,7 +1008,7 @@ const readJob = (folder: string, wanted: Uint8Array) => {
       }
       return Number(id);
     });
-    return { folder, excel: excel ?? 0, driver: driver ?? 0 };
+    return { folder, excel: excel ?? 0 };
   } catch {
     return undefined; // The job is still copying the workbook or writing an ID.
   }
@@ -1025,17 +1025,27 @@ const processName = (pid: number) =>
     ).stdout,
   );
 
-// Stop a process whose ID a job of this run wrote, if it is still the named program.
-const stopProcess = (pid: number, program: string) => {
-  run(
-    [
-      ...POWERSHELL,
-      `$p = Get-Process -Id ${String(pid)} -ErrorAction SilentlyContinue; ` +
-        `if ($p -and $p.ProcessName -eq '${program}') { Stop-Process -Id ${String(pid)} -Force; Wait-Process -Id ${String(pid)} -Timeout 30 -ErrorAction SilentlyContinue }`,
-    ],
-    { timeout: 90 },
+const hasEnded = (outcome: string) => /^(?:stopped|gone)/.test(outcome);
+
+// Whether the Excel of an ended job still ran, which this stops by a copy of the job's excel.pid. Once excel.mjs said
+// that this Excel ended, its ID can only name somebody else's, so nothing is looked up or stopped.
+export const stopUnreported = Effect.fnUntraced(function* (
+  result: Plain,
+  excel: number,
+  pidFile: string,
+) {
+  const reported = list(k(k(result, "runner"), "stopped")).some(
+    (entry) =>
+      g(entry, "program") === "EXCEL" &&
+      g(entry, "pid") === excel &&
+      hasEnded(text(g(entry, "outcome"))),
   );
-};
+  const stopped = reported ? undefined : yield* stop(pidFile, "EXCEL");
+  return (
+    stopped !== undefined &&
+    !str(stopped.get("outcome") ?? null).startsWith("gone")
+  );
+});
 
 // Start one excel.mjs job, with what it prints in NAME.out and its stderr in NAME.stderr, both in the evidence
 // folder: a job that ends without a result says why on stderr only.
@@ -1102,7 +1112,7 @@ const desktopClaim = (who: string) =>
   });
 
 // Ends one job that this run left unfinished, deletes its folder and says whether its Excel is gone for certain.
-const endJob = (folder: string, folderWin: string) =>
+export const endJob = (folder: string, folderWin: string) =>
   Effect.gen(function* () {
     const wrote = (file: string) => fs.existsSync(path.join(folder, file));
     const excelPid = path.join(folder, "excel.pid");
@@ -1119,7 +1129,7 @@ const endJob = (folder: string, folderWin: string) =>
     const ended =
       stopped === undefined
         ? wrote("result.json") || !wrote("ps.pid")
-        : /^(?:stopped|gone)/.test(str(stopped.get("outcome") ?? null));
+        : hasEnded(str(stopped.get("outcome") ?? null));
     yield* stop(path.join(folder, "ps.pid"), "powershell");
     if (ended) {
       if (stopped !== undefined) {
@@ -1130,8 +1140,14 @@ const endJob = (folder: string, folderWin: string) =>
     return ended;
   });
 
-// Ends the jobs that a stop or an error left unfinished, and gives the folders of those whose Excel may still run.
-const endJobs = (suite: Suite, temp: string, tempWin: string) =>
+// Ends the jobs that a stop or an error left unfinished. Gives the jobs whose Excel may still run, those by the name of
+// their folder, and an ended job whose recorded Excel still runs by its own name.
+const endJobs = (
+  suite: Suite,
+  evidence: string,
+  temp: string,
+  tempWin: string,
+) =>
   Effect.gen(function* () {
     // excel.mjs goes first, or it could still start an Excel.
     if (suite.job !== undefined) {
@@ -1145,6 +1161,19 @@ const endJobs = (suite: Suite, temp: string, tempWin: string) =>
       ).pipe(Effect.catchCause(() => Effect.succeed(false)));
       if (!ended) {
         unsure.push(name);
+      }
+    }
+    const jobs = jobExcels(evidence);
+    const running =
+      jobs.size === 0
+        ? []
+        : yield* Effect.sync(() => comExcels().excels ?? []).pipe(
+            Effect.catchCause(() => Effect.succeed([])),
+          );
+    for (const pid of running) {
+      const name = jobs.get(pid);
+      if (name !== undefined) {
+        unsure.push(`${name} (process ${String(pid)})`);
       }
     }
     return unsure;
@@ -1976,12 +2005,14 @@ const excelCases = (
       known,
       path.join(evidence, "tiny.xlsx"),
     );
-    stopProcess(started.driver, "powershell");
+    // excel.mjs deletes the job's folder. The copy keeps the file's time, which stop compares the start time with.
+    const pidFile = path.join(evidence, "driver-died.pid");
+    const written = fs.statSync(path.join(started.folder, "excel.pid")).mtime;
+    writeText(pidFile, String(started.excel));
+    fs.utimesSync(pidFile, written, written);
+    yield* stop(path.join(started.folder, "ps.pid"), "powershell");
     [result, code] = yield* finish("driver-died", running);
-    const left = processName(started.excel) === "EXCEL";
-    if (left) {
-      stopProcess(started.excel, "EXCEL");
-    }
+    const left = yield* stopUnreported(result, started.excel, pidFile);
     const stopped = has(k(k(result, "runner"), "stopped"), {
       pid: started.excel,
       program: "EXCEL",
@@ -2283,7 +2314,8 @@ const officeLogCases = (
     let spared = false;
     yield* Effect.gen(function* () {
       fs.mkdirSync(real, { recursive: true });
-      fs.writeFileSync(bystander, new Uint8Array(1000));
+      // Whenever an Excel starts, Office itself deletes the logs here that hold only zeros.
+      writeText(bystander, "a log with content\n");
       run(
         [
           ...PS_FILE,
@@ -2774,6 +2806,11 @@ const standInCases = (
       sets,
     );
 
+    yield* check(
+      "a job takes a process for its Excel after the quit only by its ID, name and start time",
+      same(g(guard, "own_excel"), [1]),
+      g(guard, "own_excel"),
+    );
     yield* check(
       "a job reports an Excel it stopped after the quit as killed, and a stop that Windows refused by its error",
       same(g(guard, "stops"), {
@@ -3340,7 +3377,7 @@ export const main = (argv: ReadonlyArray<string>, here: string, self: string) =>
       fs.mkdirSync(path.dirname(evidence), { recursive: true });
       fs.mkdirSync(evidence);
       const { temp, tempWin } = windowsTemp();
-      const known = full ? (comExcels().excels ?? []) : [];
+      const known = comExcels().excels ?? [];
       const startedMs = yield* Clock.currentTimeMillis;
       yield* Effect.gen(function* () {
         if (full) {
@@ -3357,14 +3394,14 @@ export const main = (argv: ReadonlyArray<string>, here: string, self: string) =>
           yield* stdio.err(crashes.stderr);
           const why = crashedJobs(crashes.crashes, jobs);
           yield* checks.check("no job's Excel crashed", why === null, why);
-          const others = (excels ?? []).filter(
-            (pid) => !known.includes(pid) && !jobs.has(pid),
+        }
+        const others = (excels ?? []).filter(
+          (pid) => !known.includes(pid) && !jobs.has(pid),
+        );
+        if (others.length > 0) {
+          yield* checks.note(
+            `NOTE  COM started an Excel during this run that no job of the run recorded, process ${others.join(", ")}`,
           );
-          if (others.length > 0) {
-            yield* checks.note(
-              `NOTE  COM started an Excel during this run that no job of the run recorded, process ${others.join(", ")}`,
-            );
-          }
         }
         const left = leftExcels(excels, jobs);
         yield* checks.check(
@@ -3386,8 +3423,8 @@ export const main = (argv: ReadonlyArray<string>, here: string, self: string) =>
         );
       }).pipe(
         Effect.ensuring(
-          Effect.map(endJobs(suite, temp, tempWin), (folders) => {
-            unsure = folders;
+          Effect.map(endJobs(suite, evidence, temp, tempWin), (names) => {
+            unsure = names;
           }),
         ),
       );

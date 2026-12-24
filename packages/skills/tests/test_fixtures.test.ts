@@ -3,12 +3,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Workbook } from "exceljs";
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { readZip } from "../src/excel-com-wsl/zip.ts";
 import {
   build,
   columnLetter,
   crashedJobs,
+  endJob,
   jobExcels,
   leftExcels,
   MANY,
@@ -17,10 +19,12 @@ import {
   parseCrashes,
   parseExcels,
   SINGLES,
+  stopUnreported,
   USAGE,
 } from "../src/excel-com-wsl/scripts/test_fixtures.ts";
 import { recordingStdio } from "../src/lib/cli.ts";
 import { Processes } from "../src/lib/processes.ts";
+import { fakeWindows } from "./office-fake-windows.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
 const BUNDLE = path.join(
@@ -334,6 +338,64 @@ test("the leftover check fails on an Excel that a job of this run recorded, and 
   expect(leftExcels([12], jobs)).toBeNull();
   expect(leftExcels([12], new Map())).toBeNull();
   expect(leftExcels(null, jobs)).toBe("Windows gave no process list");
+});
+
+test("after a stop, a job whose PowerShell ran and gave no Excel ID in a minute may still have an Excel, and one without PowerShell has none", async () => {
+  for (const started of [true, false]) {
+    const fake = fakeWindows();
+    try {
+      const folder = path.join(fake.temp, "xlcom-0a1b2c3d");
+      fs.mkdirSync(folder);
+      if (started) fs.writeFileSync(path.join(folder, "ps.pid"), "999");
+      const [early, ended] = await Effect.gen(function* () {
+        const ending = yield* Effect.forkChild(endJob(folder, "C:\\job"));
+        yield* TestClock.adjust("59 seconds");
+        const done = ending.pollUnsafe() !== undefined;
+        yield* TestClock.adjust("2 seconds");
+        return [done, yield* Fiber.join(ending)] as const;
+      }).pipe(
+        Effect.provide(Layer.merge(fake.layer, TestClock.layer())),
+        Effect.runPromise,
+      );
+      expect(early).toBe(false);
+      expect(ended).toBe(!started);
+      expect(fs.existsSync(folder)).toBe(started);
+    } finally {
+      fake.cleanup();
+    }
+  }
+});
+
+test("the case of a job that died looks for its Excel only when excel.mjs didn't see it end, and then by the start time too", async () => {
+  const written = 1_700_000_000;
+  const run = async (outcome: string, stop: string) => {
+    const fake = fakeWindows({ stop });
+    try {
+      const pidFile = path.join(fake.temp, "driver-died.pid");
+      fs.writeFileSync(pidFile, "4242");
+      fs.utimesSync(pidFile, written, written);
+      const stopped = [
+        { program: "powershell", pid: 4242, outcome: "stopped" },
+        { program: "EXCEL", pid: 4242, outcome },
+      ];
+      const left = await Effect.runPromise(
+        stopUnreported({ runner: { stopped } }, 4242, pidFile).pipe(
+          Effect.provide(fake.layer),
+        ),
+      );
+      return { left, asked: fake.calls.map((call) => call.cmd.join(" ")) };
+    } finally {
+      fake.cleanup();
+    }
+  };
+  for (const outcome of ["stopped", "gone", "gone; the ID now belongs to x"]) {
+    expect(await run(outcome, "stopped")).toEqual({ left: false, asked: [] });
+  }
+  const still = await run("still running", "stopped");
+  expect(still.left).toBe(true);
+  expect(still.asked).toHaveLength(1);
+  expect(still.asked[0]).toContain(`FromUnixTimeSeconds(${String(written)})`);
+  expect((await run("still running", "gone")).left).toBe(false);
 });
 
 test("the crash check takes each job result's Excel, also one only the runner recorded, and nothing else", () => {
