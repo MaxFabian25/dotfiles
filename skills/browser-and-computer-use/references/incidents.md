@@ -98,6 +98,15 @@ On 11 December 2026 the user chose fewer prompts for personal browser use. On th
 
 On 14 November 2026 the user approved opening or attaching to their own Chrome profile for read-only `e-conomic-ledger-read` searches without asking first, provided the agent states that it did so in the same message.
 
+## The machine for a window the user acts in
+
+On 24 December 2026 an agent opened a MitID login on the Omarchy laptop's screen. The user answered that every headed browser in which they have to step in belongs on the Mac, "Because the Mac is the one I use headed." At work they use the Windows desktop of the work PC. Otherwise they use Omarchy and WSL only headlessly.
+
+The same day two things were measured:
+
+- A window started on the Mac over `ssh` from Omarchy stayed open after the connection ended, because the daemon's parent was then `launchd`.
+- On Omarchy, an agent's shell had no `WAYLAND_DISPLAY`. `--headed` then reported a loaded page, while `hyprctl clients` listed no window. With `WAYLAND_DISPLAY` and `DISPLAY` alone, Chrome exited with "The platform failed to initialize". It opened with the settings that [handover.md](handover.md) now gives.
+
 ## A window left open for the user
 
 On 22 December 2026, on the Omarchy laptop, a T3 Code delegate left filled forms open for the user. systemd stopped the delegate's scope when it finished, Chrome closed two seconds later, and the unsent text was lost. A window then started with `systemd-run --user --scope` outlived the agent that opened it. A side-by-side test the same day gave the same result: when the starting agent's unit stopped, the plain session's daemon ended, and the separate one stayed with its typed text.
