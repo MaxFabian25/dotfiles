@@ -209,9 +209,16 @@ ${at("dead")} did not load: net::ERR_NAME_NOT_RESOLVED
     const child = start(["https://a.example/check", "--wait", "60"], {
       STAND_IN_IGNORES_TERM: "1",
     });
-    while (chromes() !== 0) {
+    const ignores = () =>
+      fs
+        .readdirSync(temporary())
+        .some((profile) =>
+          fs.existsSync(path.join(temporary(), profile, "ignores-term")),
+        );
+    while (!ignores()) {
       await Bun.sleep(50);
     }
+    expect(chromes()).toBe(0);
     child.kill("SIGTERM");
     expect((await ended(child)).status).toBe(143);
     expect(chromes()).toBe(1);

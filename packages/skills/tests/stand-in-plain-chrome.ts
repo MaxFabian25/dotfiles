@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { Schema } from "effect";
 
 // A stand-in for the Chrome that plain_page starts: it takes Chrome's flags and answers the calls that load and read a
@@ -22,6 +24,7 @@ const readCall = Schema.decodeUnknownSync(
 
 if (process.env["STAND_IN_IGNORES_TERM"] === "1") {
   process.on("SIGTERM", () => {});
+  fs.writeFileSync(path.join(flag("user-data-dir") ?? "", "ignores-term"), "");
 }
 
 let url = "about:blank";
