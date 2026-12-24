@@ -110,10 +110,10 @@ else at it, writes a new folder in place of a copy Codex made of it, removes the
 at an edited one as a local edit.
 
 Codex refreshes the plugins of every marketplace outside OpenAI's curated catalogs this way, git
-marketplaces included, but sync points only the personal catalog at adapted builds. So a pull stops before it changes
-anything when a Codex plugin from any other marketplace would get a folder of its own, and names the plugin and its
-marketplace. Such a plugin installs through the personal catalog instead (`via = "personal"`). Claude Code's
-copies are not affected.
+marketplaces included, but sync points only the personal catalog at adapted builds. So every plan, `sync --check` and
+`sync --candidate` included, has a blocking row when a Codex plugin from any other marketplace would get a folder of its
+own, which names the plugin and its marketplace, and a pull stops before it changes anything. Such a plugin installs
+through the personal catalog instead (`via = "personal"`). Claude Code's copies are not affected.
 
 ### Old Codex plugin folders
 

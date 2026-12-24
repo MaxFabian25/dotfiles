@@ -1,9 +1,11 @@
 // The rows planSync gathers from beyond the accepted installations, which the D3a reviews found no test
 // held: the Codex runtime's row and the account homes' mirrors. Then the aligned-build branch of the
 // check, which no other test reaches.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { Effect } from "effect";
 import {
   AcceptedInstallations,
@@ -18,19 +20,44 @@ import {
   projectClaude,
   setupForPlatform,
 } from "../src/index.ts";
-import type { DeviceInfo, Observation, Package, Setup } from "../src/index.ts";
+import type {
+  DeviceInfo,
+  Observation,
+  Package,
+  Repo,
+  Setup,
+} from "../src/index.ts";
 import type { RuntimePin } from "../src/runtime-pin.ts";
 import {
   cleanUp,
   fixture,
   installed,
+  lockKit,
   noValidation,
   plan,
   sync,
+  tempDir,
   write,
 } from "./apply-fixtures.ts";
+import type { Fixture } from "./apply-fixtures.ts";
+import { commit, repository } from "./pull-fixtures.ts";
 
 afterEach(cleanUp);
+
+type Placement = NonNullable<Package["codex"]>;
+
+/** An upstream whose second commit changes the kit's plain file. */
+function adaptation(): Placement["adaptation"] {
+  const upstream = repository(tempDir("dotfiles-adapted-"), "upstream");
+  const base = commit(upstream, "ordinary.txt", "ordinary release bytes\n");
+  const adapted = commit(upstream, "ordinary.txt", "adapted bytes\n");
+  return {
+    repository: pathToFileURL(upstream).href,
+    base,
+    adapted,
+    harness: null,
+  };
+}
 
 const ACCOUNT_HOMES = [".local/share/orca/codex-accounts/*/home"];
 
@@ -54,6 +81,142 @@ describe("planSync", () => {
     expect(
       current.changes.map((d) => [d.kind, d.key?.surface, d.key?.subject]),
     ).toEqual([["missing", "marketplace", "openai-primary-runtime"]]);
+  });
+
+  const outside = [
+    Install.MarketplaceInstall({ marketplace: "skills", enabled: true }),
+  ];
+  /** The kit without anything that changes its release, and then with this change. */
+  function planned(change: (kit: Package, codex: Placement) => Package) {
+    const f = fixture();
+    const kit = f.setup.packages["kit"];
+    if (!kit?.codex) throw new Error("no kit");
+    const codex = { ...kit.codex, installs: outside };
+    lockKit(f, change({ ...kit, toolNotes: "audit", codex }, codex));
+    return f;
+  }
+  const replacement = (replace: string) => ({
+    path: "ordinary.txt",
+    find: "ordinary",
+    replace,
+    windowsOnly: false,
+  });
+  const blockers = async (f: Fixture) =>
+    (await plan(f)).blocked.map((d) => [d.kind, d.entry?.name, d.detail]);
+  const refused = [
+    [
+      "refused",
+      "kit",
+      `plugin:codex:kit@skills: its install overlay changes the plugin, and Codex would replace that adapted build with the skills marketplace's release whenever a client lists plugins, because sync points only the personal marketplace at adapted builds; install it with via = "personal", or drop the overlay · ${STEPS.newerRelease()}`,
+    ],
+  ];
+
+  test.each<[string, (kit: Package, codex: Placement) => Package]>([
+    ["an explicit skill", (kit) => ({ ...kit, modes: { one: "explicit" } })],
+    ["a tool note", (kit) => ({ ...kit, toolNotes: "apply" })],
+    [
+      "a replacement",
+      (kit, codex) => ({
+        ...kit,
+        codex: {
+          ...codex,
+          replace: [replacement("adapted")],
+        },
+      }),
+    ],
+    [
+      "an adaptation",
+      (kit, codex) => ({
+        ...kit,
+        codex: { ...codex, adaptation: adaptation() },
+      }),
+    ],
+  ])(
+    "refuses %s on a Codex plugin from another marketplace than personal",
+    async (_what, change) => {
+      const f = planned(change);
+      const files = () =>
+        new Set(fs.readdirSync(f.dir, { recursive: true, encoding: "utf8" }));
+      const before = files();
+      const temporary = spyOn(os, "tmpdir").mockReturnValue(f.dir);
+      try {
+        expect(await blockers(f)).toEqual(refused);
+        expect(temporary).toHaveBeenCalled();
+      } finally {
+        temporary.mockRestore();
+      }
+      // A check-only sync leaves nothing behind.
+      expect(files()).toEqual(before);
+    },
+  );
+
+  test.each<[string, (kit: Package, codex: Placement) => Package]>([
+    ["no overlay", (kit) => kit],
+    [
+      "a replacement that its release already holds",
+      (kit, codex) => ({
+        ...kit,
+        codex: { ...codex, replace: [replacement("release")] },
+      }),
+    ],
+    ["a skill that is off", (kit) => ({ ...kit, modes: { one: "off" } })],
+    [
+      "an explicit skill from the personal marketplace",
+      (kit, codex) => ({
+        ...kit,
+        modes: { one: "explicit" },
+        codex: {
+          ...codex,
+          installs: [
+            Install.EngineInstall({ enabled: true, keepCurrent: false }),
+          ],
+        },
+      }),
+    ],
+  ])("lets a Codex plugin with %s through", async (_what, change) => {
+    const current = await plan(planned(change));
+    expect(current.blocked).toEqual([]);
+    expect(current.changes.map((d) => d.key?.surface)).toContain("tree");
+  });
+
+  test("blocks a Codex plugin from another marketplace whose source can't be fetched", async () => {
+    const f = planned((kit) => kit);
+    const { kit } = f.setup.packages;
+    const lock = f.setup.lock["kit"];
+    if (kit === undefined || lock === undefined) throw new Error("no kit");
+    const url = pathToFileURL(path.join(f.dir, "gone")).href;
+    const repo: Repo = {
+      entryKind: "repo",
+      name: "skills",
+      visibility: "public",
+      note: "",
+      url,
+      commit: "1".repeat(40),
+      codex: null,
+      claude: null,
+    };
+    const source = EntrySource.RepoSource({
+      repo: "skills",
+      path: null,
+      imports: {},
+    });
+    const fetched = { ...kit, source };
+    const repos = { skills: repo };
+    f.setup = {
+      ...f.setup,
+      repos,
+      packages: { kit: fetched },
+      lock: {
+        ...f.setup.lock,
+        kit: { ...lock, intent: computeIntent(fetched, repos) },
+      },
+    };
+    const [[kind, entry, detail] = []] = await blockers(f);
+    expect([kind, entry]).toEqual(["incomplete", "kit"]);
+    expect(detail).toStartWith("plugin:codex:kit@skills: git fetch failed in ");
+    expect(detail).toContain(
+      `does not appear to be a git repository · ${STEPS.fixSaid("Git")}\n`,
+    );
   });
 
   test("covers only the account homes that are listed, and takes no other device's file (test_a_plan_covers_only_the_account_homes_the_device_file_lists)", async () => {

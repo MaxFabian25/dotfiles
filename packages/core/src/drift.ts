@@ -63,6 +63,7 @@ export type DifferenceKind =
   | "local-edit"
   | "stale-lock"
   | "host-absent"
+  | "refused"
   | "incomplete";
 
 export function verdictOf({
@@ -79,6 +80,7 @@ export function verdictOf({
     case "local-edit":
     case "stale-lock":
     case "host-absent":
+    case "refused":
       return "attention";
     case "incomplete":
       return cause?.online === true ? "unread" : "attention";
@@ -1072,7 +1074,7 @@ export function renderDiff(
       }
 
       let change: string;
-      if (d.kind === "incomplete") {
+      if (d.kind === "incomplete" || d.kind === "refused") {
         change = d.detail;
       } else if (
         d.expected !== null &&

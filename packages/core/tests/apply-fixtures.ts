@@ -295,7 +295,12 @@ export function reviseKit(
     path.join(f.kitSource, ".codex-plugin", "plugin.json"),
     JSON.stringify({ name, version }),
   );
-  const pkg = kitPackage(f.roots, f.kitSource, name);
+  lockKit(f, kitPackage(f.roots, f.kitSource, name));
+}
+
+/** The kit plugin's entry changed to this one, and locked to the tree that its build gives. */
+export function lockKit(f: Fixture, pkg: Package): void {
+  const { name } = pkg;
   const unlocked: Setup = {
     ...f.setup,
     packages: { ...f.setup.packages, [name]: pkg },

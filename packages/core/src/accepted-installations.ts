@@ -74,7 +74,7 @@ import {
 import type { FieldSyntax, Image } from "./installed-image.ts";
 import { barredStep, isGone } from "./host-observation.ts";
 import { stringifyJson } from "./json-io.ts";
-import { STEPS, stopText, withStep } from "./stop-steps.ts";
+import { STEPS, stopOf, stopText, withStep } from "./stop-steps.ts";
 import type { KeyValue } from "./stop-steps.ts";
 import { planProjection } from "./projection-harness.ts";
 import type { ProjectionPlan } from "./projection-harness.ts";
@@ -83,7 +83,7 @@ import {
   canonicalNoteRules,
   canonicalPackage,
 } from "./canonical-intent.ts";
-import { PackageBuilder } from "./recipe-builder.ts";
+import { PackageBuilder, isCodexBuildAdapted } from "./recipe-builder.ts";
 import type {
   ModelNotOffered,
   RuntimeValidationError,
@@ -1767,6 +1767,40 @@ export class AcceptedInstallations {
     return outcome;
   }
 
+  // Codex's plugin/list refresh reinstalls each plugin of a non-curated marketplace whose source gives
+  // a version other than its folder's name, and deletes its other folders. Sync points only the
+  // personal catalog's source at the adapted build, so any other marketplace would lose it.
+  private refusal(artifact: Artifact): Assessment | null {
+    const { kind, key, entry } = artifact;
+    const pkg = this.setup.packages[entry?.name ?? ""];
+    if (
+      kind !== "plugin" ||
+      key?.host !== "codex" ||
+      isCatalogued(artifact) ||
+      pkg === undefined
+    ) {
+      return null;
+    }
+    const marketplace = key.subject.split("@").slice(1).join("@");
+    try {
+      if (!isCodexBuildAdapted(this.setup, this.roots, pkg, key.subject)) {
+        return null;
+      }
+    } catch (error) {
+      return assessed("incomplete", stopOf(error, pythonErrorText(error)));
+    }
+    return assessed(
+      "refused",
+      stopText({
+        problem:
+          "its install overlay changes the plugin, and Codex would replace that " +
+          `adapted build with the ${marketplace} marketplace's release whenever a client lists plugins, ` +
+          'because sync points only the personal marketplace at adapted builds; install it with via = "personal", or drop the overlay',
+        step: STEPS.newerRelease(),
+      }),
+    );
+  }
+
   // Files and Claude Code's plugin folders have their own verified copy step. Move only folders
   // previously installed at this path, never a link, an unfinished swap or a run folder.
   editedFolders(
@@ -1954,6 +1988,9 @@ export class AcceptedInstallations {
                 "incomplete",
                 step === null ? text : withStep(text, step),
               );
+      }
+      if (outcome.kind !== null && outcome.kind !== "incomplete") {
+        outcome = this.refusal(artifact) ?? outcome;
       }
       if (outcome.kind !== null) {
         differences.push(
