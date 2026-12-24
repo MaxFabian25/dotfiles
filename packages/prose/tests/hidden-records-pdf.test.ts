@@ -216,6 +216,17 @@ test("an older version and what no page uses go", async () => {
   expect(await after(file)).toBe(objects(BASE));
 });
 
+test.each([
+  ["behind the version", "%PDF-1.7 made by Ann\n%\xe2\xe3\xcf\xd3\n"],
+  ["behind the mark of a binary file", "%PDF-1.7\n%\xe2\xe3\xcf\xd3 Ann\n"],
+])("words %s go", async (_name, header) => {
+  const file = version(bytes(header), BASE);
+  expect(await found(file)).toEqual([
+    expect.stringMatching(/^data that the document doesn't use/u),
+  ]);
+  expect(await after(file)).toBe(objects(BASE));
+});
+
 test("comments stay, and the report says whose they are", async () => {
   const file = pdf({
     ...BASE,
@@ -274,6 +285,12 @@ describe("a file is left alone", () => {
       "with a form in XFA",
       pdf(root("/AcroForm<</XFA[(a) 4 0 R]>>")),
       "UNSUPPORTED",
+    ],
+    [
+      // The fuzzer found that the new file had the broken line too.
+      "when its first line names no version",
+      version(bytes("%PDF-1\r7\n"), BASE),
+      "DAMAGED: The file is damaged: its first line names no version.",
     ],
     [
       "when a stream is longer than it says",

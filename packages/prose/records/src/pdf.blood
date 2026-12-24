@@ -15,6 +15,7 @@ struct Cuts { cuts: Vec<records.xml.Cut>, next: Vec<u64>, past: Vec<u64> }
 
 pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
     let f = records.index.File.read(data)?
+    if !(is_digit(data[5]) && data[6] == '.' && is_digit(data[7])) { fail .Damaged { what: "its first line names no version" } }
     let look = records.report.Look.new("PDF", data.len())
     let d = f.all.view_of()
     let .Some(root_value) = records.syntax.get(d, f.trailer, b"Root") else { fail .Damaged { what: "its index names no document" } }
@@ -46,6 +47,8 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
     look.clean = written(f, root, info, is_live, losses, changes)
     look
 }
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
 // The first round
 
@@ -338,11 +341,13 @@ fn unused(mut f: records.index.File, mut look: records.report.Look, is_live: Vec
     }
     known.sort_by_key { k => k.from }
     let d = f.all.view_range(0, f.end)
-    // The first line names the version, and the second has four bytes that say that the file isn't text.
-    let at = std.bytes.find_byte2(d, 0, d.len(), '\n', '\r')
-    let second = records.bytes.part(d, at, 16) ?? []
-    let mark = std.bytes.find_byte(second, 0, second.len(), '%')
-    if mark < second.len() && mark < 3 && mark + 1 < second.len() && second[mark + 1] >= 0x80 { at = std.bytes.find_byte2(d, at + mark, d.len(), '\n', '\r') }
+    // The first line names the version, and the second has a few bytes that say that the file isn't text.
+    let at: u64 = 8
+    while records.syntax.is_space(d[at]) { at += 1 }
+    if d[at] == '%' && d[at + 1] >= 0x80 {
+        at += 1
+        while d[at] >= 0x80 { at += 1 }
+    }
     let bytes: u64 = 0
     let first = ""
     known.push(records.xml.Cut { from: d.len(), to: d.len() })
