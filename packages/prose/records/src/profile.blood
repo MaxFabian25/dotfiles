@@ -1,0 +1,43 @@
+/// A colour profile, which stays because it says how the picture looks. It can be that of a person's own screen.
+namespace records.profile
+
+const WHAT: str = "colour profile"
+
+/// Shows a profile's name, its maker and its device when they aren't those of a common one.
+pub fn look(mut look: records.report.Look, d: [u8]) {
+    let count = records.bytes.u32_be(d, 128) ?? 0
+    let has_name = false
+    for i in 0..(if count > 200 { 200 } else { count }) {
+        let .Some(tag) = records.bytes.part(d, 132 + i * 12, 12) else { break }
+        let .Some(data) = records.bytes.part(d, records.bytes.u32_be(tag, 4) ?? 0, records.bytes.u32_be(tag, 8) ?? 0) else {
+            look.keep(WHAT, "damaged")
+            continue
+        }
+        // Apple's note about a screen, with its number, the day on which somebody measured a device, and Linux's list.
+        if records.bytes.starts(tag, b"mmod") || records.bytes.starts(tag, b"calt") || records.bytes.starts(data, b"dict") { look.keep(WHAT, "for one device alone") }
+        for one in texts(data) {
+            let words = records.bytes.text(one)
+            if words == "" { continue }
+            if records.bytes.starts(tag, b"desc") { has_name = true }
+            if !records.known.is_profile(one) { look.keep(WHAT, words) }
+        }
+    }
+    if !has_name { look.keep(WHAT, "without a name") }
+}
+
+/// A text as older profiles write it in ASCII, and newer ones in several languages.
+fn texts(d: [u8]) -> Vec<Vec<u8>> {
+    let list: Vec<Vec<u8>> = []
+    if (records.bytes.starts(d, b"text") || records.bytes.starts(d, b"utf8")) && d.len() > 8 { list.push(until_zero(d[8..])) }
+    if records.bytes.starts(d, b"desc") { list.push(until_zero(records.bytes.part(d, 12, records.bytes.u32_be(d, 8) ?? 0) ?? [])) }
+    if records.bytes.starts(d, b"mluc") {
+        let count = records.bytes.u32_be(d, 8) ?? 0
+        for i in 0..(if count > 100 { 100 } else { count }) {
+            let .Some(one) = records.bytes.part(d, 16 + i * 12, 12) else { break }
+            list.push(records.bytes.wide(records.bytes.part(d, records.bytes.u32_be(one, 8) ?? 0, records.bytes.u32_be(one, 4) ?? 0) ?? [], true))
+        }
+    }
+    list
+}
+
+fn until_zero(d: [u8]) -> Vec<u8> { d[..std.bytes.find_byte(d, 0, d.len(), 0)].to_vec() }

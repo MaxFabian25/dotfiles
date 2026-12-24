@@ -52,6 +52,7 @@
     "scripts",
     "packages/prose/scripts",
     "packages/prose/eval",
+    "packages/prose/records",
     "packages/prose/tests"
   ],
   "exclude": ["packages/prose/eval/tasks"]

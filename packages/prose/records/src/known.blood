@@ -1,0 +1,322 @@
+/// Tells what a program writes by itself from what a person may have written. Whatever these functions don't recognise,
+/// the report shows.
+namespace records.known
+
+fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80 }
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+fn has(list: [str], word: [u8]) -> bool {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let middle = (low + high) / 2
+        match std.bytes.cmp(list[middle], word) {
+            .Equal => return true,
+            .Less => low = middle + 1,
+            .Greater => high = middle,
+        }
+    }
+    false
+}
+
+/// `{EC4F8B3C-…}`: 32 hex digits in five groups.
+fn is_id(d: [u8], at: u64) -> bool {
+    if d.len() - at < 36 { return false }
+    for i in 0..36 {
+        let is_dash = i == 8 || i == 13 || i == 18 || i == 23
+        if is_dash != (d[at + i] == '-') || (!is_dash && !is_hex(d[at + i])) { return false }
+    }
+    true
+}
+
+/// One number in base 16, such as a colour: `FF9900`, `04A0`, `#ccc`, `BF`. A program writes its letters in one case, and
+/// a short one with more letters than numbers can be a name, such as `ada1`.
+fn is_hex_number(d: [u8]) -> bool {
+    let digits = if d.len() > 0 && d[0] == '#' { d[1..] } else { d }
+    let numbers: u64 = 0
+    let small: u64 = 0
+    for c in digits {
+        if !is_hex(c) { return false }
+        if is_digit(c) { numbers += 1 } else if c >= 'a' { small += 1 }
+    }
+    if small > 0 && small + numbers < digits.len() { return false }
+    let is_colour = digits.len() == 6 || digits.len() == 8 || (digits.len() == 3 && digits.len() < d.len())
+    let is_byte = digits.len() == 2 && digits[0] < 'a' && digits[1] < 'a'
+    digits.len() > 0 && (is_colour || is_byte || numbers == digits.len() || (digits.len() > 2 && (numbers * 2 >= digits.len() || (numbers > 0 && digits.len() > 8))))
+}
+
+/// Whether a value is a short number or a cell such as `AB12`, which `is_known` finds out with more work.
+pub fn is_code(d: [u8]) -> bool {
+    let i: u64 = 0
+    while i < d.len() && d[i] >= 'A' && d[i] <= 'Z' { i += 1 }
+    if i > 3 || i == d.len() || d.len() > 12 { return false }
+    for c in d[i..] { if !is_digit(c) { return false } }
+    true
+}
+
+/// Whether every word in a value is one that the standards define or that programs write. Numbers say nothing.
+pub fn is_known(d: [u8]) -> bool { only(d, records.words.KNOWN, []) }
+
+pub fn is_font(d: [u8]) -> bool { only(d, records.words.KNOWN, records.words.FONTS) }
+
+/// The same for the names and makers of the common colour profiles.
+pub fn is_profile(d: [u8]) -> bool { only(d, records.words.KNOWN, records.words.PROFILES) }
+
+fn only(d: [u8], list: [str], more: [str]) -> bool {
+    if is_hex_number(d) { return true }
+    // The number of a Windows account.
+    if records.bytes.holds(d, b"S-1-5-") { return false }
+    let i: u64 = 0
+    while i < d.len() {
+        if is_hex(d[i]) && is_id(d, i) {
+            i += 36
+            continue
+        }
+        let is_start = i == 0 || !(is_letter(d[i - 1]) || is_digit(d[i - 1]))
+        if is_start && is_hex(d[i]) {
+            let end = i
+            while end < d.len() && (is_letter(d[end]) || is_digit(d[end])) { end += 1 }
+            if is_hex_number(d[i..end]) {
+                i = end
+                continue
+            }
+        }
+        if !is_letter(d[i]) {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < d.len() && is_letter(d[i]) { i += 1 }
+        let word = d[from..i]
+        // One letter, also one of several bytes, is no word.
+        if word.len() == 1 || (word[0] >= 0x80 && i - from <= 4 && letters(word) == 1) { continue }
+        // A cell such as AB12 or $A$1, and a name such as F1 or TT0.
+        let is_numbered = i < d.len() && is_large(word) && (is_digit(d[i]) || (d[i] == '$' && i + 1 < d.len() && is_digit(d[i + 1])))
+        if word.len() <= 3 && is_numbered { continue }
+        if !has(list, word) && !has(more, word) { return false }
+    }
+    true
+}
+
+/// Whether a text holds only spaces, as they are written in XML, also the ones that don't break.
+pub fn is_blank(d: [u8]) -> bool {
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] <= ' ' {
+            i += 1
+            continue
+        }
+        let from = i
+        for space in ["\u{a0}", "&#160;", "&#xA0;", "\u{200b}", "\u{3000}"] { if records.bytes.holds_at(d, i, space) { i += space.len() } }
+        if i == from { return false }
+    }
+    true
+}
+
+/// Whether a whole text is blank or one of the phrases in a list, where `#` stands for a number.
+pub fn is_phrase(d: [u8], list: [str]) -> bool {
+    if is_blank(d) { return true }
+    let whole = records.xmp.trimmed(d)
+    let end = whole.len()
+    while end > 0 && is_digit(whole[end - 1]) { end -= 1 }
+    if end == whole.len() { return has(list, whole) }
+    let numbered: Vec<u8> = []
+    numbered.push_bytes(whole[..end])
+    numbered.push('#')
+    has(list, numbered)
+}
+
+/// Whether a value is a number of up to three digits, as programs write the number of a page or of an entry.
+pub fn is_count(d: [u8]) -> bool {
+    for c in d { if !is_digit(c) { return false } }
+    d.len() <= 3
+}
+
+/// Whether a header's text is only a page's number, such as `Page 2 of 5`, or an empty one.
+pub fn is_page_number(d: [u8]) -> bool {
+    let i: u64 = 0
+    while i < d.len() {
+        let from = i
+        if is_letter(d[i]) {
+            while i < d.len() && is_letter(d[i]) { i += 1 }
+            // Word spaces its own out, as in `P a g e`.
+            if !(i - from == 1 && holds_byte(b"Page", d[from])) && !has(records.phrases.PAGES, d[from..i]) { return false }
+        } else if is_digit(d[i]) {
+            while i < d.len() && is_digit(d[i]) { i += 1 }
+            if !is_count(d[from..i]) { return false }
+        } else { i += 1 }
+    }
+    true
+}
+
+fn holds_byte(d: [u8], c: u8) -> bool { std.bytes.find_byte(d, 0, d.len(), c) < d.len() }
+
+/// The first piece of a program's own data that reads as text and isn't known. With two bytes for each letter, every
+/// second one is a zero.
+pub fn unknown_in(d: [u8]) -> Option<str> {
+    let text: Vec<u8> = [c for c in d if c != 0]
+    let at: u64 = 0
+    loop {
+        let words = records.bytes.words(text[at..])
+        if words.len() == 0 { return .None }
+        if !is_known(words) { return .Some(records.bytes.text(words)) }
+        at = (records.bytes.find(text, at, words) ?? text.len()) + words.len()
+    }
+}
+
+/// Whether a value holds the number of a customer, a phone or a person: six digits or more that are no part of a longer id.
+pub fn has_long_number(d: [u8]) -> bool {
+    let from: u64 = 0
+    for i in 0..=d.len() {
+        if i < d.len() && is_digit(d[i]) { continue }
+        let is_alone = (from == 0 || !is_letter(d[from - 1]) && d[from - 1] != '-') && (i == d.len() || !is_letter(d[i]) && d[i] != '-')
+        if i - from >= 6 && is_alone { return true }
+        from = i + 1
+    }
+    false
+}
+
+fn is_large(d: [u8]) -> bool {
+    for c in d { if c < 'A' || c > 'Z' { return false } }
+    true
+}
+
+fn letters(d: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in d { if c & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+/// A number in base 64, as the check of a password is written.
+pub fn is_packed(d: [u8]) -> bool {
+    // Long ones are cut into lines.
+    let lines: u64 = 0
+    for c in d { if c == '\n' || c == '\r' { lines += 1 } else if c >= 0x80 || !(is_letter(c) || is_digit(c) || c == '+' || c == '/' || c == '=') { return false } }
+    (d.len() - lines) % 4 == 0
+}
+
+/// `en-US`, `da`, `uz-Cyrl-UZ`, and Office's `x-none`.
+pub fn is_language(d: [u8]) -> bool {
+    if std.bytes.cmp(d, b"x-none") == .Equal { return true }
+    let parts: u64 = 0
+    let length: u64 = 0
+    for c in d {
+        if c == '-' || c == '_' {
+            if length < 2 { return false }
+            parts += 1
+            length = 0
+        } else if !is_letter(c) && !is_digit(c) || c >= 0x80 { return false } else { length += 1 }
+        if length > (if parts == 0 { 3 } else { 8 }) { return false }
+    }
+    parts <= 3
+}
+
+/// The day in a time as XML and PDF write it, `2026-12-24T…` or `D:20261224…`.
+pub fn day(d: [u8]) -> Option<str> {
+    let from: u64 = if records.bytes.starts(d, b"D:") { 2 } else { 0 }
+    let year = number(d, from, 4)?
+    let dash: u64 = if records.bytes.holds_at(d, from + 4, b"-") { 1 } else { 0 }
+    if dash == 0 && from == 0 { return .None }
+    let month = number(d, from + 4 + dash, 2) ?? 1
+    let date = number(d, from + 6 + dash * 2, 2) ?? 1
+    if year < 1900 || month == 0 || month > 12 || date == 0 || date > 31 { return .None }
+    .Some("$year-${if month < 10 { "0" } else { "" }}$month-${if date < 10 { "0" } else { "" }}$date")
+}
+
+fn number(d: [u8], at: u64, size: u64) -> Option<u64> {
+    let n: u64 = 0
+    for c in records.bytes.part(d, at, size)? {
+        if !is_digit(c) { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+// Paths
+
+/// Folders at the root of a Mac or Linux computer that lead to a person's files.
+const FOLDERS: [str; 9] = ["/Users/", "/home/", "/var/", "/private/", "/Volumes/", "/mnt/", "/media/", "/tmp/", "/root/"]
+/// A person's own place in a company's or Microsoft's cloud.
+const CLOUDS: [str; 3] = ["/personal/", "d.docs.live.net/", "onedrive.live.com/"]
+
+/// The first path on a computer in a text, from its start to the quote, the bracket or the line that ends it.
+pub fn path_in(d: [u8]) -> Option<[u8]> {
+    // A text without any of these holds none, and most texts don't.
+    if std.bytes.find_byte3(d, 0, d.len(), '\\', '/', '%') == d.len() && !records.bytes.holds(d, b"file:") && !records.bytes.holds(d, b"Macintosh HD") { return .None }
+    let is_web = false
+    for i in 0..d.len() {
+        let c = d[i]
+        let before: u8 = if i == 0 { ' ' } else { d[i - 1] }
+        if c <= ' ' || c == '"' || c == '\'' { is_web = false }
+        let is_start = match c {
+            'f' | 'F' => is_file(d, i),
+            ':' => {
+                let is_drive = i > 0 && is_letter(before) && before < 0x80 && (i == 1 || !is_letter(d[i - 2])) && is_slash(d, i + 1) && !records.bytes.holds_at(d, i + 1, b"//")
+                if is_drive { return .Some(until_end(d, i - 1)) }
+                if records.bytes.holds_at(d, i, b"://") && !(i >= 4 && is_file(d, i - 4)) { is_web = true }
+                false
+            }
+            '\\' => before != '\\' && is_server(d, i),
+            '/' => (!is_web && !is_letter(before) && !is_digit(before) && before != '.' && before != '/' && starts_with_one(d, i, FOLDERS)) || starts_with_one(d, i, [CLOUDS[0], "/Users/"]),
+            'd' | 'o' => is_web && starts_with_one(d, i, CLOUDS),
+            '~' => !is_letter(before) && !is_digit(before) && before != '/' && i + 2 < d.len() && d[i + 1] == '/' && is_letter(d[i + 2]),
+            '%' => is_variable(d, i),
+            'M' => records.bytes.holds_at(d, i, b"Macintosh HD"),
+            _ => false,
+        }
+        if is_start { return .Some(until_end(d, i)) }
+    }
+    .None
+}
+
+fn starts_with_one(d: [u8], at: u64, list: [str]) -> bool {
+    for one in list { if records.bytes.holds_at(d, at, one) { return true } }
+    false
+}
+
+fn is_file(d: [u8], at: u64) -> bool {
+    let .Some(word) = records.bytes.part(d, at, 5) else { return false }
+    for i in 0..4 { if word[i] | 0x20 != b"file"[i] { return false } }
+    word[4] == ':' && is_slash(d, at + 5)
+}
+
+/// A slash of either kind, also as a web address writes it.
+fn is_slash(d: [u8], at: u64) -> bool { at < d.len() && (d[at] == '\\' || d[at] == '/') || records.bytes.holds_at(d, at, b"%5C") || records.bytes.holds_at(d, at, b"%5c") }
+
+/// `\\server\folder`, whose backslashes some programs double.
+fn is_server(d: [u8], at: u64) -> bool {
+    let i = at
+    while i < d.len() && d[i] == '\\' { i += 1 }
+    if i - at < 2 || i >= d.len() { return false }
+    let from = i
+    while i < d.len() && (is_letter(d[i]) || is_digit(d[i]) || d[i] == '-' || d[i] == '.' || d[i] == '_') { i += 1 }
+    i > from && i < d.len() && d[i] == '\\'
+}
+
+/// `%USERPROFILE%\`.
+fn is_variable(d: [u8], at: u64) -> bool {
+    let i = at + 1
+    while i < d.len() && d[i] >= 'A' && d[i] <= 'Z' { i += 1 }
+    i - at > 4 && i < d.len() && d[i] == '%' && is_slash(d, i + 1)
+}
+
+fn until_end(d: [u8], from: u64) -> [u8] {
+    let i = from
+    while i < d.len() && d[i] >= ' ' && d[i] != '"' && d[i] != '<' && d[i] != '>' && d[i] != '|' && d[i] != ';' && !(d[i] == '\'' && i > from) { i += 1 }
+    d[from..i]
+}
+
+/// The same for data that isn't text, where a few letters can look like the start of a path by chance.
+pub fn path_in_bytes(d: [u8]) -> Option<[u8]> {
+    for start in ["file://", "/Users/", "/home/", ":\\Users\\", ":\\Documents and Settings\\"] {
+        let .Some(at) = records.bytes.find(d, 0, start) else { continue }
+        let from = if d[at] == ':' && at > 0 { at - 1 } else { at }
+        let to = from
+        while to < d.len() && d[to] >= ' ' && d[to] < 0x7f && d[to] != ')' && d[to] != '"' { to += 1 }
+        if to - from > start.len() + 2 { return .Some(d[from..to]) }
+    }
+    .None
+}

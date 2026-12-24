@@ -38,8 +38,8 @@ Codex loads project skills from `.agents/skills`; see the official
 
 If you already use a marketplace that lists Prose, install its plugin entry instead. The release
 payload is the repository's `plugin/` directory. Writing prose requires no build step; running the
-bundled helper scripts (`scan_prose.mjs`, `contrast.mjs`, and `page_width.mjs`) uses Bun (or
-Node.js 22 or later where Bun is absent).
+bundled helper scripts (`scan_prose.mjs`, `hidden_records.mjs`, `contrast.mjs`, and
+`page_width.mjs`) uses Bun (or Node.js 22 or later where Bun is absent).
 
 ## How it works
 
@@ -47,6 +47,23 @@ The [reader skill](plugin/skills/prose/SKILL.md) applies the house choices and f
 [reference index](plugin/skills/prose/references/index.md) for the requested writing task. It reads
 relevant guidance on demand. The references supply writing choices; the agent still performs the
 drafting and editing.
+
+Before a picture or document leaves you, `hidden_records.mjs` shows which hidden records it carries,
+such as its author, program, place, and C2PA content credentials, and writes a copy without them. It
+reads PNG, JPEG, WebP, PDF, DOCX, PPTX, and XLSX, and leaves a file alone when it can't read all of it.
+What it can't remove without a visible change, such as names on comments, and any text that it doesn't
+know, it names as `stays`.
+
+Where a file marks content as hidden, unused, or cut away, such as a hidden sheet or the rest of a
+cropped picture, the script names the place and leaves the content there. It knows the marks that
+[`records/src/hidden.blood`](records/src/hidden.blood) lists, and says `no records` when it finds none
+of them and nothing else to name. It leaves out text on a deck's layouts, masters, and handouts, the
+part of a picture that a shape or a PDF's clipping path hides, and what a click or a menu shows. The
+program's name stays in a workbook from Excel without a line.
+
+The work happens in one WebAssembly module without imports, so nothing reaches the network. The script
+doesn't judge content that only looks hidden, such as white text or a shape under another one, and it
+can't see a mark in the picture or the words themselves, such as SynthID.
 
 The [charts skill](plugin/skills/charts/SKILL.md) adds house rules for chart marks, table and
 dashboard layout, and the code that builds a display. Prose supplies the words in and around each

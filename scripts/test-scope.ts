@@ -12,6 +12,7 @@ const guards = [
 function selection(files: ReadonlyArray<string>) {
   const tests = new Set(guards);
   let faults = false;
+  let records = false;
   for (const file of files) {
     if (/^(?:AGENTS\.md|README\.md|docs\/.*\.md)$/u.test(file)) continue;
 
@@ -35,6 +36,9 @@ function selection(files: ReadonlyArray<string>) {
     } else if (file.startsWith("packages/prose/")) {
       tests.add("packages/prose/tests");
       tests.add("packages/prose/eval/tests");
+      // The module takes a minute to build, so only a change to its source or to the module itself builds it.
+      records ||=
+        file.startsWith("packages/prose/records/") || file.endsWith(".wasm");
     } else if (file.startsWith("packages/visual/")) {
       tests.add("packages/visual/tests");
     } else if (
@@ -54,6 +58,7 @@ function selection(files: ReadonlyArray<string>) {
   return [
     "tests=" + [...tests].join(" "),
     ...(faults ? [] : ["faults=skip"]),
+    ...(records ? [] : ["records=skip"]),
   ].join("\n");
 }
 

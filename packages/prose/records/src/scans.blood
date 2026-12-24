@@ -1,0 +1,96 @@
+/// Kinds of picture that a PDF holds as they are: scans in JBIG2, and JPEG 2000. Both have places for a comment, which
+/// stays, because the picture's other parts count their places from the start.
+namespace records.scans
+
+const NOTE: str = "comments in a picture"
+const UNREAD: str = "data that this tool can't unpack"
+
+/// A scan is a row of segments, each with a number, a kind, the segments that it needs, a page and a length.
+pub fn jbig2(mut look: records.report.Look, d: [u8], place: str) {
+    if !segments(mut look, d) { look.keep(UNREAD, "$place, JBIG2Decode") }
+}
+
+fn segments(mut look: records.report.Look, d: [u8]) -> bool {
+    let at: u64 = 0
+    while at < d.len() {
+        // The end of a line behind the last one.
+        if d.len() - at <= 2 && records.syntax.is_space(d[at]) { return true }
+        let .Some(number) = records.bytes.u32_be(d, at) else { return false }
+        let .Some(head) = records.bytes.part(d, at + 4, 2) else { return false }
+        let few = (head[1] >> 5).to_u64()
+        let count = few
+        at += 6
+        if few == 7 {
+            let .Some(many) = records.bytes.u32_be(d, at - 1) else { return false }
+            count = many & 0x1fffffff
+            at += 3 + (count + 8) / 8
+        }
+        at += count * (if number <= 256 { 1 } else if number <= 65536 { 2 } else { 4 })
+        at += if head[0] & 0x40 == 0 { 1 } else { 4 }
+        let .Some(size) = records.bytes.u32_be(d, at) else { return false }
+        at += 4
+        let kind = head[0] & 0x3f
+        // Some programs don't know how long the last piece of a page gets.
+        if size == 0xffffffff { return false }
+        let .Some(body) = records.bytes.part(d, at, size) else { return false }
+        if kind == 62 && size >= 4 { look.keep(NOTE, records.bytes.text(records.bytes.words(body[4..]))) }
+        at += size
+    }
+    true
+}
+
+/// A JPEG 2000 is a row of boxes, one of which holds the picture itself, or the picture alone.
+pub fn jpeg_2000(mut look: records.report.Look, d: [u8], place: str) {
+    if !boxes(mut look, d) { look.keep(UNREAD, "$place, JPXDecode") }
+}
+
+fn boxes(mut look: records.report.Look, d: [u8]) -> bool {
+    if records.bytes.starts(d, b"\xff\x4f") { return picture(mut look, d) }
+    let at: u64 = 0
+    let has_picture = false
+    while at + 8 <= d.len() {
+        let size = records.bytes.u32_be(d, at) ?? 0
+        let head: u64 = if size == 1 { 16 } else { 8 }
+        if size == 1 { size = records.bytes.u32_be(d, at + 12) ?? 0 }
+        if size == 0 { size = d.len() - at }
+        if size < head { return false }
+        let .Some(whole) = records.bytes.part(d, at, size) else { return false }
+        let name = records.bytes.text(whole[4..8])
+        match name {
+            "jP" | "ftyp" | "rreq" => {}
+            "jp2h" => header(mut look, whole[8..]),
+            "jp2c" => {
+                has_picture = true
+                if !picture(mut look, whole[head..]) { return false }
+            }
+            _ => look.keep(NOTE, "$name: ${records.bytes.text(records.bytes.words(whole[head..]))}"),
+        }
+        at += size
+    }
+    has_picture
+}
+
+/// The colours stand in a box of their own, in which a profile follows three bytes.
+fn header(mut look: records.report.Look, d: [u8]) {
+    let at: u64 = 0
+    while records.bytes.u32_be(d, at) is .Some(size) {
+        let .Some(whole) = records.bytes.part(d, at, size) else { return }
+        if size < 8 { return }
+        if records.bytes.holds_at(whole, 4, b"colr") && size > 11 && whole[8] == 2 { records.profile.look(mut look, whole[11..]) }
+        at += size
+    }
+}
+
+/// The marks in front of the first tile. One of them is a comment.
+fn picture(mut look: records.report.Look, d: [u8]) -> bool {
+    let at: u64 = 2
+    loop {
+        let .Some(mark) = records.bytes.u16_be(d, at) else { return false }
+        if mark == 0xff90 || mark == 0xff93 || mark == 0xffd9 { return true }
+        let .Some(size) = records.bytes.u16_be(d, at + 2) else { return false }
+        let .Some(body) = records.bytes.part(d, at + 4, if size < 2 { 0 } else { size - 2 }) else { return false }
+        if size < 2 { return false }
+        if mark == 0xff64 && body.len() > 2 && !records.known.is_known(records.bytes.words(body[2..])) { look.keep(NOTE, records.bytes.text(records.bytes.words(body[2..]))) }
+        at += 2 + size
+    }
+}

@@ -1,0 +1,594 @@
+/// PDF. The result holds the objects that the document's root leads to, byte for byte but for the cuts, and a new
+/// index. So nothing of an older version is left, and nothing that no page uses.
+namespace records.pdf
+
+pub const MAGIC: [u8; 5] = b"%PDF-"
+
+/// New data for a stream. Without a dictionary of its own it keeps the old one, but for the cuts and the length.
+struct Change { number: u64, dict: str, data: std.bytes.Bytes }
+
+/// What the first round learned: files that go because they hold content credentials, and notes that point to them.
+struct Survey { gone: Vec<u64>, pins: Vec<(u64, u64)> }
+
+/// What an object loses, and which objects it leads to. `past` are the ones that it led to by what it lost.
+struct Cuts { cuts: Vec<records.xml.Cut>, next: Vec<(u64, records.entries.Role)>, past: Vec<u64> }
+
+pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let f = records.index.File.read(data)?
+    if !(is_digit(data[5]) && data[6] == '.' && is_digit(data[7])) { fail .Damaged { what: "its first line names no version" } }
+    let look = records.report.Look.new("PDF", data.len())
+    let d = f.all.view_of()
+    let .Some(root_value) = records.syntax.get(d, f.trailer, b"Root") else { fail .Damaged { what: "its index names no document" } }
+    let .Some(root) = records.syntax.target(d, root_value) else { fail .Damaged { what: "its index names no document" } }
+    let survey = survey(mut f, mut look, root)?
+    let changes: Vec<Change> = []
+    let info = information(mut f, mut look)?
+    let is_live = std.Vec.filled<bool>(f.slots.len(), false)
+    let losses = std.Vec.filled<Vec<records.xml.Cut>>(f.slots.len(), [])
+    let past: Vec<u64> = []
+    let drawn: Vec<records.pages.Drawn> = []
+    let queue: Vec<(u64, records.entries.Role)> = [(root, .Any)]
+    while queue.len() > 0 {
+        let (number, role) = queue.pop() ?? (0, .Any)
+        let .Some(i) = f.slot(number) else { continue }
+        if is_live[i] { continue }
+        let .Some(o) = f.object(number)? else { continue }
+        is_live[i] = true
+        let found = Cuts { cuts: [], next: [], past: [] }
+        cut(mut f, mut look, mut changes, survey.gone, o, o.body, b"", role, records.entries.NOTHING, mut found)?
+        comments(mut look, f.all.view_of(), o, mut found.cuts)
+        for n in found.next { queue.push(n) }
+        for n in found.past { past.push(n) }
+        losses[i] = found.cuts.clone()
+        if o.is_stream { stream(mut f, mut look, mut changes, mut drawn, o, role)? }
+    }
+    records.pages.look(mut f, mut look, root, is_live, mut drawn)?
+    if info.number is .Some(n) { past.push(n) }
+    let is_past = explained(mut f, past, is_live)?
+    unused(mut f, mut look, is_live, is_past)
+    look.clean = written(f, root, info, is_live, losses, changes)
+    look
+}
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+// The first round
+
+fn survey(mut f: records.index.File, mut look: records.report.Look, root: u64) -> Survey fails { records.report.Refusal } {
+    let s = Survey { gone: [], pins: [] }
+    let seen = std.Vec.filled<bool>(f.slots.len(), false)
+    let queue: Vec<u64> = [root]
+    while queue.len() > 0 {
+        let number = queue.pop() ?? 0
+        let .Some(i) = f.slot(number) else { continue }
+        if seen[i] { continue }
+        seen[i] = true
+        let .Some(o) = f.object(number)? else { continue }
+        if number == root && records.syntax.get(f.all.view_of(), o.body, b"Pages").is_none() { fail .Damaged { what: "its index names no document" } }
+        // An object can be no more than a reference to another.
+        if records.syntax.target(f.all.view_of(), o.body) is .Some(n) { s.pins.push((number, n)) }
+        visit(mut f, mut look, mut s, o, o.body, true, mut queue)?
+    }
+    if f.slot(root) is .Some(i) && f.slots[i].object.is_some() {} else { fail .Damaged { what: "its document is missing" } }
+    for p in s.pins { if s.gone.contains(p.1) { s.gone.push(p.0) } }
+    s
+}
+
+fn visit(mut f: records.index.File, mut look: records.report.Look, mut s: Survey, o: records.index.Object, v: records.syntax.Value, is_whole: bool, mut queue: Vec<u64>) fails { records.report.Refusal } {
+    if records.syntax.target(f.all.view_of(), v) is .Some(n) { queue.push(n) }
+    for item in records.syntax.items(f.all.view_of(), v) { visit(mut f, mut look, mut s, o, item, false, mut queue)? }
+    let pairs = records.syntax.pairs(f.all.view_of(), v)
+    let subtype = ""
+    for p in pairs {
+        let d = f.all.view_of()
+        let key = records.syntax.name(d, p.key)
+        if same(key, "ByteRange") { fail .Signed }
+        if same(key, "XFA") { fail .Unsupported { what: "a form in XFA" } }
+        if same(key, "RichMediaContent") || same(key, "3DD") { fail .Unsupported { what: "a film or a 3D model" } }
+        if same(key, "Subtype") { subtype = records.syntax.words(d, p.value) }
+        if same(key, "EF") && p.value.kind != .Word { attached(mut f, mut look, mut s, o, v, p.value, is_whole)? }
+    }
+    if is_whole && subtype == "FileAttachment" && records.syntax.get(f.all.view_of(), v, b"FS") is .Some(fs) && records.syntax.target(f.all.view_of(), fs) is .Some(n) { s.pins.push((o.number, n)) }
+    for p in pairs { visit(mut f, mut look, mut s, o, p.value, false, mut queue)? }
+}
+
+fn same(a: [u8], b: str) -> bool { std.bytes.cmp(a, std.bytes.of_str(b)) == .Equal }
+
+/// A value's text, also when it stands in an object of its own.
+fn shown(mut f: records.index.File, v: records.syntax.Value) -> str fails { records.report.Refusal } {
+    let at = v
+    if records.syntax.target(f.all.view_of(), v) is .Some(n) {
+        let .Some(o) = f.object(n)? else { return "" }
+        at = o.body
+    }
+    records.syntax.words(f.all.view_of(), at)
+}
+
+/// A file inside the document. Content credentials are one, and go. Any other can hold records of its own.
+fn attached(mut f: records.index.File, mut look: records.report.Look, mut s: Survey, o: records.index.Object, v: records.syntax.Value, files: records.syntax.Value, is_whole: bool) fails { records.report.Refusal } {
+    let d = f.all.view_of()
+    let is_c2pa = records.syntax.get(d, v, b"AFRelationship") is .Some(r) && records.syntax.is_name(d, r, b"C2PA_Manifest")
+    if !is_c2pa || !is_whole {
+        let long = records.syntax.get(d, v, b"UF")
+        let name = if long.is_some() { long } else { records.syntax.get(d, v, b"F") }
+        let shown = if name is .Some(n) { shown(mut f, n)? } else { "without a name" }
+        fail .Unsupported { what: "the attached file $shown" }
+    }
+    if s.gone.contains(o.number) { return }
+    s.gone.push(o.number)
+    let whole: Vec<u8> = []
+    if records.syntax.get(d, files, b"F") is .Some(file) && records.syntax.target(d, file) is .Some(n) && f.object(n)? is .Some(stream) && stream.is_stream {
+        whole = records.index.unpacked(f.all.view_of(), stream) ?? []
+    }
+    look.found("C2PA content credentials", "attached file", whole.len(), records.c2pa.fields(whole))
+}
+
+// The second round
+
+/// Walks through a value and cuts what says who made the document, with what and when.
+fn cut(mut f: records.index.File, mut look: records.report.Look, mut changes: Vec<Change>, gone: Vec<u64>, o: records.index.Object, v: records.syntax.Value, key: [u8], role: records.entries.Role, about: records.entries.Around, mut c: Cuts) fails { records.report.Refusal } {
+    let kind = role
+    let before: Option<records.syntax.Value> = .None
+    let items = records.syntax.items(f.all.view_of(), v)
+    for i in 0..items.len() {
+        let item = items[i]
+        if is_gone(f, gone, item) {
+            // In a list of names, each file stands behind its name.
+            let from = if before is .Some(b) && b.kind == .Text { b.from } else { item.from }
+            c.cuts.push(records.xml.Cut { from, to: item.to })
+            targets(f.all.view_of(), item, mut c.past)
+        } else {
+            // A colour or a profile in a list stands behind the name of its kind.
+            if before is .Some(b) && b.kind == .Name {
+                let inner = records.entries.role_of(records.syntax.name(f.all.view_of(), b), .Any)
+                if inner == .Inks || inner == .Colours || inner == .Profile { kind = inner }
+            }
+            // What stands behind a name is a page, a script or a place, and has keys of its own.
+            let inside = if kind == .Targets && item.kind != .Text && !is_node(mut f, item)? { records.entries.Role.Any } else { kind }
+            let is_name_of_gone = item.kind == .Text && i + 1 < items.len() && is_gone(f, gone, items[i + 1])
+            if !is_name_of_gone { leaf(mut f, mut look, key, item, inside, about, mut c)? }
+            cut(mut f, mut look, mut changes, gone, o, item, key, inside, about, mut c)?
+        }
+        before = .Some(item)
+    }
+    let pairs = records.syntax.pairs(f.all.view_of(), v)
+    let around = records.entries.around(f.all.view_of(), pairs)
+    for p in pairs {
+        let name = records.syntax.name(f.all.view_of(), p.key)
+        let is_record = is_gone(f, gone, p.value) || (!records.entries.is_chosen(role) && record(mut f, mut look, mut changes, o, name, p.value)?)
+        if is_record {
+            c.cuts.push(records.xml.Cut { from: p.key.from, to: p.value.to })
+            targets(f.all.view_of(), p.value, mut c.past)
+        } else {
+            let inner = records.entries.role_of(name, role)
+            records.entries.key(mut look, name, role)
+            leaf(mut f, mut look, name, p.value, inner, around, mut c)?
+            cut(mut f, mut look, mut changes, gone, o, p.value, name, inner, around, mut c)?
+        }
+    }
+}
+
+/// Whether a value is a part of a list of names that is split into several.
+fn is_node(mut f: records.index.File, v: records.syntax.Value) -> bool fails { records.report.Refusal } {
+    let .Some(body) = dictionary(mut f, v)? else { return false }
+    let d = f.all.view_of()
+    records.syntax.get(d, body, b"Kids").is_some() || records.syntax.get(d, body, b"Names").is_some()
+}
+
+/// A value that holds no other, also when it stands in an object of its own.
+fn leaf(mut f: records.index.File, mut look: records.report.Look, key: [u8], v: records.syntax.Value, role: records.entries.Role, around: records.entries.Around, mut c: Cuts) fails { records.report.Refusal } {
+    let at = v
+    if records.syntax.target(f.all.view_of(), v) is .Some(n) {
+        c.next.push((n, role))
+        let .Some(o) = f.object(n)? else { return }
+        at = o.body
+    }
+    records.entries.value(mut look, f.all.view_of(), key, at, role, around)
+}
+
+/// Cuts the comments between an object's values, and reports those around it, which the new file never gets. A line's end
+/// stays, so that nothing runs into the next value.
+fn comments(mut look: records.report.Look, d: [u8], o: records.index.Object, mut cuts: Vec<records.xml.Cut>) {
+    let i = o.from
+    let last = if o.is_stream { o.data } else { o.to }
+    while i < last {
+        // A `%` inside a text is no comment, and a text can stand in hexadecimal between `<` and `>`.
+        while i < last && d[i] != '%' && d[i] != '(' && d[i] != '<' { i += 1 }
+        if i >= last { return }
+        if records.bytes.holds_at(d, i, b"<<") {
+            i += 2
+            continue
+        }
+        if d[i] != '%' {
+            i = if records.syntax.value(d, i) is .Some(v) { v.to } else { last }
+            continue
+        }
+        let end = std.bytes.find_byte2(d, i, last, '\n', '\r')
+        look.found("comment", "object ${o.number}", end - i, [records.report.Field { name: "comment", value: records.bytes.text(d[i..end]) }])
+        if i >= o.body.from && end <= o.body.to { cuts.push(records.xml.Cut { from: i, to: end }) }
+        i = end
+    }
+}
+
+/// Looks into a stream by what it's for.
+fn stream(mut f: records.index.File, mut look: records.report.Look, mut changes: Vec<Change>, mut drawn: Vec<records.pages.Drawn>, o: records.index.Object, role: records.entries.Role) fails { records.report.Refusal } {
+    let d = f.all.view_of()
+    let kind = if records.syntax.get(d, o.body, b"Subtype") is .Some(v) { records.syntax.words(d, v) } else { "" }
+    let type_of = if records.syntax.get(d, o.body, b"Type") is .Some(v) { records.syntax.words(d, v) } else { "" }
+    if kind == "Image" {
+        picture(mut f, mut look, mut changes, o)?
+        return
+    }
+    if role == .Scan {
+        records.scans.jbig2(mut look, d[o.data..o.data + o.size], "object ${o.number}")
+        return
+    }
+    // XMP that says which standard the file follows has lost the rest by now.
+    if kind == "XML" && role == .Metadata { return }
+    let is_font = role == .Fonts || type_of == "CMap"
+    let is_drawing = role == .Drawing || role == .Glyphs || role == .States || kind == "Form" || records.syntax.get(d, o.body, b"PatternType").is_some()
+    let .Some(data) = records.index.unpacked(d, o) else {
+        let names: Vec<str> = []
+        for n in records.index.filters(d, o.body) { names.push(records.bytes.text(n)) }
+        look.keep("data that this tool can't unpack", "object ${o.number}, ${std.text.join(names, " ")}")
+        return
+    }
+    let is_colour = role == .Colours || records.syntax.get(d, o.body, b"FunctionType").is_some() || records.syntax.get(d, o.body, b"ShadingType").is_some() || records.syntax.get(d, o.body, b"HalftoneType").is_some()
+    if is_colour {
+        // Numbers, or a small program in braces, which can hold comments as a page's instructions do.
+        if records.bytes.starts(records.xmp.trimmed(data), b"{") { records.entries.drawing(mut look, data, o.number, mut drawn) }
+    } else if role == .Profile { records.profile.look(mut look, data) } else if is_font {
+        // Some fonts start with a page of readable text, where a program can note how it was called.
+        let end = if records.bytes.holds(data[..if data.len() > 16 { 16 } else { data.len() }], b"%!") { records.bytes.find(data, 0, b"eexec") ?? data.len() } else { 0 }
+        let first = records.known.path_in(data[..end])
+        let path = if first.is_some() { first } else { records.known.path_in_bytes(data[end..]) }
+        if path is .Some(p) { look.keep("a path on a computer", records.bytes.text(p)) }
+        if role == .Fonts && type_of == "" && kind == "" && records.bytes.holds(data, b"begincmap") || type_of == "CMap" { records.entries.drawing(mut look, data, o.number, mut drawn) }
+    } else if role == .Script { look.keep("scripts", records.bytes.text(records.syntax.readable(data))) } else if is_drawing { records.entries.drawing(mut look, data, o.number, mut drawn) } else {
+        let is_text = data.len() > 0
+        for c in data { if c >= 0x7f || (c < ' ' && c != '\n' && c != '\r' && c != '\t') { is_text = false } }
+        look.keep("data that a program stored", if is_text { "object ${o.number}: ${records.bytes.text(data)}" } else { "object ${o.number}" })
+    }
+}
+
+fn is_gone(f: records.index.File, gone: Vec<u64>, v: records.syntax.Value) -> bool {
+    if gone.len() == 0 { return false }
+    let .Some(n) = records.syntax.target(f.all.view_of(), v) else { return false }
+    gone.contains(n)
+}
+
+/// Every object that a value points to.
+fn targets(d: [u8], v: records.syntax.Value, mut list: Vec<u64>) {
+    if records.syntax.target(d, v) is .Some(n) { list.push(n) }
+    for i in records.syntax.items(d, v) { targets(d, i, mut list) }
+    for p in records.syntax.pairs(d, v) { targets(d, p.value, mut list) }
+}
+
+/// A dictionary that stands here, or in an object of its own.
+fn dictionary(mut f: records.index.File, v: records.syntax.Value) -> Option<records.syntax.Value> fails { records.report.Refusal } {
+    if v.kind == .Dict { return .Some(v) }
+    let .Some(n) = records.syntax.target(f.all.view_of(), v) else { return .None }
+    let .Some(other) = f.object(n)? else { return .None }
+    if other.body.kind == .Dict && !other.is_stream { .Some(other.body) } else { .None }
+}
+
+/// Whether an entry is a record, which it then reports.
+fn record(mut f: records.index.File, mut look: records.report.Look, mut changes: Vec<Change>, o: records.index.Object, name: [u8], v: records.syntax.Value) -> bool fails { records.report.Refusal } {
+    let place = "object ${o.number}"
+    if same(name, "Metadata") {
+        // A font or a place in the text may carry that name too.
+        let .Some(n) = records.syntax.target(f.all.view_of(), v) else { return false }
+        let .Some(target) = f.object(n)? else { return false }
+        let d = f.all.view_of()
+        if !target.is_stream || records.syntax.get(d, target.body, b"Subtype") is .Some(kind) && !records.syntax.is_name(d, kind, b"XML") { return false }
+        let xml = records.index.unpacked(d, target) ?? []
+        if marks(xml) is .Some(minimal) {
+            look.keep("standard that the file follows", minimal.label)
+            let is_same = std.bytes.cmp(minimal.xml, xml) == .Equal
+            if !is_same {
+                look.found("XMP", place, target.size, records.xmp.fields(xml))
+                for c in changes { if c.number == n { return false } }
+                changes.push(Change { number: n, dict: "<</Type/Metadata/Subtype/XML/Length ${minimal.xml.len()}>>", data: minimal.xml.clone() })
+            }
+            return false
+        }
+        look.found("XMP", place, target.size, records.xmp.fields(xml))
+        return true
+    }
+    if same(name, "Thumb") && records.syntax.target(f.all.view_of(), v) is .Some(n) && f.object(n)? is .Some(small) && small.is_stream {
+        look.found("small preview", "page in $place", small.size, [])
+        return true
+    }
+    if same(name, "Info") && dictionary(mut f, v)? is .Some(body) {
+        let fields: Vec<records.report.Field> = []
+        for p in records.syntax.pairs(f.all.view_of(), body) { records.report.add(mut fields, records.bytes.text(records.syntax.name(f.all.view_of(), p.key)), shown(mut f, p.value)?) }
+        look.found("document properties", "Info in $place", body.to - body.from, move fields)
+        return true
+    }
+    if same(name, "PieceInfo") || same(name, "SpiderInfo") || same(name, "CreatorInfo") || records.bytes.starts(name, b"PTEX.") {
+        let fields: Vec<records.report.Field> = []
+        let label = records.bytes.text(name)
+        let d = f.all.view_of()
+        if v.kind == .Dict { for p in records.syntax.pairs(d, v) { records.report.add(mut fields, "program", records.syntax.words(d, p.key)) } } else if v.kind != .Ref { records.report.add(mut fields, label, records.syntax.words(d, v)) }
+        look.found("program data", "$label in $place", v.to - v.from, move fields)
+        return true
+    }
+    if same(name, "LastModified") {
+        let when = shown(mut f, v)?
+        if records.known.day(std.bytes.of_str(when)).is_none() && when != "" { return false }
+        look.found("time", place, v.to - v.from, [records.report.Field { name: "LastModified", value: when }])
+        return true
+    }
+    false
+}
+
+/// A photo in a PDF is a JPEG with all its own records.
+fn picture(mut f: records.index.File, mut look: records.report.Look, mut changes: Vec<Change>, o: records.index.Object) fails { records.report.Refusal } {
+    let d = f.all.view_of()
+    let filters = records.index.filters(d, o.body)
+    if filters.len() == 0 { return }
+    let last = filters[filters.len() - 1].clone()
+    let place = "picture in object ${o.number}"
+    let raw = d[o.data..o.data + o.size]
+    if same(last, "JPXDecode") {
+        for mark in ["ns.adobe.com", "jumb", "Exif\0\0"] { if records.bytes.holds(raw, std.bytes.of_str(mark)) { fail .Unsupported { what: "records inside a JPEG 2000 picture" } } }
+        records.scans.jpeg_2000(mut look, raw, "object ${o.number}")
+        return
+    }
+    if same(last, "JBIG2Decode") {
+        records.scans.jbig2(mut look, raw, "object ${o.number}")
+        return
+    }
+    if !same(last, "DCTDecode") { return }
+    if filters.len() > 1 { fail .Unsupported { what: "a photo that is packed twice" } }
+    // Some programs put a line's end behind the photo, which is no record.
+    let end = raw.len()
+    while end > 2 && records.syntax.is_space(raw[end - 1]) && !records.bytes.holds_at(raw, end - 2, b"\xff\xd9") { end -= 1 }
+    let inner = try { records.jpeg.look(raw[..end])? } catch {
+        records.report.Refusal.Unsupported { what } => fail .Unsupported { what: "$what in a photo" },
+        records.report.Refusal.Blocked { what, left } => fail .Blocked { what: "$what in a photo", left },
+        _ => fail .Damaged { what: "the photo in object ${o.number} can't be read" },
+    }
+    for k in inner.kept() { if k.what != records.report.DENSITY { look.keep(k.what, k.value) } }
+    if inner.records.len() == 0 { return }
+    for r in inner.records { look.found(r.kind, "$place, ${r.place}", r.bytes, r.fields.clone()) }
+    changes.push(Change { number: o.number, dict: "", data: inner.clean.clone() })
+}
+
+// The document's information
+
+struct Information { number: Option<u64>, body: std.bytes.Bytes }
+
+/// Keeps the title, which a reader's window shows and a screen reader says, and what a printer has to know.
+fn information(mut f: records.index.File, mut look: records.report.Look) -> Information fails { records.report.Refusal } {
+    let result = Information { number: .None, body: std.bytes.Bytes.new() }
+    let .Some(v) = records.syntax.get(f.all.view_of(), f.trailer, b"Info") else { return result }
+    let dict = v
+    result.number = records.syntax.target(f.all.view_of(), v)
+    if result.number is .Some(n) {
+        let .Some(o) = f.object(n)? else { return result }
+        dict = o.body
+    }
+    let fields: Vec<records.report.Field> = []
+    let kept = std.bytes.Bytes.new()
+    for p in records.syntax.pairs(f.all.view_of(), dict) {
+        let key = records.syntax.name(f.all.view_of(), p.key)
+        let value = shown(mut f, p.value)?
+        let at = p.value
+        if records.syntax.target(f.all.view_of(), at) is .Some(n) && f.object(n)? is .Some(o) { at = o.body }
+        let is_print = same(key, "Trapped") || records.bytes.starts(key, b"GTS_PDFX")
+        if same(key, "Title") && value != "" { look.keep("title", value) }
+        if (same(key, "Title") && value != "") || is_print {
+            kept.push_bytes(f.all.view_range(p.key.from, p.key.to))
+            kept.push_byte(' ')
+            kept.push_bytes(f.all.view_range(at.from, at.to))
+        } else { records.report.add(mut fields, records.bytes.text(key), value) }
+    }
+    if fields.len() > 0 { look.found("document properties", "Info", dict.to - dict.from, move fields) }
+    if kept.len() > 0 {
+        let whole = std.bytes.Bytes.new()
+        whole.push_str("<<")
+        whole.push_bytes(kept)
+        whole.push_str(">>")
+        result.body = move whole
+    }
+    result
+}
+
+struct Marks { label: str, xml: std.bytes.Bytes }
+
+/// A file that follows a standard for archives, access or print says so in its XMP alone. That stays, with the title.
+fn marks(xml: [u8]) -> Option<Marks> {
+    let label = ""
+    let body = ""
+    for name in ["pdfaid:part", "pdfaid:conformance", "pdfaid:amd", "pdfaid:rev", "pdfuaid:part", "pdfuaid:rev", "pdfxid:GTS_PDFXVersion", "pdfx:GTS_PDFXVersion", "pdfx:GTS_PDFXConformance"] {
+        let .Some(raw) = records.xmp.value(xml, std.bytes.of_str(name)) else { continue }
+        let value = plain_word(raw)
+        if value == "" { continue }
+        if label.len() > 0 { label.push(", ") }
+        label.push("$name $value")
+        body.push("<$name>$value</$name>")
+    }
+    if label == "" { return .None }
+    let title = std.text.from_utf8_lossy(records.xmp.value(xml, b"dc:title") ?? [])
+    if title != "" && !title.contains("<") { body.push("<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">$title</rdf:li></rdf:Alt></dc:title>") }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\" xmlns:pdfx=\"http://ns.adobe.com/pdfx/1.3/\">")
+    out.push_str(body)
+    out.push_str("</rdf:Description></rdf:RDF></x:xmpmeta>\n<?xpacket end=\"w\"?>")
+    .Some(Marks { label: move label, xml: move out })
+}
+
+/// A value such as 2, B or PDF/X-4, and nothing that could be more than that.
+fn plain_word(raw: [u8]) -> str {
+    let trimmed = records.xmp.trimmed(raw)
+    if trimmed.len() > 32 { return "" }
+    for c in trimmed {
+        let is_plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '.' || c == ':' || c == ' '
+        if !is_plain { return "" }
+    }
+    std.text.from_utf8_lossy(trimmed)
+}
+
+// What nobody uses
+
+/// Marks the objects that only a record led to, so that they don't count as unused as well.
+fn explained(mut f: records.index.File, past: Vec<u64>, is_live: Vec<bool>) -> Vec<bool> fails { records.report.Refusal } {
+    let is_past = std.Vec.filled<bool>(f.slots.len(), false)
+    let queue = past.clone()
+    while queue.len() > 0 {
+        let number = queue.pop() ?? 0
+        let .Some(i) = f.slot(number) else { continue }
+        if is_live[i] || is_past[i] { continue }
+        is_past[i] = true
+        let .Some(o) = f.object(number)? else { continue }
+        targets(f.all.view_of(), o.body, mut queue)
+    }
+    is_past
+}
+
+/// Reports bytes that are no object in use, no index and no record: older versions, leftovers and programs' comments.
+fn unused(mut f: records.index.File, mut look: records.report.Look, is_live: Vec<bool>, is_past: Vec<bool>) {
+    let known = f.structure.clone()
+    let orphans: u64 = 0
+    for i in 0..f.slots.len() {
+        if !is_live[i] && !is_past[i] {
+            let number = f.slots[i].number
+            if linearized(mut f, number) is .Some(parts) { for p in parts { known.push(p) } } else if f.slots[i].object is .Some(o) && o.is_packed { orphans += 1 }
+            continue
+        }
+        if f.slots[i].object is .Some(o) && !o.is_packed { known.push(records.xml.Cut { from: o.from, to: o.to }) }
+    }
+    known.sort_by_key { k => k.from }
+    let d = f.all.view_range(0, f.end)
+    // The first line names the version, and the second has a few bytes that say that the file isn't text.
+    let at: u64 = 8
+    while records.syntax.is_space(d[at]) { at += 1 }
+    if d[at] == '%' && d[at + 1] >= 0x80 {
+        at += 1
+        while d[at] >= 0x80 { at += 1 }
+    }
+    let bytes: u64 = 0
+    let first = ""
+    known.push(records.xml.Cut { from: d.len(), to: d.len() })
+    for k in known {
+        if k.from > at {
+            let rest = leftover(d[at..k.from])
+            bytes += rest.len()
+            if first == "" { first = records.bytes.text(rest) }
+        }
+        if k.to > at { at = k.to }
+    }
+    if bytes == 0 && orphans == 0 { return }
+    let fields: Vec<records.report.Field> = []
+    if first.starts_with("%") { records.report.add(mut fields, "comment", first) }
+    look.found("data that the document doesn't use", "between the objects", bytes, move fields)
+}
+
+/// What a gap holds beside space and the file's own end marks.
+fn leftover(gap: [u8]) -> [u8] {
+    let i: u64 = 0
+    loop {
+        while i < gap.len() && records.syntax.is_space(gap[i]) { i += 1 }
+        if records.bytes.holds_at(gap, i, b"%%EOF") { i += 5 } else if records.bytes.holds_at(gap, i, b"startxref") {
+            i += 9
+            if records.syntax.integer(gap, i) is .Some(n) { i = n.1 }
+        } else if records.bytes.holds_at(gap, i, b"endobj") { i += 6 } else { return gap[i..] }
+    }
+}
+
+/// A file made for slow connections starts with a list of where its first page is, and has hints for the reader.
+fn linearized(mut f: records.index.File, number: u64) -> Option<Vec<records.xml.Cut>> {
+    let .Ok(.Some(o)) = try f.object(number) else { return .None }
+    let d = f.all.view_of()
+    if o.is_packed { return .None }
+    if o.is_stream && records.syntax.get(d, o.body, b"S").is_some() && records.syntax.get(d, o.body, b"Type").is_none() && records.syntax.get(d, o.body, b"Subtype").is_none() { return .Some([records.xml.Cut { from: o.from, to: o.to }]) }
+    if records.syntax.get(d, o.body, b"Linearized").is_none() { return .None }
+    .Some([records.xml.Cut { from: o.from, to: o.to }])
+}
+
+// The new file
+
+fn written(f: records.index.File, root: u64, info: Information, is_live: Vec<bool>, losses: Vec<Vec<records.xml.Cut>>, changes: Vec<Change>) -> std.bytes.Bytes {
+    let d = f.all.view_of()
+    let change_of = std.Vec.filled<Option<u64>>(f.slots.len(), .None)
+    for c in 0..changes.len() { if f.slot(changes[c].number) is .Some(i) { change_of[i] = .Some(c) } }
+    let out = std.bytes.Bytes.with_capacity(f.end + 1024)
+    out.push_bytes(d[..8])
+    out.push_bytes(b"\n%\xe2\xe3\xcf\xd3\n")
+    let places: Vec<(u64, u64, u64)> = []
+    for i in 0..f.slots.len() {
+        let .Some(o) = f.slots[i].object else { continue }
+        if !is_live[i] { continue }
+        places.push((o.number, o.generation, out.len()))
+        out.push_str("${o.number} ${o.generation} obj\n")
+        let cuts: Vec<records.xml.Cut> = []
+        for c in losses[i] { cuts.push(records.xml.Cut { from: c.from - o.body.from, to: c.to - o.body.from }) }
+        let body = d[o.body.from..o.body.to]
+        if change_of[i] is .Some(c) {
+            if changes[c].dict == "" {
+                for p in records.syntax.pairs(d, o.body) { if records.syntax.is_name(d, p.key, b"Length") { cuts.push(records.xml.Cut { from: p.key.from - o.body.from, to: p.value.to - o.body.from }) } }
+                let dict = records.xml.without(body, mut cuts)
+                dict.truncate(dict.len() - 2)
+                out.push_bytes(dict)
+                out.push_str("/Length ${changes[c].data.len()}>>")
+            } else { out.push_str(changes[c].dict) }
+            out.push_str("\nstream\n")
+            out.push_bytes(changes[c].data)
+            out.push_str("\nendstream")
+        } else {
+            if cuts.len() == 0 { out.push_bytes(body) } else { out.push_bytes(records.xml.without(body, mut cuts)) }
+            if o.is_stream {
+                out.push_str("\nstream\n")
+                out.push_bytes(d[o.data..o.data + o.size])
+                out.push_str("\nendstream")
+            }
+        }
+        out.push_str("\nendobj\n")
+    }
+    let info_number = places[places.len() - 1].0 + 1
+    if info.body.len() > 0 {
+        places.push((info_number, 0, out.len()))
+        out.push_str("$info_number 0 obj\n")
+        out.push_bytes(info.body)
+        out.push_str("\nendobj\n")
+    }
+    let digest = std.crypto.sha256(out.view_of())
+    let at = out.len()
+    out.push_str("xref\n0 1\n0000000000 65535 f \n")
+    let i: u64 = 0
+    while i < places.len() {
+        let end = i + 1
+        while end < places.len() && places[end].0 == places[end - 1].0 + 1 { end += 1 }
+        out.push_str("${places[i].0} ${end - i}\n")
+        for k in i..end {
+            digits(mut out, places[k].2, 10)
+            out.push_byte(' ')
+            digits(mut out, places[k].1, 5)
+            out.push_str(" n \n")
+        }
+        i = end
+    }
+    out.push_str("trailer\n<</Size ${places[places.len() - 1].0 + 1}/Root $root ")
+    let generation = if f.slot(root) is .Some(r) && f.slots[r].object is .Some(o) { o.generation } else { 0 }
+    out.push_str("$generation R")
+    if info.body.len() > 0 { out.push_str("/Info $info_number 0 R") }
+    // The file's number was made from its first name and date, so the new one comes from the content alone.
+    if records.syntax.get(d, f.trailer, b"ID").is_some() {
+        out.push_str("/ID[")
+        for _ in 0..2 {
+            out.push_byte('<')
+            for b in 0..16 { out.push_hex(digest[b].to_u64(), 2, .Lower) }
+            out.push_byte('>')
+        }
+        out.push_byte(']')
+    }
+    out.push_str(">>\nstartxref\n$at\n%%EOF\n")
+    out
+}
+
+fn digits(mut out: std.bytes.Bytes, n: u64, width: u64) {
+    let text = "$n"
+    for _ in text.len()..width { out.push_byte('0') }
+    out.push_str(text)
+}

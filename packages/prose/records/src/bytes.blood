@@ -1,0 +1,132 @@
+/// Reads that give `.None` outside the data, so that no length from a file can stop the module.
+namespace records.bytes
+
+pub fn u16_be(data: [u8], at: u64) -> Option<u64> {
+    let b = part(data, at, 2)?
+    .Some((b[0].to_u64() << 8) | b[1].to_u64())
+}
+
+pub fn u32_be(data: [u8], at: u64) -> Option<u64> {
+    let b = part(data, at, 4)?
+    .Some((b[0].to_u64() << 24) | (b[1].to_u64() << 16) | (b[2].to_u64() << 8) | b[3].to_u64())
+}
+
+pub fn u16_le(data: [u8], at: u64) -> Option<u64> {
+    let b = part(data, at, 2)?
+    .Some((b[1].to_u64() << 8) | b[0].to_u64())
+}
+
+pub fn u32_le(data: [u8], at: u64) -> Option<u64> {
+    let b = part(data, at, 4)?
+    .Some((b[3].to_u64() << 24) | (b[2].to_u64() << 16) | (b[1].to_u64() << 8) | b[0].to_u64())
+}
+
+/// `len` bytes from `at`, or `.None` when the data ends before.
+pub fn part(data: [u8], at: u64, len: u64) -> Option<[u8]> {
+    if at > data.len() || data.len() - at < len { return .None }
+    .Some(data[at..at + len])
+}
+
+pub fn starts(data: [u8], with: [u8]) -> bool { holds_at(data, 0, with) }
+
+pub fn holds_at(data: [u8], at: u64, what: [u8]) -> bool {
+    let .Some(there) = part(data, at, what.len()) else { return false }
+    std.bytes.cmp(there, what) == .Equal
+}
+
+pub fn find(data: [u8], from: u64, what: [u8]) -> Option<u64> {
+    if from > data.len() { return .None }
+    let at = std.bytes.find(data, from, data.len(), what)
+    if at == data.len() { .None } else { .Some(at) }
+}
+
+pub fn holds(data: [u8], what: [u8]) -> bool { find(data, 0, what).is_some() }
+
+/// How much of a value the report shows.
+const SHOWN: u64 = 200
+
+/// Text from a file, made safe to print: one line, no control character and no more than the report shows.
+pub fn text(raw: [u8]) -> str {
+    let end = if raw.len() > SHOWN { SHOWN } else { raw.len() }
+    let clean = ""
+    for c in std.text.from_utf8_lossy(raw[..end]).chars() { push_char(mut clean, c) }
+    let shown = clean.trim()
+    if raw.len() > SHOWN { "$shown …" } else { shown }
+}
+
+/// A whole value without the signs that `text` takes out, for one that the report puts together from several.
+pub fn line(d: str) -> str {
+    let is_plain = true
+    for c in std.bytes.of_str(d) { if c < 0x20 || c >= 0x7f { is_plain = false } }
+    if is_plain { return d.clone() }
+    let clean = ""
+    for c in d.chars() { push_char(mut clean, c) }
+    clean.trim().clone()
+}
+
+/// The first piece of data that reads as text, which can be all of it, or nothing.
+pub fn words(raw: [u8]) -> [u8] {
+    let from: u64 = 0
+    while from < raw.len() {
+        let to = from
+        while to < raw.len() && raw[to] >= ' ' && raw[to] != 0x7f { to += 1 }
+        if to - from >= 4 { return raw[from..to] }
+        from = to + 1
+    }
+    []
+}
+
+/// The same for UTF-16, as Windows and PDF write it.
+pub fn text16(raw: [u8], is_big: bool) -> str { text(wide(raw, is_big)) }
+
+/// UTF-16 as UTF-8.
+pub fn wide(raw: [u8], is_big: bool) -> Vec<u8> {
+    let out = ""
+    let at: u64 = 0
+    while at + 1 < raw.len() {
+        let unit = (if is_big { u16_be(raw, at) } else { u16_le(raw, at) }) ?? 0
+        at += 2
+        if unit >= 0xd800 && unit < 0xdc00 {
+            let low = (if is_big { u16_be(raw, at) } else { u16_le(raw, at) }) ?? 0
+            if low >= 0xdc00 && low < 0xe000 {
+                at += 2
+                unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+            } else { unit = 0xfffd }
+        } else if unit >= 0xdc00 && unit < 0xe000 { unit = 0xfffd }
+        out.push_char(std.text.Char(unit.to_u32()))
+    }
+    std.bytes.of_str(out)
+}
+
+fn push_char(mut to: str, c: u32) {
+    // Control characters, breaks of lines, and the marks that turn the direction of the text around them.
+    let is_hidden = c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0x61c || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0xfeff
+    if is_hidden {
+        if to.len() > 0 && !to.ends_with(" ") { to.push(" ") }
+    } else { to.push_char(std.text.Char(c)) }
+}
+
+/// Data that is written in base 64, in one line or several.
+pub fn from_64(text: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let bits: u64 = 0
+    let count: u64 = 0
+    for c in text {
+        if c <= ' ' || c == '=' { continue }
+        let six: u8 = if c >= 'A' && c <= 'Z' { c - 'A' } else if c >= 'a' && c <= 'z' { c - 'a' + 26 } else if c >= '0' && c <= '9' { c - '0' + 52 } else if c == '+' { 62 } else if c == '/' { 63 } else { return .None }
+        bits = (bits & 0xff) * 64 + six.to_u64()
+        count += 6
+        if count >= 8 {
+            count -= 8
+            out.push(((bits >> count) & 0xff).to_u8())
+        }
+    }
+    .Some(move out)
+}
+
+/// Data without its zlib packing, or `.None` when it is damaged or holds more than `most` bytes.
+pub fn unpacked(data: [u8], most: u64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let .Ok(_) = try std.compress.deflate.inflate_zlib_consumed_into(data, std.compress.deflate.Options { max_out: most }, mut out) else { return .None }
+    .Some(move out)
+}

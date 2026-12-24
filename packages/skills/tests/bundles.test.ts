@@ -1,13 +1,18 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { withTempDir } from "@dotfiles/platform/testing";
-import { licenseOf } from "../../../scripts/build-skills.ts";
+import { withTempDir, withTempDirEffect } from "@dotfiles/platform/testing";
+import { Effect } from "effect";
+import {
+  buildSkillBundles,
+  checkSkillBundles,
+  licenseOf,
+} from "../../../scripts/build-skills.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
 
 // Every skill runs the bundle it ships, so a bundle that differs from its source would run code nobody reviewed.
-test("each committed skill bundle matches a fresh build of packages/skills/src", () => {
+test("each committed skill bundle matches a fresh build of its source", () => {
   const done = Bun.spawnSync(
     [
       process.execPath,
@@ -20,6 +25,39 @@ test("each committed skill bundle matches a fresh build of packages/skills/src",
   expect(done.stderr.toString()).toBe("");
   expect(done.exitCode).toBe(0);
 }, 120_000);
+
+test("an outdated bundle in Prose's plugin is named by its path, and a build mends it", () => {
+  const mended = async (root: string) => {
+    for (const folder of [
+      "packages/prose/records/host",
+      "packages/skills/licenses",
+    ])
+      fs.cpSync(path.join(REPO, folder), path.join(root, folder), {
+        recursive: true,
+      });
+    const packages = path.join(root, "node_modules");
+    fs.symlinkSync(path.join(REPO, "node_modules"), packages, "junction");
+    try {
+      const script = path.join(
+        "packages/prose/plugin/skills/prose/scripts",
+        "hidden_records.mjs",
+      );
+      await buildSkillBundles(root, ["prose"]);
+      expect(await checkSkillBundles(root, ["prose"])).toEqual([]);
+      fs.appendFileSync(path.join(root, script), "// old\n");
+      expect(await checkSkillBundles(root, ["prose"])).toEqual([script]);
+      await buildSkillBundles(root, ["prose"]);
+      expect(await checkSkillBundles(root, ["prose"])).toEqual([]);
+    } finally {
+      fs.unlinkSync(packages);
+    }
+  };
+  return Effect.runPromise(
+    withTempDirEffect("prose-bundle-", (root) =>
+      Effect.promise(() => mended(root)),
+    ),
+  );
+});
 
 test("refresh --check verifies both skill bundles and owned locks without writing", () => {
   const done = Bun.spawnSync(

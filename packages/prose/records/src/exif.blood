@@ -1,0 +1,240 @@
+/// EXIF, which is a small TIFF file inside a picture.
+namespace records.exif
+
+@derive(Copy)
+struct Tiff { data: [u8], is_big: bool }
+
+/// What a picture needs from its EXIF to look the same: which way is up, how large it is on paper and its colours.
+@derive(Copy, Eq)
+pub struct Needed { orientation: u64 = 1, density: Option<Density> = .None, is_adobe_rgb: bool = false }
+
+@derive(Copy, Eq)
+pub struct Density { x: (u64, u64), y: (u64, u64), unit: u64 }
+
+pub struct Exif { fields: Vec<records.report.Field>, needed: Needed }
+
+fn Tiff.u16(t: Tiff, at: u64) -> Option<u64> { if t.is_big { records.bytes.u16_be(t.data, at) } else { records.bytes.u16_le(t.data, at) } }
+
+fn Tiff.u32(t: Tiff, at: u64) -> Option<u64> { if t.is_big { records.bytes.u32_be(t.data, at) } else { records.bytes.u32_le(t.data, at) } }
+
+@derive(Copy)
+struct Entry { tag: u64, kind: u64, count: u64, at: u64 }
+
+fn size_of(kind: u64) -> u64 {
+    match kind {
+        1 | 2 | 6 | 7 => 1,
+        3 | 8 => 2,
+        4 | 9 | 11 | 13 => 4,
+        5 | 10 | 12 => 8,
+        _ => 0,
+    }
+}
+
+/// The entry `i` of the folder at `ifd`, with the place of its value.
+fn Tiff.entry(t: Tiff, ifd: u64, i: u64) -> Option<Entry> {
+    let at = ifd + 2 + i * 12
+    let tag = t.u16(at)?
+    let kind = t.u16(at + 2)?
+    let count = t.u32(at + 4)?
+    let place = if count * size_of(kind) <= 4 { at + 8 } else { t.u32(at + 8)? }
+    .Some(Entry { tag, kind, count, at: place })
+}
+
+fn Tiff.raw(t: Tiff, e: Entry) -> [u8] { records.bytes.part(t.data, e.at, e.count * size_of(e.kind)) ?? [] }
+
+fn Tiff.number(t: Tiff, e: Entry) -> Option<u64> { if e.kind == 3 { t.u16(e.at) } else { t.u32(e.at) } }
+
+fn Tiff.ratio(t: Tiff, e: Entry, i: u64) -> Option<(u64, u64)> {
+    if e.kind != 5 || i >= e.count { return .None }
+    .Some((t.u32(e.at + i * 8)?, t.u32(e.at + i * 8 + 4)?))
+}
+
+fn ascii(raw: [u8]) -> str {
+    let end = std.bytes.find_byte(raw, 0, raw.len(), 0)
+    records.bytes.text(raw[..end])
+}
+
+/// The tags whose values say who, with what, when or where.
+fn name(tag: u64) -> str {
+    match tag {
+        0x010e => "ImageDescription",
+        0x010f => "Make",
+        0x0110 => "Model",
+        0x0131 => "Software",
+        0x0132 => "DateTime",
+        0x013b => "Artist",
+        0x013c => "HostComputer",
+        0x8298 => "Copyright",
+        0x9003 => "DateTimeOriginal",
+        0xa420 => "ImageUniqueID",
+        0xa430 => "CameraOwnerName",
+        0xa431 => "BodySerialNumber",
+        0xa433 => "LensMake",
+        0xa434 => "LensModel",
+        0xa435 => "LensSerialNumber",
+        0x9c9b => "XPTitle",
+        0x9c9c => "XPComment",
+        0x9c9d => "XPAuthor",
+        0x9c9e => "XPKeywords",
+        0x9c9f => "XPSubject",
+        _ => "",
+    }
+}
+
+/// `left` is how many more entries are read, so that folders full of pointers to folders come to an end.
+struct Seen { fields: Vec<records.report.Field>, others: u64, needed: Needed, left: u64 = 4096 }
+
+pub fn read(data: [u8]) -> Exif {
+    let seen = Seen { fields: [], others: 0, needed: Needed {} }
+    let is_big = records.bytes.starts(data, b"MM\0*")
+    if is_big || records.bytes.starts(data, b"II*\0") {
+        let t = Tiff { data, is_big }
+        folder(t, t.u32(4) ?? 0, 0, mut seen)
+    }
+    if seen.others > 0 { records.report.add(mut seen.fields, "other fields", "${seen.others}") }
+    let Seen { fields, needed, .. } = move seen
+    Exif { fields: move fields, needed }
+}
+
+/// Reads one folder and the ones it points to. `depth` ends a file whose folders point at each other.
+fn folder(t: Tiff, ifd: u64, depth: u64, mut seen: Seen) {
+    if depth > 2 { return }
+    let count = t.u16(ifd) ?? 0
+    let x: Option<(u64, u64)> = .None
+    let y: Option<(u64, u64)> = .None
+    let unit: u64 = 2
+    for i in 0..count {
+        if seen.left == 0 { return }
+        seen.left -= 1
+        let .Some(e) = t.entry(ifd, i) else { return }
+        match e.tag {
+            0x0112 => seen.needed.orientation = t.number(e) ?? 1,
+            0x011a => x = t.ratio(e, 0),
+            0x011b => y = t.ratio(e, 0),
+            0x0128 => unit = t.number(e) ?? 2,
+            0x8769 | 0xa005 => folder(t, t.number(e) ?? 0, depth + 1, mut seen),
+            0x8825 => position(t, t.number(e) ?? 0, mut seen),
+            0x0001 if depth == 2 => seen.needed.is_adobe_rgb = records.bytes.starts(t.raw(e), b"R03"),
+            _ => value(t, e, mut seen),
+        }
+    }
+    if depth == 0 && x is .Some(across) && y is .Some(down) && across.1 > 0 && down.1 > 0 {
+        let is_default = across.0 == 72 * across.1 && down.0 == 72 * down.1 && unit == 2
+        if !is_default { seen.needed.density = .Some(Density { x: across, y: down, unit }) }
+    }
+}
+
+fn value(t: Tiff, e: Entry, mut seen: Seen) {
+    let named = name(e.tag)
+    let raw = t.raw(e)
+    if e.tag == 0x927c {
+        records.report.add(mut seen.fields, "MakerNote", "${raw.len()} bytes")
+    } else if e.tag == 0x9286 && raw.len() > 8 {
+        records.report.add(mut seen.fields, "UserComment", ascii(raw[8..]))
+    } else if named == "" {
+        seen.others += 1
+    } else if named.starts_with("XP") {
+        records.report.add(mut seen.fields, named, records.bytes.text16(raw, false))
+    } else {
+        records.report.add(mut seen.fields, named, ascii(raw))
+    }
+}
+
+fn position(t: Tiff, ifd: u64, mut seen: Seen) {
+    let marks: Vec<str> = ["", ""]
+    let degrees: Vec<str> = ["", ""]
+    for i in 0..t.u16(ifd) ?? 0 {
+        if seen.left == 0 { break }
+        seen.left -= 1
+        let .Some(e) = t.entry(ifd, i) else { break }
+        match e.tag {
+            1 => marks[0] = ascii(t.raw(e)),
+            2 => degrees[0] = decimal(t, e),
+            3 => marks[1] = ascii(t.raw(e)),
+            4 => degrees[1] = decimal(t, e),
+            _ => seen.others += 1,
+        }
+    }
+    if degrees[0] != "" && degrees[1] != "" {
+        records.report.add(mut seen.fields, "GPSPosition", "${degrees[0]} ${marks[0]}, ${degrees[1]} ${marks[1]}")
+    }
+}
+
+/// Degrees, minutes and seconds as one number with four decimals.
+fn decimal(t: Tiff, e: Entry) -> str {
+    let total: f64 = 0.0
+    let share: f64 = 1.0
+    for i in 0..3 {
+        let .Some((over, under)) = t.ratio(e, i) else { return "" }
+        if under > 0 { total += over.to_f64() / under.to_f64() / share }
+        share = share * 60.0
+    }
+    let tenths = (total * 10000.0).to_u64()
+    let rest = "${tenths % 10000 + 10000}"
+    "${tenths / 10000}.${rest[1..]}"
+}
+
+pub fn Needed.is_empty(n: Needed) -> bool { (n.orientation < 2 || n.orientation > 8) && n.density.is_none() && !n.is_adobe_rgb }
+
+/// Writes what the picture needs as an EXIF of its own, always the same bytes for the same needs.
+pub fn Needed.build(n: Needed) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(128)
+    let is_turned = n.orientation >= 2 && n.orientation <= 8
+    let entries: u64 = (if is_turned { 1 } else { 0 }) + (if n.density.is_some() { 3 } else { 0 }) + (if n.is_adobe_rgb { 1 } else { 0 })
+    let after = 8 + 2 + entries * 12 + 4
+    out.push_bytes(b"II*\0")
+    out.push_u32_le(8)
+    out.push_u16_le(entries.to_u16())
+    if is_turned { short(mut out, 0x0112, n.orientation) }
+    if n.density is .Some(d) {
+        long(mut out, 0x011a, 5, after)
+        long(mut out, 0x011b, 5, after + 8)
+        short(mut out, 0x0128, d.unit)
+        after += 16
+    }
+    if n.is_adobe_rgb { long(mut out, 0x8769, 4, after) }
+    out.push_u32_le(0)
+    if n.density is .Some(d) {
+        for part in [d.x.0, d.x.1, d.y.0, d.y.1] { out.push_u32_le(part.to_u32()) }
+    }
+    if n.is_adobe_rgb {
+        // The colours are "uncalibrated", and the folder after it says which ones those are.
+        out.push_u16_le(2)
+        short(mut out, 0xa001, 0xffff)
+        long(mut out, 0xa005, 4, after + 30)
+        out.push_u32_le(0)
+        out.push_u16_le(1)
+        out.push_u16_le(1)
+        out.push_u16_le(2)
+        out.push_u32_le(4)
+        out.push_bytes(b"R03\0")
+        out.push_u32_le(0)
+    }
+    out
+}
+
+fn short(mut out: std.bytes.Bytes, tag: u64, value: u64) {
+    out.push_u16_le(tag.to_u16())
+    out.push_u16_le(3)
+    out.push_u32_le(1)
+    out.push_u32_le((value & 0xffff).to_u32())
+}
+
+fn long(mut out: std.bytes.Bytes, tag: u64, kind: u16, value: u64) {
+    out.push_u16_le(tag.to_u16())
+    out.push_u16_le(kind)
+    out.push_u32_le(1)
+    out.push_u32_le(value.to_u32())
+}
+
+/// Reports an EXIF and gives what replaces it, which is nothing when the picture needs nothing from it.
+pub fn swap(mut look: records.report.Look, place: str, data: [u8]) -> std.bytes.Bytes {
+    let exif = read(data)
+    let needed = exif.needed
+    let kept = if needed.is_empty() { std.bytes.Bytes.new() } else { needed.build() }
+    if needed.orientation >= 2 && needed.orientation <= 8 { look.keep("orientation", "${needed.orientation}") }
+    if needed.density.is_some() { look.keep(records.report.DENSITY, "") }
+    if needed.is_adobe_rgb { look.keep("colour space", "Adobe RGB") }
+    if std.bytes.cmp(kept, data) != .Equal { look.found("EXIF", place, data.len(), exif.fields.clone()) }
+    kept
+}

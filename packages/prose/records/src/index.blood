@@ -1,0 +1,350 @@
+/// A PDF's index: where each object is, through every older version of the file, and the objects themselves.
+namespace records.index
+
+@derive(Copy)
+enum Place { Free, Plain { at: u64 }, Packed { pack: u64 } }
+
+/// `body` is the object's value, and `from` and `to` are all of it. A stream's data has its own place.
+@derive(Copy)
+pub struct Object { number: u64, generation: u64, body: records.syntax.Value, from: u64, to: u64, is_stream: bool, is_packed: bool, data: u64, size: u64 }
+
+/// `order` counts from the newest version of the file, whose entry for an object is the one that counts.
+@derive(Copy)
+struct Slot { number: u64, order: u64, place: Place, object: Option<Object> }
+
+/// `all` holds the file and, behind it, the objects that were packed in streams. `structure` lists the parts of the
+/// file that only say where the others are.
+pub struct File { all: std.bytes.Bytes, end: u64, slots: Vec<Slot>, trailer: records.syntax.Value, structure: Vec<records.xml.Cut>, unpacked: Vec<u64>, depth: u64 }
+
+fn damaged(what: str) -> records.report.Refusal { .Damaged { what: what.clone() } }
+
+pub fn File.read(data: [u8]) -> File fails { records.report.Refusal } {
+    let f = File { all: std.bytes.Bytes.with_capacity(data.len() * 2), end: data.len(), slots: [], trailer: records.syntax.Value { kind: .Word, from: 0, to: 0 }, structure: [], unpacked: [], depth: 0 }
+    f.all.push_bytes(data)
+    let from = if data.len() > 2048 { data.len() - 2048 } else { 0 }
+    let last: Option<u64> = .None
+    while records.bytes.find(data, from, b"startxref") is .Some(at) {
+        last = .Some(at)
+        from = at + 9
+    }
+    let .Some(start) = last else { fail .Truncated { what: "it has no index at its end" } }
+    let .Some((next, end)) = records.syntax.integer(data, start + 9) else { fail damaged("its index has no place") }
+    // An object behind the last index belongs to a newer version that never got its own.
+    if records.bytes.holds(data[end..], b"endobj") || records.bytes.holds(data[end..], b" obj") { fail .Truncated { what: "its newest version has no index" } }
+    let seen: Vec<u64> = []
+    loop {
+        if seen.contains(next) || seen.len() > 1000 { fail damaged("its older versions point at each other") }
+        seen.push(next)
+        let trailer = section(mut f, next, seen.len() * 2)?
+        if seen.len() == 1 { f.trailer = trailer }
+        let d = f.all.view_of()
+        if records.syntax.get(d, trailer, b"Encrypt").is_some() { fail .Encrypted }
+        let .Some(before) = records.syntax.get(d, trailer, b"Prev") else { break }
+        let .Some((at, _)) = records.syntax.integer(d, before.from) else { fail damaged("an older version has no place") }
+        next = at
+    }
+    f.slots.sort_by_key { s => (s.number, s.order) }
+    let kept: Vec<Slot> = []
+    for s in f.slots { if kept.len() == 0 || kept[kept.len() - 1].number != s.number { kept.push(s) } }
+    f.slots = move kept
+    f
+}
+
+/// Reads one part of the index, which is a table or a stream, and gives its dictionary.
+fn section(mut f: File, at: u64, order: u64) -> records.syntax.Value fails { records.report.Refusal } {
+    let d = f.all.view_of()
+    let from = records.syntax.skip(d, at)
+    if !records.bytes.holds_at(d, from, b"xref") { return stream_section(mut f, from, order)? }
+    let slots: Vec<Slot> = []
+    let i = from + 4
+    loop {
+        i = records.syntax.skip(d, i)
+        if records.bytes.holds_at(d, i, b"trailer") { break }
+        let .Some((first, a)) = records.syntax.integer(d, i) else { fail damaged("its index can't be read") }
+        let .Some((count, b)) = records.syntax.integer(d, a) else { fail damaged("its index can't be read") }
+        i = b
+        for n in 0..count {
+            let .Some((offset, c)) = records.syntax.integer(d, i) else { fail damaged("its index can't be read") }
+            let .Some((_, e)) = records.syntax.integer(d, c) else { fail damaged("its index can't be read") }
+            let k = records.syntax.skip(d, e)
+            if k >= d.len() || (d[k] != 'n' && d[k] != 'f') { fail damaged("its index can't be read") }
+            slots.push(Slot { number: first + n, order, place: if d[k] == 'n' { Place.Plain { at: offset } } else { Place.Free }, object: .None })
+            i = k + 1
+        }
+    }
+    let .Some(trailer) = records.syntax.value(d, i + 7) else { fail damaged("its index has no trailer") }
+    if trailer.kind != .Dict { fail damaged("its index has no trailer") }
+    f.structure.push(records.xml.Cut { from, to: trailer.to })
+    // Objects that older readers must not see are free in the table and stand in a stream beside it.
+    if records.syntax.get(d, trailer, b"XRefStm") is .Some(beside) {
+        let .Some((hidden, _)) = records.syntax.integer(d, beside.from) else { fail damaged("its index can't be read") }
+        stream_section(mut f, hidden, order - 1)?
+    }
+    for s in slots { f.slots.push(s) }
+    trailer
+}
+
+fn stream_section(mut f: File, at: u64, order: u64) -> records.syntax.Value fails { records.report.Refusal } {
+    let o = plain(mut f, .None, at)?
+    let d = f.all.view_of()
+    if !o.is_stream { fail damaged("its index isn't where the file says") }
+    let .Some(data) = unpacked(d, o) else { fail damaged("its index can't be unpacked") }
+    let widths: Vec<u64> = []
+    if records.syntax.get(d, o.body, b"W") is .Some(w) {
+        for v in records.syntax.items(d, w) { widths.push((records.syntax.integer(d, v.from) ?? (99, 0)).0) }
+    }
+    if widths.len() != 3 || widths[0] > 1 || widths[1] > 7 || widths[2] > 7 || widths[1] == 0 { fail damaged("its index can't be read") }
+    let row = widths[0] + widths[1] + widths[2]
+    let ranges: Vec<u64> = []
+    if records.syntax.get(d, o.body, b"Index") is .Some(list) {
+        for v in records.syntax.items(d, list) { if records.syntax.integer(d, v.from) is .Some(n) { ranges.push(n.0) } }
+    } else { ranges = [0, data.len() / row] }
+    let i: u64 = 0
+    for r in 0..ranges.len() / 2 {
+        for n in 0..ranges[r * 2 + 1] {
+            if i + row > data.len() { break }
+            let kind = if widths[0] == 0 { 1 } else { big(data, i, 1) }
+            let first = big(data, i + widths[0], widths[1])
+            let place = match kind {
+                1 => Place.Plain { at: first },
+                2 => Place.Packed { pack: first },
+                _ => Place.Free,
+            }
+            f.slots.push(Slot { number: ranges[r * 2] + n, order, place, object: .None })
+            i += row
+        }
+    }
+    f.structure.push(records.xml.Cut { from: o.from, to: o.to })
+    o.body
+}
+
+fn big(data: [u8], at: u64, width: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..width { n = (n << 8) | data[at + i].to_u64() }
+    n
+}
+
+/// The object at a place in the file. With a number, it has to be the one that stands there.
+fn plain(mut f: File, wanted: Option<u64>, at: u64) -> Object fails { records.report.Refusal } {
+    let d = f.all.view_range(0, f.end)
+    let shown = if wanted is .Some(n) { "the object $n" } else { "its index" }
+    let .Some((number, a)) = records.syntax.integer(d, at) else { fail damaged("$shown isn't where the file says") }
+    let .Some((generation, b)) = records.syntax.integer(d, a) else { fail damaged("$shown isn't where the file says") }
+    let c = records.syntax.skip(d, b)
+    if !records.bytes.holds_at(d, c, b"obj") || (wanted ?? number) != number { fail damaged("$shown isn't where the file says") }
+    let .Some(body) = records.syntax.value(d, c + 3) else { fail damaged("$shown can't be read") }
+    let from = records.syntax.skip(d, at)
+    let e = records.syntax.skip(d, body.to)
+    if body.kind != .Dict || !records.bytes.holds_at(d, e, b"stream") {
+        let to = if records.bytes.holds_at(d, e, b"endobj") { e + 6 } else { body.to }
+        return Object { number, generation, body, from, to, is_stream: false, is_packed: false, data: 0, size: 0 }
+    }
+    let data = e + 6
+    if records.bytes.holds_at(d, data, b"\r\n") { data += 2 } else if data < d.len() && (d[data] == '\n' || d[data] == '\r') { data += 1 }
+    let size = length(mut f, body)?
+    let whole = f.all.view_range(0, f.end)
+    if records.bytes.part(whole, data, size).is_none() { fail .Truncated { what: "it stops inside $shown" } }
+    let end = data + size
+    while end < whole.len() && records.syntax.is_space(whole[end]) { end += 1 }
+    if !records.bytes.holds_at(whole, end, b"endstream") { fail damaged("$shown has another length than it says") }
+    let after = records.syntax.skip(whole, end + 9)
+    let to = if records.bytes.holds_at(whole, after, b"endobj") { after + 6 } else { end + 9 }
+    Object { number, generation, body, from, to, is_stream: true, is_packed: false, data, size }
+}
+
+/// A stream's length, which can be an object of its own.
+fn length(mut f: File, dict: records.syntax.Value) -> u64 fails { records.report.Refusal } {
+    let d = f.all.view_of()
+    let .Some(v) = records.syntax.get(d, dict, b"Length") else { fail damaged("a stream has no length") }
+    let at = v.from
+    if records.syntax.target(d, v) is .Some(number) {
+        let .Some(o) = f.object(number)? else { fail damaged("a stream has no length") }
+        at = o.body.from
+    }
+    let .Some((n, _)) = records.syntax.integer(f.all.view_of(), at) else { fail damaged("a stream has no length") }
+    n
+}
+
+pub fn File.slot(f: File, number: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = f.slots.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if f.slots[middle].number < number { low = middle + 1 } else { high = middle }
+    }
+    if low < f.slots.len() && f.slots[low].number == number { .Some(low) } else { .None }
+}
+
+/// An object by its number. One that the index doesn't have counts as empty, as the standard says.
+pub fn File.object(mut f: File, number: u64) -> Option<Object> fails { records.report.Refusal } {
+    let .Some(i) = f.slot(number) else { return .None }
+    if f.slots[i].object is .Some(o) { return .Some(o) }
+    let place = f.slots[i].place
+    f.depth += 1
+    if f.depth > 8 { fail damaged("its objects lead round in a circle") }
+    match place {
+        .Free => {}
+        .Plain { at } => {
+            let o = plain(mut f, .Some(number), at)?
+            f.slots[i].object = .Some(o)
+        }
+        .Packed { pack } => unpack(mut f, pack)?,
+    }
+    f.depth -= 1
+    f.slots[i].object
+}
+
+/// Puts the objects of one packed stream behind the file, and notes where each is.
+fn unpack(mut f: File, pack: u64) fails { records.report.Refusal } {
+    if f.unpacked.contains(pack) { return }
+    f.unpacked.push(pack)
+    let .Some(o) = f.object(pack)? else { fail damaged("a stream of objects is missing") }
+    if !o.is_stream || o.is_packed { fail damaged("a stream of objects is missing") }
+    let d = f.all.view_of()
+    let .Some(data) = unpacked(d, o) else { fail damaged("a stream of objects can't be unpacked") }
+    let count = number_of(d, o.body, b"N")
+    let first = number_of(d, o.body, b"First")
+    f.structure.push(records.xml.Cut { from: o.from, to: o.to })
+    let base = f.all.len()
+    f.all.push_bytes(data)
+    // A space, so that no value at the end of one stream runs on into the next.
+    f.all.push_byte(' ')
+    let at: u64 = 0
+    for _ in 0..count {
+        let .Some((number, a)) = records.syntax.integer(data, at) else { fail damaged("a stream of objects can't be read") }
+        let .Some((offset, b)) = records.syntax.integer(data, a) else { fail damaged("a stream of objects can't be read") }
+        at = b
+        let .Some(i) = f.slot(number) else { continue }
+        if !(f.slots[i].place is .Packed { pack: other } && other == pack) || f.slots[i].object.is_some() { continue }
+        let .Some(body) = records.syntax.value(f.all.view_of(), base + first + offset) else { fail damaged("the object $number can't be read") }
+        f.slots[i].object = .Some(Object { number, generation: 0, body, from: body.from, to: body.to, is_stream: false, is_packed: true, data: 0, size: 0 })
+    }
+}
+
+fn number_of(d: [u8], dict: records.syntax.Value, name: [u8]) -> u64 {
+    let .Some(v) = records.syntax.get(d, dict, name) else { return 0 }
+    (records.syntax.integer(d, v.from) ?? (0, 0)).0
+}
+
+/// The names of a stream's filters, in the order in which they are undone.
+pub fn filters(d: [u8], dict: records.syntax.Value) -> Vec<Vec<u8>> {
+    let list: Vec<Vec<u8>> = []
+    if records.syntax.get(d, dict, b"Filter") is .Some(v) {
+        if v.kind == .Name { list.push(records.syntax.name(d, v)) }
+        for i in records.syntax.items(d, v) { list.push(records.syntax.name(d, i)) }
+    }
+    list
+}
+
+const LARGEST: u64 = 512 << 20
+
+/// A stream's data without its packing, or `.None` for a packing that structure never has.
+pub fn unpacked(d: [u8], o: Object) -> Option<Vec<u8>> {
+    let raw = d[o.data..o.data + o.size]
+    let data = raw.to_vec()
+    let names = filters(d, o.body)
+    for i in 0..names.len() {
+        data = match std.text.from_utf8_lossy(names[i]) {
+            "FlateDecode" | "Fl" => flat(d, o, i, data)?,
+            "ASCII85Decode" | "A85" => from_85(data)?,
+            "ASCIIHexDecode" | "AHx" => from_hex(data)?,
+            _ => return .None,
+        }
+    }
+    .Some(move data)
+}
+
+/// Undoes the packing that nearly every program uses, with the `i`th list of its parameters.
+fn flat(d: [u8], o: Object, i: u64, packed: [u8]) -> Option<Vec<u8>> {
+    let data = records.bytes.unpacked(packed, LARGEST)?
+    let .Some(first) = records.syntax.get(d, o.body, b"DecodeParms") else { return .Some(move data) }
+    let all = records.syntax.items(d, first)
+    let parameters = if first.kind != .Array { first } else if i < all.len() { all[i] } else { return .Some(move data) }
+    let predictor = number_of(d, parameters, b"Predictor")
+    if predictor < 2 { return .Some(move data) }
+    if predictor < 10 { return .None }
+    rows(data, if number_of(d, parameters, b"Columns") == 0 { 1 } else { number_of(d, parameters, b"Columns") })
+}
+
+/// Four bytes stand in five letters from `!` to `u`, and `z` is short for four zeros.
+fn from_85(data: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let n: u64 = 0
+    let count: u64 = 0
+    for c in data {
+        if c == '~' { break }
+        if records.syntax.is_space(c) { continue }
+        if c == 'z' && count == 0 {
+            out.push_bytes(b"\0\0\0\0")
+            continue
+        }
+        if c < '!' || c > 'u' { return .None }
+        n = n * 85 + (c - '!').to_u64()
+        count += 1
+        if count == 5 {
+            if n > 0xffffffff { return .None }
+            for k in 0..4 { out.push(((n >> (24 - k * 8)) & 0xff).to_u8()) }
+            n = 0
+            count = 0
+        }
+    }
+    if count == 1 { return .None }
+    if count > 1 {
+        for _ in count..5 { n = n * 85 + 84 }
+        if n > 0xffffffff { return .None }
+        for k in 0..count - 1 { out.push(((n >> (24 - k * 8)) & 0xff).to_u8()) }
+    }
+    .Some(move out)
+}
+
+fn from_hex(data: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let half: Option<u8> = .None
+    for c in data {
+        if c == '>' { break }
+        if records.syntax.is_space(c) { continue }
+        let low = records.syntax.hex(c)?
+        if half is .Some(high) {
+            out.push(high * 16 + low)
+            half = .None
+        } else { half = .Some(low) }
+    }
+    if half is .Some(high) { out.push(high * 16) }
+    .Some(move out)
+}
+
+/// Undoes PNG's filters for rows of single bytes, as indexes use them.
+fn rows(data: [u8], columns: u64) -> Option<Vec<u8>> {
+    if columns > 1 << 20 { return .None }
+    let out = Vec.with_capacity<u8>(data.len())
+    let count = data.len() / (columns + 1)
+    for r in 0..count {
+        let at = r * (columns + 1)
+        let kind = data[at]
+        for c in 0..columns {
+            let raw = data[at + 1 + c].to_u64()
+            let left = if c == 0 { 0 } else { out[r * columns + c - 1].to_u64() }
+            let up = if r == 0 { 0 } else { out[(r - 1) * columns + c].to_u64() }
+            let corner = if r == 0 || c == 0 { 0 } else { out[(r - 1) * columns + c - 1].to_u64() }
+            let add = match kind {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => (left + up) / 2,
+                4 => paeth(left, up, corner),
+                _ => return .None,
+            }
+            out.push(((raw + add) & 0xff).to_u8())
+        }
+    }
+    .Some(move out)
+}
+
+fn paeth(left: u64, up: u64, corner: u64) -> u64 {
+    let to_left = apart(up, corner)
+    let to_up = apart(left, corner)
+    let to_corner = apart(left + up, corner * 2)
+    if to_left <= to_up && to_left <= to_corner { left } else if to_up <= to_corner { up } else { corner }
+}
+
+fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
