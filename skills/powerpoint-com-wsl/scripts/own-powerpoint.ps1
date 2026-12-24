@@ -24,19 +24,22 @@ function Save-Record([string]$dir, $record) { [IO.File]::WriteAllText((Join-Path
 
 function Get-StartTicks($process) { $process.StartTime.ToUniversalTime().Ticks.ToString() }
 
-# The record of the PowerPoint behind $app, for a job that found none running.
-function Get-Record($app) {
+# What a job records before it starts PowerPoint: how many it found, and the job's own PowerShell.
+function New-Record($before) { @{ before = $before; shell = @{ pid = $PID; started = (Get-StartTicks (Get-Process -Id $PID)) } } }
+
+# Adds the PowerPoint behind $app to the record, for a job that found none running.
+function Add-Own($record, $app) {
   try {
     $process = Get-Process -Id (Get-WindowProcess $app.HWND) -ErrorAction Stop
     if ($process.ProcessName -ne 'POWERPNT') { throw "its window belongs to $($process.ProcessName)" }
-    @{ before = 0; pid = $process.Id; started = (Get-StartTicks $process) }
-  } catch { @{ before = 0; reason = $_.Exception.Message } }
+    $record.powerpoint = @{ pid = $process.Id; started = (Get-StartTicks $process) }
+  } catch { $record.reason = $_.Exception.Message }
 }
 
 # The recorded process, or nothing once it has ended, also when its ID belongs to another process by now.
-function Find-Own($record) {
-  $process = Get-Process -Id $record.pid -ErrorAction SilentlyContinue
-  if ($process -and $process.ProcessName -eq 'POWERPNT' -and (Get-StartTicks $process) -eq $record.started) { $process }
+function Find-Recorded($recorded, [string]$name) {
+  $process = Get-Process -Id $recorded.pid -ErrorAction SilentlyContinue
+  if ($process -and $process.ProcessName -eq $name -and (Get-StartTicks $process) -eq $recorded.started) { $process }
 }
 
 # Closes the job's deck and quits a PowerPoint left without decks. Gives how many decks are left, or $null when
@@ -57,17 +60,20 @@ function Close-OwnDeck([string]$dir, [int]$id) {
   try { $shell.EndInvoke($asked) | Select-Object -First 1 } catch { $null }
 }
 
-# Ends the recorded PowerPoint. Someone who opens PowerPoint while the job runs gets a window in this same process, so
+# Ends the job's PowerShell, which would go on with the deck, and then the recorded PowerPoint. Someone who opens PowerPoint while the job runs gets a window in this same process, so
 # a PowerPoint with a window stays, and so does one that holds another deck.
 function Stop-Own([string]$dir) {
   $record = Get-Content -Raw -LiteralPath (Join-Path $dir 'powerpoint.json') | ConvertFrom-Json
-  $process = Find-Own $record
+  $shell = Find-Recorded $record.shell 'powershell'
+  if ($shell) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue; [void]$shell.WaitForExit(10000) }
+  if (-not $record.powerpoint) { return 'unknown' }
+  $process = Find-Recorded $record.powerpoint 'POWERPNT'
   if (-not $process) { return 'gone' }
   if (Test-Window $process.Id) { return 'window' }
-  $decks = Close-OwnDeck $dir $record.pid
+  $decks = Close-OwnDeck $dir $process.Id
   if ($decks -gt 0) { return 'decks' }
   if ($null -ne $decks -and $process.WaitForExit(15000)) { return 'quit' }
-  $process = Find-Own $record
+  $process = Find-Recorded $record.powerpoint 'POWERPNT'
   if (-not $process) { return 'quit' }
   if (Test-Window $process.Id) { return 'window' }
   Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue

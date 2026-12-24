@@ -172,7 +172,8 @@ test("a measure that failed exits 1 with the end of the error it printed", async
   );
 });
 
-const OWN = '{"started":"639028224050000000","pid":4242,"before":0}';
+const SHELL = '"shell":{"pid":999,"started":"639028224040000000"}';
+const OWN = `{"before":0,${SHELL},"powerpoint":{"pid":4242,"started":"639028224050000000"}}`;
 
 // A job that ends as given after it wrote powerpoint.json, and an own-powerpoint.ps1 that prints an answer.
 const failing =
@@ -185,17 +186,14 @@ const failing =
     script.endsWith("\\own-powerpoint.ps1")
       ? answer
       : measure(
-          {
-            "ps.pid": "999",
-            ...(record === undefined ? {} : { "powerpoint.json": record }),
-          },
+          record === undefined ? {} : { "powerpoint.json": record },
           outcome,
         )(script, work);
 
 const ends = (calls: ReadonlyArray<{ readonly cmd: ReadonlyArray<string> }>) =>
   calls.filter((call) => call.cmd.includes("-End")).map((call) => call.cmd);
 
-test("a job past its limit has its PowerShell stopped, and then its own PowerPoint", async () => {
+test("a job past its limit has its own PowerPoint ended", async () => {
   const done = await powerpoint([deck, "--job-timeout", "7"], {
     script: failing(OWN, { status: "hang" }),
   });
@@ -204,9 +202,7 @@ test("a job past its limit has its PowerShell stopped, and then its own PowerPoi
   expect(done.err).toBe(
     `powerpoint.mjs: PowerPoint did not finish measuring ${deck} within 7 s. The job's PowerPoint (process 4242) was stopped.\n`,
   );
-  const [stop, end] = done.calls.slice(3).map((call) => call.cmd);
-  expect(stop?.at(-1)).toContain("Stop-Process -Id 999");
-  expect(end?.slice(-4)).toEqual([
+  expect(ends(done.calls)[0]?.slice(-4)).toEqual([
     "-File",
     `${folder}\\own-powerpoint.ps1`,
     "-End",
@@ -256,7 +252,7 @@ test("where PowerPoint was or may have been open before the job, nothing is stop
   ] as const) {
     for (const status of [1, "hang"] as const) {
       const done = await powerpoint([deck, "--allow-running"], {
-        script: failing(`{"before":${before}}`, { status }),
+        script: failing(`{"before":${before},${SHELL}}`, { status }),
       });
       expect(done.status).toBe(1);
       expect(done.err).toContain(said);
@@ -267,14 +263,17 @@ test("where PowerPoint was or may have been open before the job, nothing is stop
   }
 });
 
-test("a PowerPoint whose process ID the job could not read is reported and not stopped", async () => {
+test("a PowerPoint whose process ID the job could not read is reported", async () => {
   const done = await powerpoint([deck], {
-    script: failing('{"before":0,"reason":"no window"}', { status: 1 }),
+    script: failing(
+      `{"before":0,${SHELL},"reason":"no window"}`,
+      { status: 1 },
+      { status: 0, stdout: "unknown" },
+    ),
   });
   expect(done.err).toContain(
     "A hidden PowerPoint may be left: the job started one and got no process ID (no window).",
   );
-  expect(ends(done.calls)).toEqual([]);
 });
 
 test("a limit that falls while PowerPoint starts waits for the process ID", async () => {
@@ -285,7 +284,7 @@ test("a limit that falls while PowerPoint starts waits for the process ID", asyn
           fs.writeFileSync(path.join(work, "powerpoint.json"), OWN);
         }, 20);
       }
-      return failing('{"before":0}', { status: "hang" })(script, work);
+      return failing(`{"before":0,${SHELL}}`, { status: "hang" })(script, work);
     },
   });
   expect(done.err).toContain("(process 4242) was stopped.");

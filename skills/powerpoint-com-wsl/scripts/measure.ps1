@@ -4,7 +4,6 @@
 param([Parameter(Mandatory = $true)][string]$Name, [switch]$Pdf, [switch]$AllowRunning)
 $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-[IO.File]::WriteAllText((Join-Path $dir 'ps.pid'), $PID)
 # An error ends the script, and must not leave the deck open in a PowerPoint that stays.
 trap { if ($deck) { try { $deck.Close() } catch { } }; break }
 . (Join-Path $dir 'own-powerpoint.ps1')
@@ -13,10 +12,11 @@ if ($before -ne 0 -and -not $AllowRunning) {
   [Console]::Error.WriteLine($(if ($before) { 'PowerPoint is already running, so the job stops.' } else { 'Windows gave no process list twice, so PowerPoint may be running and the job stops.' }))
   exit 3
 }
-Save-Record $dir @{ before = $before }
+$record = New-Record $before
+Save-Record $dir $record
 # New-Object attaches to a running PowerPoint when there is one, so Quit() is only for an instance this script started.
 $app = New-Object -ComObject PowerPoint.Application
-if ($before -eq 0) { Save-Record $dir (Get-Record $app) }
+if ($before -eq 0) { Add-Own $record $app; Save-Record $dir $record }
 # ReadOnly, not Untitled, no window.
 $deck = $app.Presentations.Open((Join-Path $dir "$Name.pptx"), -1, 0, 0)
 

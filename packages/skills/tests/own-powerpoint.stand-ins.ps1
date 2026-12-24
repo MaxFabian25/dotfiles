@@ -15,7 +15,7 @@ $self = New-Stand $PID 'powershell' 0
 function Get-Process {
   param($Name, $Id, $ErrorAction)
   if ($null -ne $Id) {
-    $found = $world.processes | Where-Object Id -EQ $Id
+    $found = @($self) + $world.processes | Where-Object Id -EQ $Id
     if (-not $found -and $ErrorAction -eq 'Stop') { throw "no process $Id" }
     return $found
   }
@@ -32,18 +32,24 @@ function New-World { @{ processes = @(); asked = 0; empty = 0; stopped = @(); wa
 
 $results = [ordered]@{}
 
-# Cases of -End: a record of process 4242, the processes that run by then, and what Close-OwnDeck finds.
+# Cases of -End: a record of the PowerPoint 4242 and of the job's PowerShell 999, the processes that run by then, and what Close-OwnDeck finds.
 function Test-End($name, $processes, $decks, $then = {}, $stuck = $false) {
   $script:world = New-World
   $world.processes = @($processes); $world.stuck = $stuck
   . (Join-Path $Scripts 'own-powerpoint.ps1')
   function Close-OwnDeck { $world.closed++; & $then; $decks }
   $dir = Join-Path $Work $name; [void](New-Item -ItemType Directory $dir)
-  Save-Record $dir @{ before = 0; pid = 4242; started = (Get-StartTicks (New-Stand 4242 'POWERPNT' 5)) }
+  $record = @{ before = 0; shell = @{ pid = 999; started = (Get-StartTicks $shell) } }
+  if ($name -ne 'unknown') { $record.powerpoint = @{ pid = 4242; started = (Get-StartTicks (New-Stand 4242 'POWERPNT' 5)) } }
+  Save-Record $dir $record
   $results[$name] = [ordered]@{ outcome = (Stop-Own $dir); stopped = $world.stopped; closed = $world.closed; waited = $world.waited.Count }
 }
 $own = New-Stand 4242 'POWERPNT' 5
 $user = New-Stand 7 'POWERPNT' 1 77
+$shell = New-Stand 999 'powershell' 4
+Test-End 'shell' @($shell, $own, $user) $null
+Test-End 'reused-shell' @((New-Stand 999 'powershell' 8), $own) $null
+Test-End 'unknown' @($shell, $own) $null
 Test-End 'hangs' @($own, $user) $null
 Test-End 'quits' @($own, $user) 0 { Remove-Stand 4242 }
 Test-End 'lingers' @($own) 0

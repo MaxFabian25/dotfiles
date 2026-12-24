@@ -32,7 +32,6 @@ import {
   tail,
 } from "../../lib/py.ts";
 import type { PyValue } from "../../lib/py.ts";
-import { stop } from "../../excel-com-wsl/excel-cli.ts";
 
 export const PROG = "powerpoint.mjs";
 const POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"];
@@ -109,12 +108,13 @@ const windowsTemp = Effect.gen(function* () {
 });
 
 // What measure.ps1 recorded in powerpoint.json: how many PowerPoints it found running, null where Windows gave no
-// count, and the process ID of the one it started, or the reason why it has none.
+// count, its own PowerShell, and the PowerPoint it started, or the reason why it can't tell which one that is.
+const Started = Schema.Struct({ pid: Schema.Int, started: Schema.String });
 const PowerPointRecord = Schema.fromJsonString(
   Schema.Struct({
     before: Schema.NullOr(Schema.Int),
-    pid: Schema.optional(Schema.Int),
-    started: Schema.optional(Schema.String),
+    shell: Started,
+    powerpoint: Schema.optional(Started),
     reason: Schema.optional(Schema.String),
   }),
 );
@@ -138,7 +138,7 @@ const waitForRecord = Effect.fn("waitForRecord")(function* (
     return (
       record === undefined ||
       (record.before === 0 &&
-        record.pid === undefined &&
+        record.powerpoint === undefined &&
         record.reason === undefined)
     );
   };
@@ -175,10 +175,7 @@ const endPowerPoint = Effect.fn("endPowerPoint")(function* (
       record.before === null
         ? "Windows gave no count of the PowerPoints running before the job, so one may have been open"
         : "PowerPoint was open before the job";
-    return `${open}, and none was stopped. It may still hold the job's deck ${workWin}\\deck.pptx, without a window.`;
-  }
-  if (record.pid === undefined) {
-    return `A hidden PowerPoint may be left: the job started one and got no process ID${record.reason === undefined ? "" : ` (${record.reason})`}.`;
+    return `${open}, so nothing was stopped. It may still hold the job's deck ${workWin}\\deck.pptx, without a window.`;
   }
   const processes = yield* Processes;
   const done = yield* processes.run(
@@ -202,7 +199,10 @@ const endPowerPoint = Effect.fn("endPowerPoint")(function* (
       strip(decodeReplace(ended.stdout)) ||
       tail(strip(decodeReplace(ended.stderr)), 300),
   });
-  return `The job's PowerPoint (process ${String(record.pid)}) ${ENDED[answer] ?? `may be left, because its stop failed: ${answer}`}.`;
+  if (record.powerpoint === undefined) {
+    return `A hidden PowerPoint may be left: the job started one and got no process ID${record.reason === undefined ? "" : ` (${record.reason})`}.`;
+  }
+  return `The job's PowerPoint (process ${String(record.powerpoint.pid)}) ${ENDED[answer] ?? `may be left, because its stop failed: ${answer}`}.`;
 });
 
 export const measure = Effect.fn("measure")(function* (
@@ -241,13 +241,12 @@ export const measure = Effect.fn("measure")(function* (
     const finished = yield* driver.wait(Duration.seconds(jobTimeout));
     if (Option.isNone(finished)) {
       yield* waitForRecord(work, driver);
-      // Killing powershell.exe here ends only its WSL side, and its Windows process would go on with the deck.
-      if (driver.running()) {
-        yield* stop(path.join(work, "ps.pid"), "powershell");
-        yield* driver.kill;
-      }
+      const said = yield* endPowerPoint(work, workWin);
+      // This ends only the WSL side of powershell.exe. The Windows side goes on where PowerPoint was open before, and
+      // closes the job's deck there when it ends.
+      yield* driver.kill;
       return yield* new ScriptExit({
-        message: `${PROG}: PowerPoint did not finish measuring ${deck} within ${String(jobTimeout)} s. ${yield* endPowerPoint(work, workWin)}`,
+        message: `${PROG}: PowerPoint did not finish measuring ${deck} within ${String(jobTimeout)} s. ${said}`,
         status: 1,
       });
     }

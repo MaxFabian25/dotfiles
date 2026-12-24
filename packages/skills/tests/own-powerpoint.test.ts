@@ -10,7 +10,11 @@ const SCRIPTS = path.resolve(
   "../../../skills/powerpoint-com-wsl/scripts",
 );
 const SHELL = Bun.which(IS_WINDOWS ? "powershell.exe" : "pwsh");
-const OWN = { before: 0, pid: 4242, started: "639028224050000000" };
+const OWN = {
+  before: 0,
+  powerpoint: { pid: 4242, started: "639028224050000000" },
+  shell: { started: "639028224000000000" },
+};
 
 const decodeCases = Schema.decodeSync(
   Schema.fromJsonString(
@@ -50,6 +54,19 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
     expect(cases["hangs"]).toMatchObject({
       outcome: "stopped",
       stopped: [4242],
+    });
+  });
+
+  test("the job's PowerShell is stopped first, unless its ID belongs to another by now", () => {
+    expect(cases["shell"]).toMatchObject({ stopped: [999, 4242] });
+    expect(cases["reused-shell"]).toMatchObject({ stopped: [4242] });
+  });
+
+  test("a PowerPoint that the job could not record stays", () => {
+    expect(cases["unknown"]).toMatchObject({
+      outcome: "unknown",
+      stopped: [999],
+      closed: 0,
     });
   });
 
@@ -100,7 +117,7 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
   });
 
   test("a job that finds no PowerPoint records the one it starts, and quits it", () => {
-    expect(cases["measures"]).toEqual({
+    expect(cases["measures"]).toMatchObject({
       exit: 0,
       problem: null,
       record: OWN,
