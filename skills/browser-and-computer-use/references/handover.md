@@ -6,7 +6,7 @@ For a browser window in which the user has to act, such as a login, MitID, a CAP
 
 Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so a window there goes unseen. Three cases differ:
 
-- **The user says they are at work.** Use the Windows desktop of the work PC, under its approval rules. Start it from WSL or a native shell as [windows.md](windows.md) says, with `-LaunchArguments '--headed'`. Without that flag, or over SSH, the browser stays invisible.
+- **The user says they are at work.** Use the Windows desktop of the work PC, under its approval rules. Start it as [windows.md](windows.md) says, with `-LaunchArguments '--headed'`, from a native shell or from WSL through `winps -L`. Without that flag, or over SSH, which plain `winps` uses, the browser stays invisible.
 - **The step needs a profile that another machine holds**, such as `account-sign-in`'s `window` or an `x-browser` post. Open it on that machine. Tell the user which machine it is and why it can't be the Mac.
 - **The Mac doesn't answer over SSH.** Ask the user which machine they are at.
 
@@ -15,12 +15,16 @@ Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so
 1. **Do every step you can yourself**, and stop at the one that needs the user.
 2. **Save text you typed in the task folder**, because a restart or the idle timeout closes the window.
 3. **Tell the user in the thread** on which machine the window is, that other windows may cover it, what to do in it, and when the timeout ends.
-4. **Wait in background mode** without `agent-browser`, which opens an empty page once the user has closed theirs. Run `get cdp-url` once for the port. Then read `curl -fsS http://127.0.0.1:PORT/json/list` on the window's machine every few seconds, for the work PC from WSL, and find your page by its `id`. Its `url` shows how far the user is. Print only the host and path, because a login address can carry a token. When the `id` is gone, or `curl` exits 7 because nothing listens on the port, the user has closed the window. When `ssh` exits 255, the machine is asleep or offline, so keep reading.
+4. **Wait in background mode** without `agent-browser`, which opens an empty page once the user has closed theirs. Run `get cdp-url` once for the port. Then read `curl -fsS --connect-timeout 5 http://127.0.0.1:PORT/json/list` on the window's machine every few seconds, for the work PC from WSL, and find your page by its `id`. Its `url` shows how far the user is. Print only the host and path, because a login address can carry a token. Read the exit code before you filter the output, because a pipe hides it:
+   - **0 and the `id` is there:** the window is open.
+   - **0 without the `id`, or 7:** the user has closed the window.
+   - **28 from WSL:** the same, because a closed Windows port never answers there.
+   - **255 from `ssh`:** the machine is asleep or offline, so keep reading.
 5. **Close the session** when the task is done. A delegate reports NAME to its parent instead, which owns the window from then on.
 
 ## On the Mac
 
-From another machine, start the session over SSH. MAC is the Mac's name in `work-across-tailscale-machines`. The window stays open when the connection ends. Keep the quotes around the address, or the shell cuts it at the first `&`. Add `--profile DIR` when a later session needs the sign-in. Google refuses its sign-in in this browser, so for that one use the plain Chrome that the skill's "Profiles and sign-in" section describes.
+From another machine, start the session over SSH. MAC is the Mac's name in `work-across-tailscale-machines`. The window stays open when the connection ends. Keep the quotes around the address, or the shell cuts it at the first `&`. Add `--profile DIR` when a later session needs the sign-in. Google refuses its sign-in in this browser, so for that one use the plain Chrome that the skill's "Profiles and sign-in" section describes. Step 4 doesn't work there. Ask the user to quit that Chrome when they are done, and wait until `pgrep -f -- --user-data-dir=DIR` on the Mac exits 1.
 
 ```bash
 ssh -n MAC 'zsh -lc "cd ~/.claude/skills/browser-and-computer-use && bun --no-env-file --config=/dev/null scripts/ab_session.mjs start NAME --headed --idle-timeout 72h -- open \"URL\""'
