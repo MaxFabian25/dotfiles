@@ -385,7 +385,7 @@ test.skipIf(process.platform === "win32")(
 );
 
 // The two of codex-runtime.ts and the three of git-adapter.ts are followed in codex-runtime.test.ts and
-// stop-steps.test.ts. No state here reaches three others, because something stops first with the same folder to move:
+// stop-steps.test.ts, and the one of device-sync.ts in retired-plugins.test.ts. No state here reaches three others, because something stops first with the same folder to move:
 // "Unowned tree content preserved" in accepted-apply.ts and in before() of accepted-installations.ts, and "The adapted
 // build the personal catalog names was edited".
 test("each step that moves or makes something is counted here, so that a new one gets its state too", () => {
@@ -404,6 +404,7 @@ test("each step that moves or makes something is counted here, so that a new one
     "codex-host/filesystem.ts": 1,
     "codex-host/observe-inventory.ts": 2,
     "codex-runtime.ts": 2,
+    "device-sync.ts": 1,
     "host-observation.ts": 2,
     "installed-image.ts": 7,
     "profile-plugins.ts": 3,
