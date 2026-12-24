@@ -187,6 +187,61 @@ testPosix(
   },
 );
 
+testPosix.each([
+  ["--cwd FOLDER", ["--cwd", "inner"]],
+  ["--cwd=FOLDER", ["--cwd=inner"]],
+])("a plain bun test takes a relative folder as %s", async (_, cwd) => {
+  const inner = path.join(fs.realpathSync(root), "inner");
+  fs.mkdirSync(inner);
+  // Bun reads this one from the folder that --cwd names.
+  fs.writeFileSync(
+    path.join(inner, "bunfig.toml"),
+    `[test]\npreload = [${JSON.stringify(path.join(ROOT, LAUNCHER))}]\n`,
+  );
+  const body = `expect(process.cwd()).toBe(${JSON.stringify(inner)});`;
+  fs.renameSync(fixture("folder", body), path.join(inner, "folder.test.ts"));
+  const run = await finish(start(["test", ...cwd, "./folder.test.ts"], root));
+  expect(run.said).toContain("1 pass");
+  expect(run.code).toBe(0);
+});
+
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- the workflow holds many fields beyond the commands
+const decodeWorkflow = Schema.decodeUnknownSync(
+  Schema.Struct({
+    jobs: Schema.Struct({
+      "effect-verify": Schema.Struct({
+        steps: Schema.Array(
+          Schema.Struct({ run: Schema.optional(Schema.String) }),
+        ),
+      }),
+    }),
+  }),
+  { onExcessProperty: "ignore" },
+);
+
+testPosix("a launcher that always reports success fails the CI run", () => {
+  const workflow = decodeWorkflow(
+    Bun.YAML.parse(
+      fs.readFileSync(path.join(ROOT, ".github/workflows/tests.yml"), "utf8"),
+    ),
+  );
+  const command = workflow.jobs["effect-verify"].steps.find(({ run }) =>
+    run?.includes(LAUNCHER),
+  )?.run;
+  const passes = (source: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, LAUNCHER)), { recursive: true });
+    fs.writeFileSync(path.join(root, LAUNCHER), source);
+    return (
+      Bun.spawnSync(["bash", "-e", "-c", command ?? ""], { cwd: root })
+        .exitCode === 0
+    );
+  };
+  const source = fs.readFileSync(path.join(ROOT, LAUNCHER), "utf8");
+  const broken = source.replace("return status;", "return 0;");
+  expect(broken).not.toBe(source);
+  expect([passes(source), passes(broken)]).toEqual([true, false]);
+});
+
 test("the next run removes what a killed one left, and leaves a running one alone", async () => {
   const gone = Bun.spawnSync([process.execPath, "--version"]).pid;
   const old = new Date(Date.now() - 2 * 3_600_000);

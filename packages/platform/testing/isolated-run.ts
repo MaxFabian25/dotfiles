@@ -174,7 +174,12 @@ function ownArguments(): Array<string> | undefined {
 if (import.meta.main) {
   process.exit(await run(process.argv.slice(2)));
 } else if (process.env[RUN_HOME] === undefined) {
-  const args = ownArguments();
+  // Bun is already in the folder that --cwd names, and a relative one doesn't lead there a second time.
+  const args = ownArguments()?.map((arg, index, all) =>
+    all[index - 1] === "--cwd"
+      ? process.cwd()
+      : arg.replace(/^--cwd=.*/su, () => `--cwd=${process.cwd()}`),
+  );
   if (args === undefined || args.includes("--test-worker")) {
     throw new Error(
       "This run would see your home folder and your session's secrets. Start it with: " +
