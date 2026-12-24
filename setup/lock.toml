@@ -5,8 +5,8 @@ intent = "sha256:43fea32d8499a1d18e137c28ecef09837d1257402e76d5ae06233086df9e10a
 placements = { agents = "sha256:66b0a0e4a1dbcde63540046ba5fa54013bfa2788c5606205226dd92eade4d93c", claude = "sha256:66b0a0e4a1dbcde63540046ba5fa54013bfa2788c5606205226dd92eade4d93c" }
 
 [browser-and-computer-use]
-intent = "sha256:7f66084675b30405bf8d1015430ab640e52decb2c1259749a3b52556898017aa"
-placements = { agents = "sha256:c13027ee2d18b5fc010ab5081c3bfaafd32e6623b88ed72acea8ae08c14412b4", claude = "sha256:c13027ee2d18b5fc010ab5081c3bfaafd32e6623b88ed72acea8ae08c14412b4" }
+intent = "sha256:04b737574dcc3952e96aba94477e63180cd957f70a3e3c1e20098637dcd89690"
+placements = { agents = "sha256:f0b3615b2e790297ddcebdaca3a6c2cd5ecd1fd7522a09114c7c5864fff2d62c", claude = "sha256:f0b3615b2e790297ddcebdaca3a6c2cd5ecd1fd7522a09114c7c5864fff2d62c" }
 
 [cli-creator]
 intent = "sha256:82bfb3e4181ad9d7e6136c396f8348a0aa16607ea25146fea48ff95793df3b3f"

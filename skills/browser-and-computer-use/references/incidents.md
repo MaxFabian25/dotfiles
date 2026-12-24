@@ -30,6 +30,8 @@ On 24 December 2026 twelve public pages that refuse agents were loaded twice eac
 
 On 24 December 2026 the user chose to replace Chrome with Ardia in stages: the Mac first, Omarchy and WSL once a low-risk account stays signed in, and Windows once Ardia is signed and has the `ardia` command there. Chrome stays installed. During the setup seven `ssh` calls without a session name left seven helpers running, and the next command failed with "Connection reset by peer". Closing them fixed it.
 
+Installing the command also wrote its makers' skill, `ardia`, into the agents' skill folders. An agent removed it, because its description claims all web reading for the browser where the user is signed in. The user answered "that sounds positive, no?". So the skill is installed on the Mac, and Ardia goes first there, also for ordinary pages.
+
 ## A user agent that says `HeadlessChrome`
 
 On 13 November 2026 personal Outlook answered HTTP 500 to it and loaded with Chrome's ordinary one.
