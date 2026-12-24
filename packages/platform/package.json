@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./codex": "./src/codex-client.ts",
+    "./json": "./src/plain-json.ts",
     "./testing": "./testing/fixtures.ts"
   }
 }

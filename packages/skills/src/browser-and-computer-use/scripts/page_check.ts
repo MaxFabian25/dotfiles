@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { CommandRunner } from "@dotfiles/platform";
 import { Duration, Effect, Predicate, Random, Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import { decodeJson } from "../../lib/json.ts";
 import {
@@ -259,7 +260,7 @@ const allFindings = Effect.fnUntraced(function* (m: unknown, w: number) {
             : `${rest.detail}: ${text}`;
       return {
         kind,
-        key: JSON.stringify([
+        key: jsonText([
           kind,
           tag,
           text,

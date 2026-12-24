@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Schema } from "effect";
+import { jsonText } from "./plain-json.ts";
 
 export class TarExtractError extends Schema.TaggedError<
   TarExtractError,
@@ -256,7 +257,7 @@ export function extractTar(archive: Uint8Array, destination: string): void {
       }
     } else {
       throw new TarExtractError({
-        message: `Unsupported tar entry type ${JSON.stringify(typeFlag)} for ${normalized}`,
+        message: `Unsupported tar entry type ${jsonText(typeFlag)} for ${normalized}`,
       });
     }
   }

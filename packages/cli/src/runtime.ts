@@ -9,6 +9,7 @@ import {
   ProcessLock,
 } from "@dotfiles/platform";
 import { Console, Effect, Layer } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 
 export const ENGINE_ROOT = path.resolve(import.meta.dir, "../../..");
 
@@ -39,7 +40,7 @@ export const finishEnding = Effect.fn("finish")(function* (
   json: boolean,
 ) {
   if (json) {
-    yield* Console.log(JSON.stringify(ending, null, 2));
+    yield* Console.log(jsonText(ending, 2));
   }
   return ending.exitCode;
 });

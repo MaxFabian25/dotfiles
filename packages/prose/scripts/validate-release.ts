@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import MarkdownIt from "markdown-it";
 import { Console, Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 
 export const REPORT_SCHEMA_VERSION = 1;
 const EXPECTED_SKILLS: ReadonlySet<string> = new Set([
@@ -1984,7 +1985,7 @@ export const validate = (
 
 /** The --json report, byte for byte as Python's json.dumps(sort_keys=True, indent=2). */
 export const renderJson = (findings: ReadonlyArray<Finding>): string =>
-  JSON.stringify(
+  jsonText(
     {
       checks_passed: findings.length === 0,
       findings: findings.map((item) =>
@@ -1999,7 +2000,6 @@ export const renderJson = (findings: ReadonlyArray<Finding>): string =>
       ),
       schema_version: REPORT_SCHEMA_VERSION,
     },
-    null,
     2,
   );
 

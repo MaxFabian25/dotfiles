@@ -8,6 +8,7 @@ import {
   Result,
   Schema,
 } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import { failStart, Processes } from "../../lib/processes.ts";
 
@@ -159,7 +160,7 @@ export const main = (
         processes.run(
           {
             cmd: ["cua-driver", "call", "run_script"],
-            stdin: JSON.stringify({ ...request, script: script.success }),
+            stdin: jsonText({ ...request, script: script.success }),
           },
           limit,
         ),

@@ -1,5 +1,6 @@
 // Tells the problems that a change brought to a page from those that its baseline had, for page_check --baseline.
 
+import { jsonText } from "@dotfiles/platform/json";
 export interface Finding {
   readonly kind: string;
   readonly key: string; // what makes two problems the same one: the kind, and the element's tag and text
@@ -52,17 +53,17 @@ const idKind = (name: string): "none" | "written" | "generated" => {
 const STAGES: ReadonlyArray<
   (finding: Finding, onBoth: ReadonlySet<string>) => string | undefined
 > = [
-  ({ key, name, detail }) => JSON.stringify([key, name, detail]),
+  ({ key, name, detail }) => jsonText([key, name, detail]),
   ({ key, name }) =>
-    idKind(name) === "generated" ? undefined : JSON.stringify([key, name]),
+    idKind(name) === "generated" ? undefined : jsonText([key, name]),
   // A counter, whose new number another counter may have had before.
   ({ key, name }) =>
     idKind(name) === "written"
-      ? JSON.stringify([key.replace(/\d(?:[\d.,]*\d)?/g, "0"), name])
+      ? jsonText([key.replace(/\d(?:[\d.,]*\d)?/g, "0"), name])
       : undefined,
   ({ key, kind, name }, onBoth) =>
     idKind(name) === "written" && !onBoth.has(key)
-      ? JSON.stringify([kind, name])
+      ? jsonText([kind, name])
       : undefined,
   ({ key }) => key,
 ];

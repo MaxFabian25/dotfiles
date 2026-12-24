@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
 import { Clock, Effect, Exit, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { AcceptedApply } from "./accepted-apply.ts";
 import type { HeldMoveError, SyncWarning } from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
@@ -338,7 +339,7 @@ function moveEditedCopies(
   );
   fs.writeFileSync(
     path.join(folder, "moved.json"),
-    `${JSON.stringify(origins, null, 2)}\n`,
+    `${jsonText(origins, 2)}\n`,
     { mode: 0o600 },
   );
   for (const move of moves) {

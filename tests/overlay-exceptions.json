@@ -22,6 +22,9 @@
     "impeccable:codex:replace:skills/impeccable/reference/visualize.md#84ce2391da58fa06": {
       "reason": "The asset producer can run in a different harness, so this instruction must point to the launch policy."
     },
+    "impeccable:codex:replace:skills/impeccable/scripts/impeccable#f4e3399e7e81ada4": {
+      "reason": "OpenCode and Antigravity load this skill without the switches that Codex and Claude Code set in their settings, and a note can't set the engine's environment."
+    },
     "impeccable:codex:replace:skills/impeccable/scripts/impeccable#fb78231682359cf1": {
       "reason": "The setup allows no engine download on Windows, and an aligned Claude copy gets no Windows patches, so the guard checks the system itself."
     },

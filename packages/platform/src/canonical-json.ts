@@ -1,4 +1,5 @@
 import { Effect, Predicate, Schema } from "effect";
+import { jsonText } from "./plain-json.ts";
 
 export class CanonicalJsonError extends Schema.TaggedError<
   CanonicalJsonError,
@@ -36,10 +37,10 @@ function serializeValue(value: unknown): string {
         `Non-finite number cannot be serialized: ${String(value)}`,
       );
     }
-    return Object.is(value, -0) ? "0" : JSON.stringify(value);
+    return Object.is(value, -0) ? "0" : jsonText(value);
   }
   if (typeof value === "string") {
-    return JSON.stringify(value);
+    return jsonText(value);
   }
   if (Array.isArray(value)) {
     const items: Array<string> = [];
@@ -73,8 +74,7 @@ function serializeValue(value: unknown): string {
       .filter(([, entryValue]) => entryValue !== undefined)
       .sort(([keyA], [keyB]) => compareCodeUnits(keyA, keyB));
     const pairs = entries.map(
-      ([key, entryValue]) =>
-        `${JSON.stringify(key)}:${serializeValue(entryValue)}`,
+      ([key, entryValue]) => `${jsonText(key)}:${serializeValue(entryValue)}`,
     );
     return `{${pairs.join(",")}}`;
   }

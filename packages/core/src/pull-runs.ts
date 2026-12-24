@@ -7,6 +7,7 @@ import {
   writeAtomicFileSync,
 } from "@dotfiles/platform";
 import { Effect, Option, Schedule, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { osErrorText, whileHeld } from "./portable.ts";
 
 const RETAINED_RUNS = 50;
@@ -155,7 +156,7 @@ export const writePullRun = Effect.fnUntraced(function* (
             }
             pruneBeforeStarting(directory);
           }
-          writeAtomicFileSync(target, `${JSON.stringify(receipt, null, 2)}\n`, {
+          writeAtomicFileSync(target, `${jsonText(receipt, 2)}\n`, {
             mode: 0o600,
             runRename: (publish) => whileHeld(publish),
           });

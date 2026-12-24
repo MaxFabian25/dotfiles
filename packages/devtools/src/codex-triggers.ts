@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
 import { Effect, Option, Result, Schema, Stream } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import type { CliIo } from "./stream-lines.ts";
 import {
   childLines,
@@ -228,11 +229,7 @@ export const measureCodexTriggers = Effect.fn("measureCodexTriggers")(
 
     yield* Effect.try({
       try: () => {
-        fs.writeFileSync(
-          options.outPath,
-          JSON.stringify(rows, null, 1),
-          "utf-8",
-        );
+        fs.writeFileSync(options.outPath, jsonText(rows, 1), "utf-8");
       },
       catch: (error) =>
         new CodexTriggerError({

@@ -37,6 +37,7 @@ import {
 import type { Plan, SyncEnding } from "@dotfiles/core";
 import { DigestCache, HostInfo } from "@dotfiles/platform";
 import { Cause, Console, Effect, Predicate, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { parseStandardOptions } from "../options.ts";
 import type { OptionSpec } from "../options.ts";
 import { BaseRuntimeLayer, resolvePublicOnlyFlag } from "../runtime.ts";
@@ -408,7 +409,7 @@ export const runSync = Effect.fn("runSync")(function* (
         };
   return yield* Effect.try({
     try: () => {
-      fs.writeFileSync(ending, JSON.stringify(report));
+      fs.writeFileSync(ending, jsonText(report));
       return 0;
     },
     catch: errorMessage,

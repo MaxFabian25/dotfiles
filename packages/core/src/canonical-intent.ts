@@ -1,3 +1,4 @@
+import { jsonText } from "@dotfiles/platform/json";
 import { compareCodeUnits, isPlainRecord } from "./host-state.ts";
 import { canonicalizeEntry } from "./description.ts";
 import type { Lock, LooseSkill, NoteRule, Package } from "./description.ts";
@@ -16,7 +17,7 @@ export function comparisonKey(value: unknown): string {
     return String(value);
   }
   if (typeof value === "string") {
-    return JSON.stringify(value);
+    return jsonText(value);
   }
   if (Array.isArray(value)) {
     return `[${value.map(comparisonKey).join(",")}]`;
@@ -25,7 +26,7 @@ export function comparisonKey(value: unknown): string {
     const entries = Object.entries(value)
       .filter(([, v]) => v !== undefined)
       .sort(([a], [b]) => compareCodeUnits(a, b));
-    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${comparisonKey(item)}`).join(",")}}`;
+    return `{${entries.map(([key, item]) => `${jsonText(key)}:${comparisonKey(item)}`).join(",")}}`;
   }
   throw new TypeError(`Unsupported JSON value: ${typeof value}`);
 }
