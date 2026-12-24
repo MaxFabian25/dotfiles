@@ -39,13 +39,16 @@ agent-browser failed, or that the page did not load or answered with an error su
 With --baseline it first measures the page as it was before a change, and marks each problem as new, worse or old.
 Exit status 1 then means a new or worse problem. It pairs each problem with at most one of the baseline's, of the same
 kind and at the same width, and calls one without a partner new. The pairs that share the tag, the first 40 characters
-of text, and the id or classes go first, then those that share an id without digits, then those that share the tag and
-text alone. An element without text is known by its id or classes instead, where any two parts that hold a digit count
-as equal, so #chart1 and #map2 can pair. When the two sides of a pair differ, the line ends with the baseline's
-version: look there whether it is the same element. Worse means a text more than 0.1 px smaller, a page that scrolls
-more than 1 px further sideways, or an element that reaches further to the right than before by more than a tenth of
-the viewport's width. When a change fixes one element and breaks another that looks the same in these lines, the
-broken one counts as old.
+of text, and the id or classes go first, then those that share a written id, then those that share the tag and text
+alone. An element without text is known by its label, its placeholder, or its id or classes instead, where any two
+parts that hold a digit count as equal, so #chart1 and #map2 can pair, and so do the ids of React's useId.
+An id counts as written when it is made of words of 3 letters or more, such as #row-edit. Any other, such as #item-3
+or #radix-_r_c_, may be generated and pass from one element to another, so it never decides on its own.
+When the two sides of a pair differ or an id may be generated, the line ends with a note on the baseline's version:
+look there whether it is the same element. Worse means a text more than 0.1 px smaller, a page that scrolls more than
+1 px further sideways, or an element that reaches further to the right than before by more than a tenth of the
+viewport's width or 40 px, whichever is less. When a change fixes one element and breaks another that looks the same
+in these lines, the broken one counts as old.
 
 Look at the contact sheet or one screenshot per revision instead of many separate captures.
 `;
@@ -108,7 +111,8 @@ export const MEASURE =
     && el.scrollWidth > el.clientWidth + 1);
   const found = __COMPARE__ ? [] : undefined;
   const note = (kind, el, detail, measure = 0) => {
-    const text = el.textContent.trim() || el.getAttribute('alt') || el.getAttribute('aria-label') || '';
+    const text = el.textContent.trim() || el.getAttribute('alt') || el.getAttribute('aria-label')
+      || el.labels?.[0]?.textContent || el.getAttribute('placeholder') || '';
     found?.push({kind, tag: el.tagName.toLowerCase(), name: name(el), detail, measure,
       text: text.replace(/\s+/g, ' ').trim().slice(0, 40)});
     return detail;
@@ -326,16 +330,23 @@ const comparisonReport = (
     summary: `${counts.join(", ")}; baseline: ${sizeText(before.m)}, ${String(before.findings.length)} problems`,
     lines: byStatus.flatMap(([status, problems]) =>
       [...Map.groupBy(problems, ({ kind }) => kind).values()].flatMap(
-        (group) => [
-          // Those that differ from the baseline first, so that the cut hides the certain ones.
-          ...group
-            .toSorted((a, b) => Number(b.differs) - Number(a.differs))
-            .slice(0, LISTED)
-            .map(({ line }) => `${status}: ${line}`),
-          ...(group.length > LISTED
-            ? [`${status}: ${String(group.length - LISTED)} more like the last`]
-            : []),
-        ],
+        (group) => {
+          // The doubtful ones first, so that the cut hides the certain ones.
+          const sorted = group.toSorted((a, b) => b.doubt - a.doubt);
+          const hidden = sorted.slice(LISTED);
+          const guesses = hidden.filter(({ doubt }) => doubt > 0).length;
+          return [
+            ...sorted.slice(0, LISTED).map(({ line }) => `${status}: ${line}`),
+            ...(hidden.length > 0
+              ? [
+                  `${status}: ${String(hidden.length)} more like the last` +
+                    (guesses > 0
+                      ? `, ${String(guesses)} of them uncertain`
+                      : ""),
+                ]
+              : []),
+          ];
+        },
       ),
     ),
   };
@@ -371,9 +382,7 @@ const addressNotes = (
   const final = field(page.m, "url");
   return [
     ...moved.flatMap(([side, address]) =>
-      address === undefined
-        ? []
-        : [`note: the ${side} was redirected and measured at ${address}`],
+      address === undefined ? [] : [`note: the ${side} ended at ${address}`],
     ),
     ...(final !== undefined && final === field(baseline.m, "url")
       ? [

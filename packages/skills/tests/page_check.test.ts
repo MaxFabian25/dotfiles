@@ -357,13 +357,27 @@ const wide = (name: string, reach: number, text = "") => ({
 const compare = (
   before: ReadonlyArray<unknown>,
   now: ReadonlyArray<unknown>,
-  sizes: { before?: object; now?: object } = {},
-) =>
-  check(
-    { ...CLEAN, scrollers: [], ...sizes.now, found: now },
-    ["--widths", "390", "--baseline", BASELINE, "https://branch.example.test"],
-    { baseline: { ...CLEAN, scrollers: [], ...sizes.before, found: before } },
+  sizes: { before?: object; now?: object; width?: number } = {},
+) => {
+  const width = sizes.width ?? 390;
+  const page = {
+    ...CLEAN,
+    innerWidth: width,
+    scrollWidth: width,
+    scrollers: [],
+  };
+  return check(
+    { ...page, ...sizes.now, found: now },
+    [
+      "--widths",
+      String(width),
+      "--baseline",
+      BASELINE,
+      "https://branch.example.test",
+    ],
+    { baseline: { ...page, ...sizes.before, found: before } },
   );
+};
 
 test("a comparison counts a moved, renumbered or renamed element as the same problem", async () => {
   const run = await compare(
@@ -527,6 +541,113 @@ test("a guess never takes the partner of a certain match", async () => {
   );
 });
 
+// An id that each library generates, and the one it gives the next element, read from the libraries' sources.
+const GENERATED_IDS: ReadonlyArray<readonly [string, string, string]> = [
+  ["React 18 and 19.0", ":rb:", ":rc:"],
+  ["React 18, with a digit", ":r9:", ":ra:"],
+  ["React 18, from the server", ":Rbmla:", ":Rcmla:"],
+  ["React 18, a component's second id", ":RbmH1:", ":RcmH1:"],
+  ["React 18, with an app's prefix", ":apprb:", ":apprc:"],
+  ["React 19.1", "«rb»", "«rc»"],
+  ["React 19.1, from the server", "«Rbmla»", "«Rcmla»"],
+  ["React 19.1, with an app's prefix", "«apprb»", "«apprc»"],
+  ["React 19.2", "_r_b_", "_r_c_"],
+  ["React 19.2, with a digit", "_r_9_", "_r_a_"],
+  ["React 19.2, from the server", "_R_bm_", "_R_cm_"],
+  ["React 19.2, with an app's prefix", "_appr_b_", "_appr_c_"],
+  ["React 19.2, with a prefix of words", "_my_app_r_b_", "_my_app_r_c_"],
+  ["React 18, colons taken out", "chart-rb", "chart-rc"],
+  ["React 18, colons taken out, later", "chart-rab", "chart-rac"],
+  ["Radix on React 17", "radix-9", "radix-10"],
+  ["Radix on React 18", "radix-:rb:", "radix-:rc:"],
+  ["Radix on React 19.2", "radix-_r_b_", "radix-_r_c_"],
+  ["Radix tabs", "radix-_r_b_-trigger-home", "radix-_r_c_-trigger-home"],
+  ["Base UI", "base-ui-_r_b_", "base-ui-_r_c_"],
+  ["Headless UI", "headlessui-menu-button-:rb:", "headlessui-menu-button-:rc:"],
+  [
+    "Headless UI on React 19.2",
+    "headlessui-menu-button-_r_b_",
+    "headlessui-menu-button-_r_c_",
+  ],
+  ["Headless UI for Vue", "headlessui-tabs-tab-v-0", "headlessui-tabs-tab-v-1"],
+  ["MUI on React 17", "mui-9", "mui-10"],
+  ["MUI labels", "_r_b_-label", "_r_c_-label"],
+  ["Vue", "v-9", "v-10"],
+  ["Vue, under an async component", "v-0-9", "v-0-10"],
+  ["Vue, with an app's prefix", "app-9", "app-10"],
+  ["Svelte", "c9", "c10"],
+  ["Svelte, from the server", "app-s9", "app-s10"],
+  ["Angular", "mat-input-9", "mat-input-10"],
+];
+
+test.each(GENERATED_IDS)(
+  "a generated id passes on without hiding a problem: %s",
+  async (_library, first, next) => {
+    // The added button takes over the old one's id, so only the text can tell them apart.
+    const button = await compare(
+      [small("Edit", 10, `button#${first}`)],
+      [
+        small("Filter", 10, `button#${first}`),
+        small("Edit", 10, `button#${next}`),
+      ],
+    );
+    expect(button.out).toEndWith(
+      `  new: small text: button#${first} 10px: Filter\n  old: small text: button#${next} 10px: Edit (baseline: button#${first} 10px: Edit)\n`,
+    );
+    const replaced = await compare(
+      [small("Edit", 10, `button#${first}`)],
+      [small("Filter", 10, `button#${first}`)],
+    );
+    expect(replaced.code).toBe(1);
+    // With one text for both, how far they reach tells more than the id.
+    const alike = await compare(
+      [wide(`button#${first}`, 420, "Edit")],
+      [
+        wide(`button#${first}`, 1000, "Edit"),
+        wide(`button#${next}`, 420, "Edit"),
+      ],
+    );
+    expect(alike.out).toContain(
+      `  new: sticks out: button#${first} reaches 1000 px: Edit (the baseline has 1 alike, and the id looks generated)\n`,
+    );
+    // A field without text whose number moved on is still the old one.
+    const field = await compare(
+      [wide(`input#${first}`, 440)],
+      [wide(`input#${next}`, 440)],
+    );
+    expect(field.out).toEndWith(
+      `  old: sticks out: input#${next} reaches 440 px (baseline: input#${first} reaches 440 px)\n`,
+    );
+    expect(field.code).toBe(0);
+    // The same line can still be another element.
+    const same = [wide(`input#${first}`, 440)];
+    const unchanged = await compare(same, same);
+    expect(unchanged.out).toEndWith(
+      `  old: sticks out: input#${first} reaches 440 px (baseline: the same, but the id looks generated)\n`,
+    );
+  },
+);
+
+test("only an id made of plain words counts as written", async () => {
+  const noted = async (id: string) => {
+    const same = [wide(`div#${id}`, 440)];
+    return (await compare(same, same)).out.includes("looks generated");
+  };
+  for (const id of ["main", "row-edit", "toolbarEdit", "site_header"]) {
+    expect([id, await noted(id)]).toEqual([id, false]);
+  }
+  for (const id of [
+    "x",
+    "tab-a",
+    "item-3",
+    "menu:content",
+    "-main",
+    "main--nav",
+  ]) {
+    expect([id, await noted(id)]).toEqual([id, true]);
+  }
+});
+
 test("an unchanged id decides before the text, unless it holds a digit", async () => {
   const container = await compare(
     [wide("main#content", 800, "Welcome"), wide("main#aside", 500, "Beta")],
@@ -572,6 +693,24 @@ test("worse starts beyond rounding, and beyond a tenth of the width for what sti
   );
   expect(further.code).toBe(1);
   expect(further.out).toContain("0 new, 3 worse, 0 old;");
+  // A tenth of a narrow width, and 40 px at most.
+  for (const [width, allowed] of [
+    [320, 32],
+    [1366, 40],
+    [1920, 40],
+  ] as const) {
+    for (const [extra, code] of [
+      [0, 0],
+      [1, 1],
+    ] as const) {
+      const run = await compare(
+        [wide("a", 2000, "Edit")],
+        [wide("a", 2000 + allowed + extra, "Edit")],
+        { width },
+      );
+      expect([width, extra, run.code]).toEqual([width, extra, code]);
+    }
+  }
 });
 
 test("the measure script reports every problem for a comparison", async () => {
@@ -629,6 +768,8 @@ test("the measure script reports every problem for a comparison", async () => {
     scroller,
     region,
     label,
+    element("INPUT", { right: 500, labels: [{ textContent: "Address" }] }),
+    element("INPUT", attribute("placeholder")),
   ];
   const document = {
     documentElement: { scrollWidth: 500, scrollHeight: 800 },
@@ -665,7 +806,7 @@ test("the measure script reports every problem for a comparison", async () => {
   const plain = await measured(["page.html"]);
   expect(plain).toMatchObject({ ...listed, found: undefined });
   const compared = await measured(["--baseline", BASELINE, "page.html"]);
-  expect(compared).toMatchObject({ ...listed, found: { length: 25 } });
+  expect(compared).toMatchObject({ ...listed, found: { length: 27 } });
   const problem = (
     kind: string,
     tag: string,
@@ -688,18 +829,26 @@ test("the measure script reports every problem for a comparison", async () => {
       ...problem("wide", "svg", "By aria-label", "svg reaches 500 px"),
       measure: 500,
     },
-    21: {
+    12: {
+      ...problem("wide", "input", "Address", "input reaches 500 px"),
+      measure: 500,
+    },
+    13: {
+      ...problem("wide", "input", "By placeholder", "input reaches 500 px"),
+      measure: 500,
+    },
+    23: {
       ...problem("small", "p", "Row 9", "p 10px: Row\n  9"),
       measure: 10,
     },
-    22: problem("wraps", "a", "Sign up", "Sign up"),
-    23: problem(
+    24: problem("wraps", "a", "Sign up", "Sign up"),
+    25: problem(
       "scroller",
       "div",
       "A long first cell A long first cell A lo",
       "div 600/200",
     ),
-    24: problem("region", "section", "Prices", "section wraps div"),
+    26: problem("region", "section", "Prices", "section wraps div"),
   };
   for (const [index, expected] of Object.entries(found)) {
     expect(compared).toHaveProperty(["found", index], expected);
@@ -708,8 +857,13 @@ test("the measure script reports every problem for a comparison", async () => {
 
 test("a page that answers with an error or does not load exits 3", async () => {
   const failed = [
-    [{ status: 404 }, "the page answered with the error 404"],
-    [{ status: 500 }, "the page answered with the error 500"],
+    ...[400, 401, 403, 404, 500].map(
+      (status) =>
+        [
+          { status },
+          `the page answered with the error ${String(status)}`,
+        ] as const,
+    ),
     [
       { status: 0, url: "chrome-error://chromewebdata/" },
       "the page did not load",
@@ -731,21 +885,21 @@ test("a page that answers with an error or does not load exits 3", async () => {
   expect(fine.code).toBe(0);
 });
 
-test("a comparison names where a redirect led, without its query", async () => {
+test("a comparison names where a page ended, without its secrets", async () => {
   const branch = "https://branch.example.test/";
   const run = await compare([], [], {
-    before: { url: "https://login.example.test/start?token=abc#x" },
+    before: { url: "https://user:pw@login.example.test/start?token=abc#x" },
     now: { url: branch },
   });
   expect(run.out).toStartWith(
-    "note: the baseline was redirected and measured at https://login.example.test/start\n390 px: ",
+    "note: the baseline ended at https://login.example.test/start\n390 px: ",
   );
   const page = await compare([], [], {
     before: { url: `${BASELINE}/` },
     now: { url: `${branch}login` },
   });
   expect(page.out).toStartWith(
-    `note: the page was redirected and measured at ${branch}login\n390 px: `,
+    `note: the page ended at ${branch}login\n390 px: `,
   );
   const direct = await compare([], [], {
     before: { url: `${BASELINE}/` },
@@ -800,6 +954,13 @@ test("a comparison lists 8 problems of a kind and counts the rest", async () => 
   );
   expect(guess.out).toContain(
     "  old: small text: p.legal 10px: Terms (baseline: p 10px: Terms)\n",
+  );
+  const numbered = many.map((_, n) =>
+    small(`Row ${String(n)}`, 9, `p#row-${String(n)}`),
+  );
+  const uncertain = await compare(numbered, numbered);
+  expect(uncertain.out).toEndWith(
+    "  old: 2 more like the last, 2 of them uncertain\n",
   );
 });
 

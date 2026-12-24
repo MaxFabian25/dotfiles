@@ -13,22 +13,47 @@ export interface Judged {
   readonly status: "new" | "worse" | "old";
   readonly line: string;
   readonly kind: string;
-  readonly differs: boolean; // whether the line also gives the baseline's version
+  readonly doubt: 0 | 1 | 2; // 2 where the two versions differ, 1 where only a generated id speaks for the match
 }
 
-// An id or classes with each part that holds a digit blanked, since builds and frameworks number those anew.
-export const stableName = (name: string) =>
-  name.replace(/[a-z0-9]*\d[a-z0-9]*/gi, "0");
+const NUMBERED = /[a-z0-9]*\d[a-z0-9]*/gi;
 
-// An id that someone wrote, unlike item-3 or :ra:, which can pass from one element to another.
-const WRITTEN_ID = /^[^#.]+#[a-z][a-z_-]*$/i;
+// React's useId counts in base 32, so half of its ids hold no digit. It writes :ra: up to 19.0, «ra» in 19.1 and
+// _r_a_ since, with R for ids from the server and the app's prefix after the first sign. Apps also strip the colons.
+const NUMBERED_ID = new RegExp(
+  [
+    /[:«][^:»]*?r[a-z0-9]+[:»]/,
+    /(?<![a-z0-9])_.*?r_[a-z0-9]+_/,
+    /(?<![a-z0-9])r[a-v]{1,2}(?![a-z0-9])/,
+    NUMBERED,
+  ]
+    .map(({ source }) => source)
+    .join("|"),
+  "gi",
+);
+
+// An id or classes, as in #chart-1 or .card.wide, with the parts blanked that builds and frameworks number anew.
+export const stableName = (name: string) =>
+  name.replace(name.startsWith("#") ? NUMBERED_ID : NUMBERED, "0");
+
+// A generated id can pass from one element to another, so any id that isn't made of plain words counts as generated.
+const WRITTEN_ID = /^#[a-z]{3,}(?:[-_][a-z]{3,})*$/i;
+
+const idKind = (name: string): "none" | "written" | "generated" => {
+  const id = /^[^#.]+(#.*)$/s.exec(name)?.[1];
+  if (id === undefined) {
+    return "none";
+  }
+  return WRITTEN_ID.test(stableName(id)) ? "written" : "generated";
+};
 
 // What two problems have to share to be paired, strongest first.
 const STAGES: ReadonlyArray<(finding: Finding) => string | undefined> = [
   ({ key, name, detail }) => JSON.stringify([key, name, detail]),
-  ({ key, name }) => JSON.stringify([key, name]),
+  ({ key, name }) =>
+    idKind(name) === "generated" ? undefined : JSON.stringify([key, name]),
   ({ kind, name }) =>
-    WRITTEN_ID.test(name) ? JSON.stringify([kind, name]) : undefined,
+    idKind(name) === "written" ? JSON.stringify([kind, name]) : undefined,
   ({ key }) => key,
 ];
 
@@ -104,7 +129,7 @@ const ROUNDING: ReadonlyMap<string, number> = new Map([
 const isWorse = (now: Finding, before: Finding, width: number) => {
   const growth = now.measure - before.measure;
   if (now.kind === "wide") {
-    return growth > width / 10;
+    return growth > Math.min(width / 10, 40);
   }
   return (
     (now.kind === "small" ? -growth : growth) > (ROUNDING.get(now.kind) ?? 0)
@@ -128,18 +153,38 @@ export const judgeFindings = (
   width: number,
 ): ReadonlyArray<Judged> => {
   const partners = pairFindings(baseline, current);
+  const alike = Map.groupBy(baseline, ({ key }) => key);
   return current.map((now) => {
     const { kind, line } = now;
     const before = partners.get(now);
+    const generated = idKind(now.name) === "generated";
     if (before === undefined) {
-      return { status: "new", line, kind, differs: false };
+      const others = generated ? (alike.get(now.key)?.length ?? 0) : 0;
+      return others === 0
+        ? { status: "new", line, kind, doubt: 0 }
+        : {
+            status: "new",
+            line: `${line} (the baseline has ${String(others)} alike, and the id looks generated)`,
+            kind,
+            doubt: 1,
+          };
     }
-    const differs = isDifferent(now, before);
-    return {
-      status: isWorse(now, before, width) ? "worse" : "old",
-      line: differs ? `${line} (baseline: ${before.detail})` : line,
-      kind,
-      differs,
-    };
+    const status = isWorse(now, before, width) ? "worse" : "old";
+    if (isDifferent(now, before)) {
+      return {
+        status,
+        line: `${line} (baseline: ${before.detail})`,
+        kind,
+        doubt: 2,
+      };
+    }
+    return generated
+      ? {
+          status,
+          line: `${line} (baseline: the same, but the id looks generated)`,
+          kind,
+          doubt: 1,
+        }
+      : { status, line, kind, doubt: 0 };
   });
 };
