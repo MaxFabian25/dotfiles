@@ -25,15 +25,21 @@ const SOURCE = path.resolve(
 
 describe("how Chrome starts", () => {
   test("no flag tells pages that a program controls it", () => {
-    const flags = chromeFlags("/tmp/profile", 4711);
-    expect(flags).toContain("--user-data-dir=/tmp/profile");
-    expect(flags).toContain("--remote-debugging-port=4711");
-    expect(flags.join(" ")).not.toMatch(
-      /--headless|--enable-automation|debugging-port=0\b/,
-    );
+    for (const platform of ["darwin", "linux"] as const) {
+      const flags = chromeFlags("/tmp/profile", 4711, platform);
+      expect(flags).toContain("--user-data-dir=/tmp/profile");
+      expect(flags).toContain("--remote-debugging-port=4711");
+      expect(flags.join(" ")).not.toMatch(
+        /--headless|--enable-automation|debugging-port=0\b/,
+      );
+    }
   });
 
-  test("on macOS it opens behind the other windows", () => {
+  test("on macOS it starts in the background and without a window", () => {
+    expect(chromeFlags("/tmp/profile", 4711, "darwin")).toContain(
+      "--no-startup-window",
+    );
+    expect(chromeFlags("/tmp/profile", 4711, "linux")).toContain("about:blank");
     const chrome =
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     expect(startCommand(chrome, ["--a"], "darwin")).toEqual([
@@ -77,6 +83,7 @@ describe("what a page shows", () => {
     title: "News",
     url: "https://a.example/",
     status: 200,
+    type: "text/html",
     loaded: true,
   };
   const long = "An article about a captcha. ".repeat(100);
@@ -88,16 +95,21 @@ describe("what a page shows", () => {
     expect(verdict({ ...page, text: "Prove your humanity" })).toBe("refused");
     expect(verdict({ ...page, status: 403, text: "No." })).toBe("refused");
     expect(verdict({ ...page, status: 403, text: "" })).toBe("refused");
-    expect(verdict({ ...page, text: "Solve this CAPTCHA" })).toBe("refused");
-    expect(verdict({ ...page, text: "reCAPTCHA: tick the box" })).toBe(
-      "refused",
-    );
+    for (const text of [
+      "Solve this CAPTCHA",
+      "reCAPTCHA: tick the box",
+      "Robot or human?",
+      "Press & hold to continue",
+    ]) {
+      expect(verdict({ ...page, text })).toBe("refused");
+    }
   });
 
   test("the line that names a site's bot protection refuses nothing", () => {
     for (const text of [
       "Short. This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.",
       "Short. This site is protected by hCaptcha and its Privacy Policy and Terms of Service apply.",
+      "Short. Protected by Google reCAPTCHA.",
       "Kort. Dette websted er beskyttet af reCAPTCHA.",
     ]) {
       expect(verdict({ ...page, text })).toBe("read");
@@ -200,6 +212,11 @@ startScript((argv, environment, home) => main(argv, environment, home, environme
     ]);
     return { status, out, err };
   };
+  const TEXT = "The text of the article. ".repeat(40).trim();
+  const HALF = "The text of the article. ".repeat(24).trim();
+  const at = (page: string) => `https://a.example/${page}`;
+  const article = (page: string, text = TEXT) =>
+    `An article\n${at(page)}\n\n${text}\n\n`;
   const chromes = () =>
     Bun.spawnSync([
       "pgrep",
@@ -208,28 +225,25 @@ startScript((argv, environment, home) => main(argv, environment, home, environme
     ]).exitCode;
 
   test("it prints what loaded, names what did not, and leaves nothing", async () => {
-    const at = (page: string) => `https://a.example/${page}`;
     const { status, out, err } = await ended(
       start([...["passes", "check", "empty", "dead"].map(at), "--wait", "4"]),
     );
-    expect(out).toBe(
-      `An article\n${at("passes")}\n\nThe text of the article.\n\n`,
-    );
+    expect(out).toBe(article("passes"));
     expect(err).toBe(
       `${at("check")} still shows a bot check or a refusal (status 403): Just a moment...
-${at("empty")} showed no text (status 200)
+${at("empty")} showed no text (status 200, application/pdf)
 ${at("dead")} did not load: net::ERR_NAME_NOT_RESOLVED
 `,
     );
     expect(status).toBe(4);
     expect(fs.readdirSync(temporary())).toEqual([]);
     expect(chromes()).toBe(1);
+    // A signal to every process of Chrome at once makes it write a crash report into the user's Chrome folder.
+    expect(fs.existsSync(path.join(home(), "helper-signalled"))).toBe(false);
+    expect(fs.existsSync(path.join(home(), "in-front"))).toBe(false);
   }, 60_000);
 
   test("a page that hangs, still loads or is a file is named, and the others are read", async () => {
-    const at = (page: string) => `https://a.example/${page}`;
-    const article = (page: string) =>
-      `An article\n${at(page)}\n\nThe text of the article.\n\n`;
     const [first, second] = await Promise.all(
       [
         ["hangs", "slow", "file"],
@@ -245,11 +259,20 @@ ${at("file")} did not load: it is a file to download, and this script refuses do
     });
     expect(second).toEqual({
       status: 6,
-      out: `An article\n${at("endless")}\n\nThe text\n\n${article("passes")}`,
-      err: `${at("endless")} was still loading after 8s, so its text can be incomplete\n`,
+      out: article("endless", HALF) + article("passes"),
+      err: `${at("endless")} was still loading or changing after 8s, so its text can be incomplete\n`,
     });
     expect(fs.existsSync(path.join(home(), "Downloads"))).toBe(false);
     expect(fs.readdirSync(temporary())).toEqual([]);
+  }, 60_000);
+
+  test("a text that comes late and a load that fails once are read, and an error page is not", async () => {
+    const done = await ended(start(["late", "blips", "moves"].map(at)));
+    expect(done).toEqual({
+      status: 6,
+      out: article("late") + article("blips"),
+      err: `${at("moves")} did not load: it moved on to an address that did not load\n`,
+    });
   }, 60_000);
 
   test("it saves pages in a folder", async () => {
@@ -257,7 +280,7 @@ ${at("file")} did not load: it is a file to download, and this script refuses do
     const done = await ended(start(["https://a.example/b", "--out", out]));
     const file = path.join(out, "01-a-example-b.txt");
     expect(done).toEqual({ status: 0, out: `${file}\n`, err: "" });
-    expect(fs.readFileSync(file, "utf8")).toContain("The text of the article.");
+    expect(fs.readFileSync(file, "utf8")).toContain(TEXT);
   }, 60_000);
 
   test("a stop ends a Chrome that ignores the first signal, and deletes its profile", async () => {

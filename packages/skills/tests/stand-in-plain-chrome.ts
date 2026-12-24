@@ -18,6 +18,8 @@ const readCall = Schema.decodeUnknownSync(
       params: Schema.Struct({
         url: Schema.optionalKey(Schema.String),
         behavior: Schema.optionalKey(Schema.String),
+        background: Schema.optionalKey(Schema.Boolean),
+        newWindow: Schema.optionalKey(Schema.Boolean),
       }),
       sessionId: Schema.optionalKey(Schema.String),
     }),
@@ -35,22 +37,46 @@ if (process.env["STAND_IN_DIES"] === "1") {
   process.exit(127);
 }
 
+// Like Chrome, it has a helper with the same flags, which it ends itself. The helper leaves a file when it gets a signal.
+const helper = Bun.spawn([
+  "sh",
+  "-c",
+  'trap "touch \\"$HOME/helper-signalled\\"" TERM; for _ in $(seq 600); do sleep 0.1; done',
+  "helper",
+  `--user-data-dir=${flag("user-data-dir") ?? ""}`,
+]);
+if (process.env["STAND_IN_IGNORES_TERM"] !== "1") {
+  process.on("SIGTERM", () => {
+    setTimeout(() => {
+      helper.kill("SIGKILL");
+      process.exit(0);
+    }, 400);
+  });
+}
+
 let url = "about:blank";
 let reads = 0;
+let blips = 0;
 let downloads = "default";
 const CHECK = {
   title: "Just a moment...",
   status: 403,
+  type: "text/html",
   loaded: true,
   text: "Wait",
 };
 const ARTICLE = {
   title: "An article",
   status: 200,
+  type: "text/html",
   loaded: true,
-  text: "The text of the article.",
+  text: "The text of the article. ".repeat(40),
 };
-const HALF = { ...ARTICLE, loaded: false, text: "The text" };
+const HALF = {
+  ...ARTICLE,
+  loaded: false,
+  text: "The text of the article. ".repeat(24),
+};
 const shown = () => {
   reads += 1;
   switch (new URL(url).pathname) {
@@ -62,8 +88,21 @@ const shown = () => {
       return reads < 3 ? HALF : ARTICLE;
     case "/endless":
       return HALF;
+    case "/late":
+      return reads < 5 ? { ...ARTICLE, text: "Loading" } : ARTICLE;
+    case "/moves":
+      return {
+        ...ARTICLE,
+        url: "chrome-error://chromewebdata/",
+        text: "This site can’t be reached",
+      };
     case "/empty":
-      return { title: "", status: 200, loaded: true, text: "" };
+      return {
+        ...ARTICLE,
+        title: "",
+        type: "application/pdf",
+        text: "",
+      };
     default:
       return ARTICLE;
   }
@@ -76,6 +115,8 @@ const saveFile = () => {
 interface Params {
   readonly url?: string;
   readonly behavior?: string;
+  readonly background?: boolean;
+  readonly newWindow?: boolean;
 }
 // A call without a result here gets no answer.
 const results: Readonly<Record<string, (params: Params) => unknown>> = {
@@ -83,7 +124,13 @@ const results: Readonly<Record<string, (params: Params) => unknown>> = {
     downloads = behavior;
     return {};
   },
-  "Target.createTarget": () => ({ targetId: "tab" }),
+  // On macOS, Chrome comes to the front for a window that isn't opened in the background.
+  "Target.createTarget": ({ background, newWindow }) => {
+    if (background !== true || newWindow !== true) {
+      fs.writeFileSync(path.join(process.env["HOME"] ?? "", "in-front"), "");
+    }
+    return { targetId: "tab" };
+  },
   "Target.attachToTarget": () => ({ sessionId: "session" }),
   "Target.closeTarget": () => ({ success: true }),
   "Page.navigate": ({ url: to = "" }) => {
@@ -93,6 +140,11 @@ const results: Readonly<Record<string, (params: Params) => unknown>> = {
     switch (new URL(to).pathname) {
       case "/dead":
         return { frameId, errorText: "net::ERR_NAME_NOT_RESOLVED" };
+      case "/blips":
+        blips += 1;
+        return blips === 1
+          ? { frameId, errorText: "net::ERR_CONNECTION_CLOSED" }
+          : { frameId };
       case "/file":
         if (downloads !== "deny") {
           saveFile();

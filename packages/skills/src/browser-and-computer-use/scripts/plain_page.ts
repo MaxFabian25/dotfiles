@@ -28,6 +28,8 @@ import {
 import type { ParserSpec } from "../lib/page-argparse.ts";
 
 export const PAGE_LIMIT = 10;
+const BRIEF = 500; // characters: a page can say "Loading" for a while before its own script fills in the text
+const LONG_STILL = 5; // seconds without a change that so short a text has to show
 
 export const SPEC: ParserSpec = {
   prog: "plain_page.mjs",
@@ -38,9 +40,11 @@ Chrome and deletes the profile. Nobody is signed in there, and it only reads: it
 macOS the window opens behind the others, and on Linux and WSL on the hidden display :99. It does not run on Windows.
 It takes at most ${String(PAGE_LIMIT)} addresses, and Chrome refuses every download.
 
-It reads each page every second until the page has loaded and its text stops growing, or --wait seconds pass. It exits
+It reads each page every second until the page has loaded and its text stands still, or --wait seconds pass. A text under
+${String(BRIEF)} characters has to stand still for ${String(LONG_STILL)} seconds, because it can be a word such as "Loading". It exits
 3 when Chrome did not start or stopped, 4 when a page still showed a bot check or a refusal, and 6 when a page did not
-load, showed no text, or was still loading, where the text so far is printed. The other pages are printed all the same.
+load, showed no text, or was still loading or changing, where the text so far is printed. The other pages are printed all
+the same.
 `,
   positionals: [{ name: "urls", many: true }],
   options: [
@@ -71,8 +75,13 @@ const TICK = Duration.seconds(1);
 const HIDDEN_DISPLAY = ":99";
 
 // Chrome tells pages that a program controls it when it starts with --headless, --enable-automation or a debugging
-// port of 0, so it gets a port of its own choosing and neither flag.
-export const chromeFlags = (profile: string, port: number) => [
+// port of 0, so it gets a port of its own choosing and neither flag. On macOS its first window would come to the front,
+// also with `open -g`, so it starts without one. On Linux it needs that window, because it ends with its last one.
+export const chromeFlags = (
+  profile: string,
+  port: number,
+  platform: NodeJS.Platform,
+) => [
   `--user-data-dir=${profile}`,
   `--remote-debugging-port=${String(port)}`,
   "--no-first-run",
@@ -80,7 +89,7 @@ export const chromeFlags = (profile: string, port: number) => [
   // The profile is empty and deleted afterwards, so the user's keychain or keyring has nothing to keep for it.
   "--use-mock-keychain",
   "--password-store=basic",
-  "about:blank",
+  platform === "darwin" ? "--no-startup-window" : "about:blank",
 ];
 
 // How to start Chrome without a window in front of the user.
@@ -114,6 +123,7 @@ const Page = Schema.Struct({
   title: Schema.String,
   url: Schema.String,
   status: Schema.Finite,
+  type: Schema.String,
   loaded: Schema.Boolean,
   text: Schema.String,
 });
@@ -123,13 +133,14 @@ const READ = `JSON.stringify({
   title: document.title,
   url: location.href,
   status: performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0,
+  type: document.contentType,
   loaded: document.readyState === "complete",
   text: document.body?.innerText ?? "",
 })`;
 
 // An ordinary page can end with "protected by reCAPTCHA", in English or Danish.
 const CHECK =
-  /just a moment|attention required|security (?:check|verification)|verify(?:ing)? (?:that )?you are (?:a )?human|prove your humanity|are you a robot|access denied|pardon our interruption|unusual traffic|(?<!(?:protected by|beskyttet af) (?:re|h))captcha|datadome/i;
+  /just a moment|attention required|security (?:check|verification)|verify(?:ing)? (?:that )?you are (?:a )?human|prove your humanity|are you a robot|robot or human|(?:press|activate) (?:and|&) hold|access denied|pardon our interruption|unusual traffic|(?<!(?:protected by|beskyttet af) (?:google )?(?:re|h))captcha|datadome/i;
 const REFUSALS = new Set([401, 403, 429, 503]);
 const SHORT = 1500; // characters: a bot check says little, and an article that mentions one says much
 
@@ -234,14 +245,16 @@ const flagOf = (profile: string) =>
   `user-data-dir=${profile.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}`;
 
 const stopChrome = Effect.fnUntraced(function* (profile: string) {
-  for (const signal of ["-TERM", "-KILL"]) {
+  // The first signal goes to the oldest process alone, which ends the others. Chrome writes a crash report into the
+  // user's own Chrome folder when they all end at once.
+  for (const signal of [["-TERM", "-o"], ["-KILL"]]) {
     for (let tick = 0; tick < 20; tick += 1) {
       const { status } = yield* run(["pgrep", "-f", flagOf(profile)]);
       if (status === 1) {
         return;
       }
       if (tick === 0) {
-        yield* run(["pkill", signal, "-f", flagOf(profile)]);
+        yield* run(["pkill", ...signal, "-f", flagOf(profile)]);
       }
       yield* Effect.sleep(Duration.millis(250));
     }
@@ -311,7 +324,11 @@ export const openChrome = Effect.fnUntraced(function* (
       Effect.catch(report),
     ),
   );
-  const cmd = startCommand(chrome, chromeFlags(profile, port), platform);
+  const cmd = startCommand(
+    chrome,
+    chromeFlags(profile, port, platform),
+    platform,
+  );
   const env = startEnvironment(environment, platform, profile);
   let ended: Effect.Effect<never, PlainPageError> = Effect.never;
   if (cmd[0] === "open") {
@@ -372,6 +389,9 @@ const Evaluated = Schema.Struct({
   result: Schema.Struct({ value: Schema.fromJsonString(Page) }),
 });
 
+// A new profile can fail its first load for a moment.
+const PASSING = /^net::ERR_(?:CONNECTION|NETWORK|CERT_VERIFIER)_/;
+
 type Outcome =
   | {
       readonly kind: "read" | "growing" | "refused" | "empty";
@@ -388,7 +408,11 @@ export const readPage = Effect.fnUntraced(function* (
   wait: Duration.Duration,
 ) {
   const { targetId } = yield* browser
-    .send("Target.createTarget", { url: "about:blank" })
+    .send("Target.createTarget", {
+      url: "about:blank",
+      newWindow: true,
+      background: true,
+    })
     .pipe(Effect.flatMap(answer(Target)));
   const { sessionId } = yield* browser
     .send("Target.attachToTarget", { targetId, flatten: true })
@@ -408,9 +432,15 @@ export const readPage = Effect.fnUntraced(function* (
     reason: `it gave no text within ${Duration.format(wait)}`,
   });
   const reading = Effect.gen(function* () {
-    const { errorText, isDownload } = yield* browser
+    const load = browser
       .send("Page.navigate", { url }, sessionId)
       .pipe(Effect.flatMap(answer(Navigated)));
+    let loading = yield* load;
+    if (PASSING.test(loading.errorText ?? "")) {
+      yield* Effect.sleep(TICK);
+      loading = yield* load;
+    }
+    const { errorText, isDownload } = loading;
     if (errorText !== undefined) {
       const reason =
         isDownload === true
@@ -419,6 +449,7 @@ export const readPage = Effect.fnUntraced(function* (
       return yield* Ref.set(outcome, { kind: "failed", reason });
     }
     let before = -1;
+    let still = 0;
     while (true) {
       yield* Effect.sleep(TICK);
       // A page that is moving on to its next address has nothing to read for a moment.
@@ -427,8 +458,14 @@ export const readPage = Effect.fnUntraced(function* (
         continue;
       }
       const { loaded, text } = page.value;
+      if (page.value.url.startsWith("chrome-error:")) {
+        const reason = "it moved on to an address that did not load";
+        return yield* Ref.set(outcome, { kind: "failed", reason });
+      }
       const kind = verdict(page.value);
-      const settled = kind === "read" && text.length === before;
+      still = text.length === before ? still + 1 : 0;
+      const settled =
+        kind === "read" && still >= (text.length < BRIEF ? LONG_STILL : 1);
       yield* Ref.set(outcome, {
         kind: kind === "read" && !settled ? "growing" : kind,
         page: page.value,
@@ -481,14 +518,14 @@ const readAll = Effect.fnUntraced(function* (
     if (outcome.kind === "empty") {
       missing = true;
       yield* stdio.err(
-        `${url} showed no text (status ${String(page.status)})\n`,
+        `${url} showed no text (status ${String(page.status)}, ${page.type})\n`,
       );
       continue;
     }
     if (outcome.kind === "growing") {
       missing = true;
       yield* stdio.err(
-        `${url} was still loading after ${Duration.format(wait)}, so its text can be incomplete\n`,
+        `${url} was still loading or changing after ${Duration.format(wait)}, so its text can be incomplete\n`,
       );
     }
     const text = `${page.title}\n${page.url}\n\n${page.text.trim()}\n`;
