@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson } from "@dotfiles/platform";
 import { Effect, Option, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { ConfigurationItem, desiredConfigurations } from "./configuration.ts";
 import type { FieldEntry, FieldPath } from "./configuration.ts";
 import {
@@ -2285,8 +2286,7 @@ function newLink(
     : null;
 }
 
-const bareKey = (key: string) =>
-  /^[\w-]+$/u.test(key) ? key : JSON.stringify(key);
+const bareKey = (key: string) => (/^[\w-]+$/u.test(key) ? key : jsonText(key));
 
 /** A value as its file writes it, so that a reader can copy it from a message. */
 function written(value: unknown, syntax: FieldSyntax): string {

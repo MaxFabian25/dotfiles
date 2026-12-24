@@ -1,0 +1,11 @@
+{
+  "ignore": [
+    "skills/**",
+    "packages/visual/plugin/**",
+    "packages/prose/eval/tasks/**"
+  ],
+  "exempt": {
+    "packages/platform/src/plain-json.ts": "The type of `jsonText` refuses every value that `JSON.stringify` can fail on, so callers need no Effect.",
+    "packages/platform/testing/always-fails.ts": "It fails on purpose, so that CI can see whether the test launcher reports it."
+  }
+}

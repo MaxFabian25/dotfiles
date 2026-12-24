@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { compareCodeUnits, escapeJsonNonAscii } from "./host-state.ts";
 import {
   errorCodeOf,
@@ -157,7 +158,7 @@ function sortedKeys(value: Known): Known {
 function writeRecord(record: string, known: Known): void {
   writeAtomicFileSync(
     record,
-    `${escapeJsonNonAscii(JSON.stringify({ files: sortedKeys(known) }, null, 2))}\n`,
+    `${escapeJsonNonAscii(jsonText({ files: sortedKeys(known) }, 2))}\n`,
     { mode: 0o600, tempPrefix: ".home-files-" },
   );
 }
@@ -201,7 +202,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   let known: Record<string, ReadonlyArray<string>> = {
     ...(yield* io(() => readRecord(record))),
   };
-  let saved = JSON.stringify(sortedKeys(known));
+  let saved = jsonText(sortedKeys(known));
   const sources =
     options.sources ?? (yield* io(() => homeSourceFiles(privateRoot)));
   const files = new Files(
@@ -244,7 +245,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
               : { ...known, [relative]: [...ours, digest(data)] };
           yield* io(() => writeRecord(record, ahead));
           known = ahead;
-          saved = JSON.stringify(sortedKeys(known));
+          saved = jsonText(sortedKeys(known));
         }
         if (foreign) {
           edited.push([relative, yield* files.keep(destination, current)]);
@@ -276,7 +277,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
       left.push([relative, reason]);
     }
   }
-  if (options.apply && JSON.stringify(sortedKeys(known)) !== saved) {
+  if (options.apply && jsonText(sortedKeys(known)) !== saved) {
     yield* Effect.try({
       try: () => writeRecord(record, known),
       catch: (error) =>

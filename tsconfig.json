@@ -27,6 +27,7 @@
     "paths": {
       "@dotfiles/platform": ["./packages/platform/src/index.ts"],
       "@dotfiles/platform/codex": ["./packages/platform/src/codex-client.ts"],
+      "@dotfiles/platform/json": ["./packages/platform/src/plain-json.ts"],
       "@dotfiles/platform/testing": ["./packages/platform/testing/fixtures.ts"],
       "@dotfiles/core": ["./packages/core/src/index.ts"],
       "@dotfiles/cli": ["./packages/cli/src/index.ts"],

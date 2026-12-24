@@ -7,6 +7,7 @@ import type {
   ProcessLockError,
 } from "@dotfiles/platform";
 import { Clock, Duration, Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 
 export const CLAIM_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}$/u;
 
@@ -56,7 +57,7 @@ function validateClaimName(
   if (!CLAIM_NAME_PATTERN.test(name)) {
     return Effect.fail(
       new ClaimValidationError({
-        message: `Claim name must match ${CLAIM_NAME_PATTERN.source}, got ${JSON.stringify(name)}`,
+        message: `Claim name must match ${CLAIM_NAME_PATTERN.source}, got ${jsonText(name)}`,
       }),
     );
   }

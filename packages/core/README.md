@@ -79,6 +79,15 @@ holds an edit.
 Claude Code deletes a version folder about two weeks after its record stopped naming it, unless a session still uses it.
 An edit in such a folder goes with it, unless a sync copied the folder after that edit.
 
+After an uninstall by hand, the next sync can write over an edit at once, without a copy or a notice:
+
+- **The setup only turns the plugin on, without a source.** The sync has no locked version and no receipt for such a
+  plugin, so it never copies its folders.
+- **The plugin has no version of its own, and the edit is in neither of the two folders that the sync looks at.** Claude
+  Code names the folder of such a plugin after the marketplace's version or the commit, which can differ from the locked
+  version. Before the plugin's first sync there is no receipt to name that folder either. With an overlay, the receipt
+  names the sync's own build, and after an update it can name a newer folder than the one with the edit.
+
 Claude Code names the folder that it installs a release into, and the sync takes the name from Claude Code's record. It
 accepts the folder only beside the plugin's other version folders and only with the bytes of the reviewed release.
 

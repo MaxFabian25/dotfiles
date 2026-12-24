@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { escapeJsonNonAscii, isPlainRecord } from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
 import type { HeldRetries } from "./portable.ts";
@@ -234,9 +235,7 @@ export class Files {
     const where = path.join(this.backup, "files.json");
     fs.writeFileSync(
       where,
-      textModeLines(
-        `${escapeJsonNonAscii(JSON.stringify(receipt, null, 2))}\n`,
-      ),
+      textModeLines(`${escapeJsonNonAscii(jsonText(receipt, 2))}\n`),
       "utf8",
     );
     fs.chmodSync(where, 0o600);

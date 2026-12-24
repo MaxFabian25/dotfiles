@@ -3,6 +3,7 @@ import { decodeJson } from "@dotfiles/platform";
 import { configUpsert, hooksList } from "@dotfiles/platform/codex";
 import type { Codex } from "@dotfiles/platform/codex";
 import { Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   errorMessage,
   isPlainRecord,
@@ -203,7 +204,7 @@ export function validateHookTable(table: HookTable): void {
   for (const hook of table.hooks) {
     if (hook.id.length < 4) {
       throw new HookReconcileError({
-        message: `Hook id must be at least 4 characters: ${JSON.stringify(hook.id)}`,
+        message: `Hook id must be at least 4 characters: ${jsonText(hook.id)}`,
       });
     }
     if (seen.has(hook.id)) {
@@ -590,7 +591,7 @@ export function mergeHookSettings(options: {
   for (const [event, wantedGroups] of Object.entries(wanted.hooks)) {
     wantedJsonByEvent.set(
       event,
-      wantedGroups.map((g) => JSON.stringify(g)),
+      wantedGroups.map((g) => jsonText(g)),
     );
   }
 
@@ -764,7 +765,7 @@ export const reconcileCodexHookTrust = (options: {
 
     const foundCmds = found.map((h) => h.command).sort();
     const expectedCmds = [...managedCommands].sort();
-    if (JSON.stringify(foundCmds) !== JSON.stringify(expectedCmds)) {
+    if (jsonText(foundCmds) !== jsonText(expectedCmds)) {
       return yield* new HookReconcileError({
         message: `${codexHome}: hooks/list does not show each managed hook exactly once`,
       });

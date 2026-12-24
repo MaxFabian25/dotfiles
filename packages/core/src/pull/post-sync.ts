@@ -2,6 +2,7 @@ import * as path from "node:path";
 import { decodeJson, runTree, writeAtomicFileSync } from "@dotfiles/platform";
 import { isWorkspacePolicyError, safeText } from "@dotfiles/platform/codex";
 import { DateTime, Effect, Option, Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { syncAgentBun } from "../agent-bun.ts";
 import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
 import { deliverHomeFiles, deliveryLines } from "../home-files.ts";
@@ -498,7 +499,7 @@ export function installedCheckFor(
       try: () =>
         writeAtomicFileSync(
           file,
-          `${JSON.stringify({ ...release, at, ...result }, null, 2)}\n`,
+          `${jsonText({ ...release, at, ...result }, 2)}\n`,
           {
             mode: 0o600,
             runRename: (publish) => whileHeld(publish),
@@ -680,7 +681,7 @@ export const writeAppliedReceipt = Effect.fn("writeAppliedReceipt")(function* (
   yield* new Files(path.join(state, "receipt-backups")).write(
     receipt,
     new TextEncoder().encode(
-      `${JSON.stringify({ at, ...commits, toolsInstalled: true }, null, 2)}\n`,
+      `${jsonText({ at, ...commits, toolsInstalled: true }, 2)}\n`,
     ),
     before,
   );

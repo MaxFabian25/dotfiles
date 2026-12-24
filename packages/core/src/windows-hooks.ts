@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { isPlainRecord } from "./host-state.ts";
 import { deliverHomeFiles, HomeFilesError } from "./home-files.ts";
 import type { Delivery } from "./home-files.ts";
@@ -80,7 +81,7 @@ function relative(text: string): string {
     text.includes(":")
   ) {
     throw new HomeFilesError({
-      message: `Windows hook path must be relative: ${JSON.stringify(text)}`,
+      message: `Windows hook path must be relative: ${jsonText(text)}`,
     });
   }
   return path.posix.normalize(text);

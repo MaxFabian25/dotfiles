@@ -1,3 +1,4 @@
+import { jsonText } from "@dotfiles/platform/json";
 import { isPlainRecord } from "./host-state.ts";
 
 // YAML 1.1 + 1.2 ambiguous scalars that PyYAML or Bun.YAML resolve to non-strings
@@ -173,7 +174,7 @@ function formatYamlScalar(
     );
     return `'${wrapped}'`;
   }
-  return JSON.stringify(value);
+  return jsonText(value);
 }
 
 function emitYamlValue(

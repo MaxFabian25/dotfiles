@@ -2,6 +2,7 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
+import { jsonText } from "./plain-json.ts";
 
 export class LockHeldError extends Schema.TaggedError<
   LockHeldError,
@@ -526,7 +527,7 @@ export class ProcessLock extends Context.Service<
                 try {
                   fs.writeFileSync(
                     note,
-                    JSON.stringify({
+                    jsonText({
                       pid: process.pid,
                       procStart: processStart(),
                       command: record.command.slice(0, 300),

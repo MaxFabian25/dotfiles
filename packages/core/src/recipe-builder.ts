@@ -9,6 +9,7 @@ import {
   extractTar,
 } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   EntrySource,
   Install,
@@ -137,7 +138,7 @@ function encodePythonSpacedSortedJson(value: unknown): string {
   const keys = Object.keys(value).sort(compareCodeUnits);
   const record = isPlainRecord(value) ? value : {};
   const entries = keys.map(
-    (k) => `${JSON.stringify(k)}: ${encodePythonSpacedSortedJson(record[k])}`,
+    (k) => `${jsonText(k)}: ${encodePythonSpacedSortedJson(record[k])}`,
   );
   return `{${entries.join(", ")}}`;
 }
@@ -411,14 +412,14 @@ export function resolveChildPath(root: string, relative: string): string {
     relative.split("/").includes("..")
   ) {
     throw new BuildError({
-      message: `Not a repository-relative path: ${JSON.stringify(relative)}`,
+      message: `Not a repository-relative path: ${jsonText(relative)}`,
     });
   }
   const resolvedRoot = path.resolve(root);
   const target = path.resolve(resolvedRoot, ...relative.split("/"));
   if (!isRelativeTo(target, resolvedRoot)) {
     throw new BuildError({
-      message: `Path leaves its source: ${JSON.stringify(relative)}`,
+      message: `Path leaves its source: ${jsonText(relative)}`,
     });
   }
   return target;
@@ -1268,7 +1269,7 @@ export function buildRecipe(options: {
         )
         .map((entry) => entry.name)
         .sort();
-      if (JSON.stringify(foundSkills) !== JSON.stringify(selected)) {
+      if (jsonText(foundSkills) !== jsonText(selected)) {
         throw new BuildError({ message: `Selected skills changed: ${name}` });
       }
       const snapshotSha =
@@ -2048,16 +2049,16 @@ export function buildClaudeAligned(options: {
   }
 
   const hasher = new Bun.CryptoHasher("sha256");
-  hasher.update(JSON.stringify(selected));
+  hasher.update(jsonText(selected));
   hasher.update(ALIGNED_ADAPTATION);
   if (relocations.length > 0) {
     hasher.update(canonicalStringSync(relocations));
   }
   if (invocable.size > 0) {
-    hasher.update(JSON.stringify([...invocable].sort()));
+    hasher.update(jsonText([...invocable].sort()));
   }
   if (agents !== null) {
-    hasher.update(JSON.stringify({ agents: [...agents].sort() }));
+    hasher.update(jsonText({ agents: [...agents].sort() }));
   }
   const sourceFiles: Array<readonly [string, string]> = [];
   const walkSource = (cur: string, parts: ReadonlyArray<string>) => {

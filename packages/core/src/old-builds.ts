@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Option, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { compareCodeUnits } from "./host-state.ts";
 import { osErrorText } from "./portable.ts";
 
@@ -234,7 +235,7 @@ function sweep(
     still[build] = at;
   }
   fs.mkdirSync(path.dirname(notes), { recursive: true });
-  fs.writeFileSync(notes, `${JSON.stringify(still, null, 2)}\n`, "utf8");
+  fs.writeFileSync(notes, `${jsonText(still, 2)}\n`, "utf8");
   return { removed, left };
 }
 

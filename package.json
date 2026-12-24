@@ -12,6 +12,7 @@
     ".": "./packages/platform/src/index.ts",
     "./platform": "./packages/platform/src/index.ts",
     "./codex": "./packages/platform/src/codex-client.ts",
+    "./json": "./packages/platform/src/plain-json.ts",
     "./core": "./packages/core/src/index.ts"
   },
   "scripts": {
@@ -29,7 +30,8 @@
     "test:paths": "NO_COLOR=1 bun --no-env-file packages/platform/testing/isolated-run.ts test --parallel=4",
     "test": "bun run test:paths packages/platform packages/core packages/cli packages/devtools packages/skills packages/visual/tests packages/prose/tests packages/prose/eval/tests",
     "check": "effect-tsgo oxlint --type-aware --type-check",
-    "verify:static": "bun run check && bun run format:check && bun run doctor && bun run refresh -- --check --public-only && bun run check:overlays && bun run prose:lint && bun run prose:validate",
+    "ratchet": "effect-config ratchet",
+    "verify:static": "bun run check && bun run ratchet && bun run format:check && bun run doctor && bun run refresh -- --check --public-only && bun run check:overlays && bun run prose:lint && bun run prose:validate",
     "verify": "bun run verify:static && bun run test && bun run verify:faults"
   },
   "dependencies": {
@@ -41,7 +43,7 @@
     "@babel/types": "8.1.8",
     "@effect/vitest": "4.2.1",
     "@types/bun": "1.5.0",
-    "effect-config": "github:MaxFabian25/effect-config#780536a40544131dabc8b9bac48bc36f295e71a8",
+    "effect-config": "github:MaxFabian25/effect-config#332177493f74795bdb8437d99eb8552a4043a905",
     "exceljs": "4.4.0",
     "markdown-it": "15.1.1",
     "markdownlint-cli2": "0.25.0",

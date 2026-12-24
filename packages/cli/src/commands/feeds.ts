@@ -13,6 +13,7 @@ import {
 import type { FeedPlan, FeedScanReport } from "@dotfiles/core";
 import { AtomicFs, CommandRunner } from "@dotfiles/platform";
 import { Console, Effect, Layer, Result } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { parseStandardOptions } from "../options.ts";
 import type { OptionSpec } from "../options.ts";
 import { ENGINE_ROOT, resolvePublicOnlyFlag } from "../runtime.ts";
@@ -219,7 +220,7 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
     const result = auditFeeds(dirs);
     if (booleans.has("--json")) {
       yield* Console.log(
-        JSON.stringify(
+        jsonText(
           {
             ok: result.errors.length === 0,
             feeds: result.feeds.length,
@@ -229,7 +230,6 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
             ),
             errors: result.errors,
           },
-          null,
           2,
         ),
       );
@@ -292,7 +292,7 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
     }
     const { scan, plan } = outcome.success;
     if (booleans.has("--json")) {
-      yield* Console.log(JSON.stringify({ scan, plan }, null, 2));
+      yield* Console.log(jsonText({ scan, plan }, 2));
     } else {
       yield* Console.log(formatPlanText(plan));
     }
@@ -377,7 +377,7 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
       plan = outcome.success.plan;
     }
     if (booleans.has("--json")) {
-      yield* Console.log(JSON.stringify(plan, null, 2));
+      yield* Console.log(jsonText(plan, 2));
     } else {
       yield* Console.log(formatPlanText(plan));
     }
@@ -441,7 +441,7 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
       return 1;
     }
     if (booleans.has("--json")) {
-      yield* Console.log(JSON.stringify(outcome.success, null, 2));
+      yield* Console.log(jsonText(outcome.success, 2));
     } else {
       yield* Console.log(
         `Updated ${outcome.success.id} (${outcome.success.filePath})`,
