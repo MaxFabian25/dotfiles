@@ -17,13 +17,20 @@ Shows which hidden records a PNG, JPEG, WebP, PDF, DOCX, PPTX or XLSX carries: w
                 attributes, such as a download's source, aren't copied.
   --json        print one JSON object for each file
 
-A line with "stays" names something that is still in the file. The file needs it, such as the names on comments, or this
-tool doesn't know it. "no records" is printed only when there is no such line either. Three things are never shown: a
-mark in the picture or the words themselves, such as SynthID, what the maker of a font wrote into the font, and a value
-that is only a number, an id or a word that the format itself uses, such as "Page".
+A line with "stays" names something that is still in the file:
+  - what the file needs, such as the names on comments, and what this tool doesn't know
+  - content that the file itself marks as hidden, unused or cut away, such as a hidden sheet or the rest of a cropped
+    picture. The line gives its place and not its words, and --remove leaves it there.
+"no records" is printed only when there is no such line either.
 
-Exit status: 0 nothing found, or nothing left after --remove. 1 records found, or something stays. 2 wrong call. 3 a file
-was left alone, with the reason.`;
+Four things are never shown:
+  - content that only looks hidden, by its colour, its size, its position or something on top of it
+  - a mark in the picture or the words themselves, such as SynthID
+  - what the maker of a font wrote into the font
+  - a value that is only a number, an id or a word that the format itself uses, such as "Page"
+
+Exit status: 0 nothing found, or nothing left after --remove. 1 records found, or something stays, also after --remove,
+so that a command behind && doesn't run. 2 wrong call. 3 a file was left alone, with the reason.`;
 
 class Problem extends Schema.TaggedError<
   Problem,

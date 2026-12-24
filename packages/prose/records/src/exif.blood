@@ -233,7 +233,7 @@ pub fn swap(mut look: records.report.Look, place: str, data: [u8]) -> std.bytes.
     let needed = exif.needed
     let kept = if needed.is_empty() { std.bytes.Bytes.new() } else { needed.build() }
     if needed.orientation >= 2 && needed.orientation <= 8 { look.keep("orientation", "${needed.orientation}") }
-    if needed.density.is_some() { look.keep("pixel density", "") }
+    if needed.density.is_some() { look.keep(records.report.DENSITY, "") }
     if needed.is_adobe_rgb { look.keep("colour space", "Adobe RGB") }
     if std.bytes.cmp(kept, data) != .Equal { look.found("EXIF", place, data.len(), exif.fields.clone()) }
     kept

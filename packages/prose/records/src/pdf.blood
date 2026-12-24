@@ -26,6 +26,7 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
     let is_live = std.Vec.filled<bool>(f.slots.len(), false)
     let losses = std.Vec.filled<Vec<records.xml.Cut>>(f.slots.len(), [])
     let past: Vec<u64> = []
+    let drawn: Vec<records.pages.Drawn> = []
     let queue: Vec<(u64, records.entries.Role)> = [(root, .Any)]
     while queue.len() > 0 {
         let (number, role) = queue.pop() ?? (0, .Any)
@@ -39,8 +40,9 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
         for n in found.next { queue.push(n) }
         for n in found.past { past.push(n) }
         losses[i] = found.cuts.clone()
-        if o.is_stream { stream(mut f, mut look, mut changes, o, role)? }
+        if o.is_stream { stream(mut f, mut look, mut changes, mut drawn, o, role)? }
     }
+    records.pages.look(mut f, mut look, root, is_live, mut drawn)?
     if info.number is .Some(n) { past.push(n) }
     let is_past = explained(mut f, past, is_live)?
     unused(mut f, mut look, is_live, is_past)
@@ -141,9 +143,11 @@ fn cut(mut f: records.index.File, mut look: records.report.Look, mut changes: Ve
                 let inner = records.entries.role_of(records.syntax.name(f.all.view_of(), b), .Any)
                 if inner == .Inks || inner == .Colours || inner == .Profile { kind = inner }
             }
+            // What stands behind a name is a page, a script or a place, and has keys of its own.
+            let inside = if kind == .Targets && item.kind != .Text && !is_node(mut f, item)? { records.entries.Role.Any } else { kind }
             let is_name_of_gone = item.kind == .Text && i + 1 < items.len() && is_gone(f, gone, items[i + 1])
-            if !is_name_of_gone { leaf(mut f, mut look, key, item, kind, about, mut c)? }
-            cut(mut f, mut look, mut changes, gone, o, item, key, kind, about, mut c)?
+            if !is_name_of_gone { leaf(mut f, mut look, key, item, inside, about, mut c)? }
+            cut(mut f, mut look, mut changes, gone, o, item, key, inside, about, mut c)?
         }
         before = .Some(item)
     }
@@ -162,6 +166,13 @@ fn cut(mut f: records.index.File, mut look: records.report.Look, mut changes: Ve
             cut(mut f, mut look, mut changes, gone, o, p.value, name, inner, around, mut c)?
         }
     }
+}
+
+/// Whether a value is a part of a list of names that is split into several.
+fn is_node(mut f: records.index.File, v: records.syntax.Value) -> bool fails { records.report.Refusal } {
+    let .Some(body) = dictionary(mut f, v)? else { return false }
+    let d = f.all.view_of()
+    records.syntax.get(d, body, b"Kids").is_some() || records.syntax.get(d, body, b"Names").is_some()
 }
 
 /// A value that holds no other, also when it stands in an object of its own.
@@ -195,7 +206,7 @@ fn comments(mut look: records.report.Look, d: [u8], o: records.index.Object, mut
 }
 
 /// Looks into a stream by what it's for.
-fn stream(mut f: records.index.File, mut look: records.report.Look, mut changes: Vec<Change>, o: records.index.Object, role: records.entries.Role) fails { records.report.Refusal } {
+fn stream(mut f: records.index.File, mut look: records.report.Look, mut changes: Vec<Change>, mut drawn: Vec<records.pages.Drawn>, o: records.index.Object, role: records.entries.Role) fails { records.report.Refusal } {
     let d = f.all.view_of()
     let kind = if records.syntax.get(d, o.body, b"Subtype") is .Some(v) { records.syntax.words(d, v) } else { "" }
     let type_of = if records.syntax.get(d, o.body, b"Type") is .Some(v) { records.syntax.words(d, v) } else { "" }
@@ -220,15 +231,15 @@ fn stream(mut f: records.index.File, mut look: records.report.Look, mut changes:
     let is_colour = role == .Colours || records.syntax.get(d, o.body, b"FunctionType").is_some() || records.syntax.get(d, o.body, b"ShadingType").is_some() || records.syntax.get(d, o.body, b"HalftoneType").is_some()
     if is_colour {
         // Numbers, or a small program in braces, which can hold comments as a page's instructions do.
-        if records.bytes.starts(records.xmp.trimmed(data), b"{") { records.entries.drawing(mut look, data) }
+        if records.bytes.starts(records.xmp.trimmed(data), b"{") { records.entries.drawing(mut look, data, o.number, mut drawn) }
     } else if role == .Profile { records.profile.look(mut look, data) } else if is_font {
         // Some fonts start with a page of readable text, where a program can note how it was called.
         let end = if records.bytes.holds(data[..if data.len() > 16 { 16 } else { data.len() }], b"%!") { records.bytes.find(data, 0, b"eexec") ?? data.len() } else { 0 }
         let first = records.known.path_in(data[..end])
         let path = if first.is_some() { first } else { records.known.path_in_bytes(data[end..]) }
         if path is .Some(p) { look.keep("a path on a computer", records.bytes.text(p)) }
-        if role == .Fonts && type_of == "" && kind == "" && records.bytes.holds(data, b"begincmap") || type_of == "CMap" { records.entries.drawing(mut look, data) }
-    } else if role == .Script { look.keep("scripts", records.bytes.text(records.syntax.readable(data))) } else if is_drawing { records.entries.drawing(mut look, data) } else {
+        if role == .Fonts && type_of == "" && kind == "" && records.bytes.holds(data, b"begincmap") || type_of == "CMap" { records.entries.drawing(mut look, data, o.number, mut drawn) }
+    } else if role == .Script { look.keep("scripts", records.bytes.text(records.syntax.readable(data))) } else if is_drawing { records.entries.drawing(mut look, data, o.number, mut drawn) } else {
         let is_text = data.len() > 0
         for c in data { if c >= 0x7f || (c < ' ' && c != '\n' && c != '\r' && c != '\t') { is_text = false } }
         look.keep("data that a program stored", if is_text { "object ${o.number}: ${records.bytes.text(data)}" } else { "object ${o.number}" })
@@ -289,7 +300,7 @@ fn record(mut f: records.index.File, mut look: records.report.Look, mut changes:
         look.found("document properties", "Info in $place", body.to - body.from, move fields)
         return true
     }
-    if same(name, "PieceInfo") || same(name, "SpiderInfo") || records.bytes.starts(name, b"PTEX.") {
+    if same(name, "PieceInfo") || same(name, "SpiderInfo") || same(name, "CreatorInfo") || records.bytes.starts(name, b"PTEX.") {
         let fields: Vec<records.report.Field> = []
         let label = records.bytes.text(name)
         let d = f.all.view_of()
@@ -333,7 +344,7 @@ fn picture(mut f: records.index.File, mut look: records.report.Look, mut changes
         records.report.Refusal.Blocked { what, left } => fail .Blocked { what: "$what in a photo", left },
         _ => fail .Damaged { what: "the photo in object ${o.number} can't be read" },
     }
-    for k in inner.kept() { if k.what != "pixel density" { look.keep(k.what, k.value) } }
+    for k in inner.kept() { if k.what != records.report.DENSITY { look.keep(k.what, k.value) } }
     if inner.records.len() == 0 { return }
     for r in inner.records { look.found(r.kind, "$place, ${r.place}", r.bytes, r.fields.clone()) }
     changes.push(Change { number: o.number, dict: "", data: inner.clean.clone() })

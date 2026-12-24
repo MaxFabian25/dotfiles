@@ -211,7 +211,8 @@ fn svg(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
     let rest = records.xml.without(data, mut cuts)
     if records.bytes.holds(data, b"<!DOCTYPE") { fail .Unsupported { what: "an SVG with rules of its own" } }
     let part = records.markup.Part.new("SVG", "svg", false)
-    let .Some(more) = records.markup.read(mut look, mut part, rest.view_of(), [], []) else { fail .Damaged { what: "an SVG's tags don't pair up" } }
+    let all = records.hidden.Across.new()
+    let .Some(more) = records.markup.read(mut look, mut all, mut part, rest.view_of(), [], []) else { fail .Damaged { what: "an SVG's tags don't pair up" } }
     if more.len() > 0 { fail .Unsupported { what: "a drawing program's own data in an SVG" } }
     look.clean = move rest
     look

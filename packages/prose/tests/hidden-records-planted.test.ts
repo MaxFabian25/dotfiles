@@ -1,6 +1,8 @@
 /**
  * Plants a name, a path and a day in every place that the standards let hold free text, and reads the cleaned file without
  * the module. `places.json` comes from the standards' own data, so a place that the module forgot is still in it.
+ *
+ * It also plants a text behind every mark of hidden content that `hidden.blood` lists.
  */
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
@@ -200,11 +202,13 @@ const typeOf = (element: string) => {
 };
 
 /** What a reader sees on the page, in a cell or on a tab, so that the report has no reason to repeat it. */
-const SEEN = new Set(
-  "a:t w:t m:t x:t xltc:text p:text cx:pt x:v c:v xr:v x15:v xlrd:v xlrd2:v cx:v".split(
+const SEEN = new Set([
+  ..."a:t w:t m:t x:t xltc:text p:text cx:pt x:v c:v xr:v x15:v xlrd:v xlrd2:v cx:v".split(
     " ",
   ),
-);
+  // Hidden content, which the report names by its place alone.
+  "x:inputCells val",
+]);
 /** What Excel shows for a cell, a name, a tab or a printed page. A path to another file there is named all the same. */
 const FORMULAS = new Set([
   ..."x:f xne:f xr:f xr:formula c:f c15:f x:definedName".split(" "),
@@ -506,25 +510,12 @@ const OTHERS: Readonly<Record<string, (value: string) => Uint8Array>> = {
       type: `${TYPE}.spreadsheetml.sheet`,
       name: "xl/embeddings/sheet1.xlsx",
     }),
-  "cells of another workbook": (v) =>
-    book(`<externalLink><cell><v>${v}</v></cell></externalLink>`, {
-      type: `${TYPE}.spreadsheetml.externalLink+xml`,
-    }),
-  "the data of a pivot table": (v) =>
-    book(`<records><r><s v="${v}"/></r></records>`, {
-      type: `${TYPE}.spreadsheetml.pivotCacheRecords+xml`,
-    }),
   "who refreshed a pivot table": (v) =>
     book(`<pivotCacheDefinition refreshedBy="${v}"/>`),
   "who asks to open a workbook read-only": (v) =>
     book("<a/>", { workbook: `<fileSharing userName="${v}"/>` }),
   "a hidden sheet": (v) =>
     book("<a/>", { workbook: `<sheet name="${v}" state="hidden"/>` }),
-  "speaker notes": (v) =>
-    book(`<p:notes><a:t>${v}</a:t></p:notes>`, {
-      type: `${TYPE}.presentationml.notesSlide+xml`,
-    }),
-  "deleted text": (v) => book(`<w:del><w:delText>${v}</w:delText></w:del>`),
   "a field in two pieces": (v) =>
     book(
       `<w:p><w:instrText>AUTHOR "${v.slice(0, 9)}</w:instrText><w:instrText>${v.slice(9)}"</w:instrText><w:fldChar/></w:p>`,
@@ -801,3 +792,887 @@ test("a day is removed or named wherever the standards let a text or a time stan
     }
   });
 }, 60_000);
+
+// Content that a file marks as hidden, unused or cut away
+
+const HIDDEN = "Quenby Zorvath 1200";
+type Part = readonly [name: string, type: string, body: Bytes, kind?: string];
+
+/** An Office file whose first part leads to the others by `rId1`, `rId2` and so on. A part without a kind has no link. */
+const office = (first: Part, ...others: ReadonlyArray<Part>) => {
+  const folder = path.dirname(first[0]);
+  const types = [first, ...others].map(
+    ([name, type]) =>
+      `<Override PartName="/${name}" ContentType="${type.includes("/") ? type : `${TYPE}.${type}+xml`}"/>`,
+  );
+  const links = others.map(([name, , , kind = ""], at) =>
+    kind === ""
+      ? ""
+      : `<Relationship Id="rId${String(at + 1)}" Type="${RELATION}/${kind}" Target="/${name}"/>`,
+  );
+  return zip({
+    "[Content_Types].xml": `<Types><Default Extension="rels" ContentType="${PACKAGE}.relationships+xml"/>${types.join("")}</Types>`,
+    "_rels/.rels": `<Relationships><Relationship Id="rId1" Type="${RELATION}/officeDocument" Target="${first[0]}"/></Relationships>`,
+    [first[0]]: first[2],
+    [`${folder}/_rels/${path.basename(first[0])}.rels`]: `<Relationships>${links.join("")}</Relationships>`,
+    ...Object.fromEntries(others.map(([name, , body]) => [name, body])),
+  });
+};
+const doc = (body: string, ...others: ReadonlyArray<Part>) =>
+  office(
+    [
+      "word/document.xml",
+      "wordprocessingml.document.main",
+      `<w:document><w:body>${body}</w:body></w:document>`,
+    ],
+    ...others,
+  );
+/** A paragraph. `run` and `paragraph` are properties. */
+const words = (text: string, run = "", paragraph = "") =>
+  `<w:p><w:pPr>${paragraph}</w:pPr><w:r><w:rPr>${run}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+const styled = (styles: string): Part => [
+  "word/styles.xml",
+  "wordprocessingml.styles",
+  `<w:styles>${styles}</w:styles>`,
+  "styles",
+];
+const workbook = (
+  sheet: string,
+  { attributes = "", front = "", back = "" } = {},
+  ...others: ReadonlyArray<Part>
+) =>
+  office(
+    [
+      "xl/workbook.xml",
+      "spreadsheetml.sheet.main",
+      `<workbook>${front}<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"${attributes}/></sheets>${back}</workbook>`,
+    ],
+    [
+      "xl/worksheets/sheet1.xml",
+      "spreadsheetml.worksheet",
+      `<worksheet>${sheet}</worksheet>`,
+      "worksheet",
+    ],
+    ...others,
+  );
+/** A cell with a text of its own. */
+const cell = (place: string, text: string) =>
+  `<c r="${place}" t="inlineStr"><is><t>${text}</t></is></c>`;
+const strings = (...list: ReadonlyArray<string>): Part => [
+  "xl/sharedStrings.xml",
+  "spreadsheetml.sharedStrings",
+  `<sst>${list.map((text) => `<si>${text}</si>`).join("")}</sst>`,
+  "sharedStrings",
+];
+const inBook = (name: string, type: string, body: string) =>
+  workbook("<sheetData/>", {}, [`xl/${name}.xml`, type, body, "other"]);
+const show = (slide: string, attributes = "", ...others: ReadonlyArray<Part>) =>
+  office(
+    [
+      "ppt/presentation.xml",
+      "presentationml.presentation.main",
+      '<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+    ],
+    [
+      "ppt/slides/slide1.xml",
+      "presentationml.slide",
+      `<p:sld${attributes}>${slide}</p:sld>`,
+      "slide",
+    ],
+    ...others,
+  );
+const letters = (text: string) =>
+  `<p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody>`;
+/** A picture in which the text stands among the pixels. */
+const pixels = (text: string) =>
+  png(chunk("IDAT", new Uint8Array(deflateSync(bytes(text), { level: 0 }))));
+/** One page with these entries, and more objects from number 5 on. */
+const paper = (
+  page: string,
+  more: Readonly<Record<number, Bytes>> = {},
+  document = "",
+  drawn = "0 0 5 5 re f",
+) =>
+  pdf({
+    1: `<</Type/Catalog/Pages 2 0 R${document}>>`,
+    2: "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 90 90]>>",
+    3: `<</Type/Page/Parent 2 0 R/Contents 4 0 R${page}>>`,
+    4: stream("", drawn),
+    ...more,
+  });
+const field = (extra: string) =>
+  `<</Type/Annot/Subtype/Widget/FT/Tx/T(Text1)/Rect[1 1 9 9]${extra}>>`;
+const layered = (text: string, standard: string, usage = "") =>
+  paper(
+    "/Resources<</Properties<</MC0 5 0 R>>>>",
+    { 5: `<</Type/OCG/Name(Layer 1)${usage}>>` },
+    `/OCProperties<</OCGs[5 0 R]/D<<${standard}>>>>`,
+    `/OC /MC0 BDC (${text}) Tj EMC`,
+  );
+const CHART = "drawingml.chart";
+const other = (isMarked: boolean, mark: string, rest = "") =>
+  isMarked ? mark : rest;
+
+/** Builds a file whose text only the mark hides, and the same file without the mark. */
+type Marked = (text: string, isMarked: boolean) => Uint8Array;
+
+/** The marks by the label that the report gives them. */
+const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
+  "hidden objects": {
+    "a shape on a slide": (v, on) =>
+      show(
+        `<p:sp><p:nvSpPr><p:cNvPr id="2" name="TextBox 1"${other(on, ' hidden="1"')}/></p:nvSpPr>${letters(v)}</p:sp>`,
+      ),
+    "a group of shapes on a slide": (v, on) =>
+      show(
+        `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="Group 1" hidden="${other(on, "true", "false")}"></p:cNvPr></p:nvGrpSpPr><p:sp><p:nvSpPr><p:cNvPr id="3" name="TextBox 1"/></p:nvSpPr>${letters(v)}</p:sp></p:grpSp>`,
+      ),
+    "a chart on a slide": (v, on) =>
+      show(
+        `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Chart 1"${other(on, ' hidden="1"')}><a:extLst/></p:cNvPr></p:nvGraphicFramePr><a:t>${v}</a:t></p:graphicFrame>`,
+      ),
+    "a picture on a slide": (v, on) =>
+      show(
+        "",
+        "",
+        [
+          "ppt/slides/slide2.xml",
+          "presentationml.slide",
+          `<p:sld><p:pic><p:nvPicPr><p:cNvPr id="2" name="Picture 1"${other(on, ' hidden="1"')}/></p:nvPicPr></p:pic></p:sld>`,
+          "other",
+        ],
+        ["ppt/media/image1.png", "image/png", pixels(v), "other"],
+      ),
+    "a drawing in Word": (v, on) =>
+      doc(
+        `<w:p><w:r><w:drawing><wp:anchor><wp:docPr id="1" name="Text Box 1"${other(on, ' hidden="1"')}/></wp:anchor></w:drawing></w:r></w:p>${words(v)}`,
+      ),
+    "an anchor in Word": (v, on) =>
+      doc(
+        `<w:p><w:r><w:drawing><wp:anchor hidden="${other(on, "1", "0")}"><wp:docPr id="1" name="Text Box 1"/></wp:anchor></w:drawing></w:r></w:p>${words(v)}`,
+      ),
+    "a shape in VML": (v, on) =>
+      doc(
+        `<w:p><w:r><w:pict><v:shape style="position:absolute;visibility:${other(on, "hidden", "visible")}"><v:textbox><w:txbxContent>${words(v)}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>`,
+      ),
+    "a shape on a sheet": (v, on) =>
+      inBook(
+        "drawings/drawing1",
+        "drawing",
+        `<xdr:wsDr><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="TextBox 1"${other(on, ' hidden="1"')}/></xdr:nvSpPr><a:t>${v}</a:t></xdr:sp></xdr:wsDr>`,
+      ),
+    "all objects of a workbook": (v, on) =>
+      workbook(
+        "<sheetData/>",
+        {
+          front: `<workbookPr showObjects="${other(on, "none", "all")}"/>`,
+        },
+        [
+          "xl/drawings/drawing1.xml",
+          "drawing",
+          `<xdr:wsDr><a:t>${v}</a:t></xdr:wsDr>`,
+          "other",
+        ],
+      ),
+    "a part of an SVG": (v, on) =>
+      book(
+        `<svg xmlns="http://www.w3.org/2000/svg"><g display="${other(on, "none", "inline")}"><text>${v}</text></g></svg>`,
+        { type: "image/svg+xml", name: "xl/media/image1.svg" },
+      ),
+    "a part of an SVG by its style": (v, on) =>
+      book(
+        `<svg xmlns="http://www.w3.org/2000/svg"><g style="visibility: ${other(on, "hidden", "visible")}"><text>${v}</text></g></svg>`,
+        { type: "image/svg+xml", name: "xl/media/image1.svg" },
+      ),
+    "a picture that no longer fills a shape": (v, on) =>
+      office(
+        [
+          "word/document.xml",
+          "wordprocessingml.document.main",
+          `<w:document><a:ext><${other(on, "a14:hiddenFill", "a14:fill")}><a:blipFill><a:blip r:embed="rId1"/></a:blipFill></${other(on, "a14:hiddenFill", "a14:fill")}></a:ext></w:document>`,
+        ],
+        ["word/media/image1.png", "image/png", pixels(v), "image"],
+      ),
+    "a picture behind the page": (v, on) =>
+      office(
+        [
+          "word/document.xml",
+          "wordprocessingml.document.main",
+          '<w:document><w:background w:color="FFFFFF"><v:background><v:fill r:id="rId1"/></v:background></w:background></w:document>',
+        ],
+        ["word/media/image1.png", "image/png", pixels(v), "image"],
+        [
+          "word/settings.xml",
+          "wordprocessingml.settings",
+          `<w:settings>${other(on, "", "<w:displayBackgroundShape/>")}</w:settings>`,
+          "settings",
+        ],
+      ),
+  },
+  "hidden sheets": {
+    "a hidden sheet": (v, on) =>
+      workbook(`<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`, {
+        attributes: other(on, ' state="veryHidden"'),
+      }),
+    "a workbook without a window": (v, on) =>
+      workbook(`<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`, {
+        front: `<bookViews><workbookView${other(on, ' visibility="hidden"')}/></bookViews>`,
+      }),
+  },
+  "hidden slides": {
+    "a hidden slide": (v, on) => show(letters(v), other(on, ' show="0"')),
+  },
+  "hidden rows or columns": {
+    "a hidden row": (v, on) =>
+      workbook(
+        `<sheetData><row r="1"${other(on, ' hidden="1"')}>${cell("A1", v)}</row></sheetData>`,
+      ),
+    "a hidden column": (v, on) =>
+      workbook(
+        `<cols><col min="2" max="${other(on, "4", "2")}" hidden="1"/></cols><sheetData><row r="1">${cell("C1", v)}</row></sheetData>`,
+      ),
+    "a hidden column without places": (v, on) =>
+      workbook(
+        `<cols><col min="2" max="2" hidden="1"/></cols><sheetData><row>${other(on, "<c/>")}<c t="inlineStr"><is><t>${v}</t></is></c></row></sheetData>`,
+      ),
+  },
+  "cells under a merged cell": {
+    "a cell in Excel": (v, on) =>
+      workbook(
+        `<sheetData><row r="1">${cell("A1", "Page")}</row><row r="2">${cell("B2", v)}</row></sheetData><mergeCells><mergeCell ref="A1:${other(on, "B2", "A2")}"/></mergeCells>`,
+      ),
+    "a cell in PowerPoint": (v, on) =>
+      show(
+        `<a:tbl><a:tr><a:tc gridSpan="2"/><a:tc${other(on, ' hMerge="1"')}><a:txBody><a:p><a:r><a:t>${v}</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl>`,
+      ),
+    "a cell in Word": (v, on) =>
+      doc(
+        `<w:tbl><w:tr><w:tc><w:tcPr><w:vMerge${other(on, "", ' w:val="restart"')}/></w:tcPr>${words(v)}</w:tc></w:tr></w:tbl>`,
+      ),
+  },
+  "hidden formulas": {
+    "a formula on a protected sheet": (v, on) =>
+      workbook(
+        `<sheetData><row r="1"><c r="A1" s="1"><f>"${v}"&amp;1</f><v>1</v></c></row></sheetData><sheetProtection sheet="1"/>`,
+        {},
+        [
+          "xl/styles.xml",
+          "spreadsheetml.styles",
+          `<styleSheet><cellXfs><xf/><xf><protection hidden="${other(on, "1", "0")}"/></xf></cellXfs></styleSheet>`,
+          "styles",
+        ],
+      ),
+  },
+  "hidden names": {
+    "a hidden name": (v, on) =>
+      workbook("<sheetData/>", {
+        back: `<definedNames><definedName name="Rate"${other(on, ' hidden="1"')}>"${v}"</definedName></definedNames>`,
+      }),
+  },
+  "values of scenarios": {
+    "a value for a scenario": (v, on) =>
+      workbook(
+        other(
+          on,
+          `<scenarios><scenario name="Good"><inputCells r="A1" val="${v}"/></scenario></scenarios>`,
+          `<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`,
+        ),
+      ),
+  },
+  "headings of tables that aren't shown": {
+    "the name of a column": (v, on) =>
+      inBook(
+        "tables/table1",
+        "spreadsheetml.table",
+        `<table name="Table1" ref="A1:A2" headerRowCount="${other(on, "0", "1")}"><tableColumns><tableColumn id="1" name="${v}"/></tableColumns></table>`,
+      ),
+    "the label of a row of totals": (v, on) =>
+      inBook(
+        "tables/table1",
+        "spreadsheetml.table",
+        `<table name="Table1" ref="A1:A2"${other(on, "", ' totalsRowCount="1"')}><tableColumns><tableColumn id="1" name="Column1" totalsRowLabel="${v}"/></tableColumns></table>`,
+      ),
+  },
+  "text that no cell uses": {
+    "an entry in the list of texts": (v, on) =>
+      workbook(
+        `<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c>${other(on, "", '<c r="B1" t="s"><v>1</v></c>')}</row></sheetData>`,
+        {},
+        strings("<t>Page</t>", `<r><t>${v}</t></r>`),
+      ),
+  },
+  "copies of data for pivot tables": {
+    "a record": (v, on) =>
+      inBook(
+        "pivotCache/pivotCacheRecords1",
+        "spreadsheetml.pivotCacheRecords",
+        `<pivotCacheRecords>${other(on, `<r><s v="${v}"/></r>`, `<?program ${v}?>`)}</pivotCacheRecords>`,
+      ),
+    "a value that records share": (v, on) =>
+      inBook(
+        "pivotCache/pivotCacheDefinition1",
+        "spreadsheetml.pivotCacheDefinition",
+        `<pivotCacheDefinition><cacheFields><cacheField name="Year"><sharedItems>${other(on, `<s v="${v}"/>`, `<?program ${v}?>`)}</sharedItems></cacheField></cacheFields></pivotCacheDefinition>`,
+      ),
+  },
+  "cells from another workbook": {
+    "a cell": (v, on) =>
+      inBook(
+        "externalLinks/externalLink1",
+        "spreadsheetml.externalLink",
+        `<externalLink><sheetData><row r="1"><cell r="A1">${other(on, `<v>${v}</v>`, `<?program ${v}?>`)}</cell></row></sheetData></externalLink>`,
+      ),
+  },
+  "stored fields of data types and of pictures in cells": Object.fromEntries(
+    ["rdrichvalue", "rdarray", "rdsupportingpropertybag"].map((name) => [
+      name,
+      (v: string, on: boolean) =>
+        inBook(
+          `richData/${name}`,
+          `application/vnd.ms-excel.${name}+xml`,
+          `<rvData><rv s="0">${other(on, `<v>${v}</v>`, `<v>5</v><?program ${v}?>`)}</rv></rvData>`,
+        ),
+    ]),
+  ),
+  "earlier values of cells": {
+    "a changed cell": (v, on) =>
+      inBook(
+        "revisions/revisionLog1",
+        "spreadsheetml.revisionLog",
+        `<revisions><rcc rId="1" sId="1">${other(on, `<oc r="A1" t="inlineStr"><is><t>${v}</t></is></oc>`, `<?program ${v}?>`)}</rcc></revisions>`,
+      ),
+  },
+  "hidden text": {
+    "words in Word": (v, on) =>
+      doc(words(v, `<w:vanish${other(on, "", ' w:val="0"')}/>`)),
+    "words by their style": (v, on) =>
+      doc(
+        words(v, '<w:rStyle w:val="Strong"/>'),
+        styled(
+          `<w:style w:type="character" w:styleId="Quote"><w:rPr>${other(on, "<w:vanish/>")}</w:rPr></w:style><w:style w:type="character" w:styleId="Strong"><w:basedOn w:val="Quote"/></w:style>`,
+        ),
+      ),
+    "words by their paragraph's style": (v, on) =>
+      doc(
+        words(v, "", '<w:pStyle w:val="Quote"/>'),
+        styled(
+          `<w:style w:type="paragraph" w:styleId="Quote"><w:rPr>${other(on, "<w:vanish/>")}</w:rPr></w:style>`,
+        ),
+      ),
+    "words by the style that every paragraph has": (v, on) =>
+      doc(
+        words(v),
+        styled(
+          `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr>${other(on, "<w:vanish/>")}</w:rPr></w:style>`,
+        ),
+      ),
+    "words by the document's defaults": (v, on) =>
+      doc(
+        words(v),
+        styled(
+          `<w:docDefaults><w:rPrDefault><w:rPr>${other(on, "<w:vanish/>")}</w:rPr></w:rPrDefault></w:docDefaults>`,
+        ),
+      ),
+    "words by their table's style": (v, on) =>
+      doc(
+        `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/></w:tblPr><w:tr><w:tc>${words(v)}</w:tc></w:tr></w:tbl>`,
+        styled(
+          `<w:style w:type="table" w:styleId="TableGrid"><w:rPr>${other(on, "<w:vanish/>")}</w:rPr></w:style>`,
+        ),
+      ),
+    "a drawing between hidden words": (v, on) =>
+      doc(
+        `<w:p><w:r><w:rPr>${other(on, "<w:vanish/>")}</w:rPr><w:pict><v:shape><v:textbox><w:txbxContent>${words(v)}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>`,
+      ),
+    "words in an equation": (v, on) =>
+      doc(
+        `<w:p><m:oMath><m:phant><m:phantPr><m:show m:val="${other(on, "0", "1")}"/></m:phantPr><m:e><m:r><m:t>${v}</m:t></m:r></m:e></m:phant></m:oMath></w:p>`,
+      ),
+  },
+  "text below a collapsed heading": {
+    "a heading": (v, on) =>
+      doc(
+        `${words("Heading", "", `<w15:collapsed${other(on, "", ' w:val="0"')}/>`)}${words(v)}`,
+      ),
+  },
+  "deleted text in tracked changes": {
+    "deleted words": (v, on) =>
+      doc(
+        other(
+          on,
+          `<w:p><w:del><w:r><w:delText>${v}</w:delText></w:r></w:del></w:p>`,
+          `<w:p><w:ins><w:r><w:t>${v}</w:t></w:r></w:ins></w:p>`,
+        ),
+      ),
+    "words that moved away": (v, on) =>
+      doc(
+        `<w:p><w:${other(on, "moveFrom", "moveTo")}><w:r><w:t>${v}</w:t></w:r></w:${other(on, "moveFrom", "moveTo")}></w:p>`,
+      ),
+  },
+  "building blocks": {
+    "a block": (v, on) =>
+      doc("<w:p/>", [
+        "word/glossary/document.xml",
+        "wordprocessingml.document.glossary",
+        `<w:glossaryDocument><w:docParts><w:docPart><w:docPartPr><w:types><w:type w:val="${other(on, "autoTxt", "bbPlcHdr")}"/></w:types></w:docPartPr><w:docPartBody>${words(v)}</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>`,
+        "glossaryDocument",
+      ]),
+  },
+  "speaker notes": {
+    "words below a slide": (v, on) =>
+      show(other(on, "", letters(v)), "", [
+        "ppt/notesSlides/notesSlide1.xml",
+        "presentationml.notesSlide",
+        `<p:notes>${other(on, letters(v), `<a:p><a:fld type="slidenum"><a:t>1</a:t></a:fld></a:p>`)}</p:notes>`,
+        "notesSlide",
+      ]),
+  },
+  "headers and footers that no page shows": {
+    "a header of a document with another name": (v, on) =>
+      office(
+        [
+          "word/document2.xml",
+          "wordprocessingml.document.main",
+          `<w:document><w:sectPr><w:headerReference w:type="first" r:id="rId1"/>${other(on, "", "<w:titlePg/>")}</w:sectPr></w:document>`,
+        ],
+        [
+          "word/header1.xml",
+          "wordprocessingml.header",
+          `<w:hdr>${words(v)}</w:hdr>`,
+          "header",
+        ],
+      ),
+    ...Object.fromEntries(
+      (
+        [
+          ["the first page's header", "header", "first"],
+          ["the first page's footer", "footer", "first"],
+          ["an even page's header", "header", "even"],
+        ] as const
+      ).map(([name, kind, type]) => [
+        name,
+        (v: string, on: boolean) =>
+          doc(
+            `<w:sectPr><w:${kind}Reference w:type="${type}" r:id="rId1"/>${other(!on && type === "first", "<w:titlePg/>")}</w:sectPr>`,
+            [
+              `word/${kind}1.xml`,
+              `wordprocessingml.${kind}`,
+              `<w:hdr>${words(v)}</w:hdr>`,
+              kind,
+            ],
+            [
+              "word/settings.xml",
+              "wordprocessingml.settings",
+              `<w:settings><w:evenAndOddHeaders w:val="${other(on, "0", "1")}"/></w:settings>`,
+              "settings",
+            ],
+          ),
+      ]),
+    ),
+    "the first page's header in Excel": (v, on) =>
+      workbook(
+        `<headerFooter differentFirst="${other(on, "0", "1")}"><firstHeader>&amp;C${v}</firstHeader></headerFooter>`,
+      ),
+    "an even page's footer in Excel": (v, on) =>
+      workbook(
+        `<headerFooter${other(on, "", ' differentOddEven="1"')}><evenFooter>&amp;C${v}</evenFooter></headerFooter>`,
+      ),
+  },
+  "footnotes that no text refers to": Object.fromEntries(
+    ["footnote", "endnote"].map((kind) => [
+      `a ${kind}`,
+      (v: string, on: boolean) =>
+        doc(
+          `<w:p><w:r><w:${kind}Reference w:id="${other(on, "1", "2")}"/></w:r></w:p>`,
+          [
+            `word/${kind}s.xml`,
+            `wordprocessingml.${kind}s`,
+            `<w:${kind}s><w:${kind} w:type="separator" w:id="0">${words("Page 9")}</w:${kind}><w:${kind} w:id="2">${words(v)}</w:${kind}></w:${kind}s>`,
+            `${kind}s`,
+          ],
+        ),
+    ]),
+  ),
+  "chart data that isn't drawn": {
+    "a series that is filtered out": (v, on) =>
+      inBook(
+        "charts/chart1",
+        CHART,
+        `<c:chart><c15:${other(on, "filteredBarSeries", "ser")}><c:tx><c:v>${v}</c:v></c:tx></c15:${other(on, "filteredBarSeries", "ser")}></c:chart>`,
+      ),
+    "a hidden series of a newer chart": (v, on) =>
+      inBook(
+        "charts/chartEx1",
+        "application/vnd.ms-office.chartex+xml",
+        `<cx:chart><cx:series hidden="${other(on, "1", "0")}"><cx:tx><cx:v>${v}</cx:v></cx:tx></cx:series></cx:chart>`,
+      ),
+    "cells for labels that are off": (v, on) =>
+      inBook(
+        "charts/chart1",
+        CHART,
+        `<c:chart><c15:showDataLabelsRange val="${other(on, "0", "1")}"/><c15:datalabelsRange><c15:dlblRangeCache><c:pt idx="0"><c:v>${v}</c:v></c:pt></c15:dlblRangeCache></c15:datalabelsRange></c:chart>`,
+      ),
+  },
+  "cropped pictures, with the part that was cut away": Object.fromEntries(
+    (
+      [
+        ["a picture on a slide", '<a:srcRect r="25000"/>', "<a:srcRect/>"],
+        [
+          "a picture in per cent",
+          '<a:srcRect t="25%"/>',
+          '<a:srcRect t="0%"/>',
+        ],
+        [
+          "a picture that fills a shape",
+          '<a:stretch><a:fillRect l="-9000"/></a:stretch>',
+          '<a:stretch><a:fillRect l="9000"/></a:stretch>',
+        ],
+        [
+          "a picture in VML",
+          '<v:imagedata cropbottom="16384f"/>',
+          '<v:imagedata cropbottom="0"/>',
+        ],
+        [
+          "a picture in VML with a fraction",
+          '<v:imagedata cropleft=".25"/>',
+          '<v:imagedata cropleft="-.25"/>',
+        ],
+      ] as const
+    ).map(([name, mark, rest]) => [
+      name,
+      (v: string, on: boolean) =>
+        show(other(on, mark, rest), "", [
+          "ppt/media/image1.png",
+          "image/png",
+          pixels(v),
+          "other",
+        ]),
+    ]),
+  ),
+  "whole documents inside the file": {
+    "a workbook on a slide": (v, on) =>
+      show(other(on, "", letters(v)), "", [
+        other(on, "ppt/embeddings/sheet1.xlsx", "ppt/tags/tag1.xml"),
+        other(on, `${TYPE}.spreadsheetml.sheet`, "presentationml.tags"),
+        on
+          ? workbook(`<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`)
+          : "<p:tagLst/>",
+        "other",
+      ]),
+    "the second sheet behind a chart": (v, on) => {
+      const second: Part = [
+        "xl/worksheets/sheet2.xml",
+        "spreadsheetml.worksheet",
+        "<worksheet/>",
+        "worksheet",
+      ];
+      const inside = workbook(
+        `<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`,
+        { back: other(on, '<sheet name="Sheet2" r:id="rId2"/>') },
+        ...(on ? [second] : []),
+      );
+      return behindChart(inside);
+    },
+  },
+  "parts that nothing in the file uses": {
+    "a part without a link": (v, on) =>
+      doc("<w:p/>", [
+        "word/header1.xml",
+        "wordprocessingml.header",
+        `<w:hdr>${words(v)}</w:hdr>`,
+        other(on, "", "other"),
+      ]),
+    "a slide that the list of slides leaves out": (v, on) =>
+      show("", "", [
+        "ppt/slides/slide2.xml",
+        "presentationml.slide",
+        `<p:sld>${letters(v)}</p:sld>`,
+        other(on, "slide", "other"),
+      ]),
+    "a slide that the list leaves out, under another name": (v, on) =>
+      office(
+        [
+          "ppt/presentation2.xml",
+          "presentationml.presentation.main",
+          `<p:presentation>${other(on, "", '<p:sldId id="256" r:id="rId1"/>')}</p:presentation>`,
+        ],
+        [
+          "ppt/slides/slide1.xml",
+          "presentationml.slide",
+          `<p:sld>${letters(v)}</p:sld>`,
+          "slide",
+        ],
+      ),
+    "a picture that no element uses": (v, on) =>
+      doc(
+        `<w:p><w:r><w:drawing><a:blip r:embed="${other(on, "rId2", "rId1")}"/></w:drawing></w:r></w:p>`,
+        ["word/media/image1.png", "image/png", pixels(v), "image"],
+      ),
+  },
+
+  "hidden form fields": {
+    "a hidden field": (v, on) =>
+      paper("/Annots[5 0 R]", {
+        5: field(`/V(${v})/F ${other(on, "2", "4")}`),
+      }),
+    "a field that only prints": (v, on) =>
+      paper(`/Annots[${field(`/V(${v})/F ${other(on, "36", "4")}`)}]`),
+    "a field on no page": (v, on) =>
+      paper(
+        other(on, "", "/Annots[5 0 R]"),
+        { 5: field(`/V(${v})`) },
+        "/AcroForm<</Fields[5 0 R]>>",
+      ),
+    "the value of a field for a password": (v, on) =>
+      paper("/Annots[5 0 R]", {
+        5: field(`/V(${v})/Ff ${other(on, "8192", "4096")}`),
+      }),
+  },
+  "hidden notes and links": {
+    "a hidden note": (v, on) =>
+      paper(
+        `/Annots[<</Type/Annot/Subtype/Text/Rect[1 1 9 9]/Contents(${v})/F ${other(on, "2", "28")}>>]`,
+      ),
+  },
+  "layers that are off": {
+    "a layer that is off": (v, on) =>
+      layered(v, other(on, "/OFF[5 0 R]", "/OFF[]")),
+    "a layer in a document where all are off": (v, on) =>
+      layered(v, `/BaseState/OFF${other(on, "", "/ON[5 0 R]")}`),
+    "a layer that is off by its use": (v, on) =>
+      layered(
+        v,
+        "/AS[<</Event/View/Category[/View]/OCGs[5 0 R]>>]",
+        `/Usage<</View<</ViewState/${other(on, "OFF", "ON")}>>>>`,
+      ),
+    "words that show while a layer is off": (v, on) =>
+      paper(
+        "/Resources<</Properties<</MC0 6 0 R>>>>",
+        {
+          5: "<</Type/OCG/Name(Layer 1)>>",
+          6: `<</Type/OCMD/OCGs[5 0 R]/P/${other(on, "AllOff", "AllOn")}>>`,
+        },
+        "/OCProperties<</OCGs[5 0 R]/D<<>>>>",
+        `/OC /MC0 BDC (${v}) Tj EMC`,
+      ),
+  },
+  "hidden pages": {
+    "a page to copy": (v, on) =>
+      paper(
+        "",
+        { 5: "<</Type/Template/Contents 6 0 R>>", 6: stream("", `(${v}) Tj`) },
+        `/Names<</${other(on, "Templates", "Pages")}<</Names[(Page) 5 0 R]>>>>`,
+      ),
+    "a page that is marked as hidden": (v, on) =>
+      paper(`/Hid ${other(on, "true", "false")}`, {}, "", `(${v}) Tj`),
+  },
+  "cropped pages, with the part that was cut away": {
+    "the edge of a page": (v, on) =>
+      paper(
+        `/CropBox[0 0 90 ${other(on, "45.5", "89.9")}]`,
+        {},
+        "",
+        `(${v}) Tj`,
+      ),
+    "the edge of a page whose corners are given the other way": (v, on) =>
+      paper(`/CropBox[90 90 ${other(on, "12 0", "0 0")}]`, {}, "", `(${v}) Tj`),
+  },
+  "pictures that no page draws": {
+    "a picture among the resources": (v, on) =>
+      paper(
+        "/Resources<</XObject<</Im1 5 0 R/Im2 6 0 R>>>>",
+        {
+          5: stream("/Subtype/Image/Width 1/Height 1", v),
+          6: stream("/Subtype/Image/Width 1/Height 1", "Page"),
+        },
+        "",
+        `q /Im2 Do Q${other(on, "", " /Im1 Do")}`,
+      ),
+    "another version of a picture": (v, on) =>
+      paper(
+        "/Resources<</XObject<</Im1 5 0 R>>>>",
+        {
+          5: stream(
+            `/Subtype/Image/Width 1/Height 1/${other(on, "Alternates[<</Image 6 0 R>>]", "SMask 6 0 R")}`,
+            "Page",
+          ),
+          6: stream("/Subtype/Image/Width 1/Height 1", v),
+        },
+        "",
+        "/Im1 Do",
+      ),
+  },
+  "words that a page holds but doesn't show": {
+    "words without colour": (v, on) =>
+      paper("", {}, "", `BT ${other(on, "3", "0")} Tr (${v}) Tj ET`),
+  },
+};
+
+/** A slide with a chart and the workbook behind it. */
+function behindChart(inside: Uint8Array) {
+  return zip({
+    ...unzipped(
+      show(
+        "",
+        "",
+        [
+          "ppt/charts/chart1.xml",
+          CHART,
+          '<c:chart><c:externalData r:id="rId1"/></c:chart>',
+          "other",
+        ],
+        ["ppt/embeddings/sheet1.xlsx", `${TYPE}.spreadsheetml.sheet`, inside],
+      ),
+    ),
+    "ppt/charts/_rels/chart1.xml.rels": `<Relationships><Relationship Id="rId1" Type="${RELATION}/package" Target="../embeddings/sheet1.xlsx"/></Relationships>`,
+  });
+}
+/** The parts of a ZIP as bytes. */
+function unzipped(archive: Uint8Array) {
+  return Object.fromEntries(
+    Object.entries(unzip(archive)).map(([name, part]) => [name, bytes(part)]),
+  );
+}
+
+/** A part, an object, a page, or the name that a program shows for a sheet, a layer or a cell. */
+const PLACE =
+  /(?:xl|word|ppt)\/|object \d|page 1|: (?:Sheet1|Layer 1|Rate|Templates|(?:foot|end)note 2|the workbook's window)$/u;
+
+const MARKED = Object.entries(MARKS).flatMap(([label, plants]) =>
+  Object.entries(plants).map(([where, build]) => ({ label, where, build })),
+);
+
+describe.each(MARKED)("$label: $where", ({ label, build }) => {
+  const look = async (isMarked: boolean) => {
+    const planted = build(HIDDEN, isMarked);
+    expect(textOf(planted)).toContain(HIDDEN);
+    const { report, bytes: after } = await clean(planted);
+    return { report, after };
+  };
+
+  test("stays, and the report names its place without its words", async () => {
+    const { report, after } = await look(true);
+    expect(textOf(after)).toContain(HIDDEN);
+    const kept = report.kept.filter(({ what }) => what.startsWith(label));
+    expect(kept).toHaveLength(1);
+    expect(`${kept[0]?.what ?? ""}: ${kept[0]?.value ?? ""}`).toMatch(PLACE);
+    expect(JSON.stringify(report)).not.toContain("Quenby");
+  });
+
+  test("isn't named without the mark", async () => {
+    const { report } = await look(false);
+    expect(report.kept.filter(({ what }) => what.startsWith(label))).toEqual(
+      [],
+    );
+  });
+});
+
+test("every place in the module's table has a plant", () => {
+  const source = fs.readFileSync(
+    path.join(import.meta.dir, "../records/src/hidden.blood"),
+    "utf8",
+  );
+  const table = source.slice(
+    source.indexOf("pub fn label("),
+    source.indexOf("// Marks that aren't named"),
+  );
+  const labels = [...table.matchAll(/^ +\.\w+ => "([^"]+)",$/gmu)].map(
+    ([, label]) => label,
+  );
+  expect(labels.length).toBeGreaterThan(30);
+  expect(new Set(labels)).toEqual(new Set(Object.keys(MARKS)));
+});
+
+/** Marks that ordinary files have, though nothing is hidden by them. The module's table gives the reason for each. */
+const ORDINARY: Readonly<Record<string, () => Uint8Array>> = {
+  "a layout that no slide uses": () =>
+    show("", "", [
+      "ppt/slideLayouts/slideLayout1.xml",
+      "presentationml.slideLayout",
+      `<p:sldLayout>${letters("Title")}</p:sldLayout>`,
+      "slideLayout",
+    ]),
+  "the window of a cell's note": () =>
+    workbook("<sheetData/>", {}, [
+      "xl/drawings/vmlDrawing1.vml",
+      "application/vnd.openxmlformats-officedocument.vmlDrawing",
+      '<xml><v:shape style="visibility:hidden"><x:ClientData ObjectType="Note"/></v:shape></xml>',
+      "vmlDrawing",
+    ]),
+  "the shape beside a button": () =>
+    inBook(
+      "drawings/drawing1",
+      "drawing",
+      '<xdr:wsDr><xdr:cNvPr id="2" name="Button 1" hidden="1"><a:extLst><a:ext><a14:compatExt spid="_x0000_s1025"/></a:ext></a:extLst></xdr:cNvPr></xdr:wsDr>',
+    ),
+  "a table of contents": () => doc(words("5", "<w:webHidden/>")),
+  "the end of a paragraph": () =>
+    doc(words("Page 5", "", "<w:rPr><w:vanish/></w:rPr>")),
+  "hidden words that say nothing": () => doc(words("Page", "<w:vanish/>")),
+  "a second copy for older programs": () =>
+    doc(
+      `<mc:AlternateContent><mc:Choice>${words("Page 5")}</mc:Choice><mc:Fallback>${words("Page 5")}</mc:Fallback></mc:AlternateContent>`,
+    ),
+  "a name that a filter writes": () =>
+    workbook("<sheetData/>", {
+      back: '<definedNames><definedName name="_xlnm._FilterDatabase" hidden="1">Sheet1!$A$1:$B$5</definedName><definedName name="_xlchart.v1.0" hidden="1">Sheet1!$A$1</definedName></definedNames>',
+    }),
+  "the reading of a Japanese word": () =>
+    workbook(
+      '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>',
+      {},
+      strings("<t>Page</t><rPh><t>Page</t></rPh>"),
+    ),
+  "an empty row and an empty column": () =>
+    workbook(
+      '<cols><col min="2" max="16384" hidden="1"/></cols><sheetData><row r="1" hidden="1"><c r="A1" s="1"/></row></sheetData>',
+    ),
+  "a merged cell with nothing below": () =>
+    workbook(
+      `<sheetData><row r="1">${cell("A1", "Page 5")}<c r="B1"/></row></sheetData><mergeCells><mergeCell ref="A1:B1"/></mergeCells>`,
+    ),
+  "a crop that is only rounding": () =>
+    show('<a:srcRect l="50" r="0"/><v:imagedata cropleft="20f"/>'),
+  "a first page's header with only a page's number": () =>
+    doc(
+      '<w:sectPr><w:headerReference w:type="first" r:id="rId1"/></w:sectPr>',
+      [
+        "word/header1.xml",
+        "wordprocessingml.header",
+        "<w:hdr><w:p><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:t>Page</w:t></w:r></w:p></w:hdr>",
+        "header",
+      ],
+    ),
+  "styles that the menu leaves out": () =>
+    doc(
+      words("Page 5"),
+      styled(
+        '<w:style w:type="character" w:styleId="Strong"><w:semiHidden/><w:hidden/></w:style>',
+      ),
+    ),
+  "a table without a row of totals": () =>
+    inBook(
+      "tables/table1",
+      "spreadsheetml.table",
+      '<table name="Table1" ref="A1:A2"><tableColumns><tableColumn id="1" name="Column1"/></tableColumns></table>',
+    ),
+  "a drawing that a path cuts": () =>
+    paper("", {}, "", "q 0 0 5 5 re W n 0 0 90 90 re f Q"),
+  "a page's visible box around all of it": () =>
+    paper("/CropBox[0 0 90 90]", {}, "", "0 0 5 5 re f"),
+  "a note's window": () =>
+    paper(
+      "/Annots[<</Type/Annot/Subtype/Popup/Rect[1 1 9 9]/F 2/Open false>>]",
+    ),
+  "a layer that is on": () => layered("Page", "/ON[5 0 R]"),
+};
+
+test.each(Object.entries(ORDINARY))(
+  "%s hides nothing",
+  async (_where, build) => {
+    expect((await clean(build())).report).toMatchObject({
+      records: [],
+      kept: [],
+    });
+  },
+);

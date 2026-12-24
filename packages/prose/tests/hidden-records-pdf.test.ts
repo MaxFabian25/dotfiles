@@ -155,6 +155,54 @@ test("what programs note for themselves goes", async () => {
   expect(await after(file)).toBe(objects(BASE));
 });
 
+test.each([
+  ["in the list itself", "/Names[(a)[3 0 R/Fit]]", {}],
+  ["in an object of its own", "/Names[(a) 7 0 R]", { 7: "[3 0 R/Fit]" }],
+  [
+    "in a part of the list",
+    "/Kids[8 0 R]",
+    { 7: "[3 0 R/Fit]", 8: "<</Limits[(a)(a)]/Names[(a) 7 0 R]>>" },
+  ],
+])(
+  "a page to which a link's target leads first loses its records too, %s",
+  async (_name, names, more) => {
+    const { report } = await clean(
+      pdf({
+        ...BASE,
+        1: `<</Type/Catalog/Pages 2 0 R/Names<</Dests<<${names}>>>>>>`,
+        3: "<</Type/Page/Parent 2 0 R/Contents 4 0 R/PieceInfo<</Ann<<>>>>>>",
+        4: stream("", "(Hello) Tj"),
+        ...more,
+      }),
+    );
+    expect(report).toMatchObject({
+      records: [{ kind: "program data" }],
+      kept: [],
+    });
+  },
+);
+
+test("a layer loses the program and the person that made it", async () => {
+  const file = (layer: string) =>
+    pdf({
+      ...BASE,
+      1: "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R]>>>>",
+      5: layer,
+    });
+  const { report, bytes: cleaned } = await clean(
+    file(
+      "<</Type/OCG/Name(Layer 1)/Usage<</CreatorInfo<</Creator(Ann)/Subtype/Artwork>>>>>>",
+    ),
+  );
+  expect(report.records).toMatchObject([{ kind: "program data" }]);
+  expect(text(cleaned)).not.toContain("Creator");
+  // In any other place, only the name can be given.
+  expect((await clean(file("<</Creator(Ann)>>"))).report.kept).toContainEqual({
+    what: "text that this tool doesn't know",
+    value: "Creator: Ann",
+  });
+});
+
 test("the small preview of a page goes", async () => {
   const file = pdf({
     ...BASE,
@@ -345,7 +393,7 @@ describe("what a page draws", () => {
 
   test("can hold words that nobody sees", async () => {
     expect(await stays(stream("", "BT 3 Tr (Ann) Tj ET"))).toEqual([
-      { what: "words that a page holds but doesn't show", value: "" },
+      { what: "words that a page holds but doesn't show", value: "object 4" },
     ]);
     expect(await stays(stream("", "BT 13 Tr 3 Tc (Ann) Tj ET"))).toEqual([]);
   });

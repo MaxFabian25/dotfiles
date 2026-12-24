@@ -255,7 +255,7 @@ const workbook = (
     "_rels/.rels": relations(
       relation("rId1", "officeDocument", "xl/workbook.xml"),
     ),
-    "xl/workbook.xml": "<workbook><sheets/></workbook>",
+    "xl/workbook.xml": `<workbook><sheets>${links.map((link) => `<sheet name="Sheet1" r:id="${/Id="(\w+)"/u.exec(link)?.[1] ?? ""}"/>`).join("")}</sheets></workbook>`,
     "xl/_rels/workbook.xml.rels": relations(...links),
     ...more,
   });
@@ -345,6 +345,8 @@ describe("a value that this tool doesn't know", () => {
     // The standards use these two as well, for a kind of writing and for a right.
     "Hans",
     "Grant",
+    // Part of the names of two arrows in Office.
+    "Bent",
     "ada1",
     "Ann",
     "S-1-5-21-2006190760-3459553193-1651965558-1001",
@@ -390,62 +392,89 @@ describe("a value that this tool doesn't know", () => {
   });
 });
 
-test("what a reader doesn't see at once is named", async () => {
-  const sheet = async (rows: string) =>
-    (
-      await clean(
-        workbook(
-          { "xl/worksheets/sheet1.xml": `<worksheet>${rows}</worksheet>` },
-          [relation("rId1", "worksheet", "worksheets/sheet1.xml")],
-          SHEET,
+test("what Office itself writes into a new workbook and a new deck isn't named", async () => {
+  const program = `<Properties><Application>Microsoft Excel</Application><AppVersion>16.0300</AppVersion></Properties>`;
+  const { report } = await clean(
+    workbook(
+      {
+        "xl/worksheets/sheet1.xml": "<worksheet/>",
+        "docProps/app.xml": program,
+        "docProps/core.xml": core(
+          "<dc:title>PowerPoint Presentation</dc:title>",
         ),
-      )
-    ).report.kept;
-  expect(await sheet('<row r="1" hidden="1"/>')).toEqual([
-    { what: "hidden rows or columns", value: "xl/worksheets/sheet1.xml" },
+        "xl/styles.xml":
+          '<styleSheet><extLst><ext><xcalcf:calcFeatures><xcalcf:feature name="microsoft.com:RD"/><xcalcf:feature name="microsoft.com:LET_WF"/><xcalcf:feature name="microsoft.com:ARRAYTEXT_WF"/></xcalcf:calcFeatures></ext></extLst></styleSheet>',
+      },
+      [relation("rId1", "worksheet", "worksheets/sheet1.xml")],
+      SHEET,
+      APP,
+      CORE,
+      override("xl/styles.xml", `${TYPE}.spreadsheetml.styles+xml`),
+    ),
+  );
+  // No link leads to these parts here.
+  expect(report.kept).toEqual([
+    {
+      what: "parts that nothing in the file uses",
+      value: "docProps/app.xml, docProps/core.xml, xl/styles.xml",
+    },
   ]);
-  expect(await sheet('<row r="1" hidden="0"/>')).toEqual([]);
+});
 
-  const document = async (properties: string) =>
+test("a language without a name of its own isn't named", async () => {
+  const kept = async (language: string) =>
     (
       await clean(
         zip({
           "[Content_Types].xml": types(DOCUMENT),
-          "_rels/.rels": relations(
-            relation("rId1", "officeDocument", "word/document.xml"),
-          ),
+          "word/document.xml": word(`<w:lang w:eastAsia="${language}"/>`),
+        }),
+      )
+    ).report.kept.filter(({ value }) => !value.startsWith("word/"));
+  expect(await kept("LID4096")).toEqual([]);
+  expect(await kept("x-none")).toEqual([]);
+  expect(await kept("Quenby")).not.toEqual([]);
+});
+
+describe("the copy of a drawing that Word packs into an attribute", () => {
+  const kept = async (packed: Uint8Array) =>
+    (
+      await clean(
+        zip({
+          "[Content_Types].xml": types(DOCUMENT),
           "word/document.xml": word(
-            `<w:p><w:r><w:rPr>${properties}</w:rPr><w:t>Hi</w:t></w:r></w:p>`,
+            // Word breaks the text into lines.
+            `<v:shape o:gfxdata="${Buffer.from(packed)
+              .toString("base64")
+              .replaceAll(/.{76}/gu, "$&&#xA;")}"/>`,
           ),
         }),
       )
-    ).report.kept;
-  expect(await document("<w:vanish/>")).toEqual([
-    { what: "hidden text", value: "word/document.xml" },
-  ]);
-  expect(await document('<w:vanish w:val="0"/>')).toEqual([]);
-
-  const slide = "ppt/slides/slide1.xml";
-  const { report } = await clean(
+    ).report.kept.filter(({ value }) => !value.startsWith("word/"));
+  const drawing = (attributes: string) =>
     zip({
-      "[Content_Types].xml": types(
-        override(
-          "ppt/presentation.xml",
-          `${TYPE}.presentationml.presentation.main+xml`,
-        ),
-        override(slide, `${TYPE}.presentationml.slide+xml`),
-      ),
-      "_rels/.rels": relations(
-        relation("rId1", "officeDocument", "ppt/presentation.xml"),
-      ),
-      "ppt/presentation.xml": "<p:presentation/>",
-      "ppt/_rels/presentation.xml.rels": relations(
-        relation("rId1", "slide", "slides/slide1.xml"),
-      ),
-      [slide]: '<p:sld show="0"/>',
-    }),
-  );
-  expect(report.kept).toEqual([{ what: "hidden slides", value: slide }]);
+      "[Content_Types].xml": types(),
+      "drs/e2oDoc.xml": `<wps:wsp><a:off x="0" y="0"/><a:tailEnd${attributes}/></wps:wsp>`,
+    });
+
+  test("isn't named when it only says how the drawing looks", async () => {
+    expect(await kept(drawing(' type="none"'))).toEqual([]);
+  });
+
+  test("is opened, so that a name inside it is named", async () => {
+    expect(JSON.stringify(await kept(drawing(' descr="Ann"')))).toContain(
+      "Ann",
+    );
+  });
+
+  test("is named itself when it can't be opened", async () => {
+    expect(await kept(bytes("Ann Smith's drawing"))).toEqual([
+      {
+        what: "text that this tool doesn't know",
+        value: "shape gfxdata: a packed drawing",
+      },
+    ]);
+  });
 });
 
 test("a part that nothing uses is named", async () => {

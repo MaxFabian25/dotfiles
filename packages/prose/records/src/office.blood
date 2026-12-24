@@ -7,8 +7,9 @@ struct Link { source: str, id: str, kind: str, target: str, is_outside: bool }
 /// The parts' names in small letters with their types, sorted, and the types for each ending.
 struct Types { parts: Vec<(str, str)>, endings: Vec<(str, str)> }
 
-/// The links in the order of their sources, and the parts that go, sorted.
-struct Links { list: Vec<Link>, dropped: Vec<str> }
+/// The links in the order of their sources, the parts that go, and those to which more than a chart leads, both sorted.
+/// `main` is the part with the text, the slides or the sheets.
+struct Links { list: Vec<Link>, dropped: Vec<str>, placed: Vec<str>, main: str }
 
 /// What a Word page shows of the document's properties, in capitals. A property that a page shows has to stay.
 struct Shown { fields: Vec<str>, bindings: str, is_workbook: bool }
@@ -26,8 +27,14 @@ pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.repor
     let format = main_format(raw_types)?
     let look = records.report.Look.new(format, 0)
     let types = types(raw_types)?
+    for t in types.parts { if t.1.ends_with("sheet+xml") { look.sheets += 1 } }
     let links = links(mut look, archive, data, types)?
     let shown = if format == "DOCX" { shown(archive, data, types)? } else { Shown { fields: [], bindings: "", is_workbook: format == "XLSX" } }
+    let all = records.hidden.Across.new()
+    for e in archive.entries {
+        let kind = types.of(e.name)
+        if kind.ends_with("styles+xml") || kind.ends_with("settings+xml") { all.learn(e.name, kind, e.unpacked(data)?) }
+    }
     let writer = records.zip.Writer.new(data.len())
     for e in archive.entries {
         if e.name.ends_with("/") {
@@ -38,23 +45,30 @@ pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.repor
         let kind = types.of(e.name)
         let part = if has(links.dropped, lower(e.name)) && !e.name.ends_with(".rels") { part_to_drop(e.name, kind) } else { part_of(e.name, kind) }
         match part {
-            .Types => rewrite(mut look, mut writer, data, e, raw, types_without(raw, links.dropped))?,
-            .Links => rewrite(mut look, mut writer, data, e, raw, links_without(raw, e.name, links))?,
-            .Core | .App | .Custom => properties(mut look, mut writer, data, e, raw, shown)?,
+            .Types => rewrite(mut look, mut all, mut writer, data, e, raw, types_without(raw, links.dropped))?,
+            .Links => rewrite(mut look, mut all, mut writer, data, e, raw, links_without(raw, e.name, links))?,
+            .Core | .App | .Custom => properties(mut look, mut all, mut writer, data, e, raw, shown)?,
             .Drop(what) => {
                 dropped_part(mut look, what, e, raw)
                 continue
             }
             .Xml => {
                 let ids: Vec<str> = []
+                let part = records.markup.Part.new(e.name, kind, false)
                 for l in links.of(e.name) {
-                    if is_cut(l, links.dropped) { ids.push(l.id.clone()) }
+                    if is_cut(l, links.dropped) { ids.push(l.id.clone()) } else if needs_an_element(l, links.main) { part.links.push(l.id.clone()) }
                     if l.kind.ends_with("/attachedTemplate") { look.found("template path", e.name, l.target.len(), [records.report.Field { name: "path", value: records.bytes.text(l.target) }]) }
                 }
-                let cuts = markup(mut look, records.markup.Part.new(e.name, kind, false), e, raw, ids, [])?
+                part.links.sort()
+                part.is_used = std.Vec.filled<bool>(part.links.len(), false)
+                let cuts = markup(mut look, mut all, mut part, e, raw, ids, [])?
+                for l in links.of(e.name) {
+                    let i = position(part.links, l.id)
+                    if i < part.links.len() && !part.is_used[i] { look.keep(records.hidden.label(.Unused), l.target) }
+                }
                 if cuts.len() == 0 { writer.keep(e, data) } else { writer.add(e, records.xml.without(raw, mut cuts)) }
             }
-            .Picture | .Document => inside(mut look, mut writer, data, e, raw, depth)?,
+            .Picture | .Document => inside(mut look, mut writer, data, e, raw, depth, part is .Document && has(links.placed, lower(e.name)))?,
             .Font => {
                 look.keep("fonts inside the file, with their makers' own words", e.name)
                 writer.keep(e, data)
@@ -63,13 +77,28 @@ pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.repor
         }
         if e.name != "[Content_Types].xml" && !records.known.is_known(e.name) { look.keep("names of parts", e.name) }
     }
+    all.finish(mut look, { id => document_part(links, id) })
     archive_data(mut look, archive)
     look.clean = writer.finish()
     look
 }
 
-fn markup(mut look: records.report.Look, move part: records.markup.Part, e: records.zip.Entry, raw: [u8], ids: Vec<str>, move cuts: Vec<records.xml.Cut>) -> Vec<records.xml.Cut> fails { records.report.Refusal } {
-    let .Some(all) = records.markup.read(mut look, mut part, raw, ids, move cuts) else { fail .Damaged { what: "the part ${e.name} is no whole XML" } }
+/// The part to which a link of the main part leads.
+fn document_part(links: Links, id: str) -> str {
+    for l in links.of(links.main) { if l.id == id { return l.target.clone() } }
+    ""
+}
+
+/// Whether a link says nothing unless an element of its part uses it. The others, such as the one to a list of styles, count
+/// by themselves.
+fn needs_an_element(l: Link, main: str) -> bool {
+    if l.is_outside { return false }
+    for kind in ["/slide", "/worksheet", "/chartsheet", "/image", "/chart", "/chartEx", "/header", "/footer", "/package"] { if l.kind.ends_with(kind) { return kind != "/slide" || l.source == main } }
+    false
+}
+
+fn markup(mut look: records.report.Look, mut all: records.hidden.Across, mut part: records.markup.Part, e: records.zip.Entry, raw: [u8], ids: Vec<str>, move cuts: Vec<records.xml.Cut>) -> Vec<records.xml.Cut> fails { records.report.Refusal } {
+    let .Some(all) = records.markup.read(mut look, mut all, mut part, raw, ids, move cuts) else { fail .Damaged { what: "the part ${e.name} is no whole XML" } }
     all
 }
 
@@ -90,7 +119,7 @@ fn main_format(types: [u8]) -> str fails { records.report.Refusal } {
 fn lower(name: str) -> str { std.text.ascii_lower_str(name) }
 
 /// The place in a sorted list where a name stands or would stand.
-fn place_in(count: u64, is_before: (u64) -> bool) -> u64 {
+pub fn place_in(count: u64, is_before: (u64) -> bool) -> u64 {
     let low: u64 = 0
     let high = count
     while low < high {
@@ -100,9 +129,12 @@ fn place_in(count: u64, is_before: (u64) -> bool) -> u64 {
     low
 }
 
-fn has(sorted: Vec<str>, name: str) -> bool {
+pub fn has(sorted: Vec<str>, name: str) -> bool { position(sorted, name) < sorted.len() }
+
+/// Where a name stands in a sorted list, or the list's length.
+pub fn position(sorted: Vec<str>, name: str) -> u64 {
     let i = place_in(sorted.len(), { i => sorted[i] < name })
-    i < sorted.len() && sorted[i] == name
+    if i < sorted.len() && sorted[i] == name { i } else { sorted.len() }
 }
 
 /// A search through this list for each part would take longer with the square of their number.
@@ -157,9 +189,10 @@ fn part_to_drop(name: str, kind: str) -> Part {
 }
 
 /// Removes comments beside the other cuts from a part that only says where the others are.
-fn rewrite(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], move cuts: Vec<records.xml.Cut>) fails { records.report.Refusal } {
-    let all = markup(mut look, records.markup.Part.new(e.name, "", true), e, raw, [], move cuts)?
-    if all.len() == 0 { w.keep(e, data) } else { w.add(e, records.xml.without(raw, mut all)) }
+fn rewrite(mut look: records.report.Look, mut all: records.hidden.Across, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], move cuts: Vec<records.xml.Cut>) fails { records.report.Refusal } {
+    let part = records.markup.Part.new(e.name, "", true)
+    let gone = markup(mut look, mut all, mut part, e, raw, [], move cuts)?
+    if gone.len() == 0 { w.keep(e, data) } else { w.add(e, records.xml.without(raw, mut gone)) }
 }
 
 // Links
@@ -185,10 +218,14 @@ fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], type
         }
     }
     list.sort_by_key { l => l.source.clone() }
+    let main = ""
+    for l in list { if l.source == "" && l.kind.ends_with("/officeDocument") { main = lower(l.target) } }
+    for l in list { if lower(l.source) == main { main = l.source.clone() } }
     let names = [lower(e.name) for e in a.entries]
     names.sort()
     let used: Vec<str> = []
     let shown: Vec<str> = []
+    let placed: Vec<str> = []
     for l in list {
         if l.is_outside {
             outside(mut look, l)
@@ -197,17 +234,19 @@ fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], type
         let target = lower(l.target)
         if target != "" && !has(names, target) { look.keep("links to parts that are missing", "/${records.bytes.text(l.target)}") }
         used.push(target.clone())
+        if !l.source.contains("charts/") { placed.push(target.clone()) }
         if !l.kind.ends_with("/thumbnail") { shown.push(move target) }
     }
     used.sort()
     shown.sort()
+    placed.sort()
     let dropped: Vec<str> = []
     for e in a.entries {
         let name = lower(e.name)
         let kind = types.of(e.name)
         let is_preview = kind.starts_with("image/") && has(used, name) && !has(shown, name)
         let is_record = kind.contains("printersettings") || kind.contains("changesinfo+xml") || kind.contains("revisioninfo+xml") || kind.contains("classificationlabels+xml")
-        if is_preview || is_record { dropped.push(move name) } else if !has(used, name) && !name.ends_with(".rels") && !name.ends_with("/") && name != "[content_types].xml" { look.keep("parts that nothing in the file uses", e.name) }
+        if is_preview || is_record { dropped.push(move name) } else if !has(used, name) && !name.ends_with(".rels") && !name.ends_with("/") && name != "[content_types].xml" { look.keep(records.hidden.label(.Unused), e.name) }
     }
     dropped.sort()
     for l in list {
@@ -215,7 +254,7 @@ fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], type
         if !records.known.is_known(l.id) { look.keep("names of links", records.bytes.text(l.id)) }
         if !records.markup.is_namespace(l.kind) { look.keep("names of links", records.bytes.text(l.kind)) }
     }
-    Links { list: move list, dropped: move dropped }
+    Links { list: move list, dropped: move dropped, placed: move placed, main: move main }
 }
 
 /// A link that leads out of the file. A reader sees a web address by pointing at it, and any other says where a file
@@ -303,7 +342,7 @@ fn is_count(name: str) -> bool {
     false
 }
 
-fn properties(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], shown: Shown) fails { records.report.Refusal } {
+fn properties(mut look: records.report.Look, mut all: records.hidden.Across, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], shown: Shown) fails { records.report.Refusal } {
     let .Some(children) = records.xml.children(raw) else { fail .Damaged { what: "the part ${e.name} is no whole XML" } }
     let fields: Vec<records.report.Field> = []
     let counts: u64 = 0
@@ -317,7 +356,9 @@ fn properties(mut look: records.report.Look, mut w: records.zip.Writer, data: [u
         let value = records.xml.words(c.inner)
         let is_needed = stays(name, shown) || (is_2007 && (name == "Application" || name == "AppVersion"))
         if value != "" && is_needed {
-            if name != "language" || !records.known.is_language(value) { look.keep(name, value) }
+            // Every workbook names Excel, and a title such as `PowerPoint Presentation` is the program's own.
+            let is_usual = (name == "language" && records.known.is_language(value)) || (name == "Application" && value == "Microsoft Excel") || (name == "title" && records.known.is_known(value))
+            if !is_usual { look.keep(name, value) }
         } else {
             cuts.push(records.xml.Cut { from: c.from, to: c.to })
             if own != "property" && is_count(name) { if value != "" { counts += 1 } } else { records.report.add(mut fields, name, value) }
@@ -325,7 +366,7 @@ fn properties(mut look: records.report.Look, mut w: records.zip.Writer, data: [u
     }
     if counts > 0 { records.report.add(mut fields, "other fields", "$counts") }
     if fields.len() == 0 { cuts.clear() } else { look.found("document properties", e.name, raw.len(), move fields) }
-    rewrite(mut look, mut w, data, e, raw, move cuts)?
+    rewrite(mut look, mut all, mut w, data, e, raw, move cuts)?
 }
 
 fn dropped_part(mut look: records.report.Look, what: str, e: records.zip.Entry, raw: [u8]) {
@@ -362,7 +403,7 @@ fn embedded(raw: [u8], depth: u64) -> records.report.Look fails { records.report
 }
 
 /// A picture or a document inside the document, which is looked at like a file of its own.
-fn inside(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], depth: u64) fails { records.report.Refusal } {
+fn inside(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], depth: u64, is_placed: bool) fails { records.report.Refusal } {
     if depth == DEEPEST { fail .Unsupported { what: "documents nested too deeply" } }
     let inner = try { embedded(raw, depth + 1)? } catch {
         records.report.Refusal.Unsupported { what } => fail .Unsupported { what: "$what in the part ${e.name}" },
@@ -372,6 +413,7 @@ fn inside(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], 
         other => fail other,
     }
     look.take(inner, e.name)
+    if is_placed || inner.sheets > 1 { look.keep(records.hidden.label(.Embedded), e.name) }
     if inner.records.len() == 0 { w.keep(e, data) } else { w.add(e, inner.clean) }
 }
 

@@ -1,0 +1,593 @@
+/// Content that a file itself marks as hidden, unused or cut away. The report names each place and never what stands there,
+/// and nothing of it is removed.
+///
+/// A mark is a flag, a part or a reference in the format, which ECMA-376 with Microsoft's additions and ISO 32000 define.
+/// Whatever only looks hidden, by its colour, its size, its position or something on top of it, has no mark, and isn't
+/// judged.
+namespace records.hidden
+
+/// The places that the report names. `label` says for each one by which mark it is known.
+@derive(Copy, Eq)
+pub enum Place { Shapes, Sheets, Slides, Rows, Merged, Formulas, Names, Scenarios, Headings, Strings, Pivot, Elsewhere, Types, Earlier, Text, Collapsed, Deleted, Blocks, Notes, Headers, Footnotes, Series, Crops, Embedded, Unused, Fields, Remarks, Layers, Pages, Edges, Pictures, Invisible }
+
+pub fn label(p: Place) -> str {
+    match p {
+        // Word, Excel and PowerPoint
+        // `hidden` on `cNvPr`, `docPr` and `wp:anchor`, in a group too. `visibility:hidden` in VML, and `display:none` in an
+        // SVG. `showObjects` of a workbook. A picture in `hiddenFill`, or behind a page when `displayBackgroundShape` is off.
+        .Shapes => "hidden objects",
+        // `state` of a sheet, and `visibility` of a workbook's window.
+        .Sheets => "hidden sheets",
+        // `show="0"`.
+        .Slides => "hidden slides",
+        // `hidden` on a row or a column in which a cell has a value.
+        .Rows => "hidden rows or columns",
+        // A value in a cell that `mergeCell`, `vMerge` or `hMerge` puts under another one.
+        .Merged => "cells under a merged cell",
+        // `hidden` in the protection of a cell's format, on a protected sheet.
+        .Formulas => "hidden formulas",
+        // `hidden` on `definedName`.
+        .Names => "hidden names",
+        // `inputCells`.
+        .Scenarios => "values of scenarios",
+        // The names of a table's columns with `headerRowCount="0"`, and the label of a row of totals that is off.
+        .Headings => "headings of tables that aren't shown",
+        // An entry of `sharedStrings.xml` to which no cell points.
+        .Strings => "text that no cell uses",
+        // `sharedItems` and records in a pivot table's cache.
+        .Pivot => "copies of data for pivot tables",
+        // The cells in `externalLink`.
+        .Elsewhere => "cells from another workbook",
+        // `rdrichvalue`, `rdarray` and `rdsupportingpropertybag`, when they hold words.
+        .Types => "stored fields of data types and of pictures in cells",
+        // The cells in `revisionLog`.
+        .Earlier => "earlier values of cells",
+        // `vanish` on words, or in their style, their paragraph's or their table's. An equation's `phant` with `show` off.
+        .Text => "hidden text",
+        // `w15:collapsed`.
+        .Collapsed => "text below a collapsed heading",
+        // `del` and `moveFrom`.
+        .Deleted => "deleted text in tracked changes",
+        // `docPart` in the glossary.
+        .Blocks => "building blocks",
+        // A slide's `notesSlide`.
+        .Notes => "speaker notes",
+        // Of the first page without `titlePg` or `differentFirst`, or of even pages without `evenAndOddHeaders` or
+        // `differentOddEven`.
+        .Headers => "headers and footers that no page shows",
+        // A `footnote` or an `endnote` without a reference to it.
+        .Footnotes => "footnotes that no text refers to",
+        // `c15:filtered…`, `hidden` on a `series`, and the cells kept for labels while `showDataLabelsRange` is off.
+        .Series => "chart data that isn't drawn",
+        // `srcRect`, a `fillRect` that reaches over the edge, and VML's `cropleft` and the like.
+        .Crops => "cropped pictures, with the part that was cut away",
+        // An embedded document, and the workbook behind a chart when it has more than one sheet.
+        .Embedded => "whole documents inside the file",
+        // A part that no link leads to, or a slide, a sheet, a chart, a header or a picture whose link no element uses.
+        .Unused => "parts that nothing in the file uses",
+
+        // PDF
+        // The flags `Hidden` and `NoView` on a field, a field on no page, and the value of a field for a password.
+        .Fields => "hidden form fields",
+        // The same flags on any other annotation.
+        .Remarks => "hidden notes and links",
+        // Off in the standard configuration, or drawn only while another one is off.
+        .Layers => "layers that are off",
+        // `Templates` and `AlternatePresentations` in the document's names, and `Hid` on a page.
+        .Pages => "hidden pages",
+        // A `CropBox` inside the `MediaBox`.
+        .Edges => "cropped pages, with the part that was cut away",
+        // A picture or a drawing among a page's resources without a `Do`, and a picture's `Alternates`.
+        .Pictures => "pictures that no page draws",
+        // `3 Tr`.
+        .Invisible => "words that a page holds but doesn't show",
+    }
+}
+
+// Marks that aren't named, because nearly every ordinary file with them hides nothing by them:
+//
+// - A slide's layouts and masters that no slide uses, and `showMasterSp="0"`, which leaves a template's drawings out of a
+//   slide. Every presentation carries its template's.
+// - Placeholder text in Word's building blocks. The page shows it as long as a field is empty.
+// - A cell's note with `visibility:hidden`. A reader sees it by pointing at the cell.
+// - The shape that Excel writes with `hidden="1"` and `a14:compatExt` beside each button. The button's own VML says whether
+//   it is hidden.
+// - `webHidden`, which every table of contents has. The page shows the words.
+// - `vanish` on the end of a paragraph, which holds no words.
+// - The second copy in `mc:Fallback`, which older programs show instead of the first.
+// - Excel's names that start with `_xlnm.` or `_xlchart.`, which filters and charts write by themselves.
+// - The workbook behind a chart when it has one sheet. The chart draws it.
+// - The reading of Japanese words in `rPh`, which Excel writes as they are typed.
+// - A header that only holds a page's number or a word of the format. Word keeps those when the option is turned off.
+// - A crop of less than a thousandth of a side, which Office leaves when it rounds.
+// - Which styles, languages, fields and parts of an equation a program's own menus hide.
+// - A picture cut to a form other than a rectangle, a PDF's clipping paths and masks. They are part of the drawing itself.
+// - `ActualText`, `Alt` and `E` in a PDF, which a screen reader says for the words on the page.
+// - A PDF's closed notes and a list's other choices. A reader sees them with a click.
+
+/// What kind of part an Office file's marks stand in.
+@derive(Copy, Eq)
+enum Kind { Sheet, Story, Library, Strings, Book, Log, Pivot, Elsewhere, Types, Notes, Chart, Table, Drawing, Other }
+
+fn kind_of(kind: str) -> Kind {
+    if kind.contains("worksheet+xml") { return .Sheet }
+    if kind.contains("glossary+xml") { return .Library }
+    if kind.contains("wordprocessingml") { return .Story }
+    if kind.contains("sharedstrings+xml") { return .Strings }
+    if kind.contains("sheet.main+xml") { return .Book }
+    if kind.contains("revisionlog+xml") { return .Log }
+    if kind.contains("pivotcache") { return .Pivot }
+    if kind.contains("externallink+xml") { return .Elsewhere }
+    if kind.contains("rdrichvalue+xml") || kind.contains("rdarray+xml") || kind.contains("rdsupportingpropertybag+xml") { return .Types }
+    if kind.contains("notesslide+xml") { return .Notes }
+    if kind.contains("chart+xml") || kind.contains("chartex+xml") { return .Chart }
+    if kind.contains(".table+xml") { return .Table }
+    if kind == "svg" { return .Drawing }
+    .Other
+}
+
+/// Cells from one corner to the other.
+@derive(Copy)
+struct Area { row: u64, column: u64, last_row: u64, last_column: u64 }
+
+/// What decides about a run of words. `mark` is its own `vanish`: 0 for none, 1 for on and 2 for off.
+@derive(Copy)
+struct Run { mark: u64, is_by_style: bool, is_by_paragraph: bool }
+
+/// What is known about a part up to the tag that is read. The numbers named after an element are its depth, or 0.
+pub struct Watch {
+    name: str, kind: Kind, done: Vec<Place>
+    shape: u64, covered: u64, table: u64, section: u64, deleted: u64
+    runs: Vec<Run>
+    row: u64, column: u64, is_row_hidden: bool, columns: Vec<bool>
+    areas: Vec<Area>, near: Vec<Area>, next: u64, near_row: u64
+    has_hidden_formula: bool, is_hidden_format: bool, is_string: bool
+    is_first_off: bool, is_other_off: bool
+    says: bool, is_quiet: bool, note: str
+}
+
+pub fn Watch.new(name: str, kind: str) -> Watch {
+    Watch {
+        name: name.clone(), kind: kind_of(kind), done: []
+        shape: 0, covered: 0, table: 0, section: 0, deleted: 0
+        runs: []
+        row: 0, column: 0, is_row_hidden: false, columns: []
+        areas: [], near: [], next: 0, near_row: 0
+        has_hidden_formula: false, is_hidden_format: false, is_string: false
+        is_first_off: false, is_other_off: false
+        says: false, is_quiet: false, note: ""
+    }
+}
+
+/// Whether the values of a part's cells are quiet here, so that nothing else has to look at them.
+pub fn Watch.has_cells(w: Watch) -> bool { w.kind == .Sheet || w.kind == .Strings }
+
+/// Whether an element holds one value of a pivot table's copy or of a scenario.
+pub fn Watch.is_told(w: Watch, element: [u8]) -> bool { (w.kind == .Pivot && one_of(element, ["s", "n", "d", "x"])) || (w.kind == .Sheet && is(element, "inputCells")) }
+
+fn Watch.tell(mut w: Watch, mut look: records.report.Look, p: Place) {
+    if w.done.contains(p) { return }
+    w.done.push(p)
+    look.keep(label(p), w.name)
+}
+
+/// A header or a footer that a section names. `kind` is `first` or `even`.
+struct Header { id: str, is_shown: bool }
+
+/// What several parts say together.
+pub struct Across {
+    styles: Vec<str>, is_hidden_from_start: bool, formats: Vec<bool>, has_even: bool, has_background: bool
+    used: Vec<bool>, strings: Vec<bool>
+    list: str, notes: Vec<str>, references: Vec<str>
+    headers: Vec<Header>, first: Vec<str>, says: Vec<str>
+}
+
+pub fn Across.new() -> Across {
+    Across { styles: [], is_hidden_from_start: false, formats: [], has_even: false, has_background: false, used: [], strings: [], list: "", notes: [], references: [], headers: [], first: ["", ""], says: [] }
+}
+
+fn one_of(name: [u8], list: [str]) -> bool {
+    for n in list { if name.len() == n.len() && std.bytes.cmp(name, n) == .Equal { return true } }
+    false
+}
+
+fn is(name: [u8], other: str) -> bool { name.len() == other.len() && std.bytes.cmp(name, other) == .Equal }
+
+fn is_on(value: Option<[u8]>) -> bool { value is .Some(v) && one_of(v, ["1", "true", "on", "t"]) }
+
+/// Word's switches are on when they say nothing else.
+fn is_switched_on(tag: records.xml.Tag) -> bool { !one_of(records.xml.attribute(tag.text, b"val") ?? [], ["0", "false", "off"]) }
+
+/// Whether a value could be worth hiding: a number, or words that programs don't write by themselves.
+fn says(raw: [u8]) -> bool {
+    for c in raw { if c >= '0' && c <= '9' { return true } }
+    !records.known.is_known(records.xml.decoded(raw))
+}
+
+fn number(d: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in d { if c >= '0' && c <= '9' && n < 100_000_000 { n = n * 10 + (c - '0').to_u64() } }
+    n
+}
+
+/// Whether one of the elements around the current one has this name.
+fn is_inside(open: Vec<[u8]>, name: str) -> bool {
+    for o in open { if is(o, name) { return true } }
+    false
+}
+
+// What other parts say about this one
+
+/// Reads the styles and the settings, which decide what the other parts show.
+pub fn Across.learn(mut a: Across, name: str, kind: str, xml: [u8]) {
+    if name.contains("glossary/") { return }
+    if kind.contains("wordprocessingml.styles+xml") { styles(mut a, xml) } else if kind.contains("wordprocessingml.settings+xml") {
+        let at: u64 = 0
+        while records.xml.next(xml, mut at) is .Some(tag) {
+            if is(tag.name, "evenAndOddHeaders") && is_switched_on(tag) { a.has_even = true }
+            if is(tag.name, "displayBackgroundShape") && is_switched_on(tag) { a.has_background = true }
+        }
+    } else if kind.contains("spreadsheetml.styles+xml") { formats(mut a, xml) }
+}
+
+/// A style with its own `vanish`, as in `Run`, and the style that it builds on.
+struct Style { id: str, base: str, mark: u64 }
+
+fn styles(mut a: Across, xml: [u8]) {
+    let all: Vec<Style> = []
+    let open: Vec<[u8]> = []
+    let is_standard = false
+    let standard = ""
+    let at: u64 = 0
+    while records.xml.next(xml, mut at) is .Some(tag) {
+        if tag.shape == .Close {
+            if open.len() > 0 { open.truncate(open.len() - 1) }
+            continue
+        }
+        let parent: [u8] = if open.len() > 0 { open[open.len() - 1] } else { [] }
+        if is(tag.name, "style") {
+            all.push(Style { id: records.xml.whole(records.xml.attribute(tag.text, b"styleId")), base: "", mark: 0 })
+            is_standard = is_on(records.xml.attribute(tag.text, b"default")) && is(records.xml.attribute(tag.text, b"type") ?? [], "paragraph")
+            if is_standard { standard = all[all.len() - 1].id.clone() }
+        } else if all.len() > 0 && is(parent, "style") && is(tag.name, "basedOn") { all[all.len() - 1].base = records.xml.whole(records.xml.attribute(tag.text, b"val")) } else if is(tag.name, "vanish") && is(parent, "rPr") && open.len() > 1 {
+            let around = open[open.len() - 2]
+            if is(around, "style") && all.len() > 0 { all[all.len() - 1].mark = if is_switched_on(tag) { 1 } else { 2 } }
+            if is(around, "rPrDefault") && is_switched_on(tag) { a.is_hidden_from_start = true }
+        }
+        if tag.shape == .Open { open.push(tag.name) }
+    }
+    // A style takes over what the one below it says, and says so only when one of them is hidden at all.
+    let hidden = [s.id.clone() for s in all if s.mark == 1]
+    if hidden.len() == 0 { return }
+    for _ in 0..20 {
+        let more: Vec<str> = []
+        for s in all { if s.mark == 0 && hidden.contains(s.base) && !hidden.contains(s.id) { more.push(s.id.clone()) } }
+        if more.len() == 0 { break }
+        for m in more { hidden.push(m.clone()) }
+    }
+    if hidden.contains(standard) { a.is_hidden_from_start = true }
+    hidden.sort()
+    a.styles = move hidden
+}
+
+fn Across.hides(a: Across, tag: records.xml.Tag) -> bool { a.styles.len() > 0 && a.styles.contains(records.xml.whole(records.xml.attribute(tag.text, b"val"))) }
+
+/// Which of a workbook's formats hide the formula of a cell on a protected sheet.
+fn formats(mut a: Across, xml: [u8]) {
+    let is_list = false
+    let at: u64 = 0
+    while records.xml.next(xml, mut at) is .Some(tag) {
+        if is(tag.name, "cellXfs") { is_list = tag.shape == .Open }
+        if is_list && is(tag.name, "xf") && tag.shape != .Close { a.formats.push(false) }
+        if is_list && is(tag.name, "protection") && a.formats.len() > 0 && is_on(records.xml.attribute(tag.text, b"hidden")) { a.formats[a.formats.len() - 1] = true }
+    }
+}
+
+// Tags
+
+/// Looks at a tag. `open` are the elements around it, and the last one is its own when the tag opens one.
+pub fn tag(mut look: records.report.Look, mut a: Across, mut w: Watch, open: Vec<[u8]>, t: records.xml.Tag) {
+    let depth = open.len()
+    let outer = if t.shape == .Open { depth - 1 } else { depth }
+    match w.kind {
+        .Sheet => {
+            in_sheet(mut look, a, mut w, t)
+            return
+        }
+        .Strings => {
+            if is(t.name, "si") { if t.shape == .Open { w.says = false } else { a.strings.push(false) } }
+            a.list = w.name.clone()
+            return
+        }
+        .Pivot => {
+            // An `x` only counts to a value that stands elsewhere.
+            if w.is_told(t.name) { for name in ["v", "c", "u"] { if records.xml.attribute(t.text, std.bytes.of_str(name)) is .Some(v) && v.len() > 0 && !(is(t.name, "x") && records.known.is_known(v)) { w.tell(mut look, .Pivot) } } }
+            return
+        }
+        .Story => in_story(mut look, mut a, mut w, open, outer, t),
+        .Library => {
+            if is(t.name, "docPart") { w.is_quiet = false }
+            if is(t.name, "type") && is(records.xml.attribute(t.text, b"val") ?? [], "bbPlcHdr") { w.is_quiet = true }
+            if is(t.name, "docPart") { w.says = false }
+        }
+        .Book => in_book(mut look, mut w, t),
+        .Chart => {
+            if records.bytes.starts(t.name, b"filtered") || (is(t.name, "series") && is_on(records.xml.attribute(t.text, b"hidden"))) { w.tell(mut look, .Series) }
+            if is(t.name, "showDataLabelsRange") && is_on(records.xml.attribute(t.text, b"val")) { w.is_quiet = true }
+        }
+        .Table => {
+            if is(t.name, "table") {
+                w.is_first_off = is(records.xml.attribute(t.text, b"headerRowCount") ?? [], "0")
+                w.is_other_off = number(records.xml.attribute(t.text, b"totalsRowCount") ?? []) == 0
+            }
+            if is(t.name, "tableColumn") {
+                let is_heading = w.is_first_off && !records.known.is_known(records.xml.attribute(t.text, b"name") ?? [])
+                if is_heading || (w.is_other_off && !records.known.is_known(records.xml.attribute(t.text, b"totalsRowLabel") ?? [])) { w.tell(mut look, .Headings) }
+            }
+        }
+        .Drawing => {
+            let style = records.xml.decoded(records.xml.attribute(t.text, b"style") ?? [])
+            if is(records.xml.attribute(t.text, b"display") ?? [], "none") || one_of(records.xml.attribute(t.text, b"visibility") ?? [], ["hidden", "collapse"]) || has_style(style, "display", "none") || has_style(style, "visibility", "hidden") { w.tell(mut look, .Shapes) }
+        }
+        _ => if is(t.name, "sld") && one_of(records.xml.attribute(t.text, b"show") ?? [], ["0", "false"]) { w.tell(mut look, .Slides) },
+    }
+    // Drawings, which stand in most kinds of part.
+    if one_of(t.name, ["cNvPr", "docPr", "anchor"]) && is_on(records.xml.attribute(t.text, b"hidden")) {
+        // Beside a button, only what follows says that this isn't the button itself.
+        if t.shape == .Open && !is(t.name, "anchor") { if w.shape == 0 { w.shape = depth } } else { w.tell(mut look, .Shapes) }
+    } else if t.shape == .Open && w.shape == 0 && one_of(t.name, ["shape", "rect", "roundrect", "oval", "line", "polyline", "curve", "arc", "image", "group"]) && has_style(records.xml.decoded(records.xml.attribute(t.text, b"style") ?? []), "visibility", "hidden") { w.shape = depth } else if is(t.name, "compatExt") || (is(t.name, "ClientData") && is(records.xml.attribute(t.text, b"ObjectType") ?? [], "Note")) { w.shape = 0 } else if is(t.name, "srcRect") {
+        for side in ["l", "t", "r", "b"] { if part_of(records.xml.attribute(t.text, std.bytes.of_str(side)) ?? [], 100_000) > 100 { w.tell(mut look, .Crops) } }
+    } else if is(t.name, "fillRect") {
+        for side in ["l", "t", "r", "b"] {
+            let v = records.xml.attribute(t.text, std.bytes.of_str(side)) ?? []
+            if records.bytes.starts(v, b"-") && part_of(v[1..], 100_000) > 100 { w.tell(mut look, .Crops) }
+        }
+    } else if one_of(t.name, ["imagedata", "image"]) {
+        for side in ["cropleft", "croptop", "cropright", "cropbottom"] { if part_of(records.xml.attribute(t.text, std.bytes.of_str(side)) ?? [], 1) > 100 { w.tell(mut look, .Crops) } }
+    } else if is(t.name, "blip") && is_inside(open, "hiddenFill") { w.tell(mut look, .Shapes) } else if is(t.name, "tc") && (is_on(records.xml.attribute(t.text, b"hMerge")) || is_on(records.xml.attribute(t.text, b"vMerge"))) && t.shape == .Open && w.covered == 0 { w.covered = depth }
+}
+
+/// A side of a picture's crop in hundred-thousandths. Office writes 25000 or 25%, and VML 16384f or .25. `whole` is what a
+/// number without a sign counts to.
+fn part_of(d: [u8], whole: u64) -> u64 {
+    if d.len() == 0 || d[0] == '-' { return 0 }
+    let n: u64 = 0
+    let below: u64 = 1
+    let is_below = false
+    for c in d {
+        if c == '.' { is_below = true }
+        if c < '0' || c > '9' || n > 100_000_000 || below > 100_000 { continue }
+        n = n * 10 + (c - '0').to_u64()
+        if is_below { below *= 10 }
+    }
+    let last = d[d.len() - 1]
+    let full = if last == '%' { 100 } else if last == 'f' { 65_536 } else { whole }
+    n * 100_000 / (below * full)
+}
+
+/// Whether a style in the manner of CSS gives a property this value.
+fn has_style(style: [u8], property: str, value: str) -> bool {
+    let plain = [c for c in style if c != ' ']
+    records.bytes.holds(plain, "$property:$value")
+}
+
+fn in_book(mut look: records.report.Look, mut w: Watch, t: records.xml.Tag) {
+    if is(t.name, "sheet") && one_of(records.xml.attribute(t.text, b"state") ?? [], ["hidden", "veryHidden"]) { look.keep(label(.Sheets), records.xml.plain(records.xml.attribute(t.text, b"name") ?? [])) }
+    if is(t.name, "workbookView") && one_of(records.xml.attribute(t.text, b"visibility") ?? [], ["hidden", "veryHidden"]) { look.keep(label(.Sheets), "the workbook's window") }
+    if is(t.name, "workbookPr") && one_of(records.xml.attribute(t.text, b"showObjects") ?? [], ["none", "placeholders"]) { w.tell(mut look, .Shapes) }
+    if is(t.name, "definedName") && is_on(records.xml.attribute(t.text, b"hidden")) {
+        let name = records.xml.attribute(t.text, b"name") ?? []
+        if !records.bytes.starts(name, b"_xlnm.") && !records.bytes.starts(name, b"_xlchart.") { look.keep(label(.Names), records.xml.plain(name)) }
+    }
+}
+
+// Word
+
+fn in_story(mut look: records.report.Look, mut a: Across, mut w: Watch, open: Vec<[u8]>, outer: u64, t: records.xml.Tag) {
+    let parent: [u8] = if outer > 0 { open[outer - 1] } else { [] }
+    let around: [u8] = if outer > 1 { open[outer - 2] } else { [] }
+    let is_open = t.shape == .Open
+    let last = w.runs.len()
+    if is(t.name, "p") { if is_open { w.runs.push(Run { mark: 0, is_by_style: false, is_by_paragraph: a.is_hidden_from_start }) } } else if is(t.name, "r") {
+        if last > 0 {
+            w.runs[last - 1].mark = 0
+            w.runs[last - 1].is_by_style = false
+        }
+    } else if is(parent, "rPr") && is(around, "r") && last > 0 {
+        if is(t.name, "vanish") { w.runs[last - 1].mark = if is_switched_on(t) { 1 } else { 2 } }
+        if is(t.name, "rStyle") { w.runs[last - 1].is_by_style = a.hides(t) }
+    } else if is(parent, "pPr") && is(around, "p") && last > 0 {
+        if is(t.name, "pStyle") { w.runs[last - 1].is_by_paragraph = a.hides(t) }
+        if is(t.name, "collapsed") && is_switched_on(t) { w.tell(mut look, .Collapsed) }
+    } else if is(t.name, "tblStyle") { if w.table == 0 && a.hides(t) { w.table = outer - 1 } } else if is_open && one_of(t.name, ["del", "moveFrom"]) { w.deleted += 1 } else if is(parent, "tcPr") {
+        // The first cell says `restart`, and those below it nothing or `continue`.
+        if one_of(t.name, ["vMerge", "hMerge"]) && one_of(records.xml.attribute(t.text, b"val") ?? [], ["", "continue"]) && w.covered == 0 { w.covered = outer - 1 }
+    } else if is(parent, "phantPr") && is(t.name, "show") { if !is_switched_on(t) { w.tell(mut look, .Text) } } else if is(t.name, "sectPr") { if is_open && !is(parent, "sectPrChange") {
+            w.section = outer + 1
+            w.is_quiet = false
+        } } else if w.section > 0 && outer == w.section {
+        if is(t.name, "titlePg") && is_switched_on(t) { w.is_quiet = true }
+        if one_of(t.name, ["headerReference", "footerReference"]) {
+            let id = records.xml.whole(records.xml.attribute(t.text, b"id"))
+            let kind = records.xml.attribute(t.text, b"type") ?? []
+            // A section without a first page's header of its own takes the one before.
+            if is(kind, "first") { a.first[if is(t.name, "headerReference") { 0u64 } else { 1u64 }] = id.clone() }
+            if is(kind, "first") || (is(kind, "even") && !a.has_even) { a.headers.push(Header { id: move id, is_shown: false }) }
+        }
+    } else if one_of(t.name, ["footnoteReference", "endnoteReference"]) { a.references.push("${records.bytes.text(t.name[..t.name.len() - 9])} ${records.xml.whole(records.xml.attribute(t.text, b"id"))}") } else if is_open && one_of(t.name, ["footnote", "endnote"]) {
+        w.says = false
+        // The lines between the text and its notes have a type.
+        w.note = if one_of(records.xml.attribute(t.text, b"type") ?? [], ["", "normal"]) { "${records.bytes.text(t.name)} ${records.xml.whole(records.xml.attribute(t.text, b"id"))}" } else { "" }
+    } else if one_of(t.name, ["drawing", "pict", "object"]) && w.is_hidden_run() { w.tell(mut look, .Text) } else if is(t.name, "fill") && records.xml.attribute(t.text, b"id").is_some() && !a.has_background && is_inside(open, "background") { w.tell(mut look, .Shapes) } else if one_of(t.name, ["blip", "imagedata"]) { a.header_says(w.name) }
+}
+
+/// Notes that a header or a footer holds more than a page's number.
+fn Across.header_says(mut a: Across, name: str) {
+    // Parts come one after the other, so the last name is the only one that can repeat.
+    let is_new = a.says.len() == 0 || a.says[a.says.len() - 1] != name
+    if is_new && (name.contains("header") || name.contains("footer")) { a.says.push(name.clone()) }
+}
+
+fn Watch.is_hidden_run(w: Watch) -> bool {
+    if w.runs.len() == 0 { return false }
+    let run = w.runs[w.runs.len() - 1]
+    run.mark == 1 || (run.mark == 0 && (run.is_by_style || run.is_by_paragraph || w.table > 0))
+}
+
+// Excel's sheets
+
+/// The last column that a sheet has.
+const COLUMNS: u64 = 16_384
+
+fn in_sheet(mut look: records.report.Look, a: Across, mut w: Watch, t: records.xml.Tag) {
+    if is(t.name, "c") {
+        w.column += 1
+        w.is_string = false
+        w.is_hidden_format = false
+        let at: u64 = 0
+        while records.xml.next_attribute(t.text, mut at) is .Some(v) {
+            if v.name.len() != 1 { continue }
+            if v.name[0] == 'r' { w.column = column(v.value) } else if v.name[0] == 't' { w.is_string = is(v.value, "s") } else if v.name[0] == 's' {
+                let format = number(v.value)
+                w.is_hidden_format = format < a.formats.len() && a.formats[format]
+            }
+        }
+    } else if is(t.name, "row") {
+        let r = records.xml.attribute(t.text, b"r")
+        w.row = if r is .Some(n) { number(n) } else { w.row + 1 }
+        w.column = 0
+        w.is_row_hidden = is_on(records.xml.attribute(t.text, b"hidden"))
+    } else if is(t.name, "col") {
+        if !is_on(records.xml.attribute(t.text, b"hidden")) { return }
+        if w.columns.len() == 0 { w.columns = std.Vec.filled<bool>(COLUMNS + 1, false) }
+        let last = number(records.xml.attribute(t.text, b"max") ?? [])
+        for i in number(records.xml.attribute(t.text, b"min") ?? [])..=(if last > COLUMNS { COLUMNS } else { last }) { w.columns[i] = true }
+    } else if is(t.name, "inputCells") { w.tell(mut look, .Scenarios) } else if is(t.name, "sheetProtection") { if w.has_hidden_formula && is_on(records.xml.attribute(t.text, b"sheet")) { w.tell(mut look, .Formulas) } } else if is(t.name, "headerFooter") {
+        w.is_first_off = !is_on(records.xml.attribute(t.text, b"differentFirst"))
+        w.is_other_off = !is_on(records.xml.attribute(t.text, b"differentOddEven"))
+    }
+}
+
+/// The column of a cell such as `AB12`.
+fn column(d: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in d { if c >= 'A' && c <= 'Z' && n < COLUMNS { n = n * 26 + (c - 'A').to_u64() + 1 } }
+    n
+}
+
+/// The areas of a sheet's merged cells, which stand behind its cells.
+pub fn Watch.prepare(mut w: Watch, xml: [u8]) {
+    if w.kind != .Sheet { return }
+    let .Some(from) = records.bytes.find(xml, 0, b"mergeCell ") else { return }
+    let at = from - 1
+    while at > 0 && xml[at] != '<' { at -= 1 }
+    while records.xml.next(xml, mut at) is .Some(tag) {
+        if tag.shape == .Close { continue }
+        if !is(tag.name, "mergeCell") { break }
+        let ref = records.xml.attribute(tag.text, b"ref") ?? []
+        let colon = std.bytes.find_byte(ref, 0, ref.len(), ':')
+        if colon < ref.len() { w.areas.push(Area { row: number(ref[..colon]), column: column(ref[..colon]), last_row: number(ref[colon + 1..]), last_column: column(ref[colon + 1..]) }) }
+    }
+    w.areas.sort_by_key { a => a.row }
+}
+
+/// Whether the current cell lies under another one. Rows come in order, so only the areas around the current row matter.
+fn Watch.is_covered(mut w: Watch) -> bool {
+    if w.areas.len() == 0 { return false }
+    if w.row != w.near_row {
+        let row = w.row
+        w.near = [a for a in w.near if a.last_row >= row]
+        while w.next < w.areas.len() && w.areas[w.next].row <= row {
+            if w.areas[w.next].last_row >= row { w.near.push(w.areas[w.next]) }
+            w.next += 1
+        }
+        w.near_row = row
+    }
+    // No sheet that somebody made has so many beside each other.
+    if w.near.len() > 1000 { return true }
+    for a in w.near { if w.column >= a.column && w.column <= a.last_column && !(w.row == a.row && w.column == a.column) { return true } }
+    false
+}
+
+// Text
+
+/// Looks at the text right inside an element. The caller drops empty ones.
+pub fn text(mut look: records.report.Look, mut a: Across, mut w: Watch, open: Vec<[u8]>, raw: [u8]) {
+    let element = open[open.len() - 1]
+    match w.kind {
+        .Sheet => {
+            if one_of(element, ["v", "f", "t"]) {
+                if w.is_string && element[0] == 'v' {
+                    let n = number(raw)
+                    // No workbook has more strings than this, and a longer list would only cost memory.
+                    if n < 16_000_000 {
+                        while a.used.len() <= n { a.used.push(false) }
+                        a.used[n] = true
+                    }
+                }
+                if w.is_row_hidden || (w.column < w.columns.len() && w.columns[w.column]) { w.tell(mut look, .Rows) }
+                if !w.done.contains(.Merged) && w.is_covered() { w.tell(mut look, .Merged) }
+                if element[0] == 'f' && w.is_hidden_format { w.has_hidden_formula = true }
+            } else if (w.is_first_off && one_of(element, ["firstHeader", "firstFooter"]) || w.is_other_off && one_of(element, ["evenHeader", "evenFooter"])) && !records.known.is_known(records.xml.decoded(raw)) { w.tell(mut look, .Headers) }
+        }
+        .Strings => if !is_inside(open, "rPh") { w.says = true },
+        .Log => if one_of(element, ["v", "f", "t"]) { w.tell(mut look, .Earlier) },
+        .Elsewhere => if is(element, "v") { w.tell(mut look, .Elsewhere) },
+        .Types => if is(element, "v") && !records.known.is_known(records.xml.decoded(raw)) { w.tell(mut look, .Types) },
+        .Notes => if is(element, "t") && !is_inside(open, "fld") && says(raw) { w.tell(mut look, .Notes) },
+        .Chart => if is(element, "v") && is_inside(open, "dlblRangeCache") { w.says = true },
+        .Library => if is(element, "t") { w.says = true },
+        .Story => {
+            if is(element, "delText") || (is(element, "t") && w.deleted > 0) {
+                w.tell(mut look, .Deleted)
+                return
+            }
+            if !is(element, "t") { return }
+            w.says = true
+            if w.is_hidden_run() && says(raw) { w.tell(mut look, .Text) }
+            if w.covered > 0 { w.tell(mut look, .Merged) }
+            if !records.known.is_known(records.xml.decoded(raw)) { a.header_says(w.name) }
+        }
+        _ => if is(element, "t") && w.covered > 0 { w.tell(mut look, .Merged) },
+    }
+}
+
+/// Looks at an element's end. `depth` counts the element itself.
+pub fn close(mut look: records.report.Look, mut a: Across, mut w: Watch, name: [u8], depth: u64) {
+    if w.kind == .Strings { if is(name, "si") { a.strings.push(w.says) } }
+    if w.has_cells() || w.kind == .Pivot { return }
+    if w.kind == .Library && is(name, "docPart") && w.says && !w.is_quiet { w.tell(mut look, .Blocks) }
+    if depth == w.shape {
+        w.shape = 0
+        w.tell(mut look, .Shapes)
+    }
+    if depth == w.covered { w.covered = 0 }
+    if w.kind != .Story { return }
+    if depth == w.table { w.table = 0 }
+    if is(name, "p") && w.runs.len() > 0 { w.runs.truncate(w.runs.len() - 1) }
+    if one_of(name, ["del", "moveFrom"]) && w.deleted > 0 { w.deleted -= 1 }
+    if one_of(name, ["footnote", "endnote"]) && w.says && w.note != "" { a.notes.push(w.note.clone()) }
+    if depth == w.section {
+        w.section = 0
+        if w.is_quiet { for id in a.first { a.headers.push(Header { id: id.clone(), is_shown: true }) } }
+    }
+}
+
+/// Looks at what only the whole part tells.
+pub fn end(mut look: records.report.Look, mut w: Watch) { if w.kind == .Chart && w.says && !w.is_quiet { w.tell(mut look, .Series) } }
+
+/// Looks at what only the whole file tells. `target` gives the part to which a link of the document leads.
+pub fn Across.finish(mut a: Across, mut look: records.report.Look, target: (str) -> str) {
+    let unused: u64 = 0
+    for i in 0..a.strings.len() { if a.strings[i] && !(i < a.used.len() && a.used[i]) { unused += 1 } }
+    if unused > 0 { look.keep(label(.Strings), "$unused of ${a.strings.len()} in ${a.list}") }
+    a.references.sort()
+    a.says.sort()
+    for n in a.notes { if !records.office.has(a.references, n) { look.keep(label(.Footnotes), n) } }
+    let shown = [target(h.id) for h in a.headers if h.is_shown]
+    shown.sort()
+    for h in a.headers {
+        let name = target(h.id)
+        if !h.is_shown && !records.office.has(shown, name) && records.office.has(a.says, name) { look.keep(label(.Headers), name) }
+    }
+}

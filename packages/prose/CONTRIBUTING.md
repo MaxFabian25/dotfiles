@@ -139,8 +139,14 @@ Keep these promises when you add a format or a record:
 - `no records` is only printed when it is true. A place that can hold free text is content that a
   reader sees, or its value goes, or the report names the value under `stays`. A value that the module
   doesn't know is named, too. A file that it can't read in full is refused with the reason.
-- `tests/hidden-records-planted.test.ts` plants a name, a path, and a day in every such place, reads
-  the cleaned file without the module, and fails when one is still there and the report is silent.
+- Content that the file itself marks as hidden, unused, or cut away stays, and the report names its
+  place and never its words. The table in `records/src/hidden.blood` lists each mark, and the marks
+  that ordinary files have without hiding anything, with the reason. Content that only looks hidden,
+  by its colour, its size, its position, or something on top of it, isn't judged.
+- `tests/hidden-records-planted.test.ts` plants a name, a path, and a day in every place for free
+  text, reads the cleaned file without the module, and fails when one is still there and the report is
+  silent. It also plants a text behind every mark of hidden content, and fails when the report leaves
+  out the place, quotes the text, or names the place without the mark.
 - Another program agrees. `exiftool`, `c2patool`, and `qpdf --check` see the record before, and
   neither a record nor a new fault after.
 - Damaged input does no harm. Run `bun packages/prose/records/scripts/fuzz.ts --seconds 30 FILE` on a

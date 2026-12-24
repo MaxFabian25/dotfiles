@@ -15,7 +15,8 @@ pub struct Kept { what: str, value: str }
 /// Every different value of one kind of thing that stays. `shown` is how many of them the report writes out.
 struct Group { what: str, values: Vec<str>, is_more: bool, shown: u64 }
 
-pub struct Look { format: str, records: Vec<Record>, groups: Vec<Group>, days: Vec<str>, clean: std.bytes.Bytes }
+/// `sheets` counts those of a workbook.
+pub struct Look { format: str, records: Vec<Record>, groups: Vec<Group>, days: Vec<str>, clean: std.bytes.Bytes, sheets: u64 }
 
 /// Why a file is left alone.
 pub enum Refusal {
@@ -53,7 +54,7 @@ pub fn Refusal.message(r: Refusal) -> str {
 }
 
 pub fn Look.new(format: str, size: u64) -> Look {
-    Look { format: format.clone(), records: [], groups: [], days: [], clean: std.bytes.Bytes.with_capacity(size) }
+    Look { format: format.clone(), records: [], groups: [], days: [], clean: std.bytes.Bytes.with_capacity(size), sheets: 0 }
 }
 
 pub fn Look.found(mut look: Look, kind: str, place: str, bytes: u64, move fields: Vec<Field>) {
@@ -106,10 +107,13 @@ pub fn Look.blocked(look: Look, what: str) -> Refusal {
     if list.len() == 0 { .Unsupported { what: what.clone() } } else { .Blocked { what: what.clone(), left: std.text.join(list, ", ") } }
 }
 
+/// It matters for the size of a printed photo. Inside a document the document says how large a picture is.
+pub const DENSITY: str = "pixel density"
+
 /// Takes over what a file inside the file holds.
 pub fn Look.take(mut look: Look, inner: Look, name: str) {
     for r in inner.records { look.found(r.kind, "$name, ${r.place}", r.bytes, r.fields.clone()) }
-    for k in inner.kept() { look.keep("${k.what} in $name", k.value) }
+    for k in inner.kept() { if k.what != DENSITY { look.keep("${k.what} in $name", k.value) } }
 }
 
 pub fn add(mut fields: Vec<Field>, name: str, value: str) {
