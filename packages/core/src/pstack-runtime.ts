@@ -20,8 +20,8 @@ export type EffortLevel = (typeof EFFORT_ORDER)[number];
 
 export const CLAUDE_ALIASES = new Set(["opus", "sonnet", "haiku", "fable"]);
 export const OPENCODE_CLAUDE_MODELS: Readonly<Record<string, string>> = {
-  opus: "claude-opus-5-5",
-  sonnet: "claude-sonnet-5-5",
+  opus: "claude-opus-5-6",
+  sonnet: "claude-sonnet-5-6",
   haiku: "claude-haiku-5-5",
   fable: "claude-fable-5-2",
 };
