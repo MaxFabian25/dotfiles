@@ -58,6 +58,52 @@ export function isGone(target: string): boolean {
   }
 }
 
+/** The step for a read that failed because this account has no right to a path, or because a link on the way there leads
+ * to itself. Null for any other failure. */
+export function barredStep(error: unknown, folder?: string): string | null {
+  const at = isPlainRecord(error) ? error["path"] : undefined;
+  const target = typeof at === "string" ? at : folder;
+  if (target === undefined) return null;
+  const way = [target];
+  let place = path.resolve(target);
+  while (path.dirname(place) !== place) {
+    way.unshift((place = path.dirname(place)));
+  }
+  const loop = way.find(leadsToItself);
+  if (loop !== undefined) return STEPS.moveAside(loop);
+  const closed = closedPlace(target, way.slice(0, -1));
+  return closed === null ? null : STEPS.allowAccess(closed);
+}
+
+function leadsToItself(place: string): boolean {
+  try {
+    fs.statSync(place);
+    return false;
+  } catch (error) {
+    return errorCode(error) === "ELOOP";
+  }
+}
+
+function closedPlace(
+  target: string,
+  above: ReadonlyArray<string>,
+): string | null {
+  const allows = (place: string, mode: number) => {
+    try {
+      fs.accessSync(place, mode);
+      return true;
+    } catch (error) {
+      return !["EACCES", "EPERM"].includes(errorCode(error));
+    }
+  };
+  const { X_OK, R_OK } = fs.constants;
+  const closed = above.find(
+    // A plain file in the place of a folder has no such right either, and is no matter of rights.
+    (folder) => !allows(folder, X_OK) && fs.statSync(folder).isDirectory(),
+  );
+  return closed ?? (allows(target, R_OK) ? null : target);
+}
+
 export function readUtf8Strict(filePath: string): string {
   const buf = fs.readFileSync(filePath);
   return new TextDecoder("utf-8", { fatal: true }).decode(buf);
@@ -566,13 +612,14 @@ export const observeTrees = Effect.fn("observeTrees")(function* (
       ),
       Effect.catch((error) =>
         Effect.sync(() => {
+          const barred = barredStep(error, rootDir);
           const isFile =
+            barred === null &&
             fs.statSync(rootDir, { throwIfNoEntry: false })?.isFile() === true;
+          const step = isFile ? STEPS.moveAside(rootDir) : barred;
           observer.unread(
             rootDir,
-            isFile
-              ? withStep(errorMessage(error), STEPS.moveAside(rootDir))
-              : error,
+            step === null ? error : withStep(errorMessage(error), step),
             ["tree"],
             [plugin],
           );

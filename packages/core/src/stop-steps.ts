@@ -36,6 +36,8 @@ export const STEPS = {
     `${WHOSE} move ${receipt} into a backup folder elsewhere and ${setKeys(file, keys)}, ${AGAIN}`,
   makeFolder: (folder: string) => `make the folder ${folder}, ${AGAIN}`,
   setupFolder: (folder: string) => `name ${folder} instead`,
+  allowAccess: (place: string) =>
+    `give this account the right to read and change ${place} and everything in it, ${AGAIN}`,
   fixNamed: () => `fix the file or setting that this names, ${AGAIN}`,
   newerRelease: () =>
     "the release is at fault, not this machine: pull again once a newer release has fixed it",

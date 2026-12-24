@@ -37,6 +37,7 @@ import {
   namedFor,
   pinsEqual,
   unknownCovers,
+  upstreamVersion,
 } from "./host-state.ts";
 import type {
   DeviceRoots,
@@ -61,6 +62,7 @@ import {
   isFile,
   isLinked,
   isMissing,
+  isOldPluginLink,
   physical,
   pythonErrorText,
   readFieldsImage,
@@ -70,9 +72,9 @@ import {
   unownedEntry,
 } from "./installed-image.ts";
 import type { FieldSyntax, Image } from "./installed-image.ts";
-import { isGone } from "./host-observation.ts";
+import { barredStep, isGone } from "./host-observation.ts";
 import { stringifyJson } from "./json-io.ts";
-import { STEPS, stopText } from "./stop-steps.ts";
+import { STEPS, stopText, withStep } from "./stop-steps.ts";
 import type { KeyValue } from "./stop-steps.ts";
 import { planProjection } from "./projection-harness.ts";
 import type { ProjectionPlan } from "./projection-harness.ts";
@@ -354,21 +356,69 @@ export class AcceptedInstallations {
       : STEPS.setBack(current, keys);
   }
 
-  /** The step after which a sync installs an artifact as if for the first time, because its receipt is of no use. Only
-   * for a stopped replacement does the content move too, since a sync takes over what it can account for. */
-  startOver(artifact: Artifact, isStopped = false): string {
+  /** The stop for a receipt that is of no use. After its step a sync installs the artifact as if for the first time, so
+   * the step also names what that sync would refuse to replace. */
+  startOver(
+    artifact: Artifact,
+    problem: string,
+  ): { readonly problem: string; readonly step: string } {
     const receipt = this.receiptPath(artifact.identity);
-    const { current } = artifact;
     if (artifact.fields !== null) {
       const keys = this.differingKeys(artifact, null);
-      return keys.length === 0
-        ? STEPS.moveAside(receipt)
-        : STEPS.startOver(receipt, current, keys);
+      return {
+        problem,
+        step:
+          keys.length === 0
+            ? STEPS.moveAside(receipt)
+            : STEPS.startOver(receipt, artifact.current, keys),
+      };
     }
-    return STEPS.moveAside(
-      receipt,
-      ...(isStopped && !isGone(current) ? [current] : []),
-    );
+    const refused = this.refusedWithoutReceipt(artifact);
+    if (refused.length === 0) {
+      return { problem, step: STEPS.moveAside(receipt) };
+    }
+    const kept =
+      artifact.kind === "plugin"
+        ? ", from which a running Codex session can still read its skills"
+        : "";
+    return {
+      problem: `${problem}, and without a receipt nothing accounts for ${refused.join(" and ")}${kept}`,
+      step:
+        artifact.kind === "directory"
+          ? STEPS.moveBuild(receipt, ...refused)
+          : STEPS.moveAside(receipt, ...refused),
+    };
+  }
+
+  /** What a sync refuses to replace once the receipt of an artifact is gone, by the sync's own checks. What only a build
+   * can tell is left out: it may well stay, and when it can't, the next stop names it. */
+  private refusedWithoutReceipt(artifact: Artifact): ReadonlyArray<string> {
+    const { current, destination } = artifact;
+    try {
+      if (artifact.kind === "plugin" && artifact.key?.host === "codex") {
+        // As verifiedVersions of accepted-apply.ts: only the loaded folder and the one to write may hold the release.
+        const folder = path.dirname(destination);
+        const mayBeRelease = (place: string) =>
+          (samePath(place, current) || samePath(place, destination)) &&
+          upstreamVersion(path.basename(place)) === path.basename(destination);
+        if (isGone(folder)) return [];
+        return fs
+          .readdirSync(folder)
+          .sort()
+          .map((name) => path.join(folder, name))
+          .filter((place) => !isOldPluginLink(place) && !mayBeRelease(place));
+      }
+      if (artifact.kind === "directory") {
+        const isRefused = (place: string) =>
+          !isGone(place) &&
+          this.roots.treeDigestSync(place) !== digestOf(artifact.expected);
+        return [...new Set([current, destination])].filter(isRefused);
+      }
+      this.assessWith(artifact, null);
+      return [];
+    } catch (error) {
+      return error instanceof ConcurrentEditError ? [current] : [];
+    }
   }
 
   /** The managed keys that don't hold what the receipt recorded, or without one what the release sets, each with that
@@ -420,7 +470,10 @@ export class AcceptedInstallations {
     return identity.endsWith(current) ? identity : `${identity} at ${current}`;
   }
 
-  unknownPartial(artifact: Artifact): ConcurrentEditError {
+  unknownPartial(
+    artifact: Artifact,
+    pending: PendingRecord,
+  ): ConcurrentEditError {
     const folder = path.dirname(artifact.destination);
     if (physicalParent(folder) === null) {
       const at = nearest(folder);
@@ -437,10 +490,17 @@ export class AcceptedInstallations {
               ),
       });
     }
-    return new ConcurrentEditError({
-      problem: `Unknown partial installation preserved: ${this.named(artifact)}, which no longer fits the unfinished replacement in ${this.receiptPath(artifact.identity)}`,
-      step: this.startOver(artifact, true),
-    });
+    const problem = `Unknown partial installation preserved: ${this.named(artifact)}, which no longer fits the unfinished replacement in ${this.receiptPath(artifact.identity)}`;
+    // Once its place is empty, the next sync goes on from the receipt, unless the rest of the replacement doesn't fit.
+    const goesOn =
+      artifact.fields === null &&
+      !isGone(artifact.destination) &&
+      this.stopped(artifact, pending, ABSENT) !== null;
+    return new ConcurrentEditError(
+      goesOn
+        ? { problem, step: STEPS.moveAside(artifact.destination) }
+        : this.startOver(artifact, problem),
+    );
   }
 
   // A plugin's accepted record, or null when it has none or a replacement is pending.
@@ -456,23 +516,25 @@ export class AcceptedInstallations {
     artifact: Artifact | null,
   ): Receipt | null {
     const file = this.receiptPath(identity);
-    if (!exists(file)) {
-      if (identity.startsWith("rules:")) {
-        this.refuseRetargetedRules(artifact?.aliases ?? []);
+    const text = readReceiptText(file);
+    if (text === null) {
+      if (artifact !== null && identity.startsWith("rules:")) {
+        this.refuseRetargetedRules(artifact);
       }
       return null;
     }
-    const unreadable = (problem: string) =>
-      new ReadError({
-        problem: `${problem}: ${file}`,
-        step:
-          artifact === null ? STEPS.moveAside(file) : this.startOver(artifact),
-      });
+    const unreadable = (what: string) => {
+      const problem = `${what}: ${file}`;
+      return new ReadError(
+        artifact === null
+          ? { problem, step: STEPS.moveAside(file) }
+          : this.startOver(artifact, problem),
+      );
+    };
     let value: unknown;
     try {
-      value = decodeJson(fs.readFileSync(file, "utf8"));
+      value = decodeJson(text);
     } catch (error) {
-      if (errorCode(error) !== "") throw error;
       throw unreadable(
         `Accepted installation receipt that is not JSON (${errorMessage(error)})`,
       );
@@ -535,12 +597,13 @@ export class AcceptedInstallations {
           throw unreadable("Malformed path binding");
         }
         if (!same(binding, bindings([bound])[0])) {
-          throw new ConcurrentEditError({
-            problem: `Accepted path binding changed: ${identity}: ${bound} no longer resolves as ${file} records it`,
-            step: STEPS.moveAside(
-              ...reboundBy(binding, bound, file, artifact?.kind ?? null),
-            ),
-          });
+          const link = newLink(binding, bound, artifact?.kind ?? null);
+          const problem = `Accepted path binding changed: ${identity}: ${bound} no longer resolves as ${file} records it`;
+          throw new ConcurrentEditError(
+            link === null && artifact !== null
+              ? this.startOver(artifact, problem)
+              : { problem, step: STEPS.moveAside(link ?? file) },
+          );
         }
       }
     }
@@ -549,11 +612,11 @@ export class AcceptedInstallations {
 
   // A rules artifact without a receipt of its own may still be named by another rules receipt, through a
   // shared link; a retargeted link there is someone else's edit.
-  private refuseRetargetedRules(aliases: ReadonlyArray<string>): void {
+  private refuseRetargetedRules(artifact: Artifact): void {
     if (!fs.existsSync(this.directory)) {
       return;
     }
-    const names = new Set(aliases);
+    const names = new Set(artifact.aliases);
     for (const name of fs.readdirSync(this.directory).sort()) {
       if (!name.endsWith(".json")) {
         continue;
@@ -586,9 +649,15 @@ export class AcceptedInstallations {
           names.has(bound) &&
           !same(binding, bindings([bound])[0])
         ) {
+          const paths =
+            newLink(binding, bound, artifact.kind) !== null
+              ? [bound]
+              : this.refusedWithoutReceipt(artifact).length > 0
+                ? [file, bound]
+                : [file];
           throw new ConcurrentEditError({
             problem: `Shared rules link was retargeted: ${bound} no longer resolves as ${file} records it`,
-            step: STEPS.moveAside(file, bound),
+            step: STEPS.moveAside(...paths),
           });
         }
       }
@@ -1067,7 +1136,7 @@ export class AcceptedInstallations {
   knownPending(artifact: Artifact, pending: PendingRecord): Image {
     const bound = resolvePendingWork(artifact.destination, pending);
     if (bound === null) {
-      throw this.unknownPartial(artifact);
+      throw this.unknownPartial(artifact, pending);
     }
     let actual = this.readAsRecorded(artifact, pending, bound.destination);
     let displacedKnown = false;
@@ -1088,19 +1157,24 @@ export class AcceptedInstallations {
       !same(actual, pending.target.image) &&
       !same(actual, pending.before)
     ) {
-      throw this.unknownPartial(artifact);
+      throw this.unknownPartial(artifact, pending);
     }
     return actual;
   }
 
-  stopped(artifact: Artifact, pending: PendingRecord): Stop | null {
+  /** Where the replacement stopped, or null when what is there doesn't fit it. */
+  stopped(
+    artifact: Artifact,
+    pending: PendingRecord,
+    held?: Image,
+  ): Stop | null {
     const bound = resolvePendingWork(artifact.destination, pending);
     if (bound === null) {
       return null;
     }
     const target = bound.destination;
     const displaced = bound.displaced;
-    const actual = this.readAsRecorded(artifact, pending, target);
+    const actual = held ?? this.readAsRecorded(artifact, pending, target);
     if (same(actual, pending.target.image)) {
       return "swapped";
     }
@@ -1588,14 +1662,17 @@ export class AcceptedInstallations {
 
   // What the plan reports for one artifact: null when it is in step.
   assess(candidate: Artifact): Assessment {
-    const retiring = candidate.kind === "retired-file";
-    if (retiring && isLinked(candidate.destination)) {
+    if (candidate.kind === "retired-file" && isLinked(candidate.destination)) {
       return NONE;
     }
     const { artifact, receipt } = this.resolveArtifact(candidate);
+    return this.assessWith(artifact, receipt);
+  }
+
+  private assessWith(artifact: Artifact, receipt: Receipt | null): Assessment {
     const pending = receipt?.pending ?? null;
     const accepted = receipt?.accepted ?? null;
-    if (retiring) {
+    if (artifact.kind === "retired-file") {
       const record = pending?.target ?? accepted;
       if (
         record === null ||
@@ -1613,10 +1690,12 @@ export class AcceptedInstallations {
     ) {
       // Only an engine that swapped plugin folders in place wrote these; no device held one on
       // 2026-11-30, and this engine does not recover them.
-      throw new ReadError({
-        problem: `its receipt records an in-place plugin replacement that an earlier engine left unfinished, which this engine does not recover: ${this.receiptPath(artifact.identity)}`,
-        step: this.startOver(artifact),
-      });
+      throw new ReadError(
+        this.startOver(
+          artifact,
+          `its receipt records an in-place plugin replacement that an earlier engine left unfinished, which this engine does not recover: ${this.receiptPath(artifact.identity)}`,
+        ),
+      );
     }
     if (artifact.kind === "directory") {
       this.directoryEvidence(artifact, receipt);
@@ -1655,7 +1734,7 @@ export class AcceptedInstallations {
         return assessed("changed", "Finish a verified pending replacement");
       }
       if (state === null) {
-        throw this.unknownPartial(artifact);
+        throw this.unknownPartial(artifact, pending);
       }
       const over = this.takenOver(artifact, receipt, pending, state);
       this.before(
@@ -1866,10 +1945,15 @@ export class AcceptedInstallations {
       try {
         outcome = this.assess(artifact);
       } catch (error) {
+        const step = barredStep(error);
+        const text = pythonErrorText(error);
         outcome =
           error instanceof ConcurrentEditError
             ? edited(error.problem, error.step)
-            : assessed("incomplete", pythonErrorText(error));
+            : assessed(
+                "incomplete",
+                step === null ? text : withStep(text, step),
+              );
       }
       if (outcome.kind !== null) {
         differences.push(
@@ -1933,6 +2017,16 @@ function ownedDifference(
 
 function hasTraversalSegment(target: string): boolean {
   return target.split(/[\\/]/u).some((segment) => segment === "..");
+}
+
+/** The text of a receipt, or null when there is none. One that can't be read is not a missing one. */
+function readReceiptText(file: string): string | null {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes(errorCode(error))) return null;
+    throw error;
+  }
 }
 
 function lstatOrUndefined(target: string): fs.Stats | undefined {
@@ -2132,15 +2226,14 @@ function isOpencodeAgentField(key: FieldPath): boolean {
         field === "model";
 }
 
-/** What to move once bound no longer resolves as the receipt in file records it. A new link in the place of an installed
- * copy, or of the folder that holds a plugin's or a skill's copies, goes. Any other link may lead to much more than this
- * installation, so then the receipt goes, and a link that it recorded with another target. */
-function reboundBy(
+/** The new link that keeps bound from resolving as its receipt recorded it, in the place of an installed copy or of the
+ * folder that holds a plugin's or a skill's copies. Null for any other change: a link above may lead to much more than
+ * this installation, so then the receipt has to go. */
+function newLink(
   recorded: unknown,
   bound: string,
-  file: string,
   kind: ArtifactKind | null,
-): ReadonlyArray<string> {
+): string | null {
   const links =
     isPlainRecord(recorded) && Array.isArray(recorded["links"])
       ? recorded["links"]
@@ -2148,10 +2241,11 @@ function reboundBy(
   const isNew = (place: string) =>
     isLinked(place) &&
     !links.some((link) => isPlainRecord(link) && link["path"] === place);
-  if (isNew(bound)) return [bound];
+  if (isNew(bound)) return bound;
   const folder = path.dirname(bound);
-  if ((kind === "plugin" || kind === "loose") && isNew(folder)) return [folder];
-  return isLinked(bound) ? [file, bound] : [file];
+  return (kind === "plugin" || kind === "loose") && isNew(folder)
+    ? folder
+    : null;
 }
 
 const bareKey = (key: string) =>

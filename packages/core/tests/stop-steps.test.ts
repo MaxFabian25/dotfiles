@@ -436,7 +436,8 @@ const follows = {
       await clears(f, message);
     },
   },
-  makeFolder: { inFile: "moved-paths.test.ts" },
+  makeFolder: { inFile: "moved-paths-claude.test.ts" },
+  allowAccess: { inFile: "moved-paths-claude.test.ts" },
   fixNamed: {
     "a catalog that holds no JSON": async () => {
       const f = fixture();

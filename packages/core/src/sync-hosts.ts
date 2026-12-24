@@ -355,7 +355,7 @@ class HostSteps {
     try {
       if (host === "codex") {
         this.command(host, "plugin", "add", identity, "--json");
-      } else if (existing === undefined) {
+      } else if (existing === undefined && !this.hasClaudeCopy(identity)) {
         this.command(
           host,
           "plugin",
@@ -399,6 +399,29 @@ class HostSteps {
     if (kept) {
       this.enabled(host, identity, false);
     }
+  }
+
+  /** Whether Claude Code holds a copy of a plugin, also when the plan has none because its build is gone. An install then
+   * leaves the old copy as it is. */
+  private hasClaudeCopy(identity: string): boolean {
+    const file = path.join(
+      this.roots.claudeHome,
+      "plugins",
+      "installed_plugins.json",
+    );
+    const records = readJsonOr(file);
+    const plugins = isPlainRecord(records) ? records["plugins"] : undefined;
+    const held = isPlainRecord(plugins) ? plugins[identity] : undefined;
+    return (
+      Array.isArray(held) &&
+      held.some(
+        (record: unknown) =>
+          isPlainRecord(record) &&
+          record["scope"] === "user" &&
+          typeof record["installPath"] === "string" &&
+          isDirectory(record["installPath"]),
+      )
+    );
   }
 
   private hasSwitch(host: Host, identity: string): boolean {

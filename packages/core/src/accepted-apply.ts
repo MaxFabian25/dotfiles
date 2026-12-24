@@ -915,7 +915,7 @@ export class AcceptedApply {
         };
       }
       if (state === null) {
-        throw this.owner.unknownPartial(artifact);
+        throw this.owner.unknownPartial(artifact, pending);
       }
       ({ accepted, read, verified } = this.owner.takenOver(
         artifact,
@@ -1155,7 +1155,7 @@ export class AcceptedApply {
       if (prepared.takenOver !== null) {
         const state = this.owner.stopped(artifact, prepared.takenOver);
         if (state === null) {
-          throw this.owner.unknownPartial(artifact);
+          throw this.owner.unknownPartial(artifact, prepared.takenOver);
         }
         read = this.settledRead(artifact, prepared.takenOver, state);
       }
@@ -1401,7 +1401,9 @@ export class AcceptedApply {
     };
     return new ConcurrentEditError({
       problem,
-      step: recovers() ? step : this.owner.unknownPartial(artifact).step,
+      step: recovers()
+        ? step
+        : this.owner.unknownPartial(artifact, pending).step,
     });
   }
 
@@ -1688,7 +1690,7 @@ export class AcceptedApply {
   private putBack(artifact: Artifact, pending: PendingRecord): void {
     const bound = resolvePendingWork(artifact.destination, pending);
     if (bound === null) {
-      throw this.owner.unknownPartial(artifact);
+      throw this.owner.unknownPartial(artifact, pending);
     }
     const destination = bound.destination;
     const displaced = bound.displaced;
@@ -1744,7 +1746,7 @@ export class AcceptedApply {
     const artifact = prepared.artifact;
     const bound = resolvePendingWork(artifact.destination, pending);
     if (bound === null) {
-      throw this.owner.unknownPartial(artifact);
+      throw this.owner.unknownPartial(artifact, pending);
     }
     const destination = bound.destination;
     const staged = bound.staged;

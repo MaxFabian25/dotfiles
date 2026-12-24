@@ -1,211 +1,46 @@
-// Every stop whose step moves, renames or makes something, in a scratch home that the engine's own observers read: make
-// what it stops for, do literally what each message says, and see the very next update go through. For a new step of
-// this kind add its state here; the last test counts the steps.
-import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+// The states of Codex's plugins and of the receipts. moved-paths.ts says what these tests do.
+import { afterAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { PackageBuilder, STEPS, isPlainRecord } from "../src/index.ts";
+import { EntrySource, STEPS } from "../src/index.ts";
+import { isOldPluginLink } from "../src/installed-image.ts";
+import { cleanUp, kitFolder, read, write } from "./apply-fixtures.ts";
+import { stepOf } from "./follow-step.ts";
 import {
-  cleanUp,
-  kitFolder,
-  owner,
-  read,
-  reviseLoose,
-  tempDir,
-  write,
-} from "./apply-fixtures.ts";
-import type { Fixture } from "./apply-fixtures.ts";
-import { followAll } from "./follow-step.ts";
+  RECEIPTS,
+  accountHome,
+  accountKits,
+  afterRename,
+  asFile,
+  asLink,
+  away,
+  catalog,
+  codexKit,
+  codexPlugin,
+  eachReceipt,
+  edit,
+  editReceipt,
+  followEach,
+  holding,
+  newest,
+  oldest,
+  receiptOf,
+  rulesReceipt,
+  stagedSource,
+  withExtra,
+  withLink,
+} from "./moved-paths.ts";
+import type { State } from "./moved-paths.ts";
 import {
-  addRepositoryPlugin,
   observedDevice,
+  releaseNewer,
+  addRepositoryPlugin,
   observedUpdate,
-  releaseAligned,
   taintNext,
 } from "./observed-device.ts";
 import { gitIn } from "./pull-fixtures.ts";
 
 afterAll(cleanUp);
-
-const realMkdir = fs.mkdirSync;
-const realRename = fs.renameSync;
-const realWrite = fs.writeFileSync;
-
-const RECEIPTS = {
-  loose: "codex:LOOSE_SKILL:{codex_home}/skills/loose",
-  codex: "plugin:codex:kit@personal",
-  claude: "plugin:claude:kit@personal-collections",
-  aligned: "plugin:claude:aligned@codex-aligned",
-  npm: "configuration:npm-user",
-} as const;
-type Receipt = keyof typeof RECEIPTS;
-const receiptOf = (f: Fixture, name: Receipt) =>
-  owner(f).receiptPath(RECEIPTS[name]);
-const rulesReceipt = (f: Fixture) => owner(f).receiptPath(`rules:${f.rules}`);
-
-/** The last of the folders in one, which for a plugin's versions is the one that its host loads. */
-const newest = (folder: string) =>
-  path.join(folder, fs.readdirSync(folder).sort().at(-1) ?? "");
-/** The folder that a host's own command installed a plugin into, beside the engine's adapted copy. */
-const oldest = (folder: string) =>
-  path.join(folder, fs.readdirSync(folder).sort()[0] ?? "");
-const codexPlugin = (f: Fixture, name: string) =>
-  path.join(path.dirname(kitFolder(f)), name);
-const codexKit = (f: Fixture) => newest(kitFolder(f));
-const claudeKits = (f: Fixture) =>
-  path.join(f.roots.claudeHome, "plugins/cache/personal-collections/kit");
-const claudeKit = (f: Fixture) => newest(claudeKits(f));
-const collectionBuild = (f: Fixture) =>
-  newest(path.join(f.roots.engine, "claude/plugins/kit"));
-const market = (f: Fixture) =>
-  path.join(f.roots.claudeHome, "marketplaces/codex-aligned");
-const alignedBuild = (f: Fixture) =>
-  newest(path.join(market(f), "plugins/aligned"));
-const catalog = (f: Fixture) =>
-  path.join(f.roots.agentsHome, "plugins/marketplace.json");
-const stagedSource = (f: Fixture) => {
-  const [, source = ""] =
-    /"(\.\/\.agents\/plugins\/sources\/kit\/[^"]+)"/u.exec(read(catalog(f))) ??
-    [];
-  return path.join(f.roots.home, source);
-};
-const claudeRules = (f: Fixture) => path.join(f.roots.claudeHome, "CLAUDE.md");
-const npmrc = (f: Fixture) => path.join(f.roots.home, ".npmrc");
-const accountKits = (f: Fixture) =>
-  path.join(f.roots.home, ".codex-work/plugins/cache/personal/kit");
-
-const away = (file: string) => {
-  const to = path.join(tempDir("dotfiles-away-"), path.basename(file));
-  fs.renameSync(file, to);
-  return to;
-};
-const asLink = (file: string) => {
-  fs.symlinkSync(away(file), file);
-};
-const asBrokenLink = (file: string) => {
-  fs.symlinkSync(path.join(away(file), "nowhere"), file);
-};
-const asFile = (file: string) => {
-  away(file);
-  write(file, "Mine.\n");
-};
-const edit = (folder: string) => {
-  const file = path.join(folder, "skills/one/SKILL.md");
-  write(file, `${read(file)}Mine.\n`);
-};
-const withLink = (folder: string) => {
-  fs.symlinkSync(tempDir("dotfiles-outside-"), path.join(folder, "linked"));
-};
-const withExtra = (folder: string) => {
-  write(path.join(folder, "extra.txt"), "Mine.\n");
-};
-const pipe = (file: string) => {
-  execFileSync("mkfifo", [file]);
-};
-
-const eachReceipt =
-  (act: (f: Fixture, name: Receipt) => void) => (f: Fixture) => {
-    act(f, "loose");
-    act(f, "codex");
-    act(f, "claude");
-    act(f, "aligned");
-    act(f, "npm");
-  };
-const holding = (text: (name: Receipt) => string) =>
-  eachReceipt((f, name) => {
-    write(receiptOf(f, name), text(name));
-  });
-type Fields = Record<string, unknown>;
-function editReceipt(
-  f: Fixture,
-  name: Receipt,
-  change: (accepted: Fields, receipt: Fields) => void,
-): void {
-  const file = receiptOf(f, name);
-  const receipt: unknown = JSON.parse(read(file));
-  if (!isPlainRecord(receipt) || !isPlainRecord(receipt["accepted"])) {
-    throw new Error("no receipt");
-  }
-  change(receipt["accepted"], receipt);
-  write(file, JSON.stringify(receipt));
-}
-
-/** Act once, right after the first rename that when picks. Gives what ends it. */
-function afterRename(
-  when: (target: string) => boolean,
-  act: (target: string) => void,
-): () => void {
-  let isDone = false;
-  const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
-    realRename(source, target);
-    if (!isDone && when(String(target))) {
-      isDone = true;
-      act(String(target));
-    }
-  });
-  return () => {
-    spy.mockRestore();
-    expect(isDone).toBe(true);
-  };
-}
-
-/** Write the skill's staged copy with act instead. Gives what ends it. */
-function whileStaging(act: (file: string, bytes: unknown) => void) {
-  const spy = spyOn(fs, "writeFileSync").mockImplementation(
-    (target, bytes, options) => {
-      const file = String(target);
-      if (file.endsWith(path.join("staged", "SKILL.md"))) act(file, bytes);
-      else realWrite(target, bytes, options);
-    },
-  );
-  return () => {
-    spy.mockRestore();
-  };
-}
-
-/** Codex's and Claude Code's rules in one file, as on a device that links them. */
-function sharedRules(f: Fixture): void {
-  write(f.rules, "Managed rules.\n");
-  fs.mkdirSync(f.roots.claudeHome, { recursive: true });
-  fs.symlinkSync(f.rules, claudeRules(f));
-}
-
-function linkedCodexHome(f: Fixture): void {
-  fs.mkdirSync(f.roots.codexHome, { recursive: true });
-  asLink(f.roots.codexHome);
-}
-
-const nativeKit = (f: Fixture) => {
-  const kit = f.setup.packages["kit"];
-  if (kit === undefined) throw new Error("no kit");
-  return new PackageBuilder(f.setup, f.roots, f.roots.engine).codex(kit, false)
-    .root;
-};
-
-/** A second Codex home that has the kit switched on and holds an older copy of it. */
-function accountHome(f: Fixture): void {
-  f.setup = { ...f.setup, accountHomes: { linux: [".codex-work"] } };
-  write(
-    path.join(f.roots.home, ".codex-work/config.toml"),
-    '[plugins."kit@personal"]\nenabled = true\n',
-  );
-  fs.cpSync(nativeKit(f), path.join(accountKits(f), "0.0.1"), {
-    recursive: true,
-  });
-}
-
-interface State {
-  /** What is there before the device's first update. Without make that update is the one that stops. */
-  readonly before?: (f: Fixture) => void;
-  readonly make?: (f: Fixture) => void | Promise<void>;
-  /** What something else does while the update runs. Gives what ends it. */
-  readonly during?: (f: Fixture) => () => void;
-  /** What the stop says, or null for a state that an update clears by itself. */
-  readonly says: string | ((f: Fixture) => string) | null;
-  /** How often the reader has to follow a stop, once if not given. */
-  readonly rounds?: number;
-}
 
 const PLUGINS_OF_CODEX: Readonly<Record<string, State>> = {
   "whose folder is a file": {
@@ -220,6 +55,20 @@ const PLUGINS_OF_CODEX: Readonly<Record<string, State>> = {
     },
     says: "Accepted path binding changed",
   },
+  "with a link that the engine left for an old folder, and whose receipt holds no JSON":
+    {
+      before: (f) => {
+        f.codexProcesses = ["10:1"];
+      },
+      make: async (f) => {
+        const old = codexKit(f);
+        releaseNewer(f);
+        expect(await observedUpdate(f)).toBeNull();
+        expect(isOldPluginLink(old)).toBe(true);
+        write(receiptOf(f, "codex"), "{");
+      },
+      says: "Accepted installation receipt that is not JSON",
+    },
   "whose folder is gone": {
     make: (f) => {
       away(kitFolder(f));
@@ -349,14 +198,18 @@ const PLUGINS_OF_CODEX: Readonly<Record<string, State>> = {
   },
   "whose release's own source was edited in the engine": {
     make: (f) => {
-      edit(newest(path.join(f.roots.engine, "owned/aligned")));
+      const { source } = f.setup.packages["aligned"] ?? {};
+      if (!EntrySource.$is("LocalSource")(source)) throw new Error("no source");
+      const folder = source.digest.slice("sha256:".length);
+      edit(path.join(f.roots.engine, "owned/aligned", folder));
       away(codexPlugin(f, "aligned"));
     },
     says: "the cached owned source was edited",
   },
   "whose build from a snapshot was edited in the engine": {
     make: (f) => {
-      edit(newest(path.join(f.roots.engine, "kit")));
+      const version = f.setup.lock["kit"]?.trees["codex"]?.version ?? "";
+      edit(path.join(f.roots.engine, "kit", version));
       away(kitFolder(f));
     },
     says: "Existing immutable release differs",
@@ -417,355 +270,16 @@ const PLUGINS_OF_CODEX: Readonly<Record<string, State>> = {
   },
 };
 
-const PLUGINS_OF_CLAUDE_CODE: Readonly<Record<string, State>> = {
-  "whose cache folder is gone": {
-    make: (f) => {
-      away(claudeKit(f));
-    },
-    says: null,
-  },
-  "whose cache folder is a link": {
-    make: (f) => {
-      asLink(claudeKit(f));
-    },
-    says: "Refusing a linked working copy",
-  },
-  "whose cache folder is a broken link": {
-    make: (f) => {
-      asBrokenLink(claudeKit(f));
-    },
-    says: "cache not on disk",
-  },
-  "whose cache folder is a file": {
-    make: (f) => {
-      asFile(claudeKit(f));
-    },
-    says: "cache is not a directory",
-  },
-  "whose cache folder holds node_modules": {
-    make: (f) => {
-      write(path.join(claudeKit(f), "node_modules/x.js"), "x");
-    },
-    says: "Unowned tree content preserved",
-  },
-  "whose cache folder holds node_modules, and which no receipt accounts for": {
-    make: (f) => {
-      write(path.join(claudeKit(f), "node_modules/x.js"), "x");
-      away(receiptOf(f, "claude"));
-    },
-    says: "Unverified existing content preserved",
-  },
-  "whose cache folder holds a pipe": {
-    make: (f) => {
-      pipe(path.join(claudeKit(f), "pipe"));
-    },
-    says: "Unsupported installed entry",
-  },
-  "that was uninstalled by hand and left a folder with node_modules": {
-    make: (f) => {
-      write(path.join(claudeKit(f), "node_modules/x.js"), "x");
-      write(
-        path.join(claudeKits(f), "../../../installed_plugins.json"),
-        '{"version":2,"plugins":{}}',
-      );
-    },
-    says: "Unowned tree content preserved",
-  },
-  "whose folder of versions is a link": {
-    make: (f) => {
-      asLink(claudeKits(f));
-    },
-    says: "Accepted path binding changed",
-  },
-  "that Claude Code installs with a file more": {
-    make: (f) => {
-      away(claudeKit(f));
-      taintNext(f, "kit@personal-collections");
-    },
-    says: "Unknown native output preserved",
-  },
-  "whose new folder is edited before it is checked": {
-    make: (f) => {
-      away(claudeKits(f));
-    },
-    during: (f) =>
-      afterRename((at) => path.dirname(at) === claudeKits(f), withExtra),
-    says: "Effective output failed verification",
-  },
-  "whose build in personal-collections was edited": {
-    make: (f) => {
-      edit(collectionBuild(f));
-    },
-    says: "The folder Claude Code runs it from",
-  },
-  "whose build in personal-collections is gone": {
-    make: (f) => {
-      away(collectionBuild(f));
-    },
-    says: null,
-  },
-  "whose build in personal-collections is a link": {
-    make: (f) => {
-      asLink(collectionBuild(f));
-    },
-    says: "catalog source leaves its marketplace",
-  },
-  "whose build in personal-collections has an unreadable skill": {
-    make: (f) => {
-      write(path.join(collectionBuild(f), "skills/one/SKILL.md"), "Mine.\n");
-    },
-    says: "skills unreadable in",
-  },
-  "whose build in codex-aligned was edited": {
-    make: (f) => {
-      edit(alignedBuild(f));
-    },
-    says: "Previously accepted aligned content was edited",
-  },
-  "whose build in codex-aligned is gone": {
-    make: (f) => {
-      away(alignedBuild(f));
-    },
-    says: null,
-  },
-  "whose build in codex-aligned is a link": {
-    make: (f) => {
-      asLink(alignedBuild(f));
-    },
-    says: "catalog source leaves its marketplace",
-  },
-  "whose build in codex-aligned is a broken link": {
-    make: (f) => {
-      asBrokenLink(alignedBuild(f));
-    },
-    says: "is not on disk",
-  },
-  "whose build in codex-aligned has a broken manifest": {
-    make: (f) => {
-      write(path.join(alignedBuild(f), ".claude-plugin/plugin.json"), "{");
-    },
-    says: "Expected a valid JSON string",
-  },
-  "whose edited build in codex-aligned no receipt accounts for": {
-    make: (f) => {
-      edit(alignedBuild(f));
-      away(receiptOf(f, "aligned"));
-    },
-    says: "Unverified existing content preserved",
-  },
-  "whose next build in codex-aligned is there already, edited": {
-    make: (f) => {
-      releaseAligned(f, "Newer bytes.\n");
-      const version = f.setup.lock["aligned"]?.trees["claude"]?.version ?? "";
-      write(path.join(market(f), "plugins/aligned", version, "x"), "x");
-    },
-    says: "Immutable aligned build was edited",
-  },
-  "whose catalog names another, edited build in codex-aligned": {
-    make: (f) => {
-      const build = alignedBuild(f);
-      fs.cpSync(build, `${build}.mine`, { recursive: true });
-      edit(`${build}.mine`);
-      const file = path.join(market(f), ".claude-plugin/marketplace.json");
-      const name = path.basename(build);
-      write(file, read(file).replaceAll(name, `${name}.mine`));
-    },
-    says: "Loaded aligned build differs from its accepted image",
-  },
-};
-
-const SKILLS_RULES_AND_SETTINGS: Readonly<Record<string, State>> = {
-  "a skill that is a link": {
-    make: (f) => {
-      asLink(f.loose);
-    },
-    says: "Accepted path binding changed",
-  },
-  "a skill that is a file": {
-    make: (f) => {
-      asFile(f.loose);
-    },
-    says: "Installed bytes differ from the accepted image",
-  },
-  "a skill that is a pipe": {
-    make: (f) => {
-      away(f.loose);
-      pipe(f.loose);
-    },
-    says: "Unsupported installed entry",
-  },
-  "a skill that holds a link": {
-    make: (f) => {
-      withLink(f.loose);
-    },
-    says: "Refusing a linked tree entry",
-  },
-  "a skill that holds a pipe": {
-    make: (f) => {
-      pipe(path.join(f.loose, "pipe"));
-    },
-    says: "Unsupported installed entry",
-  },
-  "a skill that holds a repository": {
-    make: (f) => {
-      write(path.join(f.loose, ".git/x"), "x");
-    },
-    says: "Unowned tree content preserved",
-  },
-  "a skill that is edited before it is checked": {
-    make: (f) => {
-      reviseLoose(f, "A second loose skill.\n");
-    },
-    during: (f) => afterRename((at) => at === f.loose, withExtra),
-    says: "Effective output failed verification",
-  },
-  "a skill that was edited half-way through an earlier update": {
-    make: async (f) => {
-      reviseLoose(f, "A third loose skill.\n");
-      const end = afterRename((at) => at === f.loose, withExtra);
-      expect(await observedUpdate(f)).not.toBeNull();
-      end();
-    },
-    says: "Unknown partial installation preserved",
-  },
-  "a skill whose staged copy differs from its release": {
-    make: (f) => {
-      reviseLoose(f, "A fourth loose skill.\n");
-    },
-    during: () =>
-      whileStaging((file) => {
-        realWrite(file, "A fourth lo");
-      }),
-    says: "Prepared stage failed verification",
-  },
-  "a skill whose staged copy was edited after a stop": {
-    make: async (f) => {
-      reviseLoose(f, "A fifth loose skill.\n");
-      let staged = "";
-      const end = whileStaging((file) => {
-        staged = file;
-        realWrite(file, "A fifth lo");
-        throw Object.assign(new Error("stopped"), { code: "EIO" });
-      });
-      expect(await observedUpdate(f)).not.toBeNull();
-      end();
-      write(staged, "Mine.\n");
-    },
-    says: "Prepared stage was edited",
-  },
-  "a skill whose place for the old copy is taken": {
-    make: (f) => {
-      reviseLoose(f, "A sixth loose skill.\n");
-    },
-    during: () =>
-      whileStaging((file, bytes) => {
-        realWrite(file, String(bytes));
-        realMkdir(path.join(file, "../../displaced"));
-      }),
-    says: "Displaced tree already exists",
-  },
-  "a skills folder that became a link": {
-    make: (f) => {
-      asLink(path.dirname(f.loose));
-    },
-    says: "Accepted path binding changed",
-  },
-  "a skills folder that was a link before the first update": {
-    before: (f) => {
-      fs.mkdirSync(path.dirname(f.loose), { recursive: true });
-      asLink(path.dirname(f.loose));
-    },
-    says: "Refusing to replace",
-  },
-  "a skills folder that was a file before the first update": {
-    before: (f) => {
-      write(path.dirname(f.loose), "Mine.\n");
-    },
-    says: "Refusing to replace",
-  },
-  "a Codex home that is a link to a folder without skills": {
-    before: linkedCodexHome,
-    says: (f) => STEPS.makeFolder(path.dirname(f.loose)),
-  },
-  "a Codex home that leads to a copy of the one before": {
-    before: (f) => {
-      linkedCodexHome(f);
-      fs.mkdirSync(path.dirname(f.loose));
-    },
-    make: (f) => {
-      const copy = path.join(tempDir("dotfiles-copy-"), "codex");
-      fs.cpSync(fs.realpathSync(f.roots.codexHome), copy, { recursive: true });
-      fs.rmSync(f.roots.codexHome);
-      fs.symlinkSync(copy, f.roots.codexHome);
-    },
-    says: "Accepted path binding changed",
-  },
-  "a skill and rules that no receipt accounts for": {
-    make: (f) => {
-      away(receiptOf(f, "loose"));
-      write(path.join(f.loose, "SKILL.md"), "Mine.\n");
-      away(rulesReceipt(f));
-      write(f.rules, "Mine.\n");
-    },
-    says: "Unverified existing content preserved",
-  },
-  "rules that are a folder": {
-    make: (f) => {
-      away(f.rules);
-      fs.mkdirSync(f.rules);
-    },
-    says: "Installed bytes differ from the accepted image",
-  },
-  "rules that are a link": {
-    make: (f) => {
-      asLink(f.rules);
-    },
-    says: "Shared rules link was retargeted",
-  },
-  "shared rules whose link leads to another file": {
-    before: sharedRules,
-    make: (f) => {
-      fs.rmSync(claudeRules(f));
-      const other = write(path.join(f.dir, "other.md"), "Managed rules.\n");
-      fs.symlinkSync(other, claudeRules(f));
-    },
-    says: "Accepted path binding changed",
-  },
-  "shared rules whose link became a file": {
-    before: sharedRules,
-    make: (f) => {
-      fs.rmSync(claudeRules(f));
-      write(claudeRules(f), "Managed rules.\n");
-    },
-    says: "Shared rules link was retargeted",
-  },
-  "npm's settings that are a folder": {
-    make: (f) => {
-      away(npmrc(f));
-      fs.mkdirSync(npmrc(f));
-    },
-    says: "Managed npmrc path is not a file",
-  },
-  "npm's settings with another value, whose receipt holds no JSON": {
-    make: (f) => {
-      write(receiptOf(f, "npm"), "{");
-      write(npmrc(f), "min-release-age=9\n");
-    },
-    says: "min-release-age = 3 in ",
-  },
-  "npm's settings that are a link": {
-    make: (f) => {
-      asLink(npmrc(f));
-    },
-    says: "Accepted path binding changed",
-  },
-};
-
 // In each of these states a receipt of a skill, of a plugin of each kind and of a settings file is broken at once.
 const BROKEN_RECEIPTS: Readonly<Record<string, State>> = {
   "that hold no JSON": {
     make: holding(() => "{"),
     says: "Accepted installation receipt that is not JSON",
+    newerSays: [
+      ", and without a receipt nothing accounts for ",
+      ", from which a running Codex session can still read its skills · ",
+      "end the Claude Code sessions that can load this build, and move ",
+    ],
   },
   "of another schema": {
     make: holding(() => '{"schema":9}'),
@@ -798,6 +312,7 @@ const BROKEN_RECEIPTS: Readonly<Record<string, State>> = {
       });
     }),
     says: "Installed bytes differ from the accepted image",
+    newerRounds: 2,
   },
   "without a path": {
     make: eachReceipt((f, name) => {
@@ -821,6 +336,13 @@ const BROKEN_RECEIPTS: Readonly<Record<string, State>> = {
     },
     says: "Accepted installation receipt that is not JSON",
   },
+  "in a folder that can't be read": {
+    make: (f) => {
+      fs.chmodSync(f.receipts, 0);
+    },
+    says: (f) => STEPS.allowAccess(f.receipts),
+    newerSays: ["give this account the right to read and change "],
+  },
   "of a replacement that an earlier engine left unfinished": {
     make: (f) => {
       for (const name of ["codex", "claude", "aligned"] as const) {
@@ -843,57 +365,22 @@ const BROKEN_RECEIPTS: Readonly<Record<string, State>> = {
   },
 };
 
-// One device serves every state that needs no other start, since each leaves it as a finished update does.
-let settled: Fixture | null = null;
+followEach("a plugin of Codex", PLUGINS_OF_CODEX);
+followEach("receipts", BROKEN_RECEIPTS);
 
-async function deviceFor({ before, make }: State): Promise<Fixture> {
-  const last = before === undefined ? settled : null;
-  if (last !== null) {
-    settled = null;
-    return last;
-  }
-  const f = observedDevice();
-  before?.(f);
-  if (make !== undefined) expect(await observedUpdate(f)).toBeNull();
-  return f;
-}
-
-async function goesThrough(state: State): Promise<void> {
-  const f = await deviceFor(state);
-  await state.make?.(f);
-  const end = state.during?.(f);
-  const messages = await observedUpdate(f).finally(() => end?.());
-  if (state.says === null) {
-    expect(messages).toBeNull();
-  } else {
-    const { says } = state;
-    expect(messages?.join("\n")).toContain(
-      typeof says === "string" ? says : says(f),
-    );
-    let left = messages;
-    for (let round = 0; round < (state.rounds ?? 1); round += 1) {
-      followAll(left ?? []);
-      left = await observedUpdate(f);
-    }
-    expect(left).toBeNull();
-  }
-  if (state.before === undefined) settled = f;
-}
-
-// These states need links and pipes that a Windows account can't make.
-describe.skipIf(process.platform === "win32")(
-  "doing what each message says lets the next update go through, for",
-  () => {
-    for (const [what, states] of Object.entries({
-      "a plugin of Codex": PLUGINS_OF_CODEX,
-      "a plugin of Claude Code": PLUGINS_OF_CLAUDE_CODE,
-      "": SKILLS_RULES_AND_SETTINGS,
-      receipts: BROKEN_RECEIPTS,
-    })) {
-      for (const [title, state] of Object.entries(states)) {
-        test(`${what} ${title}`.trim(), () => goesThrough(state));
-      }
-    }
+test.skipIf(process.platform === "win32")(
+  "receipts that can't be read don't count as missing, so nothing but their folder is named",
+  async () => {
+    const f = observedDevice();
+    expect(await observedUpdate(f)).toBeNull();
+    releaseNewer(f);
+    fs.chmodSync(f.receipts, 0);
+    const messages = await observedUpdate(f).finally(() => {
+      fs.chmodSync(f.receipts, 0o700);
+    });
+    expect([...new Set(messages?.map(stepOf))]).toEqual([
+      STEPS.allowAccess(f.receipts),
+    ]);
   },
 );
 
@@ -912,12 +399,12 @@ test("each step that moves or makes something is counted here, so that a new one
   }
   expect(calls).toEqual({
     "accepted-apply.ts": 10,
-    "accepted-installations.ts": 20,
+    "accepted-installations.ts": 23,
     "claude-host.ts": 3,
     "codex-host/filesystem.ts": 1,
     "codex-host/observe-inventory.ts": 2,
     "codex-runtime.ts": 2,
-    "host-observation.ts": 1,
+    "host-observation.ts": 2,
     "installed-image.ts": 7,
     "profile-plugins.ts": 3,
     "pull/git-adapter.ts": 3,
