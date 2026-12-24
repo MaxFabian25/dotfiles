@@ -102,10 +102,11 @@ On 14 November 2026 the user approved opening or attaching to their own Chrome p
 
 On 24 December 2026 an agent opened a MitID login on the Omarchy laptop's screen. The user answered that every headed browser in which they have to step in belongs on the Mac, "Because the Mac is the one I use headed." At work they use the Windows desktop of the work PC. Otherwise they use Omarchy and WSL only headlessly.
 
-The same day two things were measured:
+The same day this was measured:
 
 - A window started on the Mac over `ssh` from Omarchy stayed open after the connection ended, because the daemon's parent was then `launchd`.
 - On Omarchy, an agent's shell had no `WAYLAND_DISPLAY`. `--headed` then reported a loaded page, while `hyprctl clients` listed no window. With `WAYLAND_DISPLAY` and `DISPLAY` alone, Chrome exited with "The platform failed to initialize". It opened with the settings that [handover.md](handover.md) now gives.
+- `kill -0` on the daemon kept succeeding after the page was closed, and after Chrome had quit. The next `get url` then opened an empty page. Chrome on the Mac also listed a new tab beside the page, so an empty list is no sign either. The page's `id` was gone in the first case, and the port refused the connection in the second.
 
 ## A window left open for the user
 
