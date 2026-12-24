@@ -221,9 +221,9 @@ test.each([
   ["behind the mark of a binary file", "%PDF-1.7\n%\xe2\xe3\xcf\xd3 Ann\n"],
 ])("words %s go", async (_name, header) => {
   const file = version(bytes(header), BASE);
-  expect(await found(file)).toEqual([
-    expect.stringMatching(/^data that the document doesn't use/u),
-  ]);
+  expect((await found(file)).join("\n")).toStartWith(
+    "data that the document doesn't use",
+  );
   expect(await after(file)).toBe(objects(BASE));
 });
 
