@@ -112,6 +112,7 @@ if ($Part -eq 'end') {
   Test-End 'views-unread' { [PptCom.Win]::Views = $null } -limits $givesUp
   Test-End 'window-unread' { $world.processes = @(New-Own | Add-Member -Force -PassThru NoteProperty MainWindowHandle $null) }
   Test-End 'no-process-list' { $world.empty = 99 }
+  Test-End 'process-list-lost' { $world.processes = @(New-Own | Add-Member -Force -PassThru ScriptMethod WaitForExit { $world.empty = 99; $false }) }
 }
 
 # Cases of measure.ps1: the PowerPoints that ran before, and a PowerPoint that opens a deck of no slides, or fails to open or export it.

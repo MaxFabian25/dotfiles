@@ -122,6 +122,7 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
     expect(cases["views-unread"]).toEqual(end("unread deck", []));
     expect(cases["window-unread"]).toEqual(end("unread", []));
     expect(cases["no-process-list"]).toMatchObject({ stopped: [], closed: [] });
+    expect(cases["process-list-lost"]).toEqual(end("unread", []));
     expect(cases["unknown"]).toEqual(end("unknown", []));
   });
 
