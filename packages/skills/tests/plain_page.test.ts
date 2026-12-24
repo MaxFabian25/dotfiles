@@ -110,6 +110,8 @@ test("a saved page is named by its place and address", () => {
   expect(fileName(0, new URL("https://www.a.example/b/c.html?d=e"))).toBe(
     "01-www-a-example-b-c-html.txt",
   );
+  const long = new URL(`https://a.example/${"b".repeat(400)}`);
+  expect(fileName(1, long).length).toBeLessThan(255);
 });
 
 describe.skipIf(IS_WINDOWS)("a run", () => {
