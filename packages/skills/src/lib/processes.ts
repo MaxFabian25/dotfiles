@@ -40,6 +40,33 @@ export const failStart = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     defect instanceof StartError ? Effect.fail(defect) : Effect.die(defect),
   );
 
+// Where a program is on the PATH of an environment, or none.
+export const findProgram = (
+  program: string,
+  environment: Readonly<Record<string, string | undefined>>,
+) =>
+  Effect.sync(
+    () => Bun.which(program, { PATH: environment["PATH"] ?? "" }) ?? undefined,
+  );
+
+// A path in bytes that are no UTF-8: a Windows program prints letters outside ASCII in the machine's own code page.
+export class UnreadablePath extends Schema.TaggedError<
+  UnreadablePath,
+  { readonly brand: unique symbol }
+>()("UnreadablePath", { message: Schema.String }) {}
+
+// The path that a program printed. It has to be exact, so one with a letter that can't be read fails.
+export const printedPath = (program: string, bytes: Uint8Array) => {
+  const printed = new TextDecoder().decode(bytes).trim();
+  return printed.includes("\uFFFD")
+    ? Effect.fail(
+        new UnreadablePath({
+          message: `${program} printed a path that is not UTF-8: ${printed}`,
+        }),
+      )
+    : Effect.succeed(printed);
+};
+
 const spawn = (request: Request, stdout: "pipe" | "ignore") =>
   Effect.try({
     try: () =>

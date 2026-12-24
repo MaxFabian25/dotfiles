@@ -2,16 +2,18 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Layer, Predicate } from "effect";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect, Fiber, FileSystem, Layer, Predicate } from "effect";
+import { TestClock } from "effect/testing";
 import {
   leftLogs,
   main,
   splitSet,
+  stop,
   value,
 } from "../src/excel-com-wsl/excel-cli.ts";
 import { recordingStdio } from "../src/lib/cli.ts";
-import { dumps, fromPlain, toPlain } from "../src/lib/py.ts";
-import { fakeWindows, WIN_TEMP } from "./office-fake-windows.ts";
+import { fakeWindows, undeletable, WIN_TEMP } from "./office-fake-windows.ts";
 import type { Behaviour, Outcome } from "./office-fake-windows.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
@@ -32,15 +34,17 @@ const at = (text: string, ...keys: ReadonlyArray<string>): unknown => {
 // What excel-job.ps1 writes for one job, as a PowerShell job would: with a byte-order mark, 1E-05 as PowerShell
 // writes it, and a sheet name outside ASCII.
 const RESULT =
-  '{"ok": true, "error": null, "open": {"load": "normal"}, "base": {"Result": {"address": "\'Model\'!$B$4", "value": 110.25, ' +
+  '{"busy_retries": 0, "ok": true, "error": null, "open": {"seconds": 1.0, "load": "normal"}, "base": {"Result": {"address": "\'Model\'!$B$4", "value": 110.25, ' +
   '"formula": "=B3*(1+Growth)"}, "Model!B2:B4": {"values": [[100], [105.0], [1E-05]]}}, "errors": ["\'Økonomi\'!A1"], ' +
   '"errors_unscanned": [], "timings_ms": {"open": 12}}';
 
-// What Python's json.dumps(result, indent=1) printed for RESULT, with SAVED for the saved copy's path.
+// What is printed for RESULT, in its order, with SAVED for the saved copy's path.
 const PRINTED = `{
+ "busy_retries": 0,
  "ok": true,
  "error": null,
  "open": {
+  "seconds": 1,
   "load": "normal"
  },
  "base": {
@@ -55,16 +59,16 @@ const PRINTED = `{
      100
     ],
     [
-     105.0
+     105
     ],
     [
-     1e-05
+     0.00001
     ]
    ]
   }
  },
  "errors": [
-  "'\\u00d8konomi'!A1"
+  "'Økonomi'!A1"
  ],
  "errors_unscanned": [],
  "timings_ms": {
@@ -90,7 +94,10 @@ let book = "";
 let fake: ReturnType<typeof fakeWindows> | undefined;
 
 beforeEach(() => {
-  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "excel-test-")));
+  // The native one writes out a short Windows name such as RUNNER~1, as the script does.
+  base = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), "excel-test-")),
+  );
   book = path.join(base, "model.xlsx");
   fs.writeFileSync(book, "PK a workbook");
 });
@@ -126,7 +133,11 @@ const excel = async (
   fake = fakeWindows(behaviour);
   const stdio = recordingStdio();
   const status = await Effect.runPromise(
-    main(argv, HERE).pipe(Effect.provide(Layer.merge(stdio.layer, fake.layer))),
+    main(argv, HERE).pipe(
+      Effect.provide(
+        Layer.mergeAll(stdio.layer, fake.layer, BunFileSystem.layer),
+      ),
+    ),
   );
   return {
     status,
@@ -147,7 +158,7 @@ const jobName = (
   )?.[0] ?? "";
 
 describe("a job that Excel finished", () => {
-  test("starts the job with the command lines and job.json that excel.py gave, and prints the result as excel.py did", async () => {
+  test("starts the job with the command lines and job.json that excel-job.ps1 reads, and prints the whole result", async () => {
     const saved = path.join(base, "saved.xlsx");
     let spec = "";
     let copied: Array<string> = [];
@@ -194,7 +205,7 @@ describe("a job that Excel finished", () => {
     const work = `${WIN_TEMP}\\${name}`;
     expect(done.status).toBe(0);
     expect(done.err).toBe("");
-    // json.dumps escapes the path, so a Windows path prints with doubled backslashes.
+    // JSON escapes the path, so a Windows path prints with doubled backslashes.
     expect(done.out).toBe(
       PRINTED.replace("SAVED", JSON.stringify(saved).slice(1, -1)),
     );
@@ -213,10 +224,10 @@ describe("a job that Excel finished", () => {
     ]);
     expect(done.calls[2]?.cwd).toBe(path.join(done.temp, name));
     expect(spec).toBe(
-      `{"workbook": "${work.replaceAll("\\", "\\\\")}\\\\in.xlsx", "out": "${work.replaceAll("\\", "\\\\")}\\\\out.xlsx", ` +
-        '"read": ["Result", "Model!B2:B4"], "set": [{"ref": "Growth", "value": 0.1}, {"ref": "\'a=b\'!A1", "value": 5}, ' +
-        '{"ref": "REF", "value": "=0.1"}, {"ref": "X", "value": true}, {"ref": "Y", "value": null}, {"ref": "K", "value": "\\u00d8l"}, ' +
-        '{"ref": "M", "value": 12345678901234567890123}, {"ref": "N", "value": 1e-07}], "calc_timeout_s": 120, "hold_s": 0}',
+      `{"workbook":"${work.replaceAll("\\", "\\\\")}\\\\in.xlsx","out":"${work.replaceAll("\\", "\\\\")}\\\\out.xlsx",` +
+        '"read":["Result","Model!B2:B4"],"set":[{"ref":"Growth","value":0.1},{"ref":"\'a=b\'!A1","value":5},' +
+        '{"ref":"REF","value":"=0.1"},{"ref":"X","value":true},{"ref":"Y","value":null},{"ref":"K","value":"Øl"},' +
+        '{"ref":"M","value":1.2345678901234568e+22},{"ref":"N","value":1e-7}],"calc_timeout_s":120,"hold_s":0}',
     );
     expect(copied).toEqual([
       "excel-job.ps1",
@@ -229,7 +240,18 @@ describe("a job that Excel finished", () => {
     expect(done.kills).toEqual([]);
   });
 
-  test("--json writes the result there and prints excel.py's one line", async () => {
+  // job.json holds letters outside ASCII as they are. Windows PowerShell 5.1 reads a file without a byte-order mark in
+  // the machine's own code page unless it is told otherwise, and would then look for a sheet named "Ã˜konomi".
+  test("excel-job.ps1 reads job.json as the UTF-8 it is written in", () => {
+    const script = fs.readFileSync(path.join(HERE, "excel-job.ps1"), "utf8");
+    const reads = script
+      .split("\n")
+      .filter((line) => /Get-Content.*\$Job\b/.test(line));
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toContain("-Encoding UTF8");
+  });
+
+  test("--json writes the result there and prints one line", async () => {
     const json = path.join(base, "out.json");
     const done = await excel(
       [
@@ -252,14 +274,14 @@ describe("a job that Excel finished", () => {
           expect(path.basename(work)).toMatch(/^xlcom-0a1b2c3d-[0-9a-f]{8}$/);
           expect(
             fs.readFileSync(path.join(work, "job.json"), "utf8"),
-          ).toEndWith('"calc_timeout_s": 7, "hold_s": 5}');
+          ).toEndWith('"calc_timeout_s":7,"hold_s":5}');
           return job({ "result.json": RESULT })(script, work);
         },
       },
     );
     expect(done.status).toBe(0);
     expect(done.out).toBe(
-      "excel.mjs: ok=True load=normal errors=1 unscanned_sheets=0 read_errors=0 office_logs_left=None error=None\n",
+      "excel.mjs: ok=true load=normal errors=1 unscanned_sheets=0 read_errors=0 office_logs_left=null error=null\n",
     );
     const written = fs.readFileSync(json, "utf8");
     expect(written.endsWith("\n")).toBe(false);
@@ -323,7 +345,7 @@ describe("a job that Excel finished", () => {
       "2 of 4 reads failed; the first is NoSuchName at open: Exception from HRESULT: 0x800A03EC; " +
       "the error scan could not list the error cells of 2 sheets; the first is It's: too many";
     expect(done.out).toBe(
-      `excel.mjs: ok=False load=None errors=0 unscanned_sheets=2 read_errors=2 office_logs_left=2 error=${error}\n`,
+      `excel.mjs: ok=false load=null errors=0 unscanned_sheets=2 read_errors=2 office_logs_left=2 error=${error}\n`,
     );
     const written = fs.readFileSync(json, "utf8");
     expect(at(written, "ok")).toBe(false);
@@ -432,7 +454,7 @@ describe("a job that ended without a result", () => {
     });
     expect(done.status).toBe(1);
     expect(done.out).toBe(
-      "excel.mjs: ok=False load=None errors=0 unscanned_sheets=0 read_errors=0 office_logs_left=0 error=the job ended without a result (timed out)\n",
+      "excel.mjs: ok=false load=null errors=0 unscanned_sheets=0 read_errors=0 office_logs_left=0 error=the job ended without a result (timed out)\n",
     );
     const written = fs.readFileSync(json, "utf8");
     expect(at(written, "runner", "timed_out")).toBe(true);
@@ -456,11 +478,8 @@ describe("wrong arguments", () => {
 
   test("a missing workbook", () =>
     refused([], "the following arguments are required: workbook"));
-  test("a workbook that is no file, named as pathlib names it", () =>
-    refused(
-      [`${base}//sub/./nope.xlsx/`],
-      `${base}/sub/nope.xlsx is not a file`,
-    ));
+  test("a workbook that is no file, named as it was typed", () =>
+    refused([`${base}//sub/./nope`], `${base}//sub/./nope is not a file`));
   test("a --set without =", () =>
     refused([book, "--set", "Growth"], "--set needs REF=VALUE, not Growth"));
   test("a --set whose = lies in the quoted sheet name", () =>
@@ -471,28 +490,27 @@ describe("wrong arguments", () => {
   test("a timeout that is no whole number", () =>
     refused(
       [book, "--job-timeout", "1.5"],
-      "argument --job-timeout: invalid int value: '1.5'",
+      'argument --job-timeout: invalid int value: "1.5"',
     ));
   test("an option with no value", () =>
-    refused([book, "--read"], "argument --read: expected one argument"));
+    refused([book, "--read"], "Option '--read <value>' argument missing"));
   test("an option followed by another", () =>
     refused(
       [book, "--read", "--json", "x"],
-      "argument --read: expected one argument",
+      "Option '--read' argument is ambiguous. Did you forget to specify the option argument for '--read'? " +
+        "To specify an option argument starting with a dash use '--read=-XYZ'.",
     ));
-  test("unknown arguments", () =>
+  test("an unknown option", () =>
     refused(
-      [book, "--frob", "-x", "other.xlsx"],
-      "unrecognized arguments: --frob -x other.xlsx",
+      [book, "--frob"],
+      "Unknown option '--frob'. To specify a positional argument starting with a '-', " +
+        "place it at the end of the command after '--', as in '-- \"--frob\"",
     ));
-  test("an abbreviation of two options", () =>
-    refused(
-      [book, "--j=1"],
-      "ambiguous option: --j=1 could match --json, --job-timeout",
-    ));
+  test("a second workbook", () =>
+    refused([book, "other.xlsx"], "unrecognized arguments: other.xlsx"));
 
-  test("-h prints argparse's help and exits 0", async () => {
-    const done = await excel(["--he"]);
+  test("-h prints the help and exits 0", async () => {
+    const done = await excel(["-h"]);
     expect(done.status).toBe(0);
     expect(done.out).toStartWith(
       `${USAGE}\nCheck a workbook in desktop Excel on Windows from WSL.\n`,
@@ -511,29 +529,121 @@ test("Windows that reports no temp folder ends the run with exit 1", async () =>
   expect(done.calls).toHaveLength(1);
 });
 
-test("a result that is no object ends the run with exit 1, saves nothing and leaves no job folder", async () => {
-  const saved = path.join(base, "saved.xlsx");
-  const done = await excel([book, "--save", saved], {
-    script: job({ "out.xlsx": "PK", "result.json": "[1]" }),
+test("a temp folder whose letters can't be read ends the run before anything is written", async () => {
+  const done = await excel([book], {
+    temp: "C:\\Users\\B\uFFFDrge\\Temp\\\r\n",
   });
   expect(done.status).toBe(1);
-  expect(done.out).toBe("");
-  expect(done.err).toBe("excel.mjs: result.json holds no object\n");
-  expect(fs.existsSync(saved)).toBe(false);
-  expect(fs.existsSync(path.join(done.temp, jobName(done.calls)))).toBe(false);
+  expect(done.err).toBe(
+    "excel.mjs: powershell.exe printed a path that is not UTF-8: C:\\Users\\B\uFFFDrge\\Temp\\\n",
+  );
+  expect(done.calls).toHaveLength(1);
 });
 
-test("abbreviations and --name=value reach the job as their options", async () => {
+test("a file that can't be written ends the run with one sentence and exit 1, and leaves no job folder", async () => {
+  const missing = path.join(base, "no-such-folder/out");
+  for (const option of ["--json", "--save"]) {
+    const done = await excel([book, option, missing], {
+      script: job({ "out.xlsx": "PK", "result.json": '{"ok":true}' }),
+    });
+    expect(done.status).toBe(1);
+    expect(done.out).toBe("");
+    expect(done.err).toStartWith("excel.mjs: ");
+    expect(done.err).toContain("ENOENT: no such file or directory");
+    expect(done.err).toContain(missing);
+    expect(done.err.split("\n")).toHaveLength(2);
+    expect(fs.readdirSync(done.temp)).toEqual([]);
+    fake?.cleanup();
+  }
+});
+
+test("a powershell.exe that can't start ends the run with one sentence and exit 1, and leaves no job folder", async () => {
+  // At the first question, and when the job starts.
+  for (const [argument, calls] of [
+    ["-Command", 1],
+    ["-File", 3],
+  ] as const) {
+    const done = await excel([book], {
+      missing: (cmd) => cmd.includes(argument),
+    });
+    expect([done.status, done.out]).toEqual([1, ""]);
+    expect(done.err).toBe(
+      "excel.mjs: powershell.exe could not start: it is not there\n",
+    );
+    expect(done.calls).toHaveLength(calls);
+    expect(fs.readdirSync(done.temp)).toEqual([]);
+    fake?.cleanup();
+  }
+});
+
+test("a job folder that can't be deleted is named, and the result is printed all the same", async () => {
+  fake = fakeWindows({ script: job({ "result.json": '{"ok":true}' }) });
+  const stdio = recordingStdio();
+  const status = await Effect.gen(function* () {
+    const running = yield* Effect.forkChild(main([book], HERE));
+    // The program tries again for ten seconds.
+    while (running.pollUnsafe() === undefined) {
+      yield* TestClock.adjust("500 millis");
+      yield* Effect.promise(() => Bun.sleep(1));
+    }
+    return yield* Fiber.join(running);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(stdio.layer, fake.layer, undeletable, TestClock.layer()),
+    ),
+    Effect.runPromise,
+  );
+  expect(stdio.text("err")).toBe(
+    `excel.mjs: could not delete the job folder ${path.join(fake.temp, jobName(fake.calls))}\n`,
+  );
+  expect([status, at(stdio.text("out"), "ok")]).toEqual([0, true]);
+});
+
+test("a process whose record has no time to compare with is not stopped", async () => {
+  fake = fakeWindows();
+  const files = FileSystem.layerNoop({
+    readFileString: () => Effect.succeed("4242"),
+  });
+  const outcome = await Effect.runPromise(
+    stop(path.join(base, "gone.pid"), "EXCEL").pipe(
+      Effect.provide(Layer.merge(fake.layer, files)),
+    ),
+  );
+  expect(outcome).toMatchObject({ pid: 4242, program: "EXCEL" });
+  expect(outcome?.outcome).toStartWith("not stopped: ENOENT");
+  expect(fake.calls).toEqual([]);
+});
+
+test("a result.json of another shape ends the run with one sentence and exit 1, saves nothing and leaves no job folder", async () => {
+  const saved = path.join(base, "saved.xlsx");
+  for (const written of ["[1]", '{"ok":"yes"}', '{"ok":true']) {
+    const done = await excel([book, "--save", saved], {
+      script: job({ "out.xlsx": "PK", "result.json": written }),
+    });
+    expect(done.status).toBe(1);
+    expect(done.out).toBe("");
+    expect(done.err).toStartWith(
+      "excel.mjs: result.json holds no job result: ",
+    );
+    expect(done.err.split("\n")).toHaveLength(2);
+    expect(fs.existsSync(saved)).toBe(false);
+    expect(fs.existsSync(path.join(done.temp, jobName(done.calls)))).toBe(
+      false,
+    );
+    fake?.cleanup();
+  }
+});
+
+test("--name=value reaches the job as its option does, also when the value starts with a dash", async () => {
   let spec = "";
   const done = await excel(
     [
-      "--re=Result",
+      "--read=Result",
       book,
-      "--sa",
-      path.join(base, "s.xlsx"),
-      "--job-t",
-      "30",
-      "--calc",
+      "--set=-5=-6",
+      `--save=${path.join(base, "s.xlsx")}`,
+      "--job-timeout=30",
+      "--calc-timeout",
       "7",
     ],
     {
@@ -544,7 +654,9 @@ test("abbreviations and --name=value reach the job as their options", async () =
     },
   );
   expect(done.status).toBe(0);
-  expect(spec).toContain('"read": ["Result"], "set": [], "calc_timeout_s": 7');
+  expect(spec).toContain(
+    '"read":["Result"],"set":[{"ref":"-5","value":-6}],"calc_timeout_s":7',
+  );
   expect(at(done.out, "runner", "job_timeout_s")).toBe(30);
 });
 
@@ -568,26 +680,31 @@ test("--set REF=VALUE is cut at the first = after a quoted sheet name, and at th
   }
 });
 
-test("a --set VALUE is read as Python's int, float, true, false, null or text", () => {
-  const values = [
-    "5",
-    " 7 ",
-    "1_000",
-    "-0",
-    "0.1",
-    "1e400",
-    "nan",
-    "1.",
-    ".5",
-    "True",
-    "NULL",
-    "1__0",
-    "text",
-    "=0.1",
-  ].map(value);
-  expect(dumps(values)).toBe(
-    '[5, 7, 1000, 0, 0.1, Infinity, NaN, 1.0, 0.5, true, null, "1__0", "text", "=0.1"]',
-  );
+test("a --set VALUE is a number, true, false, null or text, and a number that JSON can't hold stays text", () => {
+  const values: ReadonlyArray<readonly [string, ReturnType<typeof value>]> = [
+    ["5", 5],
+    [" 7 ", 7],
+    ["1_000", 1000],
+    ["-0.5", -0.5],
+    ["0.1", 0.1],
+    ["1.", 1],
+    [".5", 0.5],
+    ["2e3", 2000],
+    ["True", true],
+    ["FALSE", false],
+    ["NULL", null],
+    ["", ""],
+    ["1__0", "1__0"],
+    ["0x10", "0x10"],
+    ["1e400", "1e400"],
+    ["nan", "nan"],
+    ["Infinity", "Infinity"],
+    ["text", "text"],
+    ["=0.1", "=0.1"],
+  ];
+  for (const [typed, read] of values) {
+    expect(value(typed)).toBe(read);
+  }
 });
 
 test("the summary counts the Office logs left, and says unknown when the deletion found no session or failed", () => {
@@ -596,15 +713,12 @@ test("the summary counts the Office logs left, and says unknown when the deletio
     { office_logs: { left: 1, reason: "1 left: in use" }, runner: {} },
     { runner: { office_logs: { reason: "the deletion did not answer" } } },
     { runner: {} },
-  ].map((result) => {
-    const held = fromPlain(result);
-    return held instanceof Map ? toPlain(leftLogs(held)) : undefined;
-  });
+  ].map((result) => leftLogs(result));
   expect(left).toEqual([0, 1, "unknown", null]);
 });
 
 // The bundle a skill ships turns wrong arguments away before it starts any Windows program, on any system.
-test("the bundled excel.mjs exits 2 with argparse's usage for wrong arguments", () => {
+test("the bundled excel.mjs exits 2 with the usage for wrong arguments", () => {
   const done = Bun.spawnSync(
     [process.execPath, "--no-env-file", BUNDLE, path.join(base, "nope.xlsx")],
     { stdout: "pipe", stderr: "pipe" },

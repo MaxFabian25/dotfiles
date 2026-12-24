@@ -119,6 +119,53 @@ Use `bun run format` for TypeScript formatting. Commit `bun.lock` when dependenc
 Development scripts, tests, and the evaluation tools stay outside `plugin/`. The scripts under
 `plugin/` stay dependency-free `.mjs` modules.
 
+## Change the hidden-records script
+
+Two files beside `scan_prose.mjs` are generated. `hidden_records.wasm` finds and removes the records,
+and [`records`](records) holds its source in [Blood](https://github.com/anomalyco/blood).
+`hidden_records.mjs` reads and writes the files, and comes from `records/host`. After a change to
+either source, build both and run the tests:
+
+```sh
+bun run records:build && bun run refresh && bun run test:paths packages/prose/tests
+```
+
+The first build downloads the compiler that `records/scripts/blood.ts` pins, about 180 MB. CI builds
+the module again and fails when one byte differs. `bun run blood guide` explains the language.
+
+Keep these promises when you add a format or a record:
+
+- The file looks the same afterwards. Compare the decoded pixels or the drawn pages of real files.
+- `no records` is only printed when it is true. A place that can hold free text is content that a
+  reader sees, or its value goes, or the report names the value under `stays`. A value that the module
+  doesn't know is named, too. A file that it can't read in full is refused with the reason.
+- Content that the file itself marks as hidden, unused, or cut away stays, and the report names its
+  place and never its words. It knows the marks that the table in `records/src/hidden.blood` lists.
+  Below the table stand the marks that it leaves out, with the reason. Behind a mark, any text counts
+  apart from the phrases in `records/src/phrases.blood`, which programs write there by themselves.
+  Content that only looks hidden, by its colour, its size, its position, or something on top of it,
+  isn't judged. When you add a mark, check that the README, the help, and step 4 of the reader skill
+  still say what the report leaves out.
+- `tests/hidden-records-planted.test.ts` plants a name, a path, and a day in every place for free
+  text, reads the cleaned file without the module, and fails when one is still there and the report is
+  silent. It also plants a text behind every mark of hidden content, and fails when the report leaves
+  out the place, quotes the text, or names the place without the mark.
+- Another program agrees. `exiftool`, `c2patool`, and `qpdf --check` see the record before, and
+  neither a record nor a new fault after.
+- Damaged input does no harm. Run `bun packages/prose/records/scripts/fuzz.ts --seconds 30 FILE` on a
+  file of the format, and turn each input that it saves into a test.
+
+The module stays silent about the words that the standards define and that programs write by
+themselves. `records/scripts/words.ts` makes that list, and the list of places for the planted test,
+from the data of the [Open XML SDK](https://github.com/dotnet/Open-XML-SDK) at `431ab05c` and of the
+[Arlington PDF Model](https://github.com/pdf-association/arlington-pdf-model) at `2120429b`. Add a
+program's own words to `records/scripts/words.txt`, but never one that is also a person's name. Then
+run this with a checkout of each:
+
+```sh
+bun packages/prose/records/scripts/words.ts OPEN_XML_SDK ARLINGTON
+```
+
 ## Review a source
 
 Before proposing rules from a style or design source, compare it with Prose's rules on each point

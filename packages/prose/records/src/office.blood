@@ -1,0 +1,538 @@
+/// DOCX, PPTX and XLSX: a ZIP of parts, a list of what type each part has, and files that link the parts to each other.
+namespace records.office
+
+/// Everything that a link file says. A link leads from the part `source`, whose name is empty for the whole package.
+struct Link { source: str, id: str, kind: str, target: str, is_outside: bool }
+
+/// The parts' names in small letters with their types, sorted, and the types for each ending.
+pub struct Types { parts: Vec<(str, str)>, endings: Vec<(str, str)> }
+
+/// The links in the order of their sources, the parts that go, and those to which more than a chart leads, both sorted.
+/// `behind` are the parts to which charts lead, each with its chart. `main` is the part with the text, the slides or the
+/// sheets.
+pub struct Links { list: Vec<Link>, dropped: Vec<str>, placed: Vec<str>, behind: Vec<(str, str)>, main: str }
+
+/// What a Word page shows of the document's properties, in capitals. A property that a page shows has to stay.
+struct Shown { fields: Vec<str>, bindings: str, is_workbook: bool }
+
+/// A document can hold a workbook that holds a document. Nobody nests them deeper than this on purpose.
+const DEEPEST: u64 = 3
+
+enum Part { Types, Links, Core, App, Custom, Drop(str), Xml, Picture, Font, Document, Unread }
+
+pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.report.Refusal } {
+    let archive = records.zip.read(data)?
+    for e in archive.entries { if e.name.starts_with("_xmlsignatures/") { fail .Signed } }
+    let .Some(list) = entry(archive, "[Content_Types].xml") else { fail .Unknown }
+    let raw_types = list.unpacked(data)?
+    let format = main_format(raw_types)?
+    let look = records.report.Look.new(format, 0)
+    let types = types(raw_types)?
+    let links = links(mut look, archive, data, types)?
+    let shown = if format == "DOCX" { shown(archive, data, types)? } else { Shown { fields: [], bindings: "", is_workbook: format == "XLSX" } }
+    let all = records.hidden.Across.new()
+    for e in archive.entries {
+        let kind = types.of(e.name)
+        if kind.ends_with("styles+xml") || kind.ends_with("settings+xml") { all.learn(e.name, kind, e.unpacked(data)?) }
+    }
+    let days: Vec<str> = []
+    let behind: Vec<u64> = []
+    let writer = records.zip.Writer.new(data.len())
+    for i in 0..archive.entries.len() {
+        let .Some(e) = archive.entries.get_view(i) else { continue }
+        if e.name.ends_with("/") {
+            if e.size > 0 { fail .Unsupported { what: "a folder with data, ${e.name}" } }
+            continue
+        }
+        let raw = e.unpacked(data)?
+        let kind = types.of(e.name)
+        let part = if has(links.dropped, lower(e.name)) && !e.name.ends_with(".rels") { part_to_drop(e.name, kind) } else { part_of(e.name, kind) }
+        match part {
+            .Types => rewrite(mut look, mut all, mut writer, data, e, raw, types_without(raw, links.dropped))?,
+            .Links => rewrite(mut look, mut all, mut writer, data, e, raw, links_without(raw, e.name, links))?,
+            .Core | .App | .Custom => properties(mut look, mut all, mut writer, data, e, raw, shown)?,
+            .Drop(what) => {
+                dropped_part(mut look, what, e, raw)
+                continue
+            }
+            .Xml => {
+                let ids: Vec<str> = []
+                let part = records.markup.Part.new(e.name, kind, false)
+                for l in links.of(e.name) {
+                    if is_cut(l, links.dropped) { ids.push(l.id.clone()) } else if needs_an_element(l, links.main) { part.links.push(l.id.clone()) }
+                    if l.kind.ends_with("/attachedTemplate") { look.found("template path", e.name, l.target.len(), [records.report.Field { name: "path", value: records.bytes.text(l.target) }]) }
+                }
+                part.links.sort()
+                part.is_used = std.Vec.filled<bool>(part.links.len(), false)
+                let cuts = markup(mut look, mut all, mut part, e, raw, ids, [])?
+                for l in links.of(e.name) {
+                    let i = position(part.links, l.id)
+                    if i < part.links.len() && !part.is_used[i] { look.keep(records.hidden.label(.Unused), l.target) }
+                }
+                if cuts.len() == 0 { writer.keep(e, data) } else { writer.add(e, records.xml.without(raw, mut cuts)) }
+                for d in part.days { days.push(d.clone()) }
+            }
+            .Picture => {
+                let _ = inside(mut look, mut writer, data, e, raw, depth)?
+            }
+            .Document => {
+                let format = inside(mut look, mut writer, data, e, raw, depth)?
+                if format == "XLSX" && !has(links.placed, lower(e.name)) { behind.push(i) } else { look.keep(records.hidden.label(.Embedded), e.name) }
+            }
+            .Font => {
+                look.keep("fonts inside the file, with their makers' own words", e.name)
+                writer.keep(e, data)
+            }
+            .Unread => fail .Unsupported { what: "the part ${e.name}" },
+        }
+        // Office's own name for a document inside another one, such as `Microsoft_Excel_Worksheet1.xlsx`.
+        if e.name != "[Content_Types].xml" && !records.known.is_known(e.name.replace("/embeddings/Microsoft_", "/embeddings/")) { look.keep("names of parts", e.name) }
+    }
+    all.formulas.sort()
+    let letters: u64 = 0
+    for i in behind { if archive.entries.get_view(i) is .Some(e) { behind_chart(mut look, data, e, links, all, mut letters)? } }
+    let named = links.targets()
+    all.finish(mut look, { id => target_of(named, id) })
+    if days.len() > 0 { date_fields(mut look, move days) }
+    archive_data(mut look, archive)
+    look.clean = writer.finish()
+    look
+}
+
+/// The parts to which the main one leads, by the ids of the links, sorted.
+pub fn Links.targets(l: Links) -> Vec<(str, str)> {
+    let all = [(one.id.clone(), one.target.clone()) for one in l.of(l.main)]
+    all.sort()
+    all
+}
+
+/// The part to which a link leads, from a sorted list, or what stands under any other name in one.
+pub fn target_of(links: Vec<(str, str)>, id: str) -> str {
+    let i = place_in(links.len(), { i => links[i].0 < id })
+    if i < links.len() && links[i].0 == id { links[i].1.clone() } else { "" }
+}
+
+/// Whether a link says nothing unless an element of its part uses it. The others, such as the one to a list of styles, count
+/// by themselves.
+fn needs_an_element(l: Link, main: str) -> bool {
+    if l.is_outside { return false }
+    for kind in ["/slide", "/worksheet", "/chartsheet", "/image", "/chart", "/chartEx", "/header", "/footer", "/package"] { if l.kind.ends_with(kind) { return kind != "/slide" || l.source == main } }
+    false
+}
+
+fn markup(mut look: records.report.Look, mut all: records.hidden.Across, mut part: records.markup.Part, e: records.zip.Entry, raw: [u8], ids: Vec<str>, move cuts: Vec<records.xml.Cut>) -> Vec<records.xml.Cut> fails { records.report.Refusal } {
+    let .Some(all) = records.markup.read(mut look, mut all, mut part, raw, ids, move cuts) else { fail .Damaged { what: "the part ${e.name} is no whole XML" } }
+    all
+}
+
+pub fn entry(a: records.zip.Archive, name: str) -> Option<view records.zip.Entry> {
+    for i in 0..a.entries.len() { if a.entries[i].name == name { return a.entries.get_view(i) } }
+    .None
+}
+
+fn main_format(types: [u8]) -> str fails { records.report.Refusal } {
+    if records.bytes.holds(types, b"macroEnabled") { fail .Unsupported { what: "macros" } }
+    if records.bytes.holds(types, b"wordprocessingml.document.main+xml") { return "DOCX" }
+    if records.bytes.holds(types, b"presentationml.presentation.main+xml") { return "PPTX" }
+    if records.bytes.holds(types, b"spreadsheetml.sheet.main+xml") { return "XLSX" }
+    fail .Unknown
+}
+
+/// Names of parts compare without regard to capitals.
+pub fn lower(name: str) -> str { std.text.ascii_lower_str(name) }
+
+/// The place in a sorted list where a name stands or would stand.
+pub fn place_in(count: u64, is_before: (u64) -> bool) -> u64 {
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let middle = (low + high) / 2
+        if is_before(middle) { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+pub fn has(sorted: Vec<str>, name: str) -> bool { position(sorted, name) < sorted.len() }
+
+/// Where a name stands in a sorted list, or the list's length.
+pub fn position(sorted: Vec<str>, name: str) -> u64 {
+    let i = place_in(sorted.len(), { i => sorted[i] < name })
+    if i < sorted.len() && sorted[i] == name { i } else { sorted.len() }
+}
+
+/// A search through this list for each part would take longer with the square of their number.
+pub fn types(raw: [u8]) -> Types fails { records.report.Refusal } {
+    let all = Types { parts: [], endings: [] }
+    let at: u64 = 0
+    while records.xml.next(raw, mut at) is .Some(tag) {
+        let kind = lower(records.xml.whole(records.xml.attribute(tag.text, b"ContentType")))
+        if std.bytes.cmp(tag.name, b"Override") == .Equal {
+            let name = lower(records.xml.whole(records.xml.attribute(tag.text, b"PartName")))
+            if !name.starts_with("/") { fail .Damaged { what: "its list of types names no part" } }
+            all.parts.push((name[1..].clone(), move kind))
+        } else if std.bytes.cmp(tag.name, b"Default") == .Equal {
+            all.endings.push((lower(records.xml.whole(records.xml.attribute(tag.text, b"Extension"))), move kind))
+        }
+    }
+    all.parts.sort()
+    all.endings.sort()
+    for i in 1..all.parts.len() { if all.parts[i].0 == all.parts[i - 1].0 { fail .Damaged { what: "it names two types for the part ${all.parts[i].0}" } } }
+    all
+}
+
+/// The type of a part: its own, or the one for its ending.
+pub fn Types.of(t: Types, name: str) -> str {
+    let path = lower(name)
+    let i = place_in(t.parts.len(), { i => t.parts[i].0 < path })
+    if i < t.parts.len() && t.parts[i].0 == path { return t.parts[i].1.clone() }
+    for e in t.endings { if path.ends_with(".${e.0}") { return e.1.clone() } }
+    ""
+}
+
+fn part_of(name: str, kind: str) -> Part {
+    if name == "[Content_Types].xml" { return .Types }
+    if name.ends_with(".rels") { return .Links }
+    if kind.contains("core-properties+xml") { return .Core }
+    if kind.contains("extended-properties+xml") { return .App }
+    if kind.contains("custom-properties+xml") { return .Custom }
+    if kind.contains("obfuscatedfont") || kind.contains("x-fontdata") || kind.contains("x-font-ttf") { return .Font }
+    if kind.starts_with("image/") { return .Picture }
+    if kind.ends_with("+xml") || kind.ends_with("/xml") || kind.contains("vmldrawing") { return .Xml }
+    if kind.contains("openxmlformats-officedocument") && (kind.ends_with(".sheet") || kind.ends_with(".document") || kind.ends_with(".presentation")) { return .Document }
+    .Unread
+}
+
+/// What the report calls a part that goes.
+fn part_to_drop(name: str, kind: str) -> Part {
+    if kind.contains("printersettings") { return .Drop("printer settings") }
+    if kind.contains("changesinfo+xml") || kind.contains("revisioninfo+xml") { return .Drop("editing history") }
+    if kind.contains("classificationlabels+xml") { return .Drop("sensitivity label") }
+    if kind.starts_with("image/") { return .Drop("small preview") }
+    part_of(name, kind)
+}
+
+/// Removes comments beside the other cuts from a part that only says where the others are.
+fn rewrite(mut look: records.report.Look, mut all: records.hidden.Across, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], move cuts: Vec<records.xml.Cut>) fails { records.report.Refusal } {
+    let part = records.markup.Part.new(e.name, "", true)
+    let gone = markup(mut look, mut all, mut part, e, raw, [], move cuts)?
+    if gone.len() == 0 { w.keep(e, data) } else { w.add(e, records.xml.without(raw, mut gone)) }
+}
+
+// Links
+
+/// Every link in the package. The part that a link file belongs to is its source.
+pub fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], types: Types) -> Links fails { records.report.Refusal } {
+    let list: Vec<Link> = []
+    for e in a.entries {
+        if !e.name.ends_with(".rels") { continue }
+        let raw = e.unpacked(data)?
+        let source = source_of(e.name)
+        let at: u64 = 0
+        while records.xml.next(raw, mut at) is .Some(tag) {
+            if std.bytes.cmp(tag.name, b"Relationship") != .Equal || tag.shape == .Close { continue }
+            let written = records.xml.whole(records.xml.attribute(tag.text, b"Target"))
+            let is_outside = records.xml.whole(records.xml.attribute(tag.text, b"TargetMode")) == "External"
+            let end = std.bytes.find_byte(written, 0, written.len(), '#')
+            // A link to a place in the same part names no other one.
+            let target = if is_outside { written.clone() } else if end == 0 { "" } else { resolved(source, written[..end].clone()) }
+            let id = records.xml.whole(records.xml.attribute(tag.text, b"Id"))
+            let kind = records.xml.whole(records.xml.attribute(tag.text, b"Type"))
+            list.push(Link { source: source.clone(), id: move id, kind: move kind, target: move target, is_outside })
+        }
+    }
+    list.sort_by_key { l => l.source.clone() }
+    let main = ""
+    for l in list { if l.source == "" && l.kind.ends_with("/officeDocument") { main = lower(l.target) } }
+    for l in list { if lower(l.source) == main { main = l.source.clone() } }
+    let names = [lower(e.name) for e in a.entries]
+    names.sort()
+    let used: Vec<str> = []
+    let shown: Vec<str> = []
+    let placed: Vec<str> = []
+    let behind: Vec<(str, str)> = []
+    for l in list {
+        if l.is_outside {
+            outside(mut look, l)
+            continue
+        }
+        let target = lower(l.target)
+        if target != "" && !has(names, target) { look.keep("links to parts that are missing", "/${records.bytes.text(l.target)}") }
+        used.push(target.clone())
+        if l.source.contains("charts/") { behind.push((target.clone(), lower(l.source))) } else { placed.push(target.clone()) }
+        if !l.kind.ends_with("/thumbnail") { shown.push(move target) }
+    }
+    used.sort()
+    shown.sort()
+    placed.sort()
+    behind.sort()
+    let dropped: Vec<str> = []
+    for e in a.entries {
+        let name = lower(e.name)
+        let kind = types.of(e.name)
+        let is_preview = kind.starts_with("image/") && has(used, name) && !has(shown, name)
+        let is_record = kind.contains("printersettings") || kind.contains("changesinfo+xml") || kind.contains("revisioninfo+xml") || kind.contains("classificationlabels+xml")
+        if is_preview || is_record { dropped.push(move name) } else if !has(used, name) && !name.ends_with(".rels") && !name.ends_with("/") && name != "[content_types].xml" { look.keep(records.hidden.label(.Unused), e.name) }
+    }
+    dropped.sort()
+    for l in list {
+        if is_cut(l, dropped) { continue }
+        if !records.known.is_known(l.id) { look.keep("names of links", records.bytes.text(l.id)) }
+        if !records.markup.is_namespace(l.kind) { look.keep("names of links", records.bytes.text(l.kind)) }
+    }
+    Links { list: move list, dropped: move dropped, placed: move placed, behind: move behind, main: move main }
+}
+
+/// A link that leads out of the file. A reader sees a web address by pointing at it, and any other says where a file
+/// stands on somebody's computer.
+fn outside(mut look: records.report.Look, l: Link) {
+    if l.kind.ends_with("/attachedTemplate") || l.target == "" { return }
+    let is_web = l.target.starts_with("http://") || l.target.starts_with("https://") || l.target.starts_with("mailto:") || l.target.starts_with("#")
+    if l.kind.ends_with("/hyperlink") && is_web && records.known.path_in(l.target).is_none() { return }
+    look.keep("links to files elsewhere", records.bytes.text(l.target))
+}
+
+/// The links that lead from a part.
+fn Links.of(l: Links, source: str) -> [Link] {
+    let from = place_in(l.list.len(), { i => l.list[i].source < source })
+    let to = from
+    while to < l.list.len() && l.list[to].source == source { to += 1 }
+    l.list[from..to]
+}
+
+/// `xl/worksheets/_rels/sheet1.xml.rels` belongs to `xl/worksheets/sheet1.xml`.
+fn source_of(name: str) -> str { name.replace("_rels/", "").replace(".rels", "") }
+
+fn resolved(source: str, target: str) -> str {
+    let parts = if target.starts_with("/") { [] } else { source.split("/") }
+    if parts.len() > 0 { parts.truncate(parts.len() - 1) }
+    for step in target.split("/") {
+        if step == ".." { if parts.len() > 0 { parts.truncate(parts.len() - 1) } } else if step != "." && step != "" { parts.push(step.clone()) }
+    }
+    std.text.join(parts, "/")
+}
+
+/// A template's path says whose computer the document was made on, and Word needs it for nothing that a reader sees.
+fn is_cut(l: Link, dropped: Vec<str>) -> bool { l.kind.ends_with("/attachedTemplate") || (!l.is_outside && has(dropped, lower(l.target))) }
+
+fn links_without(raw: [u8], name: str, links: Links) -> Vec<records.xml.Cut> {
+    let ids = [l.id.clone() for l in links.of(source_of(name)) if is_cut(l, links.dropped)]
+    let cuts: Vec<records.xml.Cut> = []
+    if ids.len() == 0 { return cuts }
+    ids.sort()
+    let at: u64 = 0
+    while records.xml.next(raw, mut at) is .Some(tag) {
+        if tag.shape != .Close && has(ids, records.xml.whole(records.xml.attribute(tag.text, b"Id"))) { cuts.push(records.xml.Cut { from: tag.from, to: records.xml.end_of(raw, tag) ?? tag.to }) }
+    }
+    cuts
+}
+
+fn types_without(raw: [u8], dropped: Vec<str>) -> Vec<records.xml.Cut> {
+    let cuts: Vec<records.xml.Cut> = []
+    if dropped.len() == 0 { return cuts }
+    let at: u64 = 0
+    while records.xml.next(raw, mut at) is .Some(tag) {
+        let name = lower(records.xml.whole(records.xml.attribute(tag.text, b"PartName")))
+        if tag.shape != .Close && name.starts_with("/") && has(dropped, name[1..].clone()) { cuts.push(records.xml.Cut { from: tag.from, to: records.xml.end_of(raw, tag) ?? tag.to }) }
+    }
+    cuts
+}
+
+// Properties
+
+fn stays(name: str, shown: Shown) -> bool {
+    if name == "title" || name == "language" || name == "HyperlinkBase" { return true }
+    // LibreOffice calculates a workbook afresh, with other results, unless it names Excel or LibreOffice itself.
+    if name == "Application" && shown.is_workbook { return true }
+    let field = match name {
+        "creator" => "AUTHOR",
+        "lastModifiedBy" => "LASTSAVEDBY",
+        "description" => "COMMENTS",
+        "created" => "CREATEDATE",
+        "modified" => "SAVEDATE",
+        "lastPrinted" => "PRINTDATE",
+        "revision" => "REVNUM",
+        "TotalTime" => "EDITTIME",
+        _ => name,
+    }
+    let wanted = std.text.ascii_upper_str(field)
+    for f in shown.fields { if f == wanted || f == std.text.ascii_upper_str(name) { return true } }
+    shown.bindings.contains(":${std.text.ascii_upper_str(name)}[") || shown.bindings.contains("/${std.text.ascii_upper_str(name)}[")
+}
+
+/// What Office counts and notes about the text, which says little about who wrote it.
+fn is_count(name: str) -> bool {
+    for n in ["Pages", "Words", "Characters", "CharactersWithSpaces", "Lines", "Paragraphs", "Slides", "Notes", "HiddenSlides", "MMClips", "ScaleCrop", "LinksUpToDate", "SharedDoc", "HyperlinksChanged", "DocSecurity", "HeadingPairs", "TitlesOfParts", "PresentationFormat"] {
+        if name == n { return true }
+    }
+    false
+}
+
+fn properties(mut look: records.report.Look, mut all: records.hidden.Across, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], shown: Shown) fails { records.report.Refusal } {
+    let .Some(children) = records.xml.children(raw) else { fail .Damaged { what: "the part ${e.name} is no whole XML" } }
+    let fields: Vec<records.report.Field> = []
+    let counts: u64 = 0
+    let cuts: Vec<records.xml.Cut> = []
+    // LibreOffice draws charts by the defaults of Office 2007 for a file that names that version.
+    let is_2007 = false
+    for c in children { if std.bytes.cmp(c.tag.name, b"AppVersion") == .Equal && records.bytes.starts(c.inner, b"12.") { is_2007 = true } }
+    for c in children {
+        let own = std.text.from_utf8_lossy(c.tag.name)
+        let name = if own == "property" { records.xml.whole(records.xml.attribute(c.tag.text, b"name")) } else { own }
+        let value = records.xml.words(c.inner)
+        let is_needed = stays(name, shown) || (is_2007 && (name == "Application" || name == "AppVersion"))
+        if value != "" && is_needed {
+            // Every workbook names Excel, and the title `PowerPoint Presentation` is the program's own.
+            let is_usual = (name == "language" && records.known.is_language(value)) || (name == "Application" && value == "Microsoft Excel") || (name == "title" && records.known.is_phrase(value, records.phrases.TITLES))
+            if !is_usual { look.keep(name, value) }
+        } else {
+            cuts.push(records.xml.Cut { from: c.from, to: c.to })
+            if own != "property" && is_count(name) { if value != "" { counts += 1 } } else { records.report.add(mut fields, name, value) }
+        }
+    }
+    if counts > 0 { records.report.add(mut fields, "other fields", "$counts") }
+    if fields.len() == 0 { cuts.clear() } else { look.found("document properties", e.name, raw.len(), move fields) }
+    rewrite(mut look, mut all, mut w, data, e, raw, move cuts)?
+}
+
+fn dropped_part(mut look: records.report.Look, what: str, e: records.zip.Entry, raw: [u8]) {
+    let fields: Vec<records.report.Field> = []
+    if what == "editing history" {
+        let names: Vec<str> = []
+        let at: u64 = 0
+        while records.xml.next(raw, mut at) is .Some(tag) {
+            let name = records.xml.plain(records.xml.attribute(tag.text, b"name") ?? [])
+            if names.len() < 5 && name != "" && !names.contains(name) {
+                records.report.add(mut fields, "name", name)
+                names.push(move name)
+            }
+        }
+    }
+    if what == "printer settings" { records.report.add(mut fields, "printer", printer(raw)) }
+    look.found(what, e.name, raw.len(), move fields)
+}
+
+/// Windows writes the printer's name first, in 32 characters of two bytes.
+fn printer(raw: [u8]) -> str {
+    let end: u64 = 0
+    while end + 1 < raw.len() && end < 64 && (raw[end] != 0 || raw[end + 1] != 0) { end += 2 }
+    records.bytes.text16(raw[..end], false)
+}
+
+// Pictures and documents inside
+
+fn embedded(raw: [u8], depth: u64) -> records.report.Look fails { records.report.Refusal } {
+    match move records.clipart.look(raw)? {
+        .Some(picture) => move picture,
+        .None => records.media.look(raw, depth)?,
+    }
+}
+
+/// A picture or a document inside the document, which is looked at like a file of its own. Gives its format.
+fn inside(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], depth: u64) -> str fails { records.report.Refusal } {
+    if depth == DEEPEST { fail .Unsupported { what: "documents nested too deeply" } }
+    let inner = try { embedded(raw, depth + 1)? } catch {
+        records.report.Refusal.Unsupported { what } => fail .Unsupported { what: "$what in the part ${e.name}" },
+        records.report.Refusal.Blocked { what, left } => fail .Blocked { what: "$what in the part ${e.name}", left },
+        records.report.Refusal.Damaged { what } | records.report.Refusal.Truncated { what } => fail .Damaged { what: "the part ${e.name} can't be read, because $what" },
+        records.report.Refusal.Unknown => fail .Unsupported { what: "the part ${e.name}" },
+        other => fail other,
+    }
+    look.take(inner, e.name)
+    let format = inner.format.clone()
+    if inner.records.len() == 0 { w.keep(e, data) } else { w.add(e, inner.clean) }
+    format
+}
+
+/// Names the workbook behind a chart when it holds more than the chart draws. Several charts can share one.
+fn behind_chart(mut look: records.report.Look, data: [u8], e: records.zip.Entry, links: Links, all: records.hidden.Across, mut letters: u64) fails { records.report.Refusal } {
+    let name = lower(e.name)
+    let formulas: Vec<str> = []
+    let i = place_in(links.behind.len(), { i => links.behind[i].0 < name })
+    // A part without a link has a line already.
+    if i == links.behind.len() || links.behind[i].0 != name { return }
+    while i < links.behind.len() && links.behind[i].0 == name && letters < records.charts.MOST_LETTERS {
+        let chart = links.behind[i].1.clone()
+        let k = place_in(all.formulas.len(), { k => all.formulas[k].0 < chart })
+        while k < all.formulas.len() && all.formulas[k].0 == chart && letters < records.charts.MOST_LETTERS {
+            formulas.push(all.formulas[k].1.clone())
+            letters += all.formulas[k].1.len() + 1
+            k += 1
+        }
+        i += 1
+    }
+    if letters >= records.charts.MOST_LETTERS || records.charts.holds_more(e.unpacked(data)?, formulas, mut letters)? { look.keep(records.hidden.label(.Series), e.name) }
+}
+
+/// The days that went from the date fields of a deck. Every layout has one, so the report names all of them together.
+fn date_fields(mut look: records.report.Look, move days: Vec<str>) {
+    let size: u64 = 0
+    for d in days { size += d.len() }
+    let fields: Vec<records.report.Field> = []
+    days.sort()
+    for i in 0..days.len() { if fields.len() < 10 && (i == 0 || days[i] != days[i - 1]) { records.report.add(mut fields, "day", days[i]) } }
+    look.found("day of the last save", "date fields on layouts, masters and notes pages", size, move fields)
+}
+
+/// What the container itself says: when each part was written, and bytes that belong to no part.
+fn archive_data(mut look: records.report.Look, a: records.zip.Archive) {
+    let last: u64 = 0
+    let day = ""
+    let has_time = false
+    for e in a.entries {
+        if !e.has_time() { continue }
+        has_time = true
+        if e.date > last {
+            last = e.date
+            day = e.day()
+        }
+    }
+    if has_time {
+        let fields: Vec<records.report.Field> = []
+        records.report.add(mut fields, "last", day)
+        look.found("times of the parts", "container", 0, move fields)
+    }
+    if a.outside > 0 { look.found("data outside the parts", "container", a.outside, []) }
+}
+
+// What a Word page shows
+
+fn shown(a: records.zip.Archive, data: [u8], types: Types) -> Shown fails { records.report.Refusal } {
+    let result = Shown { fields: [], bindings: "", is_workbook: false }
+    for e in a.entries {
+        if !types.of(e.name).contains("wordprocessingml") { continue }
+        let raw = e.unpacked(data)?
+        let code = ""
+        let at: u64 = 0
+        while records.xml.next(raw, mut at) is .Some(tag) {
+            if std.bytes.cmp(tag.name, b"dataBinding") == .Equal {
+                result.bindings.push(std.text.ascii_upper_str(records.xml.whole(records.xml.attribute(tag.text, b"xpath"))))
+            } else if std.bytes.cmp(tag.name, b"fldSimple") == .Equal {
+                field(mut result, records.xml.whole(records.xml.attribute(tag.text, b"instr")))
+            } else if std.bytes.cmp(tag.name, b"instrText") == .Equal && tag.shape == .Open {
+                // Word can spread one field over several runs.
+                code.push(records.xml.whole(.Some(raw[tag.to..std.bytes.find_byte(raw, tag.to, raw.len(), '<')])))
+            } else if std.bytes.cmp(tag.name, b"fldChar") == .Equal {
+                field(mut result, code)
+                code = ""
+            }
+        }
+        field(mut result, code)
+    }
+    result
+}
+
+/// The property that a field's code names: `AUTHOR`, or the word after `DOCPROPERTY` and `INFO`.
+fn field(mut result: Shown, code: str) {
+    let words = std.text.ascii_upper_str(code).trim()
+    for prefix in ["DOCPROPERTY ", "INFO "] {
+        if words.starts_with(prefix) { words = words[prefix.len()..].trim() }
+    }
+    if words.starts_with("\"") {
+        let rest: str = words[1..]
+        let quoted = rest[..std.bytes.find_byte(rest, 0, rest.len(), '"')].clone()
+        result.fields.push(move quoted)
+    } else if words != "" {
+        let first = words[..std.bytes.find_byte2(words, 0, words.len(), ' ', '\\')].clone()
+        result.fields.push(move first)
+    }
+}

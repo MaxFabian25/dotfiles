@@ -42,6 +42,10 @@ test("only a first pull request attempt selects tests, on all three required job
       run: "bun run verify:faults",
     }),
     expect.objectContaining({
+      if: "runner.os == 'Linux' && steps.scope.outputs.records != 'skip'",
+      run: "bun run records:check",
+    }),
+    expect.objectContaining({
       if: "runner.os == 'Linux'",
       name: "Public-only headless-linux smoke check",
     }),
@@ -138,6 +142,7 @@ test("the selector includes readers outside the package, and both sides of a mov
     expect(output).toContain("packages/skills");
     expect(output).toContain("packages/core");
     expect(output).toContain("faults=skip");
+    expect(output).toContain("records=skip");
     gitIn(repo, "switch", "-q", "-c", "move");
     gitIn(repo, "mv", "packages/prose/plugin/example.md", "AGENTS.md");
     gitIn(repo, "commit", "-qm", "move");
@@ -158,6 +163,18 @@ test("a runtime edit includes dependants and exercises its planted faults", () =
     expect(output).toContain("packages/devtools");
     expect(output).not.toContain("packages/prose");
     expect(output).not.toContain("faults=skip");
+  });
+});
+
+test.each([
+  "packages/prose/records/src/png.blood",
+  "packages/prose/plugin/skills/prose/scripts/hidden_records.wasm",
+])("a change to %s builds the hidden-records module again", (file) => {
+  withTempDir("scope-", (root) => {
+    const { repo, base, head } = merge(root, file);
+    const { output } = scope(repo, base, head);
+    expect(output).toContain("packages/prose/tests");
+    expect(output).not.toContain("records=skip");
   });
 });
 

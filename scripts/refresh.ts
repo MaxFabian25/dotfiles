@@ -191,7 +191,7 @@ async function checkSingleRoot(
   );
   for (const file of staleBundles) {
     problems.push(
-      `${prefix}bundle ${file}: differs from packages/skills/src; run bun run refresh`,
+      `${prefix}bundle ${file}: differs from its source; run bun run refresh`,
     );
   }
 
@@ -336,7 +336,7 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
       ...new Set(
         staleBundles.map((file) => {
           const parts = file.split(path.sep);
-          return parts[1] ?? "";
+          return parts[parts.indexOf("skills") + 1] ?? "";
         }),
       ),
     ].filter((name) => name in targetBuildSkills.SKILLS);

@@ -1873,7 +1873,7 @@ describe("atspi_do", () => {
           new Response(child.stderr).text(),
         ]);
         expect([code, stdout]).toEqual([1, ""]);
-        expect(stderr).toContain("expected one frame named '', found 0");
+        expect(stderr).toContain('expected one frame named "", found 0');
       } finally {
         bus.stop();
       }

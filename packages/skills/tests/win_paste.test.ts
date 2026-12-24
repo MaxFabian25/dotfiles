@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Schema } from "effect";
 import { recordingStdio } from "../src/lib/cli.ts";
-import type { PyDict, PyValue } from "../src/lib/py.ts";
 import {
   formatG,
   main,
@@ -50,7 +49,7 @@ const args = JSON.parse(fs.readFileSync(0, "utf8"));
 fs.appendFileSync(path.join(box, "calls.jsonl"), JSON.stringify([tool, args]) + "\n");
 const modes = state.modes ?? [];
 const has = (mode) => modes.includes(mode);
-let reply = { supported: true };
+let reply = { supported: true, isError: false, error: null }; // signs of a refusal that say nothing
 let code = 0;
 state.cwd = process.cwd();
 const refused = { error_code: "clipboard_unavailable", status: "unavailable", supported: false };
@@ -153,6 +152,7 @@ test("on Windows itself it stops with a sentence before anything runs", async ()
       main(
         ARGS,
         { WIN_PASTE_DRIVER: path.join(box, "driver"), WIN_PASTE_HOME: box },
+        box,
         {
           platform: "win32",
           stdin: () => new TextEncoder().encode("text"),
@@ -168,6 +168,71 @@ test("on Windows itself it stops with a sentence before anything runs", async ()
   } finally {
     fs.rmSync(box, { recursive: true, force: true });
   }
+});
+
+test("wrong arguments exit 2 with the usage, before the text is read or the driver called", async () => {
+  for (const [argv, message] of [
+    [
+      ["--pid", "7", "--x", "40"],
+      "the following arguments are required: --window-id, --y",
+    ],
+    [
+      ["--pid", "7", "--window-id", "9", "--x", "4.5", "--y", "50"],
+      'argument --x: invalid int value: "4.5"',
+    ],
+    [[...ARGS, "text"], "unrecognized arguments: text"],
+    [
+      [...ARGS, "--settle", "long"],
+      'argument --settle: invalid seconds value: "long"',
+    ],
+    [
+      [...ARGS, "--settle", "60.5"],
+      "argument --settle: between 0 and 60 seconds",
+    ],
+    [[...ARGS, "--settle=-1"], "argument --settle: between 0 and 60 seconds"],
+  ] as const) {
+    const stdio = recordingStdio();
+    const status = await Effect.runPromise(
+      main(
+        argv,
+        { WIN_PASTE_DRIVER: "/nowhere", WIN_PASTE_HOME: "/nowhere" },
+        "/nowhere",
+        {
+          platform: "linux",
+          stdin: () => {
+            throw new Error("the text was read");
+          },
+          using: { call: () => Effect.die("the driver was called") },
+        },
+      ).pipe(Effect.provide(stdio.layer)),
+    );
+    expect([status, stdio.text("out")]).toEqual([2, ""]);
+    expect(stdio.text("err")).toStartWith("usage: win_paste.mjs [-h] --pid");
+    expect(stdio.text("err")).toEndWith(`win_paste.mjs: error: ${message}\n`);
+  }
+});
+
+test("standard input that can't be read stops it before the driver is called", async () => {
+  const stdio = recordingStdio();
+  const status = await Effect.runPromise(
+    main(
+      ARGS,
+      { WIN_PASTE_DRIVER: "/nowhere", WIN_PASTE_HOME: "/nowhere" },
+      "/nowhere",
+      {
+        platform: "linux",
+        stdin: () => {
+          throw new Error("EISDIR");
+        },
+        using: { call: () => Effect.die("the driver was called") },
+      },
+    ).pipe(Effect.provide(stdio.layer)),
+  );
+  expect([status, stdio.text("out"), stdio.text("err")]).toEqual([
+    1,
+    "",
+    "win_paste: standard input could not be read; nothing was changed\n",
+  ]);
 });
 
 test("the driver's timeout is written as Python's format(x, 'g') writes it", () => {
@@ -836,9 +901,9 @@ describe("win_paste's waits, writes and signals", () => {
   const run = (
     call: (
       name: string,
-      args: ReadonlyMap<string, unknown>,
+      args: Schema.JsonObject,
       fire: (number: number) => void,
-    ) => Effect.Effect<PyDict, Refused>,
+    ) => Effect.Effect<Schema.JsonObject, Refused>,
     options: {
       settle?: number;
       onWait?: (fire: (number: number) => void) => void;
@@ -864,7 +929,7 @@ describe("win_paste's waits, writes and signals", () => {
         },
         {
           call: (name, args) => {
-            const text = args.get("text");
+            const { text } = args;
             if (name === "clipboard_write" && typeof text === "string") {
               events.push(["write", text]);
             }
@@ -876,12 +941,16 @@ describe("win_paste's waits, writes and signals", () => {
               options.onWait?.(fire);
             }),
           signals: {
-            listen: (on) => {
-              listener = on;
-              return () => {
-                listener = undefined;
-              };
-            },
+            listen: (on) =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  listener = on;
+                }),
+                () =>
+                  Effect.sync(() => {
+                    listener = undefined;
+                  }),
+              ),
           },
           unsureWait: 7,
         },
@@ -890,22 +959,15 @@ describe("win_paste's waits, writes and signals", () => {
     return { status, events, out: stdio.text("out"), err: stdio.text("err") };
   };
 
-  const reply = (entries: Record<string, PyValue>): PyDict =>
-    new Map(Object.entries(entries));
   const clipboard =
     (held: { text: string }) =>
-    (name: string, args: ReadonlyMap<string, unknown>) => {
-      const text = args.get("text");
+    (name: string, { text }: Schema.JsonObject) => {
       if (name === "clipboard_write" && typeof text === "string") {
         held.text = text;
       }
-      return reply({ types: ["CF_UNICODETEXT"], text: held.text });
+      return { types: ["CF_UNICODETEXT"], text: held.text };
     };
-  const steps = (ok: boolean) =>
-    reply({
-      ok,
-      steps: [reply({ ok: true }), reply({ ok })],
-    });
+  const steps = (ok: boolean) => ({ ok, steps: [{ ok: true }, { ok }] });
 
   test("a driver that does not answer or refuses keeps the text for the long wait", () => {
     const held = { text: MINE };
@@ -1009,7 +1071,7 @@ describe("win_paste's waits, writes and signals", () => {
       const writes: Array<string> = [];
       const done = run(
         (name, args, fire) => {
-          const text = args.get("text");
+          const { text } = args;
           if (name === "clipboard_write" && typeof text === "string") {
             writes.push(text);
           }
@@ -1025,14 +1087,11 @@ describe("win_paste's waits, writes and signals", () => {
           if (name === "clipboard_write" && typeof text === "string") {
             held.text = text;
           }
-          return Effect.succeed(
-            reply({
-              types: ["CF_UNICODETEXT"],
-              text: held.text,
-              ok: true,
-              steps: [reply({ ok: true }), reply({ ok: true })],
-            }),
-          );
+          return Effect.succeed({
+            types: ["CF_UNICODETEXT"],
+            text: held.text,
+            ...steps(true),
+          });
         },
         { settle: 0 },
       );
@@ -1045,9 +1104,9 @@ describe("win_paste's waits, writes and signals", () => {
     const done = run((name, _args, fire) => {
       if (name === "clipboard_read") {
         fire(15); // arrives as the refusal of a clipboard that holds an image is reached
-        return Effect.succeed(reply({ types: ["PNG"], text: null }));
+        return Effect.succeed({ types: ["PNG"], text: null });
       }
-      return Effect.succeed(reply({}));
+      return Effect.succeed({});
     });
     expect(done.status).toBe(1);
     expect(

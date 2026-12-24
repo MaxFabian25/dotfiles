@@ -1,0 +1,236 @@
+/// What the values in a PDF say about people, paths and times. ISO 32000 lists the keys, and a program may add its own.
+/// So each value is content that a reader sees, a word that programs write, or something that goes into the report.
+namespace records.entries
+
+/// What an object is for, by the key that leads to it. In most of these the keys are names that somebody chose.
+@derive(Copy, Eq)
+pub enum Role { Any, Lists, Trees, Resources, Targets, Styles, States, Inks, Glyphs, Fonts, Drawing, Script, Colours, Profile, Program, Button, Metadata, Scan }
+
+const UNKNOWN: str = "text that this tool doesn't know"
+const PATH: str = "a path on a computer"
+const FILES: str = "links to files elsewhere"
+
+fn one_of(name: [u8], list: [str]) -> bool {
+    for n in list { if name.len() == n.len() && std.bytes.cmp(name, n) == .Equal { return true } }
+    false
+}
+
+/// The role of what stands behind a key.
+pub fn role_of(key: [u8], role: Role) -> Role {
+    if role == .Glyphs { return .Drawing }
+    if role == .States || role == .Resources || role == .Styles || role == .Inks { return if role == .States && one_of(key, ["N", "D", "R"]) { .States } else { .Any } }
+    if role == .Lists { return if one_of(key, ["ProcSet"]) { .Any } else { .Resources } }
+    if role == .Trees { return .Targets }
+    if role == .Targets { return if one_of(key, ["Kids", "Names", "Limits"]) { .Targets } else { .Any } }
+    if one_of(key, ["Resources", "DR"]) { return .Lists }
+    if one_of(key, ["Names"]) { return .Trees }
+    if one_of(key, ["Dests", "IDTree"]) { return .Targets }
+    if one_of(key, ["AP"]) { return .States }
+    if one_of(key, ["RoleMap", "ClassMap", "RoleMapNS"]) { return .Styles }
+    if one_of(key, ["Colorants", "Separation", "DeviceN"]) { return .Inks }
+    if one_of(key, ["CharProcs", "Differences"]) { return .Glyphs }
+    if one_of(key, ["FontFile", "FontFile2", "FontFile3", "ToUnicode", "CIDToGIDMap", "CIDSet", "UseCMap", "Encoding"]) { return .Fonts }
+    if one_of(key, ["Contents"]) { return .Drawing }
+    if one_of(key, ["JS"]) { return .Script }
+    if one_of(key, ["MK"]) { return .Button }
+    if one_of(key, ["Metadata"]) { return .Metadata }
+    if one_of(key, ["JBIG2Globals"]) { return .Scan }
+    if one_of(key, ["Lookup", "Indexed", "Function", "TR", "TR2", "BG", "BG2", "UCR", "UCR2", "HT", "TI", "Shading"]) { return .Colours }
+    if one_of(key, ["ICCBased", "DestOutputProfile"]) { return .Profile }
+    if one_of(key, ["Win", "Mac", "Unix"]) { return .Program }
+    .Any
+}
+
+/// Whether the keys of an object with this role are names that somebody chose, so that none of them is the standard's.
+pub fn is_chosen(role: Role) -> bool {
+    match role {
+        .Resources | .Targets | .Styles | .States | .Inks | .Glyphs => true,
+        _ => false,
+    }
+}
+
+/// The label for names that somebody chose, by the role of the object that they stand in.
+fn label(role: Role) -> str {
+    match role {
+        .Targets => "names of places in the document",
+        .Styles => "names of styles and layouts",
+        .States => "names of form fields",
+        .Inks => "names of inks",
+        _ => UNKNOWN,
+    }
+}
+
+/// A key that neither the standard nor a common program uses.
+pub fn key(mut look: records.report.Look, name: [u8], role: Role) {
+    if role == .Glyphs { let _ = path(mut look, name) } else if !records.known.is_known(name) { look.keep(label(role), records.bytes.text(name)) }
+}
+
+fn path(mut look: records.report.Look, raw: [u8]) -> bool {
+    let .Some(found) = records.known.path_in(raw) else { return false }
+    look.keep(PATH, records.bytes.text(found))
+    true
+}
+
+/// What the dictionary around a value says about it.
+@derive(Copy)
+pub struct Around { is_note: bool, is_field: bool, is_outline: bool, is_words: bool }
+
+pub const NOTHING: Around = Around { is_note: false, is_field: false, is_outline: false, is_words: false }
+
+pub fn around(d: [u8], pairs: Vec<records.syntax.Pair>) -> Around {
+    let a = NOTHING
+    let is_placed = false
+    let is_other = true
+    for p in pairs {
+        let name = records.syntax.name(d, p.key)
+        if one_of(name, ["Rect"]) || (one_of(name, ["Type"]) && records.syntax.is_name(d, p.value, b"Annot")) { is_placed = true }
+        if one_of(name, ["Subtype"]) {
+            let kind = records.syntax.name(d, p.value)
+            is_other = one_of(kind, ["Link", "Widget", "Popup", "Screen", "Watermark", "PrinterMark", "TrapNet", "Movie"])
+            if one_of(kind, ["Widget"]) { a.is_field = true }
+        }
+        if one_of(name, ["FT", "Kids", "MK", "Ff"]) { a.is_field = true }
+        if one_of(name, ["S", "MCID"]) { a.is_words = true }
+        if one_of(name, ["Parent", "Dest", "A", "Next", "Prev"]) { a.is_outline = true }
+    }
+    a.is_note = is_placed && !is_other
+    // A link and a button can say in words what they are for.
+    a.is_words = a.is_words || is_placed
+    a
+}
+
+/// Reports a text or a name when it says more than programs write by themselves.
+pub fn value(mut look: records.report.Look, d: [u8], key: [u8], v: records.syntax.Value, role: Role, a: Around) {
+    if v.kind == .Name {
+        let name = records.syntax.name(d, v)
+        if role == .Glyphs || records.known.is_known(name) { return }
+        if one_of(key, ["BaseFont", "FontName", "FontFamily"]) {
+            let own = if name.len() > 7 && name[6] == '+' { name[7..] } else { name[..] }
+            if !records.known.is_font(own) { look.keep("names of fonts", records.bytes.text(own)) }
+            return
+        }
+        let shown = records.bytes.text(name)
+        if one_of(key, ["S", "C"]) { look.keep(label(.Styles), shown) } else if one_of(key, ["D", "Dest"]) { look.keep(label(.Targets), shown) } else if one_of(key, ["AS", "V", "DV"]) { look.keep(label(.States), shown) } else if role != .Any { look.keep(label(role), shown) } else { look.keep(UNKNOWN, "${records.bytes.text(key)}: $shown") }
+        return
+    }
+    if v.kind != .Text || role == .Colours { return }
+    let bytes = records.syntax.unquoted(d, v)
+    // The program that made a part is a record, also when its name is an ordinary one.
+    if one_of(key, ["Creator", "Producer", "Author"]) && bytes.len() > 0 {
+        look.keep(UNKNOWN, "${records.bytes.text(key)}: ${records.bytes.text(records.syntax.readable(bytes))}")
+        return
+    }
+    // A number of 16 bytes, which hardly ever makes readable text.
+    if one_of(key, ["ID", "CheckSum", "Names", "Limits", "IDS"]) && bytes.len() == 16 && !is_readable(bytes) { return }
+    let raw = records.syntax.readable(bytes)
+    if raw.len() == 0 { return }
+    let shown = records.bytes.text(raw)
+    if one_of(key, ["T"]) && a.is_note {
+        look.name("comments with names", shown)
+        return
+    }
+    if one_of(key, ["F", "UF", "DOS", "Mac", "Unix"]) || role == .Program {
+        look.keep(FILES, shown)
+        return
+    }
+    if one_of(key, ["JS"]) {
+        look.keep("scripts", shown)
+        return
+    }
+    if path(mut look, raw) { return }
+    if records.known.day(raw) is .Some(day) {
+        look.time(day)
+        return
+    }
+    if one_of(key, ["URI"]) {
+        for start in ["http://", "https://", "mailto:", "#"] { if records.bytes.starts(raw, start) { return } }
+        look.keep(FILES, shown)
+        return
+    }
+    // What the page, a note, a form or the list of chapters shows, and what a screen reader says for it.
+    let is_seen = (a.is_words && one_of(key, ["Contents", "RC", "OverlayText", "ActualText", "E"])) || (a.is_field && one_of(key, ["V", "DV", "Opt", "TU"])) || (role == .Button && one_of(key, ["CA", "AC", "RC"])) || (a.is_outline && one_of(key, ["Title"]))
+    if is_seen || (one_of(key, ["CharSet"]) && raw[0] == '/') || (one_of(key, ["Panose"]) && !is_readable(bytes)) { return }
+    if one_of(key, ["Lang"]) && records.known.is_language(raw) || records.known.is_known(raw) { return }
+    if one_of(key, ["FontFamily"]) {
+        if !records.known.is_font(raw) { look.keep("names of fonts", shown) }
+    } else if one_of(key, ["Alt"]) { look.keep("descriptions of pictures and tables", shown) }
+    else if one_of(key, ["T"]) && a.is_field { look.keep(label(.States), shown) }
+    else if one_of(key, ["Name"]) { look.keep("names of layers", shown) }
+    else if one_of(key, ["OutputCondition", "OutputConditionIdentifier", "Info", "RegistryName"]) { look.keep("colour profile", shown) }
+    else if one_of(key, ["D", "Dest", "Names", "Limits"]) || role == .Targets { look.keep(label(.Targets), shown) }
+    else { look.keep(UNKNOWN, "${records.bytes.text(key)}: $shown") }
+}
+
+fn is_readable(raw: [u8]) -> bool {
+    for c in raw { if c < ' ' || c >= 0x7f { return false } }
+    true
+}
+
+/// Reads the instructions that draw a page. Beside the words on it they can hold comments, and lists of values that say
+/// what a piece of the page is.
+/// `stream` is the number of the object that they stand in, and `drawn` gets the names of the pictures that they draw.
+pub fn drawing(mut look: records.report.Look, d: [u8], stream: u64, mut drawn: Vec<records.pages.Drawn>) {
+    let i: u64 = 0
+    // Between `BI` and `ID` stand a small picture's own keys and values.
+    let is_picture = false
+    let last: Option<records.syntax.Value> = .None
+    while i < d.len() {
+        let c = d[i]
+        if c == '%' {
+            let end = std.bytes.find_byte2(d, i, d.len(), '\n', '\r')
+            if !records.known.is_known(d[i..end]) { look.keep("comments in a page's instructions", records.bytes.text(d[i..end])) }
+            i = end
+        } else if c == '(' || c == '/' || (c == '<' && !records.bytes.holds_at(d, i, b"<<")) {
+            let .Some(v) = records.syntax.value(d, i) else { break }
+            // The name of a style can stand before the words that have it.
+            if c == '/' && v.to - v.from > 4 { value(mut look, d, b"S", v, .Any, NOTHING) }
+            if c != '/' && is_picture { value(mut look, d, b"", v, .Any, NOTHING) }
+            last = .Some(v)
+            i = v.to
+        } else if c == '<' {
+            let .Some(v) = records.syntax.value(d, i) else { break }
+            within(mut look, d, b"", v, .Any)
+            i = v.to
+        } else if c == 'B' && records.bytes.holds_at(d, i, b"BI") && (i == 0 || records.syntax.is_space(d[i - 1])) && i + 2 < d.len() && !(d[i + 2] >= 'a' && d[i + 2] <= 'z') && !(d[i + 2] >= 'A' && d[i + 2] <= 'Z') {
+            is_picture = true
+            i += 2
+        } else if is_picture && c == 'I' && records.bytes.holds_at(d, i, b"ID") {
+            is_picture = false
+            i = after_picture(d, i + 2)
+        } else {
+            if c == 'T' && records.bytes.holds_at(d, i, b"Tr") && is_after_three(d, i) { look.keep(records.hidden.label(.Invisible), "object $stream") }
+            if c == 'D' && records.bytes.holds_at(d, i, b"Do") && last is .Some(v) && v.kind == .Name { drawn.push(records.pages.Drawn { stream, name: records.syntax.name(d, v) }) }
+            i += 1
+        }
+    }
+}
+
+/// Whether the number before an instruction is 3, which turns the words behind `Tr` invisible.
+fn is_after_three(d: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && records.syntax.is_space(d[i - 1]) { i -= 1 }
+    i > 0 && i < at && d[i - 1] == '3' && (i == 1 || records.syntax.is_space(d[i - 2]))
+}
+
+/// The values in a list that holds everything itself.
+fn within(mut look: records.report.Look, d: [u8], name: [u8], v: records.syntax.Value, role: Role) {
+    let words = Around { is_note: false, is_field: false, is_outline: false, is_words: true }
+    for item in records.syntax.items(d, v) { within(mut look, d, name, item, role) }
+    for p in records.syntax.pairs(d, v) {
+        let inner = records.syntax.name(d, p.key)
+        key(mut look, inner, role)
+        value(mut look, d, inner, p.value, role, words)
+        if p.value.kind == .Dict || p.value.kind == .Array { within(mut look, d, inner, p.value, role_of(inner, role)) }
+    }
+    if v.kind == .Text || v.kind == .Name { value(mut look, d, name, v, role, words) }
+}
+
+/// The place behind a small picture that stands between a page's instructions.
+fn after_picture(d: [u8], from: u64) -> u64 {
+    let at = from
+    while records.bytes.find(d, at, b"EI") is .Some(end) {
+        at = end + 2
+        if records.syntax.is_space(d[end - 1]) && (at >= d.len() || records.syntax.is_space(d[at])) { return at }
+    }
+    d.len()
+}

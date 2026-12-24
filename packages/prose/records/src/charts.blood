@@ -1,0 +1,245 @@
+/// The workbook that Office keeps behind a chart. The chart's formulas name the cells that it draws, and whatever else the
+/// workbook holds goes along unseen.
+namespace records.charts
+
+/// The cells that a formula names, on a sheet whose name stands in small letters.
+struct Range { sheet: str, area: records.hidden.Area }
+
+/// All charts of a real document have fewer letters in their formulas. A file whose charts share their workbooks, or whose
+/// formulas share a long name, could have them read for hours.
+pub const MOST_LETTERS: u64 = 2_000_000
+
+/// Whether a workbook holds more than its charts draw: a cell with a value that no formula names, a drawing or a comment.
+/// `letters` counts what is read of formulas, over all workbooks. When it runs out, the answer is yes.
+pub fn holds_more(data: [u8], formulas: Vec<str>, mut letters: u64) -> bool fails { records.report.Refusal } {
+    let archive = records.zip.read(data)?
+    let .Some(list) = records.office.entry(archive, "[Content_Types].xml") else { return true }
+    let types = records.office.types(list.unpacked(data)?)?
+    for e in archive.entries {
+        let kind = types.of(e.name)
+        if kind.contains("drawing") || kind.contains("comment") || e.name.contains("media/") { return true }
+    }
+    let unsaid = records.report.Look.new("", 0)
+    let links = records.office.links(mut unsaid, archive, data, types)?
+    let .Some(main) = records.office.entry(archive, links.main) else { return true }
+    let book = main.unpacked(data)?
+    let ranges = ranges(formulas, names(book), mut letters)
+    if letters >= MOST_LETTERS { return true }
+    let strings: Vec<bool> = []
+    for e in archive.entries { if types.of(e.name).contains("sharedstrings+xml") { strings = texts(e.unpacked(data)?) } }
+    let targets = links.targets()
+    let parts = [(archive.entries[i].name.clone(), i) for i in 0..archive.entries.len()]
+    parts.sort()
+    let is_read = std.Vec.filled<bool>(parts.len(), false)
+    let at: u64 = 0
+    while records.xml.next(book, mut at) is .Some(tag) {
+        if !is(tag.name, "sheet") || tag.shape == .Close { continue }
+        let part = records.office.target_of(targets, records.xml.whole(records.xml.attribute(tag.text, b"id")))
+        let i = records.office.place_in(parts.len(), { i => parts[i].0 < part })
+        if i == parts.len() || parts[i].0 != part { continue }
+        // Two sheets in one part are no work of Excel's.
+        if is_read[i] { return true }
+        is_read[i] = true
+        let .Some(e) = archive.entries.get_view(parts[i].1) else { continue }
+        let sheet = small(records.xml.whole(records.xml.attribute(tag.text, b"name")))
+        if shows_more(e.unpacked(data)?, sheet, ranges, strings) { return true }
+    }
+    false
+}
+
+fn is(name: [u8], other: str) -> bool { name.len() == other.len() && std.bytes.cmp(name, other) == .Equal }
+
+fn small(d: str) -> str { std.text.ascii_lower_str(d) }
+
+/// Whether a text is worth a line, and isn't one that Office writes beside a new chart's data.
+fn says(d: [u8]) -> bool { !records.known.is_phrase(d, records.phrases.CHARTS) }
+
+/// The workbook's own names for ranges, which a formula can use, sorted.
+fn names(book: [u8]) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    let at: u64 = 0
+    while records.xml.next(book, mut at) is .Some(tag) {
+        if !is(tag.name, "definedName") || tag.shape != .Open { continue }
+        all.push((small(records.xml.whole(records.xml.attribute(tag.text, b"name"))), records.xml.whole(.Some(book[tag.to..std.bytes.find_byte(book, tag.to, book.len(), '<')]))))
+    }
+    all.sort()
+    all
+}
+
+/// Which entries in the list of texts say something, over all their pieces.
+fn texts(xml: [u8]) -> Vec<bool> {
+    let all: Vec<bool> = []
+    let text: Vec<u8> = []
+    let is_reading = false
+    let from: u64 = 0
+    let at: u64 = 0
+    while records.xml.next(xml, mut at) is .Some(tag) {
+        if is(tag.name, "rPh") { is_reading = tag.shape == .Open }
+        if is(tag.name, "t") && !is_reading {
+            if tag.shape == .Open { from = tag.to } else if tag.shape == .Close && from > 0 { text.push_bytes(records.xml.decoded(xml[from..tag.from])) }
+        }
+        if is(tag.name, "si") && tag.shape != .Open {
+            all.push(says(text))
+            text.clear()
+        }
+    }
+    all
+}
+
+// Formulas
+
+/// The cells that all formulas name, sorted. One that can't be read names none, so its cells count as not drawn.
+fn ranges(formulas: Vec<str>, names: Vec<(str, str)>, mut letters: u64) -> Vec<Range> {
+    let all: Vec<Range> = []
+    for f in formulas {
+        for piece in pieces(f) {
+            if range(piece) is .Some(r) {
+                all.push(r)
+                continue
+            }
+            // `Sheet1!name`, `[0]!name` or only the name.
+            let bare: str = piece[after_sheet(piece)..].clone()
+            let known = records.office.target_of(names, small(bare))
+            letters += known.len()
+            if letters >= MOST_LETTERS { return all }
+            for p in pieces(known) { if range(p) is .Some(r) { all.push(r) } }
+        }
+    }
+    all.sort_by_key { r => (r.sheet.clone(), (r.area.row << 20) | r.area.column) }
+    all
+}
+
+/// The parts of a list such as `(Sheet1!$A$1,'Q1, Q2'!$A$3:$A$4)`.
+fn pieces(formula: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let from: u64 = 0
+    let is_quoted = false
+    let d = std.bytes.of_str(formula)
+    for i in 0..=d.len() {
+        let c: u8 = if i < d.len() { d[i] } else { ',' }
+        if c == '\'' { is_quoted = !is_quoted }
+        if is_quoted && i < d.len() || !(c == ',' || c == '(' || c == ')' || c == '=') { continue }
+        let piece = records.xmp.trimmed(d[from..i])
+        if piece.len() > 0 { all.push(std.text.from_utf8_lossy(piece)) }
+        from = i + 1
+    }
+    all
+}
+
+/// Where a piece's cells start, behind the name of its sheet.
+fn after_sheet(piece: str) -> u64 {
+    let d = std.bytes.of_str(piece)
+    let i = d.len()
+    while i > 0 && d[i - 1] != '!' { i -= 1 }
+    i
+}
+
+/// `'My sheet'!$B$2:$C$5`, `[Book1.xlsx]Sheet1!$B$2`, `Sheet1!$B:$B` and `Sheet1!$2:$2`.
+fn range(piece: str) -> Option<Range> {
+    let from = after_sheet(piece)
+    if from == 0 { return .None }
+    let sheet: str = piece[..from - 1].clone()
+    if sheet.starts_with("'") && sheet.ends_with("'") && sheet.len() > 1 {
+        let inner = sheet[1..sheet.len() - 1].clone()
+        sheet = inner.replace("''", "'")
+    }
+    let end = std.bytes.find_byte(sheet, 0, sheet.len(), ']')
+    if sheet.starts_with("[") && end < sheet.len() { sheet = sheet[end + 1..].clone() }
+    let cells = std.bytes.of_str(piece)[from..]
+    let colon = std.bytes.find_byte(cells, 0, cells.len(), ':')
+    let first = corner(cells[..colon])?
+    let last = if colon < cells.len() { corner(cells[colon + 1..])? } else { first }
+    .Some(Range { sheet: small(sheet), area: records.hidden.Area { row: first.0, column: first.1, last_row: if last.0 == 0 { LAST } else { last.0 }, last_column: if last.1 == 0 { LAST } else { last.1 } } })
+}
+
+/// Stands for the last row or column of a sheet.
+const LAST: u64 = 100_000_000
+
+/// The row and the column of `$B$2`. One of them is 0 in a whole column or row.
+fn corner(cell: [u8]) -> Option<(u64, u64)> {
+    let has_digit = false
+    let letters: u64 = 0
+    for c in cell {
+        if c == '$' { continue }
+        if c >= '0' && c <= '9' { has_digit = true } else if c >= 'A' && c <= 'Z' && !has_digit && letters < 3 { letters += 1 } else { return .None }
+    }
+    if !has_digit && letters == 0 { return .None }
+    .Some((records.hidden.number(cell), records.hidden.column(cell)))
+}
+
+// Cells
+
+/// The ranges of one sheet around the row that is read. `spans` are the columns that they take, in order and apart.
+struct Cover { next: u64, near: Vec<records.hidden.Area>, spans: Vec<(u64, u64)>, row: u64, work: u64 }
+
+/// No real chart needs so many steps, and a file that is built to take more would take hours.
+const MOST_WORK: u64 = 5_000_000
+
+/// Moves on to a later row. `end` is where the sheet's ranges end in the list.
+fn Cover.to_row(mut c: Cover, row: u64, ranges: Vec<Range>, end: u64) {
+    c.row = row
+    c.work += c.near.len()
+    let count = c.near.len()
+    c.near = [n for n in c.near if n.last_row >= row]
+    let is_same = c.near.len() == count
+    while c.next < end && ranges[c.next].area.row <= row && c.work < MOST_WORK {
+        let area = ranges[c.next].area
+        // Many series share the range of their names.
+        let is_new = c.near.len() == 0 || c.near[c.near.len() - 1] != area
+        if area.last_row >= row && is_new {
+            c.near.push(area)
+            is_same = false
+        }
+        c.next += 1
+    }
+    if is_same { return }
+    c.work += c.near.len()
+    let sorted = [(n.column, n.last_column) for n in c.near]
+    sorted.sort()
+    c.spans = []
+    for s in sorted {
+        let last = c.spans.len()
+        if last > 0 && s.0 <= c.spans[last - 1].1 + 1 { if s.1 > c.spans[last - 1].1 { c.spans[last - 1].1 = s.1 } } else { c.spans.push(s) }
+    }
+}
+
+fn Cover.holds(c: Cover, column: u64) -> bool {
+    let i = records.office.place_in(c.spans.len(), { i => c.spans[i].1 < column })
+    i < c.spans.len() && c.spans[i].0 <= column
+}
+
+/// Whether a sheet has a cell with a value that no range takes in.
+fn shows_more(xml: [u8], sheet: str, ranges: Vec<Range>, strings: Vec<bool>) -> bool {
+    let first = records.office.place_in(ranges.len(), { i => ranges[i].sheet < sheet })
+    let end = first
+    while end < ranges.len() && ranges[end].sheet == sheet { end += 1 }
+    let cover = Cover { next: first, near: [], spans: [], row: 0, work: 0 }
+    let row: u64 = 0
+    let column: u64 = 0
+    let is_string = false
+    let from: u64 = 0
+    let at: u64 = 0
+    while records.xml.next(xml, mut at) is .Some(tag) {
+        if is(tag.name, "row") && tag.shape != .Close {
+            let r = records.xml.attribute(tag.text, b"r")
+            row = if r is .Some(n) { records.hidden.number(n) } else { row + 1 }
+            column = 0
+        } else if is(tag.name, "c") && tag.shape != .Close {
+            let r = records.xml.attribute(tag.text, b"r")
+            column = if r is .Some(n) { records.hidden.column(n) } else { column + 1 }
+            is_string = is(records.xml.attribute(tag.text, b"t") ?? [], "s")
+        } else if is(tag.name, "v") || is(tag.name, "t") || is(tag.name, "f") {
+            if tag.shape == .Open { from = tag.to }
+            if tag.shape != .Close || from == 0 { continue }
+            let value = records.xml.decoded(xml[from..tag.from])
+            let n = records.hidden.number(value)
+            let has_value = if is_string && is(tag.name, "v") { n >= strings.len() || strings[n] } else { says(value) }
+            if !has_value { continue }
+            // Excel writes the rows in their order.
+            if row < cover.row || cover.work >= MOST_WORK { return true }
+            if row > cover.row { cover.to_row(row, ranges, end) }
+            if !cover.holds(column) { return true }
+        }
+    }
+    false
+}

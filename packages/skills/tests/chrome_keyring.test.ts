@@ -2,9 +2,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Fiber } from "effect";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect, Fiber, Layer } from "effect";
+import type { FileSystem } from "effect";
 import { TestClock } from "effect/testing";
 import { recordingStdio } from "../src/lib/cli.ts";
+import type { Stdio } from "../src/lib/cli.ts";
+import { Processes } from "../src/lib/processes.ts";
 import {
   askBusctl,
   main,
@@ -19,6 +23,21 @@ const SCRIPT = path.resolve(
   "../src/browser-and-computer-use/scripts/chrome_keyring.ts",
 );
 const unix = process.platform === "win32" ? test.skip : test;
+
+// Runs an effect on this machine's files and programs, and gives what it wrote too.
+const run = async <A, E>(
+  effect: Effect.Effect<A, E, FileSystem.FileSystem | Processes | Stdio>,
+) => {
+  const stdio = recordingStdio();
+  const result = await Effect.runPromise(
+    effect.pipe(
+      Effect.provide(
+        Layer.mergeAll(stdio.layer, BunFileSystem.layer, Processes.layer),
+      ),
+    ),
+  );
+  return { result, out: stdio.text("out"), err: stdio.text("err") };
+};
 
 const answered = (stdout: string, stderr = "") =>
   ({ kind: "answered", stdout, stderr }) as const;
@@ -45,7 +64,7 @@ describe("refusal", () => {
     expect(
       refusal({
         kind: "failed",
-        error: "[Errno 2] No such file or directory: 'busctl'",
+        error: '[Errno 2] No such file or directory: "busctl"',
       }),
     ).toContain("could not ask the keyring");
   });
@@ -77,7 +96,7 @@ describe("check", () => {
       ...fakeBusctl("b false"),
       XDG_RUNTIME_DIR: "/run/user/1000",
     };
-    await Effect.runPromise(
+    await run(
       askBusctl(
         [
           "busctl",
@@ -104,44 +123,46 @@ describe("check", () => {
   });
 
   unix("exits 1 with the reason while locked", async () => {
-    const stdio = recordingStdio();
-    const status = await Effect.runPromise(
-      main(["check"], fakeBusctl("b true")).pipe(Effect.provide(stdio.layer)),
-    );
-    expect(status).toBe(1);
-    expect(stdio.text("err")).toContain("is locked");
-    expect(stdio.text("err")).toStartWith(
-      "chrome_keyring: the default keyring",
-    );
+    const done = await run(main(["check"], fakeBusctl("b true")));
+    expect(done.result).toBe(1);
+    expect(done.err).toContain("is locked");
+    expect(done.err).toStartWith("chrome_keyring: the default keyring");
   });
 
   unix("exits 0 while unlocked", async () => {
-    const stdio = recordingStdio();
-    const status = await Effect.runPromise(
-      main(["check"], fakeBusctl("b false")).pipe(Effect.provide(stdio.layer)),
-    );
-    expect(status).toBe(0);
-    expect(stdio.text("out")).toBe("the default keyring is unlocked\n");
+    const done = await run(main(["check"], fakeBusctl("b false")));
+    expect(done.result).toBe(0);
+    expect(done.out).toBe("the default keyring is unlocked\n");
   });
 
-  test("a missing busctl is said in Python's words", async () => {
-    const asked = await Effect.runPromise(
+  unix("a busctl that cannot start is a reason to refuse", async () => {
+    const environment = fakeBusctl("b false");
+    fs.writeFileSync(
+      path.join(folder, "bin/busctl"),
+      "#!/no-such-interpreter\n",
+    );
+    const done = await run(main(["check"], environment));
+    expect(done.result).toBe(1);
+    expect(done.err).toStartWith(
+      "chrome_keyring: could not ask the keyring whether it is locked (ENOENT: no such file or directory",
+    );
+  });
+
+  test("a missing busctl is named", async () => {
+    const { result } = await run(
       askBusctl(["no-such-busctl-here"], { PATH: folder }),
     );
-    expect(asked).toEqual({
+    expect(result).toEqual({
       kind: "failed",
-      error: "[Errno 2] No such file or directory: 'no-such-busctl-here'",
+      error: '[Errno 2] No such file or directory: "no-such-busctl-here"',
     });
   });
 
   test("other arguments print the usage and exit 1", async () => {
-    const stdio = recordingStdio();
-    const status = await Effect.runPromise(
-      main(["status"], {}).pipe(Effect.provide(stdio.layer)),
-    );
-    expect(status).toBe(1);
-    expect(stdio.text("err")).toStartWith("Refuse to start Chrome");
-    expect(stdio.text("err")).toEndWith("never prints or stores it.\n\n");
+    const done = await run(main(["status"], {}));
+    expect(done.result).toBe(1);
+    expect(done.err).toStartWith("Refuse to start Chrome");
+    expect(done.err).toEndWith("never prints or stores it.\n\n");
   });
 
   unix(
@@ -152,7 +173,7 @@ describe("check", () => {
       fs.writeFileSync(path.join(bin, "busctl"), "#!/bin/sh\nsleep 60\n");
       fs.chmodSync(path.join(bin, "busctl"), 0o755);
       const environment = { PATH: `${bin}:${process.env["PATH"] ?? ""}` };
-      const asked = await Effect.runPromise(
+      const { result: asked } = await run(
         Effect.gen(function* () {
           const fiber = yield* Effect.forkChild(
             askBusctl(["busctl", "--user", "get-property"], environment),
@@ -164,7 +185,9 @@ describe("check", () => {
       );
       expect(asked.kind).toBe("failed");
       if (asked.kind === "failed") {
-        expect(asked.error).toContain("timed out after 30 seconds");
+        expect(asked.error).toBe(
+          'Command ["busctl","--user","get-property"] timed out after 30 seconds',
+        );
       }
       expect(refusal(asked)).toContain("could not ask the keyring");
     },
@@ -233,15 +256,14 @@ const unlockWith = async (
 ) => {
   const { bus, state } = keyring(options);
   try {
-    const stdio = recordingStdio();
-    const status = await Effect.runPromise(
+    const { result, ...written } = await run(
       main(
         ["unlock"],
         { DBUS_SESSION_BUS_ADDRESS: bus.address },
         typed(password),
-      ).pipe(Effect.provide(stdio.layer)),
+      ),
     );
-    return { status, out: stdio.text("out"), err: stdio.text("err"), state };
+    return { status: result, ...written, state };
   } finally {
     bus.stop();
   }
@@ -272,13 +294,12 @@ describe.skipIf(process.platform === "win32")("unlock", () => {
       const { bus } = keyring({ locked: true });
       const buffer = new TextEncoder().encode(word);
       try {
-        const stdio = recordingStdio();
-        await Effect.runPromise(
+        await run(
           main(
             ["unlock"],
             { DBUS_SESSION_BUS_ADDRESS: bus.address },
             { read: () => Effect.succeed(buffer) },
-          ).pipe(Effect.provide(stdio.layer)),
+          ),
         );
         expect([...buffer]).toEqual(
           Array.from({ length: buffer.length }, () => 0),
@@ -343,5 +364,56 @@ describe.skipIf(process.platform === "win32")("unlock", () => {
         bus.stop();
       }
     },
+  );
+
+  // A made-up password typed into the script on a terminal of its own, whose settings are printed after it ended. The
+  // script's own streams go elsewhere, because Bun puts back the settings of a terminal that it has as a stream.
+  unix.each([
+    { title: "Enter", keys: "right\n", status: 0, sent: ["right"] },
+    { title: "Ctrl+C", keys: "rig\x03", status: 130, sent: [] },
+  ])(
+    "on a terminal the password isn't shown, and $title ends with the echo back on",
+    async ({ keys, status, sent }) => {
+      const { bus, state } = keyring({ locked: true });
+      let shown = "";
+      const after = async (text: string) => {
+        while (!shown.includes(text)) {
+          await Bun.sleep(20);
+        }
+      };
+      try {
+        const child = Bun.spawn(
+          [
+            "/bin/sh",
+            "-c",
+            'trap : INT; "$@" < /dev/null > /dev/null 2>&1; echo "status $?"; stty -a < /dev/tty; echo ended',
+            "sh",
+            process.execPath,
+            "--no-env-file",
+            SCRIPT,
+            "unlock",
+          ],
+          {
+            env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: bus.address },
+            terminal: {
+              data: (_terminal, bytes) => {
+                shown += new TextDecoder().decode(bytes);
+              },
+            },
+          },
+        );
+        await after('Password of the keyring "Login": ');
+        child.terminal?.write(keys);
+        await after("ended");
+        await child.exited;
+      } finally {
+        bus.stop();
+      }
+      expect(shown).toContain(`status ${String(status)}\r\n`);
+      expect(shown).not.toContain("rig");
+      expect(shown).toMatch(/ echo /);
+      expect(state.sent).toEqual([...sent]);
+    },
+    20_000,
   );
 });

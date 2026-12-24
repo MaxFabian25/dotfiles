@@ -11,7 +11,7 @@ turns it to false when a read failed or the error scan could not tell for a shee
 param([Parameter(Mandatory = $true)] [string] $Job)
 $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $Job
-$spec = Get-Content -Raw -LiteralPath $Job | ConvertFrom-Json
+$spec = Get-Content -Raw -Encoding UTF8 -LiteralPath $Job | ConvertFrom-Json
 Set-Content -LiteralPath (Join-Path $dir 'ps.pid') -Value $PID
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $result = [ordered]@{ ok = $false; error = $null; error_line = $null; busy_retries = 0; excel = $null; open = $null; settings = $null; base = $null; errors = $null; errors_unscanned = $null; after = $null; reopened = $null; timings_ms = [ordered]@{} }

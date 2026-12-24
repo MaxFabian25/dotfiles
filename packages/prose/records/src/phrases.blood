@@ -1,0 +1,36 @@
+/// Whole texts that programs write by themselves, in the languages of Office. Where a mark hides one of these, or a title is
+/// one, nobody wrote it. `#` stands for a number. Each list is sorted by its bytes, because `known.blood` searches it.
+namespace records.phrases
+
+/// The hidden lines that Word puts around a form from a web page.
+pub const FORMS: [str; 22] = [
+    "Bas du formulaire", "Bottom of Form", "Bovenkant formulier", "Final del formulario", "Fine modulo", "Formularbeginn"
+    "Formularende", "Haut du formulaire", "Inizio modulo", "Lomakkeen alareuna", "Lomakkeen yläreuna", "Nederst i formuläret"
+    "Nederst i skjemaet", "Nederst på formularen", "Onderkant formulier", "Parte inferior do formulário"
+    "Parte superior do formulário", "Principio del formulario", "Top of Form", "Överst i formuläret", "Øverst i skjemaet"
+    "Øverst på formularen"
+]
+
+/// What Excel calls the columns of a new table, and the row below it.
+pub const COLUMNS: [str; 20] = [
+    "Colonna#", "Colonne#", "Column#", "Columna#", "Coluna#", "Ergebnis", "I alt", "Kolom#", "Kolonne#", "Kolumn#", "Kolumna#"
+    "Sarake#", "Spalte#", "Suma", "Summa", "Summe", "Totaal", "Total", "Totale", "Totalt"
+]
+
+/// What the sheet behind a new chart holds beside the chart's data.
+pub const CHARTS: [str; 5] = [
+    "Column#", "Size", "To resize chart data range, drag lower right corner of range.", "X-Values", "Y-Values"
+]
+
+/// The title that PowerPoint gives to each new presentation, and the one that it takes from an empty slide.
+pub const TITLES: [str; 20] = [
+    "Apresentação do PowerPoint", "Bild #", "Dia #", "Diapositiva #", "Diapositive #", "Dias nummer #", "Folie #", "Lysbilde #"
+    "PowerPoint Presentation", "PowerPoint-Präsentation", "PowerPoint-esitys", "PowerPoint-presentasjon", "PowerPoint-presentatie"
+    "PowerPoint-presentation", "PowerPoint-præsentation", "Presentación de PowerPoint", "Presentazione standard di PowerPoint"
+    "Prezentacja programu PowerPoint", "Présentation PowerPoint", "Slide #"
+]
+
+/// The words beside a page's number.
+pub const PAGES: [str; 18] = [
+    "PAGE", "Pag", "Page", "Pagina", "Página", "Seite", "Sida", "Side", "Sivu", "Strona", "af", "av", "de", "di", "of", "page", "van", "von"
+]

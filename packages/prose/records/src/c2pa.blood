@@ -1,0 +1,57 @@
+/// C2PA content credentials: a signed list of who made a file and how, in JUMBF boxes that hold CBOR.
+namespace records.c2pa
+
+pub fn is_c2pa(jumbf: [u8]) -> bool { records.bytes.holds(jumbf, b"c2pa") }
+
+/// What the credentials name. The search needs no full reading of the boxes, because the caller removes them whole.
+pub fn fields(jumbf: [u8]) -> Vec<records.report.Field> {
+    let list: Vec<records.report.Field> = []
+    let tool = after_key(jumbf, b"\x6fclaim_generator") ?? maker(jumbf) ?? ""
+    records.report.add(mut list, "claim generator", tool)
+    if after_key(jumbf, b"\x71digitalSourceType") is .Some(kind) {
+        let last = kind.split("/")
+        records.report.add(mut list, "digital source type", last[last.len() - 1])
+    }
+    records.report.add(mut list, "signed by", signer(jumbf))
+    list
+}
+
+/// The organisation (2.5.4.10) that a certificate was made out to. Its issuer's stands before it.
+fn signer(jumbf: [u8]) -> str {
+    let names: Vec<str> = []
+    let from: u64 = 0
+    while names.len() < 2 && records.bytes.find(jumbf, from, b"\x06\x03\x55\x04\x0a") is .Some(at) {
+        from = at + 5
+        let length = (records.bytes.part(jumbf, at + 6, 1) ?? [0])[0].to_u64()
+        if length < 0x80 { names.push(records.bytes.text(records.bytes.part(jumbf, at + 7, length) ?? [])) }
+    }
+    if names.len() == 0 { "" } else { names[names.len() - 1].clone() }
+}
+
+fn maker(jumbf: [u8]) -> Option<str> {
+    let at = records.bytes.find(jumbf, 0, b"\x74claim_generator_info")?
+    let near = records.bytes.part(jumbf, at, 256) ?? jumbf[at..]
+    after_key(near, b"\x64name")
+}
+
+/// The CBOR text that follows a CBOR key.
+fn after_key(data: [u8], key: [u8]) -> Option<str> {
+    let from: u64 = 0
+    while records.bytes.find(data, from, key) is .Some(found) {
+        from = found + key.len()
+        let head = (records.bytes.part(data, from, 1)?)[0].to_u64()
+        let (start, length) = match head {
+            _ if head >= 0x60 && head <= 0x77 => (from + 1, head - 0x60),
+            0x78 => (from + 2, (records.bytes.part(data, from + 1, 1)?)[0].to_u64()),
+            0x79 => (from + 3, records.bytes.u16_be(data, from + 1)?),
+            _ => continue,
+        }
+        return .Some(records.bytes.text(records.bytes.part(data, start, length)?))
+    }
+    .None
+}
+
+/// Reports JUMBF boxes as content credentials, or as what they are.
+pub fn found(mut look: records.report.Look, place: str, bytes: u64, jumbf: [u8]) {
+    look.found(if is_c2pa(jumbf) { "C2PA content credentials" } else { "JUMBF data" }, place, bytes, fields(jumbf))
+}

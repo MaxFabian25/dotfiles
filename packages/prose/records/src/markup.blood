@@ -1,0 +1,348 @@
+/// What the XML of an Office file says about people, paths and times. ECMA-376 gives each attribute and element a type,
+/// and the free ones could hold any of them. So each value is content that a reader sees, a word that programs write, or
+/// something that goes into the report.
+namespace records.markup
+
+/// What becomes of a value.
+@derive(Copy, Eq)
+enum Rule { Cut, Person, Always, Unless, Font, Language, Number, Seen }
+
+/// A part of the file while it's read. `code` is a field's code, which can stand in several pieces. A plain part is a list of
+/// parts, links or properties, and `office` reads what such a list is for.
+/// `links` are the ids of links that an element has to use, sorted, and `is_used` says which of them one does.
+/// `days` are the texts of date fields that go, and `is_date` says that the tag that is read stands in such a field.
+pub struct Part { name: str, kind: str, is_plain: bool, is_own: bool, is_people: bool, code: Vec<u8>, watch: records.hidden.Watch, links: Vec<str>, is_used: Vec<bool>, is_date: bool, days: Vec<str> }
+
+pub fn Part.new(name: str, kind: str, is_plain: bool) -> Part {
+    Part {
+        name: name.clone(), kind: kind.clone(), is_plain, code: [], watch: records.hidden.Watch.new(name, kind), links: [], is_used: [], is_date: false, days: []
+        is_own: name.starts_with("customXml/") && !kind.contains("customxmlproperties")
+        is_people: kind.contains("comment") || kind.contains("people") || kind.contains("person") || kind.contains("authors")
+    }
+}
+
+const UNKNOWN: str = "text that this tool doesn't know"
+const STORED: str = "data that a program stored"
+const PATH: str = "a path on a computer"
+
+fn one_of(name: [u8], list: [str]) -> bool {
+    for n in list { if name.len() == n.len() && std.bytes.cmp(name, n) == .Equal { return true } }
+    false
+}
+
+/// What to do with an attribute, and the words under which the report shows it.
+fn rule(part: Part, element: [u8], name: [u8]) -> (Rule, str) {
+    if part.is_own { return (.Unless, STORED) }
+    let is_name = one_of(name, ["name"])
+    if part.kind.contains("diagram") && one_of(name, ["name", "presName", "presStyleLbl", "styleLbl", "forName", "refForName", "moveWith", "ref"]) && !one_of(element, ["cNvPr"]) { return (.Unless, "names inside SmartArt drawings") }
+    if one_of(name, ["author"]) { return (.Person, if part.is_people { "comments with names" } else { "tracked changes with names" }) }
+    if one_of(name, ["refreshedBy", "refreshedDate", "refreshedDateIso"]) || (one_of(element, ["fileSharing"]) && one_of(name, ["userName"])) { return (.Cut, "") }
+    if one_of(name, ["userName", "userId", "contact"]) || (is_name && one_of(element, ["cmAuthor", "author", "userInfo"])) || (one_of(element, ["person"]) && one_of(name, ["displayName"])) {
+        return (.Person, if part.is_people { "comments with names" } else { "people who worked on it" })
+    }
+    if one_of(name, ["initials"]) { return (.Person, "initials on comments") }
+    if one_of(name, ["ed", "user", "securityDescriptor", "assignedTo", "suggestedSigner", "suggestedSigner2", "suggestedSignerEmail", "suggestedsigner", "suggestedsigner2", "suggestedsigneremail"]) { return (.Person, "people whom it names") }
+    if is_name && one_of(element, ["customWorkbookView"]) { return (.Person, "people's own views") }
+    if one_of(element, ["connection", "dbPr", "olapPr", "webPr", "oledbPr", "dataFeedPr", "dbCommand", "connectString", "query", "udl", "addressFieldName", "mailSubject", "mappedName", "ddeLink", "webPublishItem"]) || (one_of(element, ["textPr"]) && one_of(name, ["sourceFile"])) { return (.Unless, "links to data elsewhere") }
+    if one_of(element, ["docVar"]) { return (.Always, "values that a program stored") }
+    if one_of(name, ["hashValue", "saltValue", "hash", "salt", "hashData", "saltData", "workbookHashValue", "workbookSaltValue", "revisionsHashValue", "revisionsSaltValue", "shapeCheckSum", "textCheckSum"]) { return (.Number, UNKNOWN) }
+    if one_of(name, ["lang", "altLang", "bidi"]) || one_of(element, ["lang", "themeFontLang", "lid"]) { return (.Language, "names of languages") }
+    if one_of(name, ["typeface", "script", "ascii", "hAnsi", "cs", "eastAsia"]) || one_of(element, ["rFont", "altName"]) || (one_of(element, ["font"]) && one_of(name, ["face"])) || (is_name && one_of(element, ["font"])) || (one_of(name, ["font"])) || one_of(element, ["mathFont"]) || (one_of(element, ["name"]) && part.kind.contains("spreadsheetml")) { return (.Font, "names of fonts") }
+    if one_of(element, ["cNvPr", "docPr"]) && is_name { return (.Unless, "names of objects") }
+    if one_of(name, ["descr", "alt", "altText", "altTextSummary"]) || (one_of(name, ["title"]) && !one_of(element, ["webPublishItem"])) { return (.Unless, "descriptions of pictures and tables") }
+    if one_of(element, ["style", "name", "aliases", "basedOn", "next", "link", "pStyle", "rStyle", "tblStyle", "numStyleLink", "styleLink", "cellStyle", "tableStyle", "tableStyles", "tableStyleInfo", "pivotTableStyleInfo", "theme", "clrScheme", "fontScheme", "fmtScheme", "themeFamily", "cSld", "sldLayout", "custClr"]) { return (.Unless, "names of styles and layouts") }
+    if one_of(name, ["instr"]) { return (.Unless, "field codes") }
+    if one_of(element, ["s", "x", "n", "d"]) && one_of(name, ["v", "c", "u"]) { return (.Unless, "copies of data for pivot tables") }
+    if (is_name && one_of(element, ["sheet", "tableColumn"])) || one_of(name, ["totalsRowLabel"]) { return (.Seen, "") }
+    if one_of(name, ["display", "tooltip", "screentip", "supertip", "prompt", "promptTitle", "error", "errorTitle", "displayText"]) { return (.Unless, "hints on cells, links and buttons") }
+    if one_of(name, ["formatCode", "char"]) || one_of(element, ["lvlText"]) { return (.Unless, "formats of numbers and lists") }
+    if one_of(element, ["definedName", "table", "queryTable", "queryTableField", "pivotTableDefinition", "cacheField", "pivotField", "dataField", "worksheetSource", "cacheHierarchy", "protectedRange", "scenario", "slicer", "timeline"]) { return (.Unless, "names of tables, ranges and fields") }
+    if one_of(element, ["bookmarkStart", "alias", "tag", "docPart", "control", "section", "custShow", "hyperlink"]) { return (.Unless, "names of bookmarks, controls and sections") }
+    (.Unless, UNKNOWN)
+}
+
+/// Whether a reader sees an element's text on the page, in a cell or beside it.
+fn is_content(element: [u8]) -> bool {
+    one_of(element, ["t", "v", "f", "pt", "text", "definedName", "formula", "formula1", "formula2", "calculatedColumnFormula", "totalsRowFormula", "oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader", "firstFooter", "div", "font", "span"])
+}
+
+/// An attribute of an element with its rule, which a part with many alike looks up once.
+@derive(Copy)
+struct Judged { element: [u8], name: [u8], what: Rule }
+
+/// Goes through a part and gives what has to go. `.None` means that its tags don't pair up.
+pub fn read(mut look: records.report.Look, mut all: records.hidden.Across, mut part: Part, xml: [u8], ids: Vec<str>, move cuts: Vec<records.xml.Cut>) -> Option<Vec<records.xml.Cut>> {
+    let open: Vec<[u8]> = []
+    // The cuts that the caller brings come in order, and nothing inside them stays.
+    let given = cuts.len()
+    let passed: u64 = 0
+    let choice: Option<(u64, u64)> = .None
+    let has_folder = false
+    let judged: Vec<Judged> = []
+    let labels: Vec<str> = []
+    part.watch.prepare(xml)
+    let at: u64 = 0
+    loop {
+        let before = at
+        let tag = records.xml.next(xml, mut at)
+        let end = if tag is .Some(t) { t.from } else { xml.len() }
+        between(mut look, part, xml, before, end, mut cuts)?
+        while passed < given && cuts[passed].to <= before { passed += 1 }
+        let is_gone = passed < given && cuts[passed].from <= before
+        // The text of a property stands in the report under the property's name.
+        if !is_gone && open.len() > 0 && !(part.is_plain && open.len() > 1) && end > before {
+            let is_day = part.is_date && one_of(open[open.len() - 1], ["t"])
+            if is_day && is_day_gone(mut look, mut part, xml[before..end]) { cuts.push(records.xml.Cut { from: before, to: end }) } else { text(mut look, mut all, mut part, open, xml[before..end]) }
+        }
+        let .Some(tag) = tag else { break }
+        let is_folder = one_of(tag.name, ["absPath"])
+        // With this and no template of its own, a document takes the styles of the reader's.
+        let is_link_to_styles = ids.len() > 0 && one_of(tag.name, ["linkStyles"])
+        if tag.shape != .Close && (is_folder || is_link_to_styles || (ids.len() > 0 && points_to(tag, ids))) {
+            at = records.xml.end_of(xml, tag)?
+            if is_folder { look.found("folder that it was saved in", part.name, tag.text.len(), [records.report.Field { name: "path", value: records.xml.plain(records.xml.attribute(tag.text, b"url") ?? []) }]) }
+            if is_folder && choice.is_some() { has_folder = true } else { cuts.push(records.xml.Cut { from: tag.from, to: at }) }
+            continue
+        }
+        if one_of(tag.name, ["fld"]) { part.is_date = tag.shape == .Open && records.bytes.starts(records.xml.attribute(tag.text, b"type") ?? [], b"datetime") }
+        match tag.shape {
+            .Open => {
+                if choice.is_none() && one_of(tag.name, ["AlternateContent"]) { choice = .Some((tag.from, open.len())) }
+                open.push(tag.name)
+            }
+            .Close => {
+                if open.len() == 0 { return .None }
+                let last = open.pop() ?? tag.name
+                if std.bytes.cmp(last, tag.name) != .Equal { return .None }
+                records.hidden.close(mut look, mut all, mut part.watch, tag.name, open.len() + 1)
+                if choice is .Some(c) && c.1 == open.len() {
+                    if has_folder { cuts.push(records.xml.Cut { from: c.0, to: tag.to }) }
+                    choice = .None
+                    has_folder = false
+                }
+                continue
+            }
+            .Empty => {}
+        }
+        if passed < given && cuts[passed].from <= tag.from && cuts[passed].to > tag.from { continue }
+        if !part.is_plain && !part.is_own { records.hidden.tag(mut look, mut all, mut part.watch, open, tag) }
+        attributes(mut look, mut part, tag, ids, mut judged, mut labels, mut cuts)
+        if one_of(tag.name, ["fldChar"]) { code(mut look, mut part) }
+    }
+    code(mut look, mut part)
+    if open.len() > 0 { return .None }
+    records.hidden.end(mut look, mut part.watch)
+    .Some(move cuts)
+}
+
+/// Looks at the text of a date field, which holds the day of the last save. PowerPoint shows today's instead, and writes it
+/// again when it saves. So the text can go from the parts that no slide shows. Another program may draw it on a slide, where
+/// the report names it.
+fn is_day_gone(mut look: records.report.Look, mut part: Part, raw: [u8]) -> bool {
+    let day = records.xml.plain(raw)
+    if day == "" { return false }
+    if part.kind.contains("presentationml.slide+xml") { look.keep("days in date fields on slides", day) }
+    for kind in ["slidelayout+xml", "slidemaster+xml", "notesmaster+xml", "handoutmaster+xml", "notesslide+xml"] {
+        if part.kind.contains(kind) {
+            part.days.push(move day)
+            return true
+        }
+    }
+    false
+}
+
+/// What stands between two tags beside text: comments, which go, and instructions to programs.
+fn between(mut look: records.report.Look, part: Part, xml: [u8], from: u64, to: u64, mut cuts: Vec<records.xml.Cut>) -> Option<()> {
+    let at = from
+    loop {
+        at = std.bytes.find_byte(xml, at, to, '<')
+        if at >= to { return .Some(()) }
+        if records.bytes.holds_at(xml, at, b"<!--") {
+            let end = records.bytes.find(xml, at + 4, b"-->")? + 3
+            // A program can hold its own data against a checksum, so nothing in it changes.
+            if part.is_own { look.keep(STORED, "a comment: ${records.bytes.text(xml[at + 4..end - 3])}") } else {
+                look.found("comment", part.name, end - at, [records.report.Field { name: "comment", value: records.bytes.text(xml[at + 4..end - 3]) }])
+                cuts.push(records.xml.Cut { from: at, to: end })
+            }
+            at = end
+        } else if records.bytes.holds_at(xml, at, b"<![CDATA[") { at = records.bytes.find(xml, at + 9, b"]]>")? + 3 } else if records.bytes.holds_at(xml, at, b"<!") { return .None } else {
+            // The last tag may never end.
+            let end = std.bytes.find_byte(xml, at, to, '>')
+            if end == to || !records.bytes.holds_at(xml, at, b"<?") { return .None }
+            if !records.bytes.holds_at(xml, at, b"<?xml ") && !records.known.is_known(xml[at..end]) { look.keep(UNKNOWN, records.bytes.text(xml[at..end])) }
+            at = end + 1
+        }
+    }
+}
+
+fn text(mut look: records.report.Look, mut all: records.hidden.Across, mut part: Part, open: Vec<[u8]>, raw: [u8]) {
+    if records.xmp.trimmed(raw).len() == 0 { return }
+    let element = open[open.len() - 1]
+    if !part.is_own { records.hidden.text(mut look, mut all, mut part.watch, open, raw) }
+    // What a cell shows, and what it no longer shows.
+    if (part.watch.has_cells() && one_of(element, ["v", "t"])) || one_of(element, ["delText"]) { return }
+    if one_of(element, ["instrText", "delInstrText"]) {
+        part.code.push_bytes(records.xml.decoded(raw))
+        return
+    }
+    let plain = records.xml.decoded(raw)
+    if one_of(element, ["author"]) {
+        look.name("comments with names", records.bytes.text(plain))
+        return
+    }
+    if !part.is_own && is_content(element) {
+        // A formula and a name can point to another file, which the page doesn't show.
+        if !one_of(element, ["t", "v", "text", "pt"]) && records.known.path_in(plain) is .Some(path) { look.keep(PATH, records.bytes.text(path)) }
+        return
+    }
+    if records.known.path_in(plain) is .Some(path) { look.keep(PATH, records.bytes.text(path)) } else if records.known.day(plain) is .Some(day) { look.time(day) } else if !records.known.is_known(plain) || (part.is_own && records.known.has_long_number(plain)) {
+        look.keep(if part.is_own { STORED } else { UNKNOWN }, "${records.bytes.text(element)}: ${records.bytes.text(plain)}")
+    }
+}
+
+/// A field's code tells Word what to show, and can name a file, a person or a database.
+fn code(mut look: records.report.Look, mut part: Part) {
+    let whole = std.mem.replace(mut part.code, [])
+    if whole.len() == 0 { return }
+    judge(mut look, .Unless, "field codes", b"", b"", whole)
+}
+
+/// Where the rule for an attribute stands in the list, which gets it when it isn't there yet.
+fn looked_up(mut judged: Vec<Judged>, mut labels: Vec<str>, part: Part, element: [u8], name: [u8]) -> u64 {
+    for i in 0..judged.len() { if judged[i].name.len() == name.len() && judged[i].element.len() == element.len() && std.bytes.cmp(judged[i].name, name) == .Equal && std.bytes.cmp(judged[i].element, element) == .Equal { return i } }
+    // No program writes so many different ones, and searching them would take longer than the rules do.
+    if judged.len() == 200 {
+        judged.clear()
+        labels.clear()
+    }
+    let (what, label) = rule(part, element, name)
+    judged.push(Judged { element, name, what })
+    labels.push(move label)
+    judged.len() - 1
+}
+
+fn attributes(mut look: records.report.Look, mut part: Part, tag: records.xml.Tag, ids: Vec<str>, mut judged: Vec<Judged>, mut labels: Vec<str>, mut cuts: Vec<records.xml.Cut>) {
+    let at: u64 = 0
+    let gone: Vec<records.report.Field> = []
+    let size: u64 = 0
+    while records.xml.next_attribute(tag.text, mut at) is .Some(a) {
+        if a.value.len() == 0 { continue }
+        let colon = std.bytes.find_byte(a.name, 0, a.name.len(), ':')
+        let is_prefixed = colon < a.name.len()
+        if records.bytes.starts(a.name, b"xmlns") || (is_prefixed && records.bytes.starts(a.name, b"mc:")) {
+            if !is_namespace(a.value) { look.keep(UNKNOWN, "${records.bytes.text(a.name)}: ${records.bytes.text(a.value)}") }
+            continue
+        }
+        let name = if is_prefixed { a.name[colon + 1..] } else { a.name }
+        // The package's own lists, whose links and parts `office` looks at.
+        if part.is_plain && one_of(name, ["Id", "Type", "Target", "TargetMode", "PartName", "name"]) { continue }
+        // The report names these by their place.
+        if part.watch.is_told(tag.name) && one_of(name, ["v", "c", "u", "val"]) { continue }
+        if is_prefixed && part.links.len() > 0 {
+            let i = records.office.position(part.links, records.xml.whole(.Some(a.value)))
+            if i < part.links.len() { part.is_used[i] = true }
+        }
+        if ids.len() > 0 && records.bytes.holds_at(a.name, colon, b":id") && ids.contains(records.xml.whole(.Some(a.value))) {
+            cuts.push(records.xml.Cut { from: tag.from + a.from, to: tag.from + a.to })
+            continue
+        }
+        let i = looked_up(mut judged, mut labels, part, tag.name, name)
+        let what = judged[i].what
+        // Most values are numbers and cells, which every other rule leaves alone too.
+        if what != .Cut && what != .Person && what != .Always && !part.is_own && records.known.is_code(a.value) { continue }
+        let value = records.xml.decoded(a.value)
+        if what == .Cut {
+            records.report.add(mut gone, records.bytes.text(name), records.bytes.text(value))
+            size += a.to - a.from
+            cuts.push(records.xml.Cut { from: tag.from + a.from, to: tag.from + a.to })
+        } else { judge(mut look, what, labels[i], tag.name, name, value) }
+    }
+    if gone.len() > 0 { look.found("person and time", part.name, size, move gone) }
+}
+
+fn judge(mut look: records.report.Look, what: Rule, label: str, element: [u8], name: [u8], value: [u8]) {
+    if what == .Person || what == .Always {
+        let shown = records.bytes.text(value)
+        // Excel writes the number of a thread where its author stood.
+        if records.bytes.starts(value, b"tc={") && records.known.is_known(value) { return }
+        look.name(label, if what == .Always { "${records.bytes.text(name)}: $shown" } else { shown })
+        return
+    }
+    if one_of(name, ["gfxdata"]) {
+        if !copy(mut look, value) { look.keep(UNKNOWN, "${records.bytes.text(element)} gfxdata: a packed drawing") }
+        return
+    }
+    if records.known.path_in(value) is .Some(path) {
+        look.keep(PATH, records.bytes.text(path))
+        return
+    }
+    if what == .Seen { return }
+    if records.known.day(value) is .Some(day) {
+        look.time(day)
+        return
+    }
+    let is_quiet = match what {
+        .Font => records.known.is_font(value),
+        .Language => records.known.is_language(value),
+        .Number => records.known.is_packed(value),
+        _ => is_namespace(value) && !(label == STORED && records.known.has_long_number(value)) || label != STORED && records.known.is_known(without_links(value)),
+    }
+    if is_quiet { return }
+    let shown = records.bytes.text(value)
+    look.keep(label, if label == UNKNOWN || label == STORED { "${records.bytes.text(element)} ${records.bytes.text(name)}: $shown" } else { shown })
+}
+
+/// Looks into the packed copy of a drawing that VML carries for newer programs, which is a small Office file. Gives `false`
+/// when it holds something that can't be looked into here, such as another packed copy, or far more than Office packs.
+fn copy(mut look: records.report.Look, packed: [u8]) -> bool {
+    let .Some(data) = records.bytes.from_64(packed) else { return false }
+    let .Ok(archive) = try records.zip.read(data) else { return false }
+    let inner = records.report.Look.new("", 0)
+    let size: u64 = 0
+    for e in archive.entries { size += e.size }
+    if size > 100 * data.len() { return false }
+    for e in archive.entries {
+        let .Ok(raw) = try e.unpacked(data) else { return false }
+        if !(e.name.ends_with(".xml") || e.name.ends_with(".rels")) || !records.known.is_known(e.name) || records.bytes.holds(raw, b"gfxdata") { return false }
+        let part = Part.new(e.name, "", false)
+        let all = records.hidden.Across.new()
+        let .Some(cuts) = read(mut inner, mut all, mut part, raw, [], []) else { return false }
+        if cuts.len() > 0 { return false }
+    }
+    for k in inner.kept() { look.keep(k.what, k.value) }
+    archive.outside == 0
+}
+
+/// The addresses under which the standard and Microsoft name their own parts of XML.
+pub fn is_namespace(value: [u8]) -> bool {
+    if std.bytes.find_byte2(value, 0, value.len(), ' ', '\\') < value.len() { return records.known.is_known(value) }
+    for start in ["http://schemas.openxmlformats.org/", "http://schemas.microsoft.com/", "http://schemas.libreoffice.org/", "urn:schemas-microsoft-com:", "urn:microsoft.com/office/", "http://purl.oclc.org/ooxml/", "http://purl.org/dc/", "http://www.w3.org/"] {
+        if records.bytes.starts(value, start) { return true }
+    }
+    records.known.is_known(value)
+}
+
+/// A value without the web addresses in it, which a reader sees by pointing at the link.
+fn without_links(value: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < value.len() {
+        if records.bytes.holds_at(value, i, b"http://") || records.bytes.holds_at(value, i, b"https://") || records.bytes.holds_at(value, i, b"mailto:") {
+            while i < value.len() && value[i] > ' ' && value[i] != '"' { i += 1 }
+            continue
+        }
+        out.push(value[i])
+        i += 1
+    }
+    out
+}
+
+/// Whether an element does nothing but point to a dropped part. A page's setup says more, and loses the attribute alone.
+fn points_to(tag: records.xml.Tag, ids: Vec<str>) -> bool {
+    if one_of(tag.name, ["pageSetup"]) { return false }
+    let at: u64 = 0
+    while records.xml.next_attribute(tag.text, mut at) is .Some(a) {
+        if std.text.from_utf8_lossy(a.name).ends_with(":id") && ids.contains(records.xml.whole(.Some(a.value))) { return true }
+    }
+    false
+}
