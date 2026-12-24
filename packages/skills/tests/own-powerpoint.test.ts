@@ -121,6 +121,9 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
     expect(cases["same-names-without-a-window"]).toEqual(
       end("decks deck https://drive/pptcom-1/deck.pptx", []),
     );
+    expect(cases["short-folder-name"]).toEqual(
+      end("decks deck T:\\PPTCOM~1\\deck.pptx", []),
+    );
     expect(cases["own-deck-in-a-window"]).toEqual(
       end("decks deck own", [], []),
     );
@@ -137,6 +140,7 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
     const { cases: found } = await run("recipe");
     expect(found["recipe"]).toMatchObject({
       said: "window deck the user's",
+      fails: "unread deck own",
       stopped: [],
       closed: ["own"],
       left: ["the user's"],

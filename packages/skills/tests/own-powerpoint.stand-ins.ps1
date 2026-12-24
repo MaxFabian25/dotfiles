@@ -118,6 +118,7 @@ if ($Part -eq 'end') {
   Test-End 'other-deck' { [void](Open-Deck 'T:\pptcom-2\deck.pptx' 0) }
   Test-End 'same-names' { [PptCom.Win]::Window = 77; [void](Open-Deck 'T:\user\pptcom-1\deck.pptx') }
   Test-End 'same-names-without-a-window' { [void](Open-Deck 'https://drive/pptcom-1/deck.pptx' 0) }
+  Test-End 'short-folder-name' { [void](Open-Deck 'T:\PPTCOM~1\deck.pptx' 0) }
   Test-End 'own-deck-in-a-window' { [PptCom.Win]::Decks[0].Windows.Count = 1 }
   Test-End 'own-deck-in-a-slide-show' { [PptCom.Win]::Shows.Add([PptCom.Show]@{ Presentation = [PptCom.Win]::Decks[0] }) }
   Test-End 'deck-windows-unread' { [PptCom.Win]::Decks[0].Windows.Count = $null } -limits $givesUp
@@ -195,12 +196,19 @@ if ($Part -eq 'recipe') {
     $world.dir = $dir
     [PptCom.Win]::Window = 77; $world.users = "T:\user\$(Split-Path -Leaf $dir)\deck.pptx"; [void](Open-Deck $world.users)
   }
-  $said = [IO.StringWriter]::new(); $out = [Console]::Out; [Console]::SetOut($said)
-  try { & (Join-Path $Work 'recipe.ps1') -Source $source } finally { [Console]::SetOut($out) }
+  function Get-Said($call) {
+    $said = [IO.StringWriter]::new(); $out = [Console]::Out; [Console]::SetOut($said)
+    try { & $call } finally { [Console]::SetOut($out) }
+    $said.ToString().Trim().Replace($world.users, 'the user''s').Replace((Join-Path $world.dir 'deck.pptx'), 'own')
+  }
+  $said = Get-Said { & (Join-Path $Work 'recipe.ps1') -Source $source }
   $results.recipe = [ordered]@{
-    said = $said.ToString().Trim().Replace($world.users, 'the user''s'); folder = Split-Path -Leaf $world.dir; stopped = $world.stopped
+    said = $said; folder = Split-Path -Leaf $world.dir; stopped = $world.stopped
     closed = @([PptCom.Win]::Closed | ForEach-Object { $_.Replace((Join-Path $world.dir 'deck.pptx'), 'own') }); left = @([PptCom.Win]::Decks | ForEach-Object { $_.FullName.Replace($world.users, 'the user''s') })
   }
+  # The same end again, while Windows gives no process list.
+  $world.empty = 99
+  $results.recipe.fails = Get-Said { & (Join-Path $Work 'own-powerpoint.ps1') -End $world.dir }
   Remove-Item -Recurse -LiteralPath $world.dir
 }
 

@@ -67,14 +67,14 @@ function Find-Recorded($recorded, [string]$name) {
 
 # Closes the job's deck. Gives how many other decks are left, with those in Protected View, which PowerPoint keeps apart,
 # and the paths of the decks left that may be the job's. A deck is the job's when its whole path is, and when it has no
-# window and no slide show, because the job opens its own without. One that only ends like the job's path stays open,
-# because it may be the user's, or the job's under another spelling of the folder.
+# window and no slide show, because the job opens its own without. One that only ends like the job's path, or in a short
+# folder name such as PPTCOM~1, stays open, because it may be the user's, or the job's under another spelling.
 # It asks again while PowerPoint refuses. A call to a PowerPoint that is busy or hangs doesn't return, so the call runs
 # beside this script, and no answer in time counts as silent.
 function Close-OwnDeck([string]$dir) {
   $path = Join-Path (Convert-Path -LiteralPath $dir) 'deck.pptx'
   $caller = [PowerShell]::Create().AddScript({
-      param($path, $ending, $until)
+      param($path, $alike, $until)
       function Test-Own($deck) {
         $name = $deck.FullName; $windows = $deck.Windows.Count
         if ($null -eq $name -or $null -eq $windows) { throw 'PowerPoint did not say which deck this is' }
@@ -91,8 +91,7 @@ function Close-OwnDeck([string]$dir) {
           $rest = @($app.Presentations | ForEach-Object { @{ name = $_.FullName; own = (Test-Own $_) } })
           $views = $app.ProtectedViewWindows.Count
           if ($null -in $shows, $count, $views -or $shown.Count -ne $shows -or $shown -contains $null -or $rest.Count -ne $count) { throw 'PowerPoint gave no list of its decks' }
-          $alike = @($rest | Where-Object { $_.own -or $_.name -eq $path -or $_.name.Replace('/', '\').EndsWith($ending, 'OrdinalIgnoreCase') } | ForEach-Object { $_.name })
-          return @{ others = @($rest | Where-Object { -not $_.own }).Count + $views; left = $alike }
+          return @{ others = @($rest | Where-Object { -not $_.own }).Count + $views; left = @($rest | ForEach-Object { $_.name } | Where-Object { $_ -match $alike }) }
         } catch {
           $cause = $_.Exception.GetBaseException()
           # 0x80010001 and 0x8001010A are PowerPoint's refusals while it is busy.
@@ -100,7 +99,7 @@ function Close-OwnDeck([string]$dir) {
           Start-Sleep -Milliseconds 250
         }
       }
-    }).AddArgument($path).AddArgument("\$(Split-Path -Leaf (Split-Path -Parent $path))\deck.pptx").AddArgument([DateTime]::UtcNow.AddMilliseconds($Patience))
+    }).AddArgument($path).AddArgument("[\\/]($([regex]::Escape((Split-Path -Leaf (Split-Path -Parent $path))))|[^\\/]*~\d+)[\\/]deck\.pptx$").AddArgument([DateTime]::UtcNow.AddMilliseconds($Patience))
   $asked = $caller.BeginInvoke()
   if (-not $asked.AsyncWaitHandle.WaitOne($Patience + $Slack)) { return @{ silent = $true; left = @($path) } }
   $caller.EndInvoke($asked) | Select-Object -First 1
