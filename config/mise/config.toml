@@ -27,7 +27,7 @@ opencode = "2.6.7"
 # bun does not read ~/.npmrc, so config/bun/bunfig.toml gives it the same one-day limit as minimumReleaseAge.
 bun = "1.5.0"
 "npm:ctx7" = "0.13.8"
-"npm:impeccable" = "4.13.16"
+"npm:impeccable" = "4.13.20"
 "npm:pyright" = "1.1.414"
 "npm:typescript" = "7.1.2"
 # @effect/tsgo tracks npm:typescript (7.1.2); bump the pair together.
