@@ -1,7 +1,11 @@
 import * as fs from "node:fs";
-import { Duration, Effect, Option, Result, Schema } from "effect";
+import { Deferred, Duration, Effect, Option, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
-import { runScript, Stdio } from "../../lib/cli.ts";
+import { Stdio } from "../../lib/cli.ts";
+import { failStart, findProgram, Processes } from "../../lib/processes.ts";
+import { onSignals } from "../../lib/signals.ts";
+import { startScript } from "../../lib/start.ts";
+import type { Environment } from "../../lib/start.ts";
 import {
   asBoolean,
   asString,
@@ -45,6 +49,12 @@ export class KeyringError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("KeyringError", { message: Schema.String }) {}
 
+// Ctrl+C while the password is typed.
+export class Interrupted extends Schema.TaggedError<
+  Interrupted,
+  { readonly brand: unique symbol }
+>()("Interrupted", {}) {}
+
 // What the busctl run answered, or why it could not run.
 export type Asked =
   | {
@@ -65,57 +75,43 @@ const BUSCTL = [
 ] as const;
 
 // Runs busctl to its end, for 30 seconds at most.
-export const askBusctl = (
+export const askBusctl = Effect.fnUntraced(function* (
   command: ReadonlyArray<string>,
-  environment: Readonly<Record<string, string | undefined>> | undefined,
-): Effect.Effect<Asked> =>
-  Effect.gen(function* () {
-    const program = command[0] ?? "";
-    const found =
-      environment === undefined
-        ? Bun.which(program)
-        : Bun.which(program, { PATH: environment["PATH"] ?? "" });
-    if (found === null) {
-      return {
-        kind: "failed",
-        error: `[Errno 2] No such file or directory: ${jsonText(program)}`,
-      } as const;
-    }
-    const started = Result.try(() =>
-      Bun.spawn([found, ...command.slice(1)], {
-        ...(environment === undefined ? {} : { env: environment }),
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      }),
+  environment: Environment,
+) {
+  const unanswered = (error: string): Asked => ({ kind: "failed", error });
+  const program = command[0] ?? "";
+  const found = yield* findProgram(program, environment);
+  if (found === undefined) {
+    return unanswered(
+      `[Errno 2] No such file or directory: ${jsonText(program)}`,
     );
-    if (Result.isFailure(started)) {
-      const cause = started.failure;
-      return {
-        kind: "failed",
-        error: cause instanceof Error ? cause.message : String(cause),
-      } as const;
-    }
-    const child = started.success;
-    const output = Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    const exited = yield* Effect.timeoutOption(
-      Effect.promise(() => child.exited),
-      BUSCTL_LIMIT,
+  }
+  const processes = yield* Processes;
+  const ran = yield* Effect.result(
+    failStart(
+      processes.run(
+        { cmd: [found, ...command.slice(1)], env: environment, stdin: "" },
+        BUSCTL_LIMIT,
+      ),
+    ),
+  );
+  if (Result.isFailure(ran)) {
+    return unanswered(ran.failure.message);
+  }
+  if (Option.isNone(ran.success)) {
+    return unanswered(
+      `Command ${jsonText(command)} timed out after 30 seconds`,
     );
-    if (Option.isNone(exited)) {
-      child.kill("SIGKILL");
-      yield* Effect.promise(() => child.exited);
-      return {
-        kind: "failed",
-        error: `Command ${jsonText(command)} timed out after 30 seconds`,
-      } as const;
-    }
-    const [stdout, stderr] = yield* Effect.promise(() => output);
-    return { kind: "answered", stdout, stderr } as const;
-  });
+  }
+  const { stdout, stderr } = ran.success.value;
+  const text = new TextDecoder();
+  return {
+    kind: "answered",
+    stdout: text.decode(stdout),
+    stderr: text.decode(stderr),
+  } satisfies Asked;
+});
 
 // "" when the default keyring is unlocked, else why Chrome must not start on the user's profile and the fix.
 export const refusal = (asked: Asked) => {
@@ -143,84 +139,109 @@ export const refusal = (asked: Asked) => {
 // Reads one line from the terminal with echo off, as Python's getpass did, or from stdin with a warning when there
 // is no terminal. The line comes back as bytes without its newline.
 export interface Password {
-  readonly read: (prompt: string) => Effect.Effect<Uint8Array, KeyringError>;
+  readonly read: (
+    prompt: string,
+  ) => Effect.Effect<Uint8Array, KeyringError | Interrupted, Stdio>;
 }
 
-const stty = (fd: number, ...args: ReadonlyArray<string>) =>
-  Bun.spawnSync(["stty", ...args], {
-    stdin: fd,
-    stdout: "pipe",
-    stderr: "ignore",
+const TERMINAL = "/dev/tty";
+
+const stty = (...args: ReadonlyArray<string>) =>
+  Effect.try({
+    try: () =>
+      Bun.spawnSync(["stty", ...args], {
+        stdin: Bun.file(TERMINAL),
+        stdout: "pipe",
+        stderr: "ignore",
+      })
+        .stdout.toString()
+        .trim(),
+    catch: (cause) =>
+      new KeyringError({ message: `stty could not start: ${String(cause)}` }),
   });
 
-const readLine = (fd: number) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const handle = await fs.promises.open(`/dev/fd/${String(fd)}`, "r");
-      const parts: Array<Uint8Array> = [];
-      try {
-        for (;;) {
-          signal.throwIfAborted();
-          const chunk = new Uint8Array(1);
-          const { bytesRead } = await handle.read(chunk, 0, 1, null);
-          if (bytesRead === 0 || chunk[0] === 0x0a) {
-            if (bytesRead === 0 && parts.length === 0) {
-              throw new Error("no password was given");
-            }
-            break;
-          }
-          parts.push(chunk);
+const failed = (cause: unknown) =>
+  new KeyringError({
+    message: cause instanceof Error ? cause.message : String(cause),
+  });
+
+// A terminal is opened, read and written without the FileSystem service, which names a position in the file each time.
+// macOS refuses that for a terminal, with ENXIO. It stays open until the program ends, because Ctrl+C leaves a read
+// behind, and on macOS closing the terminal waits for that read.
+const opened = (file: string, flags: "r" | "r+") =>
+  Effect.try({ try: () => fs.openSync(file, flags), catch: failed });
+
+const readInto = (part: Uint8Array, fd: number) =>
+  Effect.callback<number, KeyringError>((resume) => {
+    fs.read(fd, part, 0, part.length, null, (error, count) => {
+      resume(
+        error === null ? Effect.succeed(count) : Effect.fail(failed(error)),
+      );
+    });
+  });
+
+const write = (text: string, fd: number) =>
+  Effect.try({ try: () => fs.writeSync(fd, text), catch: failed });
+
+// Reads one byte at a time, so that nothing after the line is taken, and wipes what it read.
+const readLine = (from: number) =>
+  Effect.suspend(() => {
+    const parts: Array<Uint8Array> = [];
+    return Effect.gen(function* () {
+      for (;;) {
+        const part = new Uint8Array(1);
+        const count = yield* readInto(part, from);
+        if (count === 0 && parts.length === 0) {
+          return yield* new KeyringError({ message: "no password was given" });
         }
-      } finally {
-        await handle.close();
+        if (count === 0 || part[0] === 0x0a) {
+          return Uint8Array.from(parts, ([byte = 0]) => byte);
+        }
+        parts.push(part);
       }
-      const line = new Uint8Array(parts.length);
-      parts.forEach((part, index) => {
-        line[index] = part[0] ?? 0;
-        part.fill(0);
-      });
-      return line;
-    },
-    catch: (error) =>
-      new KeyringError({
-        message: error instanceof Error ? error.message : String(error),
-      }),
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          for (const part of parts) {
+            part.fill(0);
+          }
+        }),
+      ),
+    );
   });
 
 export const terminalPassword: Password = {
   read: (prompt) =>
     Effect.gen(function* () {
-      const tty = Result.try(() => fs.openSync("/dev/tty", "r+"));
-      if (Result.isFailure(tty)) {
-        fs.writeSync(2, `Warning: Password input may be echoed.\n${prompt}`);
-        return yield* readLine(0).pipe(
-          Effect.ensuring(Effect.sync(() => fs.writeSync(2, "\n"))),
+      const stdio = yield* Stdio;
+      const tty = yield* Effect.option(opened(TERMINAL, "r+"));
+      if (Option.isNone(tty)) {
+        yield* stdio.err(`Warning: Password input may be echoed.\n${prompt}`);
+        return yield* opened("/dev/fd/0", "r").pipe(
+          Effect.flatMap(readLine),
+          Effect.ensuring(stdio.err("\n")),
         );
       }
-      const fd = tty.success;
-      const saved = stty(fd, "-g").stdout.toString().trim();
-      const restore = () => {
-        stty(fd, saved === "" ? "echo" : saved);
-        fs.writeSync(fd, "\n");
-      };
+      const terminal = tty.value;
       // Ctrl+C while the password is typed puts the terminal's echo back before the command ends.
-      const interrupted = () => {
-        restore();
-        process.exit(130);
-      };
-      process.once("SIGINT", interrupted);
-      stty(fd, "-echo");
-      fs.writeSync(fd, prompt);
-      return yield* readLine(fd).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            process.removeListener("SIGINT", interrupted);
-            restore();
-            fs.closeSync(fd);
-          }),
-        ),
+      const interrupted = yield* Deferred.make<never, Interrupted>();
+      yield* onSignals(["SIGINT"], () => {
+        Deferred.doneUnsafe(interrupted, Effect.fail(new Interrupted()));
+      });
+      yield* Effect.acquireRelease(
+        Effect.tap(stty("-g"), () => stty("-echo")),
+        (saved) =>
+          stty(saved === "" ? "echo" : saved).pipe(
+            Effect.andThen(write("\n", terminal)),
+            Effect.ignore,
+          ),
       );
-    }),
+      yield* write(prompt, terminal);
+      return yield* Effect.raceFirst(
+        readLine(terminal),
+        Deferred.await(interrupted),
+      );
+    }).pipe(Effect.scoped),
 };
 
 const collectionLocked = (bus: DBusConnection, collection: string) =>
@@ -236,10 +257,7 @@ const collectionLocked = (bus: DBusConnection, collection: string) =>
     return yield* asBoolean(yield* unvariant(value));
   });
 
-export const unlock = (
-  environment: Readonly<Record<string, string | undefined>>,
-  password: Password,
-) =>
+export const unlock = (environment: Environment, password: Password) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
     const outcome = yield* Effect.result(
@@ -313,6 +331,9 @@ export const unlock = (
     );
     if (Result.isFailure(outcome)) {
       const error = outcome.failure;
+      if (error instanceof Interrupted) {
+        return 130;
+      }
       return `chrome_keyring: ${"errorName" in error ? `${error.errorName}: ` : ""}${error.message}`;
     }
     return outcome.success;
@@ -321,7 +342,7 @@ export const unlock = (
 // The program's exit: a status, or a message for stderr that exits 1, as Python's sys.exit(main()) took either.
 export const main = (
   argv: ReadonlyArray<string>,
-  environment: Readonly<Record<string, string | undefined>>,
+  environment: Environment,
   password: Password = terminalPassword,
 ) =>
   Effect.gen(function* () {
@@ -349,5 +370,5 @@ export const main = (
   });
 
 if (import.meta.main) {
-  runScript(main(process.argv.slice(2), process.env));
+  startScript((argv, environment) => main(argv, environment));
 }

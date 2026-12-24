@@ -27,13 +27,16 @@ export const standInChrome = (
   const silent = new Set<string>();
   const tabs: Array<Record<string, string>> = [];
   let prompts = 0;
+  // As Chrome does, it puts a finished file in place, so that nobody reads a half-written one.
   const save = (on: boolean) => {
+    const file = path.join(folder, "Local State");
     fs.writeFileSync(
-      path.join(folder, "Local State"),
+      `${file}.new`,
       JSON.stringify({
         devtools: { remote_debugging: { "user-enabled": on } },
       }),
     );
+    fs.renameSync(`${file}.new`, file);
   };
   const left = [...answers];
   const results: Readonly<Record<string, () => unknown>> = {

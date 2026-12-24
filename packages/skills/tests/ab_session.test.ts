@@ -2,10 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect } from "effect";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect, Fiber, Layer } from "effect";
+import type { FileSystem } from "effect";
+import { TestClock } from "effect/testing";
 import { recordingStdio } from "../src/lib/cli.ts";
+import type { Stdio } from "../src/lib/cli.ts";
+import { Processes } from "../src/lib/processes.ts";
 import {
   approveCommand,
+  attachError,
   close,
   daemonPid,
   describeClient,
@@ -14,7 +20,10 @@ import {
   STILL_ON,
   stopDaemon,
 } from "../src/browser-and-computer-use/scripts/ab_session.ts";
-import type { Closing } from "../src/browser-and-computer-use/scripts/ab_session.ts";
+import type {
+  Closing,
+  Host,
+} from "../src/browser-and-computer-use/scripts/ab_session.ts";
 import {
   defaultProfile,
   knownProfiles,
@@ -213,6 +222,39 @@ describe("a session", () => {
   });
 
   unix(
+    "a second start with the same flags goes on, whichever browser the session joined",
+    () => {
+      const bin = tool("bin", 'echo "$*"');
+      const environment = {
+        ...process.env,
+        HOME: root,
+        DISPLAY: ":9",
+        WAYLAND_DISPLAY: "wayland-9",
+        PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      };
+      const folder = path.join(root, ".local/state/agent-browser-sessions");
+      fs.mkdirSync(folder, { recursive: true });
+      for (const browser of [null, "/home/u/.config/google-chrome"]) {
+        fs.writeFileSync(
+          path.join(folder, "mine.json"),
+          JSON.stringify({
+            flags: ["--pin-tab"],
+            display: { DISPLAY: ":9", WAYLAND_DISPLAY: "wayland-9" },
+            browser,
+          }),
+        );
+        expect(
+          session(environment, "start", "mine", "--pin-tab", "--", "get"),
+        ).toEqual({
+          status: 0,
+          stdout: "--session mine --pin-tab get\n",
+          stderr: "",
+        });
+      }
+    },
+  );
+
+  unix(
     "a session that an earlier version saved goes on, and saved flags of another shape end in one sentence",
     () => {
       const bin = tool("bin", 'echo "$* on ${DISPLAY-unset}"');
@@ -237,6 +279,13 @@ describe("a session", () => {
       expect(session(environment, "run", "old", "get", "url").stdout).toBe(
         "--session old --profile /tmp/Ø get url on :7\n",
       );
+      const unreadable = path.join(folder, "folder.json");
+      fs.mkdirSync(unreadable);
+      expect(session(environment, "run", "folder", "get", "url")).toEqual({
+        status: 1,
+        stdout: "",
+        stderr: `ab_session: ${unreadable} holds no list of flags: EISDIR: illegal operation on a directory, read (${unreadable})\n`,
+      });
       for (const text of ["[]", '{"flags": "--headed"}', '{"flags": [']) {
         const file = save("odd", text);
         const done = session(environment, "run", "odd", "get", "url");
@@ -670,6 +719,70 @@ describe("a session", () => {
     }, 60_000);
   });
 
+  unix("a command that a signal ended ends the script by that signal", () => {
+    const bin = tool("bin", "kill -TERM $$; sleep 5");
+    const done = Bun.spawnSync(
+      [process.execPath, "--no-env-file", SCRIPT, "start", "x", "--", "open"],
+      {
+        env: {
+          ...process.env,
+          HOME: root,
+          PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+        },
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+    expect(done.signalCode).toBe("SIGTERM");
+  });
+
+  unix(
+    "an attach whose prompts nobody allows is stopped after a minute, and the program behind its launcher too",
+    async () => {
+      const waiting = path.join(root, "waiting");
+      const bin = tool("bin", `sleep 60 & touch '${waiting}'; wait`);
+      const waits = async () => {
+        while (!fs.existsSync(waiting)) {
+          await Bun.sleep(10);
+        }
+      };
+      const PATH = `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`;
+      const error = await Effect.gen(function* () {
+        const attach = yield* Effect.forkChild(
+          attachError("x", [], { ...process.env, PATH }),
+        );
+        yield* Effect.promise(waits);
+        yield* TestClock.adjust("59 seconds");
+        expect(attach.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("1 second");
+        // This takes as long as the sleep lives, because that holds the launcher's output open.
+        return yield* Fiber.join(attach);
+      }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+      expect(error).toBe("not every prompt was allowed within 1m");
+    },
+    20_000,
+  );
+
+  unix(
+    "a state folder that can't be made and an agent-browser that can't start stop with a sentence and exit 1",
+    () => {
+      const bin = tool("bin", "exit 0");
+      const environment = { ...process.env, HOME: root, PATH: bin };
+      const start = () => {
+        const done = session(environment, "start", "x", "--", "get", "url");
+        expect([done.status, done.stdout]).toEqual([1, ""]);
+        expect(done.stderr.split("\n")).toHaveLength(2);
+        return done.stderr;
+      };
+      const local = path.join(root, ".local");
+      fs.writeFileSync(local, "a file");
+      expect(start()).toStartWith("ab_session: ENOTDIR: not a directory, ");
+      fs.rmSync(local);
+      fs.writeFileSync(path.join(bin, "agent-browser"), "#!/no-such-shell\n");
+      expect(start()).toStartWith("ab_session: cannot run agent-browser: ");
+    },
+  );
+
   unix(
     "names, saved flags and arguments it cannot use stop with a sentence and exit 1",
     () => {
@@ -711,19 +824,63 @@ describe("closing", () => {
     return path.join(root, "proc");
   };
 
-  test("a daemon is named only when its process carries the session", () => {
-    fs.writeFileSync(path.join(root, "mine.pid"), "4711\n");
-    expect(daemonPid("mine", root, proc(4711, "mine"))).toBe(4711);
-    expect(daemonPid("other", root, path.join(root, "proc"))).toBeUndefined(); // no pid file
-    fs.writeFileSync(path.join(root, "reused.pid"), "4712\n");
-    expect(
-      daemonPid("reused", root, proc(4712, "someone-else")),
-    ).toBeUndefined();
-    fs.writeFileSync(path.join(root, "gone.pid"), "4713\n");
-    expect(daemonPid("gone", root, path.join(root, "proc"))).toBeUndefined(); // no such process
+  // Runs an effect on this machine's files and programs, and gives what it wrote to stderr too.
+  const run = async <A, E>(
+    effect: Effect.Effect<A, E, FileSystem.FileSystem | Processes | Stdio>,
+  ) => {
+    const stdio = recordingStdio();
+    const result = await Effect.runPromise(
+      effect.pipe(
+        Effect.provide(
+          Layer.mergeAll(stdio.layer, BunFileSystem.layer, Processes.layer),
+        ),
+      ),
+    );
+    return { result, said: stdio.text("err") };
+  };
+  const machine = (environment: Record<string, string>): Host => ({
+    home: root,
+    platform: process.platform,
+    environment,
+    proc: path.join(root, "proc"),
   });
 
-  const closeWith = (
+  test("a daemon is named only when its process carries the session", async () => {
+    const named = async (name: string, procs = path.join(root, "proc")) =>
+      (await run(daemonPid(name, root, procs))).result;
+    fs.writeFileSync(path.join(root, "mine.pid"), "4711\n");
+    expect(await named("mine", proc(4711, "mine"))).toBe(4711);
+    expect(await named("other")).toBeUndefined(); // no pid file
+    fs.writeFileSync(path.join(root, "reused.pid"), "4712\n");
+    expect(await named("reused", proc(4712, "someone-else"))).toBeUndefined();
+    fs.writeFileSync(path.join(root, "gone.pid"), "4713\n");
+    expect(await named("gone")).toBeUndefined(); // no such process
+  });
+
+  unix(
+    "without a /proc folder, as on macOS, ps names the daemon's session",
+    async () => {
+      const child = Bun.spawn(["/bin/sleep", "30"], {
+        env: { AGENT_BROWSER_SESSION: "mine" },
+      });
+      try {
+        for (const name of ["mine", "theirs"]) {
+          fs.writeFileSync(path.join(root, `${name}.pid`), String(child.pid));
+        }
+        const none = path.join(root, "no-proc");
+        expect((await run(daemonPid("mine", root, none))).result).toBe(
+          child.pid,
+        );
+        expect(
+          (await run(daemonPid("theirs", root, none))).result,
+        ).toBeUndefined();
+      } finally {
+        child.kill("SIGKILL");
+      }
+    },
+  );
+
+  const closeWith = async (
     environment: Record<string, string>,
     status: number,
     stop: Closing["stopDaemon"],
@@ -731,13 +888,12 @@ describe("closing", () => {
   ) => {
     const file = path.join(root, "saved.json");
     fs.writeFileSync(file, "{}");
-    const stdio = recordingStdio();
-    const result = Effect.runSync(
+    const { result } = await run(
       close(
         "mine",
         [],
         file,
-        environment,
+        machine(environment),
         {
           agentBrowserClose: () => Effect.succeed(status),
           waitUntilGone: () => Effect.succeed(gone),
@@ -746,12 +902,12 @@ describe("closing", () => {
             Effect.die("a session of its own has nothing to switch off"),
         },
         undefined,
-      ).pipe(Effect.provide(stdio.layer)),
+      ),
     );
     return { result, saved: fs.existsSync(file) };
   };
 
-  test("a failed close selects the same socket namespace as its command", () => {
+  test("a failed close selects the same socket namespace as its command", async () => {
     const runtime = path.join(root, "runtime");
     const fallback = path.join(runtime, "agent-browser");
     const pinned = path.join(root, "pinned");
@@ -770,10 +926,10 @@ describe("closing", () => {
       if (override !== undefined) {
         environment["AGENT_BROWSER_SOCKET_DIR"] = override;
       }
-      const done = closeWith(environment, 42, (name, directory) =>
-        Effect.sync(() => {
-          selected.push(daemonPid(name, directory, procs));
-          return selected.at(-1) === expected;
+      const done = await closeWith(environment, 42, (name, directory) =>
+        Effect.map(daemonPid(name, directory, procs), (pid) => {
+          selected.push(pid);
+          return pid === expected;
         }),
       );
       expect(selected).toEqual([expected]);
@@ -781,10 +937,10 @@ describe("closing", () => {
     }
   });
 
-  test("a zero-exit close still stops a lingering daemon in the socket folder", () => {
+  test("a zero-exit close still stops a lingering daemon in the socket folder", async () => {
     const pinned = path.join(root, "pinned");
     const stopped: Array<readonly [string, string]> = [];
-    const done = closeWith(
+    const done = await closeWith(
       { AGENT_BROWSER_SOCKET_DIR: pinned },
       0,
       (name, directory) =>
@@ -802,13 +958,12 @@ describe("closing", () => {
   const closeAttached = (outcome: Outcome, status = 0) => {
     const file = path.join(root, "attached.json");
     fs.writeFileSync(file, "{}");
-    const stdio = recordingStdio();
-    const result = Effect.runSync(
+    return run(
       close(
         "mine",
         ["--auto-connect", "--pin-tab"],
         file,
-        {},
+        machine({}),
         {
           agentBrowserClose: () => Effect.succeed(status),
           waitUntilGone: () => Effect.succeed(true),
@@ -817,19 +972,17 @@ describe("closing", () => {
             Effect.as(end, outcome),
         },
         profileAt(root),
-      ).pipe(Effect.provide(stdio.layer)),
+      ),
     );
-    return { result, said: stdio.text("err") };
   };
 
-  test("a setting that is still on gives exit 5, one kept on for another connection 0, and a failed close its own status", () => {
+  test("a setting that is still on gives exit 5, one kept on for another connection 0, and a failed close its own status", async () => {
     const on: Outcome = { state: "on", reason: "x", unconnected: false };
-    expect(closeAttached(on).result).toBe(STILL_ON);
-    expect(closeAttached(on, 42).result).toBe(42);
-    expect(closeAttached({ state: "unknown", reason: "x" }).result).toBe(
-      STILL_ON,
-    );
-    const kept = closeAttached({ state: "in-use", by: ["other task"] });
+    expect((await closeAttached(on)).result).toBe(STILL_ON);
+    expect((await closeAttached(on, 42)).result).toBe(42);
+    const unknown = await closeAttached({ state: "unknown", reason: "x" });
+    expect(unknown.result).toBe(STILL_ON);
+    const kept = await closeAttached({ state: "in-use", by: ["other task"] });
     expect(kept.result).toBe(0);
     expect(kept.said).toContain("another connection is open: other task.");
   });
@@ -841,20 +994,21 @@ describe("closing", () => {
     expect(ownedBy(4711)({ ...hidden, pid: 4711 })).toBe(true);
   });
 
-  test("another connection is named by its agent-browser session where it has one", () => {
+  test("another connection is named by its agent-browser session where it has one", async () => {
     fs.writeFileSync(path.join(root, "theirs-x1.pid"), "4711\n");
     const client = { clientPort: 50000, pid: 4711, name: "agent-browser" };
-    const missing = path.join(root, "none");
-    expect(describeClient(client, [missing, root])).toBe(
+    const named = async (pid: number) => {
+      const folders = [path.join(root, "none"), root];
+      return (await run(describeClient({ ...client, pid }, folders))).result;
+    };
+    expect(await named(4711)).toBe(
       "agent-browser session theirs-x1 (process 4711)",
     );
-    expect(describeClient({ ...client, pid: 4712 }, [missing, root])).toBe(
-      "agent-browser (process 4712)",
-    );
+    expect(await named(4712)).toBe("agent-browser (process 4712)");
   });
 
-  test("a failed close whose daemon cannot be found keeps the flags and its status", () => {
-    expect(closeWith({}, 42, () => Effect.succeed(false))).toEqual({
+  test("a failed close whose daemon cannot be found keeps the flags and its status", async () => {
+    expect(await closeWith({}, 42, () => Effect.succeed(false))).toEqual({
       result: 42,
       saved: true,
     });
@@ -912,16 +1066,15 @@ describe("closing", () => {
       try {
         fs.writeFileSync(path.join(root, "mine.pid"), String(mine.pid));
         fs.writeFileSync(path.join(root, "wrong.pid"), String(theirs.pid));
-        const stdio = recordingStdio();
-        const stop = (name: string) =>
-          Effect.runPromise(
-            stopDaemon(name, root).pipe(Effect.provide(stdio.layer)),
-          );
-        expect(await stop("wrong")).toBe(false); // the PID belongs to another session
-        expect(await stop("mine")).toBe(true);
-        expect(stdio.text("err")).toBe(
-          `ab_session: mine's daemon ignored close, so process ${String(mine.pid)} was stopped\n`,
-        );
+        // The PID belongs to another session.
+        expect(await run(stopDaemon("wrong", root))).toEqual({
+          result: false,
+          said: "",
+        });
+        expect(await run(stopDaemon("mine", root))).toEqual({
+          result: true,
+          said: `ab_session: mine's daemon ignored close, so process ${String(mine.pid)} was stopped\n`,
+        });
         expect(await mine.exited).not.toBeNull();
         expect(theirs.exitCode).toBeNull();
       } finally {

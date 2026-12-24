@@ -2,10 +2,11 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Effect, Layer } from "effect";
 import { recordingStdio } from "../src/lib/cli.ts";
 import { main } from "../src/powerpoint-com-wsl/scripts/powerpoint.ts";
-import { fakeWindows, WIN_TEMP } from "./office-fake-windows.ts";
+import { fakeWindows, undeletable, WIN_TEMP } from "./office-fake-windows.ts";
 import type { Behaviour, Outcome } from "./office-fake-windows.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
@@ -26,7 +27,8 @@ let deck = "";
 let fake: ReturnType<typeof fakeWindows> | undefined;
 
 beforeEach(() => {
-  base = fs.realpathSync(
+  // The native one writes out a short Windows name such as RUNNER~1, as the script does.
+  base = fs.realpathSync.native(
     fs.mkdtempSync(path.join(os.tmpdir(), "powerpoint-test-")),
   );
   deck = path.join(base, "deck.pptx");
@@ -52,11 +54,14 @@ const measure =
 const powerpoint = async (
   argv: ReadonlyArray<string>,
   behaviour: Behaviour = {},
+  files: typeof undeletable = BunFileSystem.layer,
 ) => {
   fake = fakeWindows(behaviour);
   const stdio = recordingStdio();
   const status = await Effect.runPromise(
-    main(argv, HERE).pipe(Effect.provide(Layer.merge(stdio.layer, fake.layer))),
+    main(argv, HERE).pipe(
+      Effect.provide(Layer.mergeAll(stdio.layer, fake.layer, files)),
+    ),
   );
   return {
     status,
@@ -360,6 +365,58 @@ test("a deck.json without a list of pages ends in one sentence, exit 1 and no JS
     expect(fs.existsSync(json)).toBe(false);
     fake?.cleanup();
   }
+});
+
+test("a deck that isn't there and a file that can't be written end the run with one sentence and exit 1, and leave no job folder", async () => {
+  const missing = path.join(base, "no-such-folder/file");
+  for (const argv of [
+    [missing],
+    [deck, "--json", missing],
+    [deck, "--pdf", missing],
+  ]) {
+    const done = await powerpoint(argv, {
+      script: measure({ "deck.json": DECK, "deck.pdf": "%PDF" }),
+    });
+    expect(done.status).toBe(1);
+    expect(done.out).toBe("");
+    expect(done.err).toStartWith("powerpoint.mjs: ");
+    expect(done.err).toContain("ENOENT: no such file or directory");
+    expect(done.err).toContain(missing);
+    expect(done.err.split("\n")).toHaveLength(2);
+    expect(fs.readdirSync(done.temp)).toEqual([]);
+    fake?.cleanup();
+  }
+});
+
+test("a powershell.exe that can't start ends the run with one sentence and exit 1, and leaves no job folder", async () => {
+  // At the first question, and when the job starts.
+  for (const [argument, calls] of [
+    ["-Command", 1],
+    ["-File", 3],
+  ] as const) {
+    const done = await powerpoint([deck], {
+      missing: (cmd) => cmd.includes(argument),
+    });
+    expect([done.status, done.out]).toEqual([1, ""]);
+    expect(done.err).toBe(
+      "powerpoint.mjs: powershell.exe could not start: it is not there\n",
+    );
+    expect(done.calls).toHaveLength(calls);
+    expect(fs.readdirSync(done.temp)).toEqual([]);
+    fake?.cleanup();
+  }
+});
+
+test("a job folder that can't be deleted is named, and the measurement counts all the same", async () => {
+  const done = await powerpoint(
+    [deck],
+    { script: measure({ "deck.json": DECK }) },
+    undeletable,
+  );
+  expect(done.err).toBe(
+    `powerpoint.mjs: could not delete the job folder ${path.join(done.temp, jobName(done.calls))}\n`,
+  );
+  expect(done.status).toBe(0);
 });
 
 test("Windows that reports no temp folder ends the run with exit 1", async () => {

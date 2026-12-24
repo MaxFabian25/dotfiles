@@ -83,6 +83,11 @@ describe("a program's arguments", () => {
       ["--name", "n", "--count", "1.0", "f"],
       'argument --count: invalid int value: "1.0"',
     ],
+    // A number holds about 16 digits, so this one would reach the program as another.
+    [
+      ["--name", "n", "--count", "12345678901234567890", "f"],
+      'argument --count: invalid int value: "12345678901234567890"',
+    ],
     [["f", "--name"], "Option '--name <value>' argument missing"],
     [["--na", "n", "f"], "Unknown option '--na'"],
   ] as const)("refuse %j with the usage and exit 2", (argv, message) => {

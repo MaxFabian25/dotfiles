@@ -4,8 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
 import { main, SuiteExit } from "../src/excel-com-wsl/scripts/test_fixtures.ts";
-import { runScript } from "../src/lib/cli.ts";
-import { Processes } from "../src/lib/processes.ts";
+import { startScript } from "../src/lib/start.ts";
 import { EXCEL_PID } from "./stand-in-windows.ts";
 
 const { PATH = "", THEN } = process.env;
@@ -14,9 +13,9 @@ const scripts = path.resolve(
   "../../../skills/excel-com-wsl/scripts",
 );
 
-runScript(
+startScript((argv) =>
   main(
-    process.argv.slice(2),
+    argv,
     scripts,
     path.join(scripts, "test_fixtures.mjs"),
     (_checks, _here, evidence) =>
@@ -30,5 +29,5 @@ runScript(
           return yield* new SuiteExit({ message: "the stand-in case failed" });
         }
       }),
-  ).pipe(Effect.provide(Processes.layer)),
+  ),
 );

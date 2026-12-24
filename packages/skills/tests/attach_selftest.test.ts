@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect } from "effect";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect, Layer } from "effect";
 import { recordingStdio } from "../src/lib/cli.ts";
 import { main } from "../src/browser-and-computer-use/scripts/attach_selftest.ts";
 
@@ -29,7 +30,9 @@ const selftest = (
 ) => {
   const stdio = recordingStdio();
   return Effect.runPromise(
-    main(argv, environment, platform).pipe(Effect.provide(stdio.layer)),
+    main(argv, environment, root, platform).pipe(
+      Effect.provide(Layer.merge(stdio.layer, BunFileSystem.layer)),
+    ),
   ).then((status) => ({
     status,
     out: stdio.text("out"),
@@ -90,6 +93,21 @@ linux("with no Chrome installed it says so", async () => {
     err: "attach_selftest: no installed Google Chrome found\n",
   });
 });
+
+linux(
+  "a state folder that can't be made ends the test with one sentence",
+  async () => {
+    const bin = path.join(root, "bin");
+    write(path.join(bin, "google-chrome"), "#!/bin/sh\n");
+    write(path.join(bin, "agent-browser"), "#!/bin/sh\n");
+    write(path.join(root, ".local"), "a file", 0o644);
+    const done = await selftest([], { HOME: root, PATH: bin });
+    expect([done.status, done.out]).toEqual([1, ""]);
+    expect(done.err).toStartWith("attach_selftest: ENOTDIR: not a directory, ");
+    expect(done.err).toContain(path.join(root, ".local/state"));
+    expect(done.err.split("\n")).toHaveLength(2);
+  },
+);
 
 // Stand-ins for systemd-run, systemctl, mise, agent-browser and the session script: the "Chrome" is a sleep that
 // writes the profile's SingletonLock and DevToolsActivePort, and the second attach fails.

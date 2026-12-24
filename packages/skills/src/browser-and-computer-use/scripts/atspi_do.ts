@@ -7,7 +7,8 @@ import {
   required,
   wholeNumber,
 } from "../../lib/arguments.ts";
-import { runScript, Stdio } from "../../lib/cli.ts";
+import { Stdio } from "../../lib/cli.ts";
+import { startScript } from "../../lib/start.ts";
 import {
   ACTION,
   atspi,
@@ -226,5 +227,5 @@ export const main = (
   }).pipe(answering({ name: "atspi_do.mjs", usage: USAGE, help: HELP }));
 
 if (import.meta.main) {
-  runScript(main(process.argv.slice(2), process.env));
+  startScript(main);
 }

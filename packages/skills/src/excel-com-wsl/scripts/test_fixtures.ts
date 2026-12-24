@@ -23,9 +23,9 @@ import {
 // From the files, because @dotfiles/core as a whole adds 600 kB to the bundle.
 import { releaseClaim, takeClaim } from "../../../../core/src/claims.ts";
 import { interruptOnStopSignals } from "../../../../core/src/pull/lock-signals.ts";
-import { bunScript, runScript, splitLines, Stdio } from "../../lib/cli.ts";
+import { bunScript, splitLines, Stdio } from "../../lib/cli.ts";
 import { decodeJson } from "../../lib/json.ts";
-import { Processes } from "../../lib/processes.ts";
+import { startScript } from "../../lib/start.ts";
 import {
   leftLogs,
   officeLogs,
@@ -1118,7 +1118,7 @@ export const endJob = (folder: string, folderWin: string) =>
     const deadline = (yield* now) + 60;
     // An Excel that is still starting has no process ID to stop it by yet.
     while (
-      recorded(excelPid) === undefined &&
+      (yield* recorded(excelPid)) === undefined &&
       !wrote("result.json") &&
       (yield* now) < deadline
     ) {
@@ -2660,10 +2660,13 @@ const standInCases = (
         },
       );
       const deadline = (yield* now) + 60;
-      while (recorded(pidFile) === undefined && (yield* now) < deadline) {
+      while (
+        (yield* recorded(pidFile)) === undefined &&
+        (yield* now) < deadline
+      ) {
         yield* sleep(0.2);
       }
-      const sleeperPid = recorded(pidFile) ?? 0;
+      const sleeperPid = (yield* recorded(pidFile)) ?? 0;
       const asked = run(
         [
           ...POWERSHELL,
@@ -3474,9 +3477,5 @@ export const main = (
   }).pipe(interruptOnStopSignals, Effect.provide(HostInfo.layer));
 
 if (import.meta.main) {
-  runScript(
-    main(process.argv.slice(2), import.meta.dir, import.meta.path).pipe(
-      Effect.provide(Processes.layer),
-    ),
-  );
+  startScript((argv) => main(argv, import.meta.dir, import.meta.path));
 }

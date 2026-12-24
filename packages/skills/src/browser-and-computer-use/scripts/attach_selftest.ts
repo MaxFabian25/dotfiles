@@ -1,7 +1,5 @@
-import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { Duration, Effect, Option, Result, Schema } from "effect";
+import { Duration, Effect, FileSystem, Option, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import {
   answering,
@@ -9,7 +7,12 @@ import {
   readArguments,
   wholeNumber,
 } from "../../lib/arguments.ts";
-import { bunScript, runScript, Stdio } from "../../lib/cli.ts";
+import { bunScript, Stdio } from "../../lib/cli.ts";
+import { findProgram } from "../../lib/processes.ts";
+import { signalNumber } from "../../lib/signals.ts";
+import { startScript } from "../../lib/start.ts";
+import type { Environment } from "../../lib/start.ts";
+import { systemWords } from "../../lib/system-words.ts";
 
 export const DESCRIPTION = `Attach to a throwaway Chrome several times and print how many attaches worked and ended with remote debugging off. For Linux.
 
@@ -61,16 +64,14 @@ const OFF = 0;
 const IN_USE = 3;
 const REFUSED = 6; // ab_session.mjs attach, after a Cancel
 
-type Environment = Readonly<Record<string, string | undefined>>;
+// The self-test gives up at the first file or program that fails, with that message.
+const inWords = Effect.mapError(systemWords);
 
 interface Ran {
   // The exit status, negative for a signal as Python gave it, or none when the run passed its limit.
   readonly status: Option.Option<number>;
   readonly output: string;
 }
-
-const signalNumber = (signal: NodeJS.Signals | number) =>
-  typeof signal === "number" ? signal : (os.constants.signals[signal] ?? 1);
 
 // subprocess.run with both streams captured into one text, and a limit past which the program is killed.
 const run = (
@@ -79,19 +80,21 @@ const run = (
   limit?: Duration.Duration,
 ) =>
   Effect.gen(function* () {
-    const program = Bun.which(argv[0] ?? "", {
-      PATH: environment["PATH"] ?? "",
-    });
-    if (program === null) {
+    const program = yield* findProgram(argv[0] ?? "", environment);
+    if (program === undefined) {
       return yield* Effect.fail(
         `[Errno 2] No such file or directory: '${argv[0] ?? ""}'`,
       );
     }
-    const child = Bun.spawn([program, ...argv.slice(1)], {
-      env: environment,
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
+    const child = yield* Effect.try({
+      try: () =>
+        Bun.spawn([program, ...argv.slice(1)], {
+          env: environment,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+      catch: (cause) => `${program} could not start: ${String(cause)}`,
     });
     const output = Promise.all([
       new Response(child.stdout).text(),
@@ -114,21 +117,24 @@ const run = (
   });
 
 // The browser process that holds the throwaway profile, once it has written its DevTools port.
-const chromePid = (profile: string) => {
-  try {
-    const target = fs.readlinkSync(path.join(profile, "SingletonLock"));
+const chromePid = (profile: string) =>
+  Effect.gen(function* () {
+    const files = yield* FileSystem.FileSystem;
+    const target = yield* files.readLink(path.join(profile, "SingletonLock"));
     const pid = /-(\d+)$/.exec(target)?.[1];
     if (pid === undefined) {
       return undefined;
     }
-    process.kill(Number(pid), 0);
-    return fs.existsSync(path.join(profile, "DevToolsActivePort"))
-      ? Number(pid)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
+    // Fails when no process has this ID.
+    yield* Effect.try({
+      try: () => process.kill(Number(pid), 0),
+      catch: String,
+    });
+    const listens = yield* files.exists(
+      path.join(profile, "DevToolsActivePort"),
+    );
+    return listens ? Number(pid) : undefined;
+  }).pipe(Effect.orElseSucceed(() => undefined));
 
 // oxlint-disable-next-line anti-slop/require-excess-property-error -- agent-browser's config holds many settings that this script doesn't read
 const decodeConfig = Schema.decodeUnknownResult(
@@ -140,31 +146,35 @@ const decodeConfig = Schema.decodeUnknownResult(
 
 // The Chrome the dotfiles pull names in agent-browser's config, else one on PATH: Omarchy's Chrome package installs
 // google-chrome-stable and no google-chrome.
-const findBrowser = (home: string, environment: Environment) => {
-  const named = Result.flatMap(
-    Result.try(() =>
-      fs.readFileSync(path.join(home, ".agent-browser/config.json"), "utf8"),
-    ),
-    decodeConfig,
-  );
-  if (Result.isSuccess(named)) {
-    return named.success.executablePath;
+const findBrowser = Effect.fnUntraced(function* (
+  home: string,
+  environment: Environment,
+) {
+  const files = yield* FileSystem.FileSystem;
+  const named = yield* files
+    .readFileString(path.join(home, ".agent-browser/config.json"))
+    .pipe(
+      Effect.flatMap((text) => Effect.fromResult(decodeConfig(text))),
+      Effect.option,
+    );
+  if (Option.isSome(named)) {
+    return named.value.executablePath;
   }
-  const PATH = { PATH: environment["PATH"] ?? "" };
   return (
-    Bun.which("google-chrome", PATH) ??
-    Bun.which("google-chrome-stable", PATH) ??
-    undefined
+    (yield* findProgram("google-chrome", environment)) ??
+    (yield* findProgram("google-chrome-stable", environment))
   );
-};
+});
 
 export const main = (
   argv: ReadonlyArray<string>,
   environment: Environment,
+  realHome: string,
   platform: NodeJS.Platform = process.platform,
 ) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
+    const files = yield* FileSystem.FileSystem;
     const { values, positionals } = yield* readArguments(argv, OPTIONS);
     yield* noArguments(positionals);
     const cycles = yield* wholeNumber("--cycles", values.cycles);
@@ -180,23 +190,19 @@ export const main = (
     if (wayland && compositor === "") {
       return yield* stop("--wayland needs WAYLAND_DISPLAY, such as wayland-1");
     }
-    const realHome = environment["HOME"] ?? os.homedir();
-    const browser = findBrowser(realHome, environment);
+    const browser = yield* findBrowser(realHome, environment);
     if (browser === undefined) {
       return yield* stop("no installed Google Chrome found");
     }
     // The children get the throwaway home, so agent-browser finds this Chrome and saves its session files there.
     // They keep the caller's tools: a mise shim would look for its settings in that home.
-    const found = Bun.which("agent-browser", {
-      PATH: environment["PATH"] ?? "",
-    });
-    if (found === null) {
+    const found = yield* findProgram("agent-browser", environment);
+    if (found === undefined) {
       return yield* stop("agent-browser is not on PATH");
     }
     const tag = `attach-selftest-${String(process.pid)}`;
     const home = path.join(realHome, ".local/state", tag);
     const profile = path.join(home, ".config/google-chrome");
-    fs.mkdirSync(profile, { recursive: true });
     const mise = yield* Effect.result(
       run(["mise", "which", "agent-browser"], environment),
     );
@@ -245,26 +251,34 @@ export const main = (
 
     const cleanUp = Effect.gen(function* () {
       yield* Effect.ignore(stopChrome);
-      fs.rmSync(home, { recursive: true, force: true });
+      yield* files.remove(home, { recursive: true, force: true });
       // agent-browser 0.42.0 leaves a closed session's .target file behind in its runtime folder.
       const runtime = path.join(
         environment["XDG_RUNTIME_DIR"] ?? "/nonexistent",
         "agent-browser",
       );
-      const left = Result.try(() => fs.readdirSync(runtime));
-      for (const name of Result.isSuccess(left) ? left.success : []) {
+      const left = yield* files
+        .readDirectory(runtime)
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const name of left) {
         if (name.startsWith(`${tag}-`) && name.endsWith(".target")) {
-          fs.rmSync(path.join(runtime, name), { force: true });
+          yield* files.remove(path.join(runtime, name), { force: true });
         }
       }
-    });
+    }).pipe(inWords);
 
     // Starts Chrome with remote debugging switched on, as the user does before an attach, and gives its process ID.
     const startChrome = Effect.gen(function* () {
-      fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
-      fs.writeFileSync(
-        path.join(profile, "Local State"),
-        jsonText({ devtools: { remote_debugging: { "user-enabled": true } } }),
+      yield* inWords(
+        files.remove(path.join(profile, "DevToolsActivePort"), { force: true }),
+      );
+      yield* inWords(
+        files.writeFileString(
+          path.join(profile, "Local State"),
+          jsonText({
+            devtools: { remote_debugging: { "user-enabled": true } },
+          }),
+        ),
       );
       const started = yield* run(chrome, environment);
       if (Option.getOrElse(started.status, () => 1) !== 0) {
@@ -273,13 +287,13 @@ export const main = (
         );
       }
       const deadline = performance.now() + 30_000;
-      let pid = chromePid(profile);
+      let pid = yield* chromePid(profile);
       while (pid === undefined) {
         if (performance.now() > deadline) {
           return yield* Effect.fail("Chrome did not start within 30 s");
         }
         yield* Effect.sleep(Duration.millis(500));
-        pid = chromePid(profile);
+        pid = yield* chromePid(profile);
       }
       return pid;
     });
@@ -318,7 +332,7 @@ export const main = (
       const failed = yield* attach(pid, name);
       yield* close(name);
       const left = failed === undefined ? yield* reads(OFF) : undefined;
-      if (chromePid(profile) === undefined) {
+      if ((yield* chromePid(profile)) === undefined) {
         return yield* Effect.fail(
           `Chrome stopped after attach ${String(count)}`,
         );
@@ -336,9 +350,7 @@ export const main = (
       went: string,
       steps: (
         pid: number,
-      ) => ReadonlyArray<
-        readonly [string, Effect.Effect<string | undefined, string>]
-      >,
+      ) => ReadonlyArray<readonly [string, ReturnType<typeof expecting>]>,
     ) {
       for (const [what, step] of steps(yield* startChrome)) {
         const status = yield* step;
@@ -432,6 +444,7 @@ export const main = (
     });
 
     const cycle = Effect.gen(function* () {
+      yield* inWords(files.makeDirectory(profile, { recursive: true }));
       let worked = 0;
       for (let count = 1; count <= cycles; count += 1) {
         worked += (yield* single(count)) ? 1 : 0;
@@ -440,7 +453,10 @@ export const main = (
       return { worked, stories: stories.every(Boolean) };
     });
 
-    const outcome = yield* Effect.result(cycle).pipe(Effect.ensuring(cleanUp));
+    const outcome = yield* cycle.pipe(
+      Effect.onExit(() => cleanUp),
+      Effect.result,
+    );
     if (Result.isFailure(outcome)) {
       return yield* stop(outcome.failure);
     }
@@ -451,5 +467,5 @@ export const main = (
   }).pipe(answering({ name: "attach_selftest.mjs", usage: USAGE, help: HELP }));
 
 if (import.meta.main) {
-  runScript(main(process.argv.slice(2), process.env));
+  startScript(main);
 }
