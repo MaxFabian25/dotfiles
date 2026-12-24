@@ -38,6 +38,7 @@ import {
   entryPath,
   entryVisibility,
   installVia,
+  isFolder,
   isHooks,
   isInstallManaged,
   isSkillRoot,
@@ -80,6 +81,7 @@ import { parseProfileToml, resolveProfileDefinitions } from "./host-profile.ts";
 import type { ParsedProfileEntry } from "./host-profile.ts";
 import { RUNTIME_PIN_FILE, readRuntimePin } from "./runtime-pin.ts";
 import type { RuntimePin } from "./runtime-pin.ts";
+import { STEPS, stopText } from "./stop-steps.ts";
 
 const CLAUDE_MODES: ReadonlyArray<SkillMode> = ["explicit", "on"];
 const VALID_BUILDS = ["course", "generic", "public-emil", "snapshot"] as const;
@@ -1043,6 +1045,24 @@ function sortedTomlFiles(dir: string): ReadonlyArray<string> {
     .map((name) => path.join(dir, name));
 }
 
+/** What is wrong with a root that is a whole checkout, whose description is in its setup folder. Read as a root, it
+ * would load nothing, and a plan from it would remove what the description installed. */
+export function checkoutGivenAsRoot(
+  rootDir: string,
+  visibility: Visibility,
+): string | null {
+  const setup = path.join(rootDir, "setup");
+  if (!isFolder(setup)) return null;
+  return ["packages", "repos", "skills"].some(
+    (kind) => sortedTomlFiles(path.join(rootDir, kind)).length > 0,
+  )
+    ? null
+    : stopText({
+        problem: `${rootDir}:: the ${visibility} root holds no entries, but it has a setup folder`,
+        step: STEPS.setupFolder(setup),
+      });
+}
+
 function readRoot(
   rootDir: string,
   visibility: Visibility,
@@ -1051,6 +1071,11 @@ function readRoot(
   const found = emptyRoot();
   if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
     errors.push(`${rootDir}:: the ${visibility} root does not exist`);
+    return found;
+  }
+  const checkout = checkoutGivenAsRoot(rootDir, visibility);
+  if (checkout !== null) {
+    errors.push(checkout);
     return found;
   }
 

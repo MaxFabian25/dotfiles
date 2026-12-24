@@ -35,6 +35,7 @@ export const STEPS = {
   startOver: (receipt: string, file: string, keys: ReadonlyArray<KeyValue>) =>
     `${WHOSE} move ${receipt} into a backup folder elsewhere and ${setKeys(file, keys)}, ${AGAIN}`,
   makeFolder: (folder: string) => `make the folder ${folder}, ${AGAIN}`,
+  setupFolder: (folder: string) => `name ${folder} instead`,
   fixNamed: () => `fix the file or setting that this names, ${AGAIN}`,
   newerRelease: () =>
     "the release is at fault, not this machine: pull again once a newer release has fixed it",

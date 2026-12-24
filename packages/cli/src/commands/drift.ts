@@ -131,12 +131,13 @@ export const runDrift = Effect.fn("runDrift")(function* (
       });
     }).pipe(Effect.provide(DigestCache.makeLayer(cacheDbPath)));
 
+    const status = diffExitCode(diff);
     if (jsonOutput) {
-      yield* Console.log(diffToJson(diff));
+      yield* Console.log(diffToJson(diff, status));
     } else {
       yield* Console.log(renderDiff(diff, { notes: showNotes }).trimEnd());
     }
-    return diffExitCode(diff);
+    return status;
   });
 
   return yield* runEffect.pipe(

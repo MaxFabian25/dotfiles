@@ -6,6 +6,7 @@ import { Effect, Schema } from "effect";
 import {
   DescriptionError,
   REPLACEMENT_EXCEPTION_MESSAGE,
+  STEPS,
   checkReplacementExceptions,
   collectReplacementIdentities,
   compileForbidRegex,
@@ -97,6 +98,33 @@ describe("description loader, validator, and renderer", () => {
         const winSetup = setupForPlatform(setup, "windows");
         expect(winSetup.runtime).toBeNull();
       }),
+    ));
+
+  test("a checkout given as a root is refused with its setup folder, which then loads", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-checkout-root-", (dir) =>
+        Effect.gen(function* () {
+          const [publicRoot, privateRoot] = ["a", "b"].map((name) =>
+            path.join(dir, name, "setup"),
+          );
+          if (publicRoot === undefined || privateRoot === undefined) return;
+          writeMinimalPublicRoot(publicRoot);
+          fs.mkdirSync(path.join(privateRoot, "skills"), { recursive: true });
+          const given = { publicRoot, privateRoot };
+          for (const side of ["publicRoot", "privateRoot"] as const) {
+            const setup = given[side];
+            const refused = yield* Effect.flip(
+              loadSetup({ ...given, [side]: path.dirname(setup) }),
+            );
+            expect(refused.problems).toHaveLength(1);
+            expect(refused.message).toEndWith(` · ${STEPS.setupFolder(setup)}`);
+          }
+          // A root without entries still loads, and so does one that has entries beside a folder named setup.
+          fs.mkdirSync(path.join(publicRoot, "setup"));
+          const loaded = yield* loadSetup(given);
+          expect(Object.keys(loaded.packages)).toEqual(["demo-pkg"]);
+        }),
+      ),
     ));
 
   test("a repository plugin can opt out of its catalog namesake without registering that catalog", () =>

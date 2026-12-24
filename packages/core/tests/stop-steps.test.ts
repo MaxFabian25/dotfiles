@@ -604,6 +604,7 @@ const follows = {
   // These have the devices they need in other files.
   reachAddress: { inFile: "codex-runtime.test.ts" },
   thatCheckout: { inFile: "sync-cli.test.ts" },
+  setupFolder: { inFile: "description.test.ts" },
   repairRecord: { inFile: "accepted-apply.test.ts" },
   markTested: {
     "on an origin without a tested branch": async () => {

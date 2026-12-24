@@ -12,6 +12,7 @@ import {
 } from "./host-state.ts";
 import type { Commit } from "./host-state.ts";
 import type { Visibility } from "./description.ts";
+import { checkoutGivenAsRoot } from "./description-toml.ts";
 
 export const FEEDS_DIR_NAME = "feeds";
 export const FEED_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
@@ -707,6 +708,10 @@ function readFeedDirectory(
   readonly feeds: ReadonlyArray<FeedManifest>;
   readonly errors: ReadonlyArray<string>;
 } {
+  const checkout = checkoutGivenAsRoot(setupDir, visibility);
+  if (checkout !== null) {
+    return { feeds: [], errors: [checkout] };
+  }
   const feedsDir = path.join(setupDir, FEEDS_DIR_NAME);
   if (!fs.existsSync(feedsDir)) {
     return { feeds: [], errors: [] };
