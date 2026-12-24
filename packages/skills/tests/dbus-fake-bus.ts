@@ -47,7 +47,19 @@ export const fakeBus = (
     binary: boolean;
     name: string;
     serial: number;
+    unsent: Uint8Array;
   }
+  // A socket takes only a part of a write when many replies wait at once. The rest goes out when it drains.
+  const send = (
+    socket: { readonly write: (bytes: Uint8Array) => number },
+    client: Client,
+    bytes: Uint8Array,
+  ) => {
+    const all = new Uint8Array(client.unsent.length + bytes.length);
+    all.set(client.unsent);
+    all.set(bytes, client.unsent.length);
+    client.unsent = all.slice(Math.max(socket.write(all), 0));
+  };
   const states = new Map<object, Client>();
   const server = Bun.listen({
     unix: socketFile,
@@ -59,7 +71,14 @@ export const fakeBus = (
           binary: false,
           name: `:1.${String(clients)}`,
           serial: 0,
+          unsent: new Uint8Array(0),
         });
+      },
+      drain: (socket) => {
+        const client = states.get(socket);
+        if (client !== undefined && client.unsent.length > 0) {
+          send(socket, client, new Uint8Array(0));
+        }
       },
       data: (socket, data) => {
         const client = states.get(socket);
@@ -150,7 +169,7 @@ export const fakeBus = (
                   },
                   body: answer.body,
                 };
-          socket.write(encodeMessage(reply));
+          send(socket, client, encodeMessage(reply));
         }
       },
       close: (socket) => {

@@ -51,6 +51,7 @@ const PROMPT = ["alert", "Allow remote debugging?"] as const;
 const BUTTON_ROLES: ReadonlySet<string> = new Set(["push button", "button"]); // Omarchy's at-spi2-core 2.62.1 names the role "button"
 const BUTTON = "Allow";
 const PAGE = "document web";
+const AT_ONCE = 32; // nodes asked about at the same time
 const REPRESS = 1; // seconds; a press Chrome accepts takes the prompt down within this
 export const ABSENT = "/org/a11y/atspi/null"; // the path AT-SPI gives for a child the application does not expose
 export const NO_TREE = 4; // exit status when Chrome exposes no accessibility tree
@@ -112,7 +113,8 @@ export const unreadable = <N, E>(
 
 // The Allow button of every remote-debugging prompt under roots. `info` gives a node's role and name and
 // `children` its child nodes. Page content is left out, and so is an Allow button outside such a prompt, such
-// as a site permission bubble's.
+// as a site permission bubble's. The nodes of one level are asked at the same time: agent-browser waits 5 seconds
+// for the approval, and on a busy laptop asking node by node took longer on 24 December 2026.
 export const allowButtons = <E>(
   roots: ReadonlyArray<string>,
   info: (node: string) => Effect.Effect<readonly [string, string], E>,
@@ -120,27 +122,29 @@ export const allowButtons = <E>(
 ) =>
   Effect.gen(function* () {
     const found = new Set<string>();
-    const queue: Array<readonly [string, boolean]> = roots.map(
-      (root) => [root, false] as const,
-    );
-    while (queue.length > 0) {
-      const [node, inside] = queue.shift() ?? ["", false];
-      const shown = yield* Effect.result(info(node));
-      if (Result.isFailure(shown)) {
-        continue;
-      }
-      const [role, label] = shown.success;
+    const below = Effect.fnUntraced(function* (node: string, inside: boolean) {
+      const [role, label] = yield* info(node);
       if (role === PAGE) {
-        continue;
+        return [];
       }
       if (inside && BUTTON_ROLES.has(role) && label === BUTTON) {
         found.add(node);
       }
       const inPrompt = inside || (role === PROMPT[0] && label === PROMPT[1]);
-      const below = yield* Effect.result(children(node));
-      if (Result.isSuccess(below)) {
-        queue.push(...below.success.map((child) => [child, inPrompt] as const));
-      }
+      return (yield* children(node)).map((child) => [child, inPrompt] as const);
+    });
+    let level: ReadonlyArray<readonly [string, boolean]> = roots.map((root) => [
+      root,
+      false,
+    ]);
+    while (level.length > 0) {
+      // A node that went away in the meantime has nothing below it.
+      const next = yield* Effect.forEach(
+        level,
+        ([node, inside]) => Effect.orElseSucceed(below(node, inside), () => []),
+        { concurrency: AT_ONCE },
+      );
+      level = next.flat();
     }
     return found;
   });
@@ -300,7 +304,7 @@ export const main = (
         const bus = atspi(yield* openAccessibilityBus(environment));
         const info = (node: string) =>
           Effect.all([bus.roleName(unkey(node)), bus.name(unkey(node))], {
-            concurrency: 1,
+            concurrency: 2,
           });
         const children = (node: string) =>
           Effect.map(bus.children(unkey(node)), (nodes) =>

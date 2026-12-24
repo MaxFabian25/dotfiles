@@ -60,7 +60,7 @@ On 10 November 2026, on WSL with agent-browser 0.42.0, one attach raised two pro
 
 On 23 December 2026 the user decided that agents switch remote debugging off themselves after an approved connection, where the skill had only asked them to offer it.
 
-The same day it was measured with Chrome 159 and agent-browser 0.45.1 on throwaway profiles, on macOS, on Windows from WSL, and on WSL's hidden display `:99`. Linux on Wayland was not tested.
+The same day it was measured with Chrome 159 and agent-browser 0.45.1 on throwaway profiles, on macOS, on Windows from WSL, and on WSL's hidden display `:99`. On 24 December 2026 it was measured on Linux with native Wayland windows.
 
 - Chrome keeps the setting as `devtools.remote_debugging.user-enabled` in `Local State`. An approved connection can open `chrome://inspect` and press the box.
 - The press closed port 9222 within a second and cut both open connections, the other program's included. `Local State` showed the change 2 to 9 seconds later, and `DevToolsActivePort` stayed behind.
@@ -71,6 +71,8 @@ The same day it was measured with Chrome 159 and agent-browser 0.45.1 on throwaw
 - On WSL two closes at the same moment each saw the other's connection, and both left the setting on. With one lock per profile folder, held until the script's own connection is gone, the last one switched it off. The system freed the lock when its holder was killed, also on `/mnt/c`, and a child process of the holder did not keep it.
 - After Cancel Chrome answered `403`. With `--auto-connect` agent-browser then raised two more prompts by itself, and `attach --approve` pressed them and attached. With Chrome's exact address as `--cdp` it raised one prompt and failed at once on a Cancel, but waited 5 seconds for the approval, where `--auto-connect` waits 20.
 - On macOS a SIGTERM during a waiting attach ended only agent-browser's launcher. The program behind it kept the prompt open and started the session again, so the script now ends the whole process group.
+- On 24 December 2026 an `ssh` connection to another machine had the same port number as the script's own connection. It was counted as a second user of Chrome, so the setting stayed on. The scripts now compare addresses as well as port numbers.
+- The same day, at a load of 20 to 35 on a laptop with 4 cores, 1 of 3 attaches to a Chrome that had just started was approved within the 5 seconds, and remote debugging was switched off after each failure. The approver asked for the 265 parts of Chrome's window one at a time. It now asks for up to 32 at once. In a Chrome that had been open for a while, at a load of 23 to 29, all 12 approvals then took under 3 seconds, and 1 of 12 took 5.5 seconds the old way.
 
 ## WSLg windows
 

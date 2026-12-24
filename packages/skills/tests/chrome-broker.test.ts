@@ -1370,6 +1370,17 @@ describe.skipIf(!LISTS_SOCKETS)("ending the broker", () => {
       expect(done.exitCode).toBe(5);
       expect(done.stdout).toContain("STILL ON");
     }));
+
+  test("a setting that can't be read makes stop exit 5", () =>
+    connected(async (chrome, env) => {
+      fs.rmSync(path.join(path.dirname(chrome.portFile), "Local State"));
+      fs.rmSync(chrome.portFile);
+      const done = await spawnBrokerAsync(["stop"], { env });
+      expect(done.exitCode).toBe(5);
+      expect(getString(parseJsonRecord(done.stdout), "report")).toBe(
+        "remote debugging may still be on: no Local State was found, so nothing was read",
+      );
+    }));
 });
 
 describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {
