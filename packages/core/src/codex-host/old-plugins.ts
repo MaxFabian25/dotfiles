@@ -136,8 +136,8 @@ const KeptSchema = Schema.Struct({
   path: Schema.String,
   /** The Codex processes that can need it, or null until they were listed. */
   processes: Schema.NullOr(Schema.Array(Schema.String)),
-  /** The name of the folder that took over from it. */
-  next: Schema.optional(Schema.String),
+  /** The name of the folder that took over from it, or null without one. Records of an earlier engine lack it. */
+  next: Schema.optional(Schema.NullOr(Schema.String)),
   /** The folder was edited or is unknown. The sync has said so, and leaves it until it holds the recorded content. */
   left: Schema.optional(Schema.Literal(true)),
 });
@@ -157,9 +157,11 @@ export interface LoadedPlugin {
   readonly known: (version: string) => boolean;
 }
 
-// The names that the sync gives in its store: an entry, and what a stopped copy or removal left.
+// The names that the sync gives in its store: an entry, what a stopped copy or removal left, and an old folder that it
+// took out of the cache and couldn't put back.
 const ENTRY = /^[0-9a-f]{64}$/u;
-const LEFTOVER = /^\.(?:new|gone|old)-/u;
+const LEFTOVER = /^\.(?:new-[a-z0-9_]{8}|(?:gone|old)-[0-9a-f]{64})$/u;
+const STRANDED = /^edited-[0-9a-f]{64}-\d+$/u;
 
 function isFolder(where: string): boolean {
   return fs.lstatSync(where, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -192,19 +194,19 @@ function versionsIn(plugin: string): ReadonlyArray<string> {
 const COPY_MS = 10 * 60_000;
 
 /** The name of the folder that took over from this one. */
-function successor(version: string): string | undefined {
+function successor(version: string): string | null {
   const own = folderTime(path.basename(version)) ?? -Infinity;
   const [next] = versionsIn(path.dirname(version))
     .map((other) => path.basename(other))
     .map((name) => ({ name, time: folderTime(name) ?? -Infinity }))
     .filter(({ time }) => time > own)
     .sort((a, b) => a.time - b.time);
-  return next?.name;
+  return next?.name ?? null;
 }
 
 /** The processes that began before the next version took over. */
 function users(
-  next: string | undefined,
+  next: string | null,
   running: ReadonlyMap<string, CodexProcess>,
 ): ReadonlyArray<string> {
   const replaced = folderTime(next ?? "") ?? Infinity;
@@ -295,7 +297,16 @@ export class OldPlugins {
   sweep(plugins: ReadonlyArray<LoadedPlugin> = []): void {
     if (process.platform === "win32") return;
     for (const name of subfolders(this.store)) {
-      if (LEFTOVER.test(name)) this.remove(path.join(this.store, name));
+      if (!LEFTOVER.test(name)) continue;
+      const folder = path.join(this.store, name);
+      const entry = path.join(this.store, name.slice(".old-".length));
+      // Its record goes only once the folder was compared, so this one can hold an edit.
+      if (name.startsWith(".old-") && fs.existsSync(entry)) {
+        const copied = isDirectory(path.join(entry, "tree"));
+        this.putBack(folder, copied ? undefined : this.readable(entry)?.path);
+      } else {
+        this.remove(folder);
+      }
     }
     this.repairRecords();
     // Codex refuses to install a version whose place such a link holds.
@@ -477,10 +488,12 @@ export class OldPlugins {
       const kept = this.readable(entry);
       if (kept === null || kept.next === next) return;
       // Codex can have loaded this folder again once the one that took over was gone, as after an edit that a sync moved
-      // to the backup.
+      // to the backup. The ones already listed stay, because a start time can fit no longer.
       this.write(entry, {
         ...kept,
-        processes: kept.processes && processes,
+        processes: kept.processes && [
+          ...new Set([...kept.processes, ...processes]),
+        ],
         next,
       });
     } catch (error) {
@@ -504,7 +517,7 @@ export class OldPlugins {
       try {
         if (!ENTRY.test(name)) {
           throw new Error(
-            "no sync put it there. To end this message, move it somewhere else",
+            `${STRANDED.test(name) ? "a sync took it out of the plugin cache and couldn't put it back, so it can hold an edit" : "no sync put it there"}. To end this message, move it somewhere else`,
           );
         }
         const kept = this.readable(entry);
@@ -570,18 +583,36 @@ export class OldPlugins {
       const gone = path.join(this.store, `.old-${path.basename(entry)}`);
       fs.rmSync(gone, { recursive: true, force: true });
       fs.renameSync(kept.path, gone);
-      if (digestOf(gone) === before) {
+      if (before !== null && digestOf(gone) === before) {
         this.discard(entry);
         this.remove(gone);
         return;
       }
       // An edit was saved since the check.
-      fs.renameSync(gone, kept.path);
+      this.putBack(gone, kept.path);
     }
     if (kept.left) return;
     this.write(entry, { ...kept, processes: [], left: true });
     this.options.warn(
       `Old plugin folder left in place, because it doesn't hold what a sync put there: ${kept.path}`,
+    );
+  }
+
+  /** Move a folder back that left the cache, or keep it under a name of its own where its place is taken or gone. The next
+   * sweep names that one. */
+  private putBack(folder: string, version: string | undefined): void {
+    try {
+      if (version !== undefined) {
+        fs.renameSync(folder, version);
+        return;
+      }
+    } catch {
+      // Kept below.
+    }
+    const id = path.basename(folder).slice(".old-".length);
+    fs.renameSync(
+      folder,
+      path.join(this.store, `edited-${id}-${String(Date.now())}`),
     );
   }
 

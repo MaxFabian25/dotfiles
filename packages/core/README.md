@@ -52,6 +52,9 @@ These are the known cases in which a session loses its folder:
   hold an earlier commit of the same version. If it is missing, Claude Code copies it from the marketplace again. A
   plugin without an overlay moves to its installed release instead. A plugin of `codex-aligned` comes back whole,
   because its overlay is part of the build that the marketplace names.
+- **On Codex, the newest folder goes away for a while and comes back under the same name,** such as an edited one that a
+  failed sync moved to the backup and someone put back. A session that began on the older folder in between isn't
+  recorded, so a later sync can remove that folder.
 - **On Windows, the session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to
   its backup.
 - **Someone edited the folder that Codex loads.** An apply moves that folder to its backup, as
