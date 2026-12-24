@@ -176,10 +176,14 @@ const OWN = '{"started":"639028224050000000","pid":4242,"before":0}';
 
 // A job that ends as given after it wrote powerpoint.json, and an own-powerpoint.ps1 that prints an answer.
 const failing =
-  (record: string | undefined, outcome: Outcome, answer = "stopped\r\n") =>
+  (
+    record: string | undefined,
+    outcome: Outcome,
+    answer: Outcome = { status: 0, stdout: "stopped\r\n" },
+  ) =>
   (script: string, work: string): Outcome =>
     script.endsWith("\\own-powerpoint.ps1")
-      ? { status: 0, stdout: answer }
+      ? answer
       : measure(
           {
             "ps.pid": "999",
@@ -215,7 +219,7 @@ test("a job past its limit has its PowerShell stopped, and then its own PowerPoi
 
 test("a job without a deck.json has its own PowerPoint ended", async () => {
   const done = await powerpoint([deck], {
-    script: failing(OWN, { status: 0 }, "quit\r\n"),
+    script: failing(OWN, { status: 0 }, { status: 0, stdout: "quit\r\n" }),
   });
   expect(done.status).toBe(1);
   expect(done.err).toBe(
@@ -227,14 +231,18 @@ test("a job without a deck.json has its own PowerPoint ended", async () => {
 
 test("says when the job's PowerPoint was left, or its stop failed", async () => {
   for (const [answer, said] of [
-    ["gone", "(process 4242) had already ended."],
-    ["running", "(process 4242) did not stop and is still running."],
-    ["window", "was left running, because it shows a window"],
-    ["decks", "was left running, because it holds another deck"],
-    ["", "may be left, because its stop failed: "],
+    [{ stdout: "gone" }, "(process 4242) had already ended."],
+    [{ stdout: "running" }, "did not stop and is still running."],
+    [{ stdout: "window" }, "was left running, because it shows a window"],
+    [{ stdout: "decks" }, "was left running, because it holds another deck"],
+    [
+      { stderr: "no record" },
+      "may be left, because its stop failed: no record",
+    ],
+    [{ status: "hang" }, "its stop failed: no answer within 180 s"],
   ] as const) {
     const done = await powerpoint([deck], {
-      script: failing(OWN, { status: 1 }, answer),
+      script: failing(OWN, { status: 1 }, { status: 0, ...answer }),
     });
     expect(done.err).toContain(said);
     fake?.cleanup();
