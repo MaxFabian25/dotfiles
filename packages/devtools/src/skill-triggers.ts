@@ -667,7 +667,7 @@ export const runSkillTriggersCli = Effect.fn("runSkillTriggersCli")(function* (
   }
   if (
     sameFile(
-      parsed.queriesPath,
+      namedDescriptor(parsed.queriesPath) ?? parsed.queriesPath,
       namedDescriptor(parsed.outPath) ?? parsed.outPath,
     )
   ) {
