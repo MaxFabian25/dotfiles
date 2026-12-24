@@ -187,6 +187,99 @@ testPosix(
   },
 );
 
+testPosix.each([
+  ["--cwd FOLDER", ["--cwd", "inner"]],
+  ["--cwd=FOLDER", ["--cwd=inner"]],
+])("a plain bun test takes a relative folder as %s", async (_, cwd) => {
+  const inner = path.join(fs.realpathSync(root), "inner");
+  fs.mkdirSync(inner);
+  // Bun reads this one from the folder that --cwd names.
+  fs.writeFileSync(
+    path.join(inner, "bunfig.toml"),
+    `[test]\npreload = [${JSON.stringify(path.join(ROOT, LAUNCHER))}]\n`,
+  );
+  const body = `expect(process.cwd()).toBe(${JSON.stringify(inner)});`;
+  fs.renameSync(fixture("folder", body), path.join(inner, "folder.test.ts"));
+  const run = await finish(start(["test", ...cwd, "./folder.test.ts"], root));
+  expect(run.said).toContain("1 pass");
+  expect(run.code).toBe(0);
+});
+
+testPosix.each([
+  ["-t", "--cwd"],
+  ["-t", "--cwd=inner"],
+  ["--test-name-pattern", "--cwd"],
+])("a plain bun test keeps the name filter %s %s", async (option, name) => {
+  fs.writeFileSync(
+    path.join(root, "bunfig.toml"),
+    `[test]\npreload = [${JSON.stringify(path.join(ROOT, LAUNCHER))}]\n`,
+  );
+  fs.renameSync(fixture(name, ""), path.join(root, "named.test.ts"));
+  fs.copyFileSync(
+    path.join(root, "named.test.ts"),
+    path.join(root, "other.test.ts"),
+  );
+  const run = await finish(
+    start(["test", option, name, "./named.test.ts"], root),
+  );
+  expect(run.said).toContain("1 pass");
+  expect(run.code).toBe(0);
+});
+
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- the workflow holds many fields beyond the ones checked here
+const decodeWorkflow = Schema.decodeUnknownSync(
+  Schema.Struct({
+    jobs: Schema.Struct({
+      "effect-verify": Schema.Struct({
+        if: Schema.optional(Schema.Unknown),
+        "continue-on-error": Schema.optional(Schema.Unknown),
+        steps: Schema.Array(
+          Schema.Struct({
+            run: Schema.optional(Schema.String),
+            if: Schema.optional(Schema.Unknown),
+            "continue-on-error": Schema.optional(Schema.Unknown),
+          }),
+        ),
+      }),
+    }),
+  }),
+  { onExcessProperty: "ignore" },
+);
+const job = decodeWorkflow(
+  Bun.YAML.parse(
+    fs.readFileSync(path.join(ROOT, ".github/workflows/tests.yml"), "utf8"),
+  ),
+).jobs["effect-verify"];
+const launcherStep = job.steps.find(({ run }) => run?.includes(LAUNCHER));
+
+test("CI checks the launcher on every system and in every run, and no failure there is ignored", () => {
+  expect(launcherStep).toBeDefined();
+  for (const part of [job, launcherStep]) {
+    expect(part?.if).toBeUndefined();
+    expect(part?.["continue-on-error"]).toBeUndefined();
+  }
+});
+
+testPosix.each([
+  "return 0;",
+  "return status === 1 ? 0 : status;",
+  'return args.includes("test") ? 0 : status;',
+])("a launcher with `%s` fails the CI run", (plant) => {
+  const setup = path.join(root, path.dirname(LAUNCHER));
+  fs.cpSync(path.join(ROOT, path.dirname(LAUNCHER)), setup, {
+    recursive: true,
+  });
+  const passes = () =>
+    Bun.spawnSync(["bash", "-e", "-c", launcherStep?.run ?? ""], { cwd: root })
+      .exitCode === 0;
+  expect(passes()).toBe(true);
+  const source = fs.readFileSync(path.join(root, LAUNCHER), "utf8");
+  const broken = source.replace("return status;", plant);
+  expect(broken).not.toBe(source);
+  fs.writeFileSync(path.join(root, LAUNCHER), broken);
+  expect(passes()).toBe(false);
+});
+
 test("the next run removes what a killed one left, and leaves a running one alone", async () => {
   const gone = Bun.spawnSync([process.execPath, "--version"]).pid;
   const old = new Date(Date.now() - 2 * 3_600_000);
