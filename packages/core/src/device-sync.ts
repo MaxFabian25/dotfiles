@@ -100,14 +100,25 @@ export function planSummary(plan: Plan): string {
   return `Managed changes: ${String(plan.changes.length)}; blocking issues: ${String(plan.blocked.length)}; unmanaged differences left untouched: ${String(plan.unmanaged.length)}${expected}${unread}.`;
 }
 
-/** The retired plugins and marketplaces that a device still has, each with the skill switches that go with it. */
+/** The retired plugins and marketplaces that a device still has, each with the skill switches that go with it. One that
+ * only an entry in the app's files still names counts too: a sync can have stopped after its uninstall. */
 function retiredDifferences(
   retired: ReadonlyArray<FactKey>,
   observations: Readonly<Partial<Record<Host, Observation>>>,
 ): ReadonlyArray<Difference> {
   const ids = new Set(retired.map(factKeyId));
   return Object.values(observations).flatMap((observation) =>
-    [...observation.facts.values()]
+    [
+      ...observation.facts.values(),
+      ...retired
+        .filter((key) => {
+          const id = factKeyId(key);
+          return (
+            observation.named?.has(id) === true && !observation.facts.has(id)
+          );
+        })
+        .map((key) => ({ key, value: null, follows: null })),
+    ]
       .filter(
         ({ key, follows }) =>
           !isLeftAlone(observation, key) &&
@@ -254,9 +265,17 @@ export const planSync = Effect.fn("planSync")(function* (
   const retiredIds = new Set(
     retired.flatMap(({ key }) => (key === null ? [] : [factKeyId(key)])),
   );
+  // A sync uninstalls a retired plugin without knowing its version, so a read of it alone that failed stops nothing.
+  const onlyRetired = ({ host, cause }: Difference) =>
+    host !== null &&
+    cause !== null &&
+    cause.subjects !== null &&
+    [...cause.subjects].every((subject) =>
+      retiredIds.has(factKeyId({ host, surface: "plugin", subject })),
+    );
   const all = [
-    ...[...retained, ...owned].filter(
-      (d) => d.key === null || !retiredIds.has(factKeyId(d.key)),
+    ...[...retained, ...owned].filter((d) =>
+      d.key === null ? !onlyRetired(d) : !retiredIds.has(factKeyId(d.key)),
     ),
     ...retired,
   ];

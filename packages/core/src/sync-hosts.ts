@@ -404,24 +404,30 @@ class HostSteps {
   /** Whether Claude Code holds a copy of a plugin, also when the plan has none because its build is gone. An install then
    * leaves the old copy as it is. */
   private hasClaudeCopy(identity: string): boolean {
-    const file = path.join(
+    return this.claudeInstalls(identity).some(
+      ({ installPath }) =>
+        typeof installPath === "string" && isDirectory(installPath),
+    );
+  }
+
+  private get claudeRecords(): string {
+    return path.join(
       this.roots.claudeHome,
       "plugins",
       "installed_plugins.json",
     );
-    const records = readJsonOr(file);
-    const plugins = isPlainRecord(records) ? records["plugins"] : undefined;
-    const held = isPlainRecord(plugins) ? plugins[identity] : undefined;
-    return (
-      Array.isArray(held) &&
-      held.some(
-        (record: unknown) =>
-          isPlainRecord(record) &&
-          record["scope"] === "user" &&
-          typeof record["installPath"] === "string" &&
-          isDirectory(record["installPath"]),
-      )
-    );
+  }
+
+  /** Claude Code's records of a plugin that it installed for the user and not for one project. */
+  private claudeInstalls(
+    identity: string,
+  ): ReadonlyArray<Record<string, unknown>> {
+    const held = tableIn(readJsonOr(this.claudeRecords), "plugins")[identity];
+    return Array.isArray(held)
+      ? held
+          .filter((record: unknown) => isPlainRecord(record))
+          .filter((record) => record["scope"] === "user")
+      : [];
   }
 
   private hasSwitch(host: Host, identity: string): boolean {
@@ -441,34 +447,94 @@ class HostSteps {
     return isPlainRecord(table) && identity in table;
   }
 
-  /** Uninstalls what the description retired. A marketplace goes after its plugins. */
+  /** Uninstalls what the description retired. An earlier sync can have stopped after any of these steps, so each one
+   * looks at what the app still has. The switches of a plugin's skills go before it, because once it is gone nothing
+   * says whose they are. A marketplace goes after its plugins. */
   protected retire(): void {
+    const retired = this.current.changes.filter(
+      ({ kind, entry }) => kind === "extra" && entry === null,
+    );
     const gone = (surface: "plugin" | "marketplace") =>
-      this.current.changes.flatMap(({ kind, key, entry }) =>
-        kind === "extra" && entry === null && key?.surface === surface
-          ? [key]
-          : [],
-      );
+      retired.flatMap(({ key }) => (key?.surface === surface ? [key] : []));
+    this.skills(retired);
     for (const { host, subject } of gone("plugin")) {
       if (host === "codex") {
+        // Codex answers "ok" for a plugin that it no longer has.
         this.command(host, "plugin", "remove", subject, "--json");
       } else {
-        // Its data folder can hold what a user made with it.
-        this.command(
-          host,
-          "plugin",
-          "uninstall",
-          subject,
-          "--scope",
-          "user",
-          "--keep-data",
-          "--json",
-        );
+        this.retireClaudePlugin(subject);
       }
     }
     for (const { host, subject } of gone("marketplace")) {
-      this.command(host, "plugin", "marketplace", "remove", subject, "--json");
+      if (host === "codex") {
+        this.command(
+          host,
+          "plugin",
+          "marketplace",
+          "remove",
+          subject,
+          "--json",
+        );
+      } else {
+        this.retireClaudeMarketplace(subject);
+      }
     }
+  }
+
+  /** Claude Code refuses to uninstall a plugin that it has no record of, so only the plugin's switch goes then. */
+  private retireClaudePlugin(identity: string): void {
+    if (this.claudeInstalls(identity).length > 0) {
+      // Its data folder can hold what a user made with it.
+      this.command(
+        "claude",
+        "plugin",
+        "uninstall",
+        identity,
+        "--scope",
+        "user",
+        "--keep-data",
+        "--json",
+      );
+    }
+    if (this.hasSwitch("claude", identity)) {
+      this.dropClaudeSetting("enabledPlugins", identity);
+    }
+  }
+
+  private retireClaudeMarketplace(name: string): void {
+    const own = (identity: string) => identity.endsWith(`@${name}`);
+    const recorded = tableIn(readJsonOr(this.claudeRecords), "plugins");
+    for (const identity of Object.keys(recorded).filter(own)) {
+      this.retireClaudePlugin(identity);
+    }
+    // Claude Code uninstalls what is left of a marketplace that it removes, in projects too, and deletes the data
+    // folders of those plugins. Without a record it leaves them.
+    if (Object.keys(recorded).some(own)) {
+      this.files.jsonSync(this.claudeRecords, (data) => {
+        for (const identity of Object.keys(tableIn(data, "plugins"))) {
+          if (own(identity)) delete tableIn(data, "plugins")[identity];
+        }
+      });
+    }
+    const home = this.roots.claudeHome;
+    const registry = path.join(home, "plugins", "known_marketplaces.json");
+    // Claude Code refuses to remove a marketplace that only its settings name.
+    if (Object.hasOwn(tableIn({ all: readJsonOr(registry) }, "all"), name)) {
+      this.command("claude", "plugin", "marketplace", "remove", name, "--json");
+    }
+    const settings = readJsonOr(path.join(home, "settings.json"));
+    if (Object.hasOwn(tableIn(settings, "extraKnownMarketplaces"), name)) {
+      this.dropClaudeSetting("extraKnownMarketplaces", name);
+    }
+  }
+
+  private dropClaudeSetting(table: string, name: string): void {
+    this.files.jsonSync(
+      path.join(this.roots.claudeHome, "settings.json"),
+      (data) => {
+        delete tableIn(data, table)[name];
+      },
+    );
   }
 
   protected plugins(): void {
@@ -535,7 +601,9 @@ class HostSteps {
     }
   }
 
-  protected skills(): void {
+  protected skills(
+    changes: ReadonlyArray<Difference> = this.current.changes,
+  ): void {
     // Codex applies the last row that matches a skill, so a path row that turns an entry on goes after
     // the name rows.
     const late = (difference: Difference) =>
@@ -544,8 +612,8 @@ class HostSteps {
       difference.key.subject.startsWith("{") &&
       modeOf(difference) === "on";
     const ordered = [
-      ...this.current.changes.filter((difference) => !late(difference)),
-      ...this.current.changes.filter(late),
+      ...changes.filter((difference) => !late(difference)),
+      ...changes.filter(late),
     ];
     for (const difference of ordered) {
       const key = difference.key;
@@ -1314,6 +1382,12 @@ export class HostApply extends HostSteps {
       this.warn(`Staged source left in place: ${held}: ${reason}`);
     }
   }
+}
+
+/** A table of a JSON document, or an empty one. */
+function tableIn(data: unknown, name: string): Record<string, unknown> {
+  const table = isPlainRecord(data) ? data[name] : undefined;
+  return isPlainRecord(table) ? table : {};
 }
 
 function readJsonOr(file: string): unknown {

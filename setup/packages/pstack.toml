@@ -143,7 +143,7 @@ tool_notes = "exempt"
 
 [codex]
 install = [{ via = "personal", enabled = true }]
-adaptation = { repository = "https://github.com/MaxFabian25/pstack-harness-adaptations.git", base = "49c350cecc6e857c9db450b699fb0d355b8a75de", adapted = "82492fed7f2f3067bd6e2d6f0a06a729fd4a777d", harness = "skills/poteto-mode/references/harnesses.md" }
+adaptation = { repository = "https://github.com/MaxFabian25/pstack-harness-adaptations.git", base = "49c350cecc6e857c9db450b699fb0d355b8a75de", adapted = "fe3185bbc3851e13bfc56c23bf8004f021730a8a", harness = "skills/poteto-mode/references/harnesses.md" }
 
 # Text changes that name a skill outside pstack sit here, because other users of the adaptation lack those skills:
 # two of the three ideas the user chose from Matt Pocock's skills on 2026-11-15 (hard bugs built to the owned
@@ -214,6 +214,19 @@ For a lesson, open how and why and do both checks in this session, apart from th
 path = 'skills/unslop/SKILL.md'
 find = '''Scan for the patterns below, then rewrite. Preserve meaning and match the intended tone.'''
 replace = '''Scan for the patterns below, then rewrite. Preserve meaning and match the intended tone. When the **prose** skill or a project style guide is active, follow it for punctuation, quotation marks, headings, and register. For rendered UI copy, **better-typography** governs curly quotation marks and em/en dashes.'''
+
+# The command came with the hidden-character check when the watermarks-remover plugin was retired on 2026-12-24.
+[[codex.replace]]
+path = 'skills/unslop/SKILL.md'
+find = '''remove AI tells, em dashes or stock phrasing,'''
+replace = '''remove AI tells, invisible Unicode characters, em dashes or stock phrasing,'''
+
+[[codex.replace]]
+path = 'skills/unslop/SKILL.md'
+find = '''Rule numbers are stable ids that other skills cite.'''
+replace = '''To take invisible Unicode characters out of a file, run `agent strip-hidden FILE` where that command is installed. Look at them first, because some belong in the text: joiners and direction marks in Arabic, Persian or Hebrew, zero-width spaces in Thai or Khmer, and soft hyphens.
+
+Rule numbers are stable ids that other skills cite.'''
 
 [[codex.replace]]
 path = 'skills/reframe/SKILL.md'

@@ -54,6 +54,12 @@
     },
     "pstack:codex:replace:skills/teach/SKILL.md#4ae98c1b60ae376b": {
       "reason": "A skill's description cannot carry an additive note. With upstream's text, Claude Code answered lessons without Teach on two of three machines, and the user chose automatic Teach."
+    },
+    "pstack:codex:replace:skills/unslop/SKILL.md#ab5af6aaf454c0a4": {
+      "reason": "A skill's description cannot carry an additive note. The user retired the watermarks-remover plugin on 2026-12-24, and a request to remove invisible Unicode characters must still find a skill."
+    },
+    "pstack:codex:replace:skills/unslop/SKILL.md#11f5253ba39e15a6": {
+      "reason": "The command belongs to the user's own machines, so other users of the Pstack adaptation cannot run it. The replacement keeps the sentence that it finds and adds one paragraph before it."
     }
   }
 }

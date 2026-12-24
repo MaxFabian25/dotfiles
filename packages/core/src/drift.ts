@@ -1094,6 +1094,8 @@ export function renderDiff(
         if (gone.length > 0) parts.push(`drop ${gone.join(", ")}`);
         if (added.length > 0) parts.push(`add ${added.join(", ")}`);
         change = parts.join(" · ");
+      } else if (d.expected === null && d.observed === null) {
+        change = "want absent · have an entry that names it";
       } else {
         change = `want ${spellValue(d.expected)} · have ${spellValue(d.observed)}`;
         if (d.kind === "local-edit" && d.detail) {

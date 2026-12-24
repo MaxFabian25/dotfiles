@@ -345,6 +345,7 @@ export class Observer {
   readonly notes: Array<Note> = [];
   readonly unknown: Array<Unknown> = [];
   readonly details = new Map<string, Detail>();
+  readonly named = new Set<string>();
 
   constructor(host: Host, roots: DeviceRoots) {
     this.host = host;
@@ -369,6 +370,16 @@ export class Observer {
       this.details.set(id, detail);
     }
     return key;
+  }
+
+  /** The entries of the app's own files that name a plugin or a marketplace. */
+  names(
+    surface: "plugin" | "marketplace",
+    subjects: ReadonlyArray<string>,
+  ): void {
+    for (const subject of subjects) {
+      this.named.add(factKeyId(this.key(surface, subject)));
+    }
   }
 
   note(kind: NoteKind, subject: string, detail: string): void {
@@ -417,6 +428,7 @@ export class Observer {
       notes: this.notes,
       unknown: this.unknown,
       details: this.details,
+      named: this.named,
     };
   }
 }
