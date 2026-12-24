@@ -363,6 +363,25 @@ testPosix(
 );
 
 testPosix(
+  "a reader that closes early makes the write fail",
+  withDir((dir) => {
+    const pipe = path.join(dir, "pipe");
+    expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+    const { O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
+    const reader = fs.openSync(pipe, O_RDONLY | O_NONBLOCK);
+    const writer = fs.openSync(pipe, O_WRONLY | O_NONBLOCK);
+    fs.closeSync(reader);
+    try {
+      expect(() => {
+        writeResults(`/dev/fd/${String(writer)}`, "new");
+      }).toThrow("EPIPE");
+    } finally {
+      fs.closeSync(writer);
+    }
+  }),
+);
+
+testPosix(
   "results reach a pipe that has a name of its own, and it stays a pipe",
   withDir((dir) => {
     withPipe(dir, (pipe, descriptor) => {

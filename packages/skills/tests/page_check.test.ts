@@ -699,6 +699,42 @@ test("a written id pairs two texts only when neither is open on the other page",
       "  new: small text: button#menurb 11px: Filter\n",
     );
   }
+  // Beta has its partner already, so it doesn't keep the container from its own.
+  const doubled = await compare(
+    [wide("main#content", 800, "Welcome"), wide("main#aside", 500, "Beta")],
+    [wide("main#content", 800, "Beta"), wide("main#aside", 500, "Beta")],
+  );
+  expect(doubled.code).toBe(0);
+  expect(doubled.out).toContain("0 new, 0 worse, 2 old;");
+  // Another kind of problem on the same element is a new one.
+  const kinds = await compare(
+    [small("Old label", 10, "a#promo")],
+    [wraps("New label", "a#promo")],
+  );
+  expect(kinds.code).toBe(1);
+  expect(kinds.out).toContain("1 new, 0 worse, 0 old;");
+});
+
+test("a counter with a written id stays the same problem when another had its number", async () => {
+  for (const [likes, shares, moreLikes, moreShares] of [
+    ["3", "5", "5", "6"],
+    ["980 likes", "1,204 likes", "1,204 likes", "1,310.5 likes"],
+  ] as const) {
+    const run = await compare(
+      [small(likes, 11, "span#likes"), small(shares, 11, "span#shares")],
+      [
+        small(moreLikes, 11, "span#likes"),
+        small(moreShares, 11, "span#shares"),
+      ],
+    );
+    expect(run.code).toBe(0);
+    expect(run.out).toEndWith(
+      [
+        `  old: small text: span#likes 11px: ${moreLikes} (baseline: span#likes 11px: ${likes})`,
+        `  old: small text: span#shares 11px: ${moreShares} (baseline: span#shares 11px: ${shares})\n`,
+      ].join("\n"),
+    );
+  }
 });
 
 test("a numbered id never pairs two texts", async () => {

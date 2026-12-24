@@ -55,6 +55,11 @@ const STAGES: ReadonlyArray<
   ({ key, name, detail }) => JSON.stringify([key, name, detail]),
   ({ key, name }) =>
     idKind(name) === "generated" ? undefined : JSON.stringify([key, name]),
+  // A counter, whose new number another counter may have had before.
+  ({ key, name }) =>
+    idKind(name) === "written"
+      ? JSON.stringify([key.replace(/\d(?:[\d.,]*\d)?/g, "0"), name])
+      : undefined,
   ({ key, kind, name }, onBoth) =>
     idKind(name) === "written" && !onBoth.has(key)
       ? JSON.stringify([kind, name])
