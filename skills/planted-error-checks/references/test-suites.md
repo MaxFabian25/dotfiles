@@ -13,8 +13,10 @@ faults go, and each test is a check.
   opens a port, on localhost too. Keep `--no-sandbox` for tests that you have read and that can't harm the machine. With another
   tool, use `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --bind <copy> <copy> --unshare-all --die-with-parent`
   and a `HOME` of its own. Without the empty `/run`, a run still reaches Docker and systemd through
-  their sockets. A socket elsewhere, such as an SSH agent's in the home folder, stays open with this line,
-  which `plant.mjs` prevents, so add `--tmpfs <folder>` for each folder that holds one.
+  their sockets. This line leaves open what `plant.mjs` closes: sockets and named pipes elsewhere, such as
+  an SSH agent's in the home folder, the kernel's keys, and `AF_VSOCK`, which leads from a virtual machine
+  to its host, as from WSL to Windows. Add `--tmpfs <folder>` for each folder that holds a socket or pipe.
+  The other two need a filter of system calls.
 - Run the clean copy in that sandbox first and leave the tests that fail there out of every score,
   because the sandbox made them fail. With another tool, add one copy with a crash planted, which
   proves the harness sees a failure.
@@ -30,7 +32,8 @@ faults go, and each test is a check.
   that compares a file's text or checksum catches every fault without running the code, so name another one.
 - In a large repository, read the estimate that it prints first and pass `--limit=N` when 30 faults take
   too long. Say the limit beside the score.
-- A diff that only deletes lines gets no score. When it removes a guard, plant a fault of your own there.
+- The score never covers a deleted line, also when the diff adds others. The tool names on stderr the places
+  that only lose code. Where the diff removes a guard, plant a fault of your own.
 - Build the list of faults you choose yourself from the diff, with one plant for each of these:
   each branch the change adds; each failure of each call that leaves the process, such as a
   subprocess, the network or a file another program writes; each point where the code can be
