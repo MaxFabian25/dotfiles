@@ -87,6 +87,8 @@ $deck.Close()
 # Someone who opened PowerPoint meanwhile has a window in this same process, and Quit() would close it.
 if ($before -eq 0 -and $app.Presentations.Count -eq 0 -and -not (Test-Window (Get-WindowProcess $app.HWND))) {
   $app.Quit()
+  # PowerPoint stays until this script lets go of its objects.
+  $deck = $slide = $shape = $frame = $table = $link = $app = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
   # POWERPNT can take a few seconds to exit after Quit(), so wait for it before the next job starts.
   for ($i = 0; $i -lt 60 -and @(Get-Process POWERPNT -ErrorAction SilentlyContinue).Count -ne 0; $i++) { Start-Sleep -Milliseconds 500 }
 }

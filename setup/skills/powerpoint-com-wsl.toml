@@ -2,7 +2,7 @@ public = true
 
 [source]
 local = "skills/powerpoint-com-wsl"
-tree = "sha256:76905968ae638b52355800a001f7b0ce25c3497289b363372efe2afa3e0cf780"
+tree = "sha256:b559160b38f2d5c616647770b1cad28300cb6644a7fd45663ff9a084b734b88c"
 
 [place]
 agents = true
