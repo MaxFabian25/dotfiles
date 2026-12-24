@@ -24,6 +24,8 @@ import {
   verifyCodexRuntime,
 } from "../src/codex-runtime.ts";
 import type { CodexRuntimeFetch } from "../src/codex-runtime.ts";
+import { cleanUp } from "./apply-fixtures.ts";
+import { follow } from "./follow-step.ts";
 
 const ROOT = "codex-primary-runtime";
 const REGISTERED = new Set(["pdf@openai-primary-runtime"]);
@@ -60,6 +62,7 @@ const PYTHON_TREE_26_1_1 =
 const homes: Array<string> = [];
 
 afterEach(() => {
+  cleanUp();
   for (const home of homes.splice(0)) {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1404,12 +1407,16 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
     );
     write(path.join(home.bundle, "dependencies/bin/node"), "hand-unpacked");
     const before = snapshot(home.bundle);
-    expect(await refused(home, pin, server)).toEqual({
+    const said = await refused(home, pin, server);
+    expect(said).toEqual({
       tag: "ConcurrentEditError",
       message: `${home.bundle}: not installed by this device · ${STEPS.moveAside(home.bundle)}`,
     });
     expect(snapshot(home.bundle)).toEqual(before);
     expect(server.calls).toEqual([]);
+    follow(said.message);
+    await installed_(home, pin, server);
+    expect(await inspect(home, pin)).toEqual([]);
   });
 
   test("a receiptless copy of the pin is adopted without a download", async () => {
@@ -1454,11 +1461,22 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
       before.mtimeNs,
       before.ino,
     ]);
-    expect(await refused(home, pin, server)).toEqual({
+    const said = await refused(home, pin, server);
+    expect(said).toEqual({
       tag: "ConcurrentEditError",
       message: `${home.bundle}: edited: 1 changed (dependencies/node/node_modules/x/index.js) · ${STEPS.moveAside(home.bundle)}`,
     });
     expect(fs.readFileSync(file, "utf8")).toBe("module.exports = 2\n");
+    expect(only(await inspect(home, pin)).observed).toEqual(
+      catalog(
+        "26.1.1",
+        true,
+        `edited: 1 changed (dependencies/node/node_modules/x/index.js) · ${STEPS.moveAside(home.bundle)}`,
+      ),
+    );
+    follow(said.message);
+    await installed_(home, pin, server);
+    expect(await inspect(home, pin)).toEqual([]);
   });
 
   test("a linked bundle or runtimes folder is refused and nothing is written through it", async () => {
@@ -1474,11 +1492,15 @@ describe.skipIf(!onLinux)("installCodexRuntime", () => {
       const target = path.join(home.home, linked);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.symlinkSync(elsewhere, target);
-      expect(await refused(home, pin, server)).toEqual({
+      const said = await refused(home, pin, server);
+      expect(said).toEqual({
         tag: "ConcurrentEditError",
         message: `${home.bundle}: {home}/${linked} is a link · ${STEPS.moveAside(path.join(home.home, linked))}`,
       });
       expect(fs.readdirSync(elsewhere)).toEqual([]);
+      follow(said.message);
+      await installed_(home, pin, server);
+      expect(await inspect(home, pin)).toEqual([]);
     }
   });
 

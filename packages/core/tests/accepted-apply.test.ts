@@ -51,7 +51,6 @@ import {
   kitFolder,
   noValidation,
   observe,
-  owner,
   deniedText,
   plan,
   read,
@@ -2168,10 +2167,6 @@ function claudeKit(
   readonly record: string;
   // The folders a sync of a release with other notes would move to its backup.
   readonly moved: () => ReadonlyArray<string>;
-  // The built release, which Claude Code runs from the engine's marketplace while it is there.
-  readonly release: string;
-  // What the plan's rows say.
-  readonly rows: () => Promise<ReadonlyArray<string>>;
 } {
   const roots = f.roots;
   const pkg: Package = {
@@ -2217,12 +2212,18 @@ function claudeKit(
     },
   };
   const plugin = "kit@personal-collections";
-  const release = path.join(roots.engine, "claude", "plugins", "kit", "1.0.0");
   class ClaudeBuilder extends PackageBuilder {
     override claude(
       _pkg: Package,
       codex: BuiltTree,
     ): Record<string, BuiltTree> {
+      const release = path.join(
+        roots.engine,
+        "claude",
+        "plugins",
+        "kit",
+        "1.0.0",
+      );
       fs.rmSync(release, { recursive: true, force: true });
       fs.cpSync(codex.root, release, { recursive: true });
       return {
@@ -2321,11 +2322,7 @@ function claudeKit(
       if (Detail.$is("InstallDetail")(detail)) {
         details.set(
           id,
-          Detail.InstallDetail({
-            ...detail,
-            root: installPath(record),
-            loaded: fs.existsSync(release) ? release : null,
-          }),
+          Detail.InstallDetail({ ...detail, root: installPath(record) }),
         );
       }
     }
@@ -2358,16 +2355,7 @@ function claudeKit(
       writes.close();
     }
   };
-  const rows = async () => {
-    const owner = new AcceptedInstallations(projected, device, {
-      configurations: false,
-    });
-    const { differences } = await Effect.runPromise(
-      owner.inspect(observe(), noValidation),
-    );
-    return differences.map(({ detail }) => detail);
-  };
-  return { apply, loaded, record, moved, release, rows };
+  return { apply, loaded, record, moved };
 }
 
 /** Do what the stop of a sync says: move the one entry that it names. */
@@ -2822,32 +2810,6 @@ describe("a Claude Code plugin", () => {
     expect(installs).toBe(1);
     expect(installPath(again.record)).toBe(again.loaded);
     expect(f.warnings).toEqual([]);
-  });
-
-  test("whose release folder was edited gets it built again once that folder and its receipt have moved", async () => {
-    const f = fixture({ plugin: false });
-    const kit = claudeKit(f);
-    kit.apply();
-    expect(await kit.rows()).toEqual([]);
-    const file = path.join(kit.release, "ordinary.txt");
-    const released = read(file);
-    write(file, "My edit.\n");
-    const receipt = owner(f).receiptPath(
-      "plugin:claude:kit@personal-collections",
-    );
-    expect(await kit.rows()).toEqual([
-      expect.stringMatching(/differs from its locked release/u),
-    ]);
-    const [row = ""] = await kit.rows();
-    expect(row).toEndWith(` · ${STEPS.moveBuild(receipt, kit.release)}`);
-    fs.renameSync(kit.release, path.join(f.dir, "aside"));
-    // The folder alone is not enough.
-    expect(kit.apply()).toBe(0);
-    expect(fs.existsSync(kit.release)).toBe(false);
-    fs.renameSync(receipt, path.join(f.dir, "aside.json"));
-    kit.apply();
-    expect(read(file)).toBe(released);
-    expect(await kit.rows()).toEqual([]);
   });
 
   test("stops the sync when its folder holds a node_modules folder", () => {

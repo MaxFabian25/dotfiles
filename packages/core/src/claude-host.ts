@@ -47,6 +47,7 @@ import {
   Observer,
   UnreadError,
   inspectCheckout,
+  isGone,
   observeLoose,
   observeTrees,
   parseFrontmatter,
@@ -55,6 +56,7 @@ import {
   skillPaths,
 } from "./host-observation.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
+import { STEPS, withStep } from "./stop-steps.ts";
 
 const HOST = "claude" as const;
 const CLAUDE_CATALOGS = CATALOGS.claude;
@@ -119,6 +121,32 @@ export function resolveLoadedDir(
     );
   }
   return root;
+}
+
+/** The folder of a local marketplace that its catalog names for a plugin, or null for any other plugin. */
+function localSource(
+  catalogs: Parameters<typeof resolveLoadedDir>[0],
+  id: string,
+): string | null {
+  const [name, marketplace] = splitPluginId(id);
+  const local = catalogs.get(marketplace);
+  const plugins = local?.catalog["plugins"];
+  const entry = (Array.isArray(plugins) ? plugins : []).find(
+    (item): item is Record<string, unknown> =>
+      isPlainRecord(item) && item["name"] === name,
+  );
+  const source = entry?.["source"];
+  return local !== undefined && typeof source === "string"
+    ? path.resolve(local.directory, source)
+    : null;
+}
+
+/** The step for a folder that Claude Code loads and that can't be read as the plugin that it holds. Once it is gone, a
+ * sync makes it again. */
+function stepForFolder(folder: string, error: unknown): string {
+  return isGone(folder) || ["EACCES", "EPERM"].includes(errorCode(error))
+    ? STEPS.fixNamed()
+    : STEPS.moveBuild(folder);
 }
 
 export interface NativeMarketplaceInfo {
@@ -603,7 +631,10 @@ function readClaudeSkillsSafe(
       return {
         ok: false,
         missingCache: true,
-        message: `cache not on disk: ${roots.tokens(rootDir)}`,
+        message: withStep(
+          `cache not on disk: ${roots.tokens(rootDir)}`,
+          STEPS.moveAside(rootDir),
+        ),
       };
     }
     return {
@@ -616,9 +647,13 @@ function readClaudeSkillsSafe(
     return {
       ok: false,
       missingCache: false,
-      message: `cache is not a directory: ${roots.tokens(rootDir)}`,
+      message: withStep(
+        `cache is not a directory: ${roots.tokens(rootDir)}`,
+        STEPS.moveAside(rootDir),
+      ),
     };
   }
+  const folder = localSource(catalogs, pluginIdStr) ?? rootDir;
   try {
     const effectiveDir =
       catalogs.size > 0
@@ -646,7 +681,10 @@ function readClaudeSkillsSafe(
     return {
       ok: false,
       missingCache: false,
-      message: `skills unreadable in ${roots.tokens(rootDir)}: ${errorMessage(error)}`,
+      message: withStep(
+        `skills unreadable in ${roots.tokens(folder)}: ${errorMessage(error)}`,
+        stepForFolder(folder, error),
+      ),
     };
   }
 }
@@ -994,6 +1032,25 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
   const enabledPlugins = isPlainRecord(settings["enabledPlugins"])
     ? settings["enabledPlugins"]
     : {};
+  // Claude Code still lists a plugin whose folder in its cache is gone, and copies it again when it is installed again. A
+  // sync builds the folder of the engine's own marketplace again, and no other one.
+  const cache = path.join(roots.claudeHome, "plugins", "cache");
+  const gone = user.filter(({ id, installPath }) => {
+    const source =
+      splitPluginId(id)[1] === ENGINE_MP ? localSource(catalogs, id) : null;
+    return (
+      (isRelativeTo(installPath, cache) && isGone(installPath)) ||
+      (source !== null && isGone(source))
+    );
+  });
+  user = user.filter((plugin) => !gone.includes(plugin));
+  if (gone.length > 0) {
+    seen.note(
+      "residue",
+      "installed_plugins.json",
+      `${String(gone.length)} installs whose folder is gone: ${gone.map(({ id }) => id).join(", ")}`,
+    );
+  }
   const aligned = new Map<string, ClaudePluginRecord>();
   const alignedCat = catalogs.get(ALIGNED_MARKETPLACE);
   if (alignedCat !== undefined) {
@@ -1008,13 +1065,12 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       const identity = `${rawEntry["name"]}@${ALIGNED_MARKETPLACE}`;
       catalogIds.add(identity);
       const source = rawEntry["source"];
-      // A build that is gone is an install to make again, and says nothing of the other plugins in the catalog.
-      if (
-        typeof source === "string" &&
-        !fs.existsSync(path.resolve(alignedCat.directory, source))
-      ) {
-        continue;
-      }
+      const build =
+        typeof source === "string"
+          ? path.resolve(alignedCat.directory, source)
+          : null;
+      if (build !== null && isGone(build)) continue;
+      const isOwn = build !== null && isRelativeTo(build, alignedCat.directory);
       const entryRes = readAlignedEntrySafe(
         catalogs,
         alignedCat.directory,
@@ -1024,8 +1080,19 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       );
       if (!entryRes.ok) {
         seen.unread(
-          alignedCat.directory,
-          entryRes.error,
+          isOwn
+            ? build
+            : path.join(
+                alignedCat.directory,
+                ".claude-plugin",
+                "marketplace.json",
+              ),
+          isOwn
+            ? withStep(
+                errorMessage(entryRes.error),
+                stepForFolder(build, entryRes.error),
+              )
+            : entryRes.error,
           ["plugin", "tree", "skill"],
           [identity],
         );

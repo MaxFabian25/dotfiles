@@ -326,7 +326,7 @@ describe("an aligned build", () => {
     });
     write(path.join(a.build, "skills/one/SKILL.md"), "My edit.\n");
     expect(await a.check()).toEqual([
-      `local-edit ${a.identity}: Previously accepted aligned content was edited: ${a.build} · ${STEPS.moveBuild(a.receipt, a.build)}`,
+      `local-edit ${a.identity}: Previously accepted aligned content was edited: ${a.build} · ${STEPS.moveBuild(a.build)}`,
     ]);
   });
 

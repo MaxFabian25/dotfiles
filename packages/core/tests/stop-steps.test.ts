@@ -36,6 +36,7 @@ import {
   write,
 } from "./apply-fixtures.ts";
 import type { Fixture } from "./apply-fixtures.ts";
+import { follow, stepOf } from "./follow-step.ts";
 import {
   ENV,
   Pair,
@@ -63,47 +64,6 @@ afterEach(() => {
 const LOOSE = "codex:LOOSE_SKILL:{codex_home}/skills/loose";
 const realRename = fs.renameSync;
 const realWrite = fs.writeFileSync;
-
-/** The step in a stop's text, which stands at the end of its first line. */
-function stepOf(message: string): string {
-  const [first = ""] = message.split("\n");
-  const at = first.lastIndexOf(" · ");
-  if (at === -1) throw new Error(`no step in: ${message}`);
-  return first.slice(at + 3);
-}
-
-/** Move the files, and set and take out the keys, that a stop's step names. */
-function follow(message: string): void {
-  const step = stepOf(message);
-  const moved = /move (.+?) into a backup folder elsewhere/u.exec(step);
-  for (const file of moved?.[1]?.split(" and ") ?? []) {
-    fs.renameSync(
-      file,
-      path.join(tempDir("dotfiles-aside-"), path.basename(file)),
-    );
-  }
-  const held = (line: string) => line.split("=")[0]?.trim() ?? "";
-  const last = (key: string) => key.split(".").at(-1) ?? "";
-  const [, sets = "", into = ""] =
-    /set (.+?) in (\S+?)(?=, then | and take )/u.exec(step) ?? [];
-  for (const pair of sets.split(", ").filter(Boolean)) {
-    const [key = "", value = ""] = pair.split(" = ");
-    const lines = read(into)
-      .split("\n")
-      .map((line) =>
-        held(line) === last(key) ? `${last(key)}=${value}` : line,
-      );
-    fs.writeFileSync(into, lines.join("\n"));
-  }
-  const [, gone = "", from = ""] =
-    /take (.+?) out of (\S+?)(?=, then )/u.exec(step) ?? [];
-  for (const key of gone.split(", ").filter(Boolean)) {
-    const lines = read(from)
-      .split("\n")
-      .filter((line) => held(line) !== last(key));
-    fs.writeFileSync(from, lines.join("\n"));
-  }
-}
 
 /** A release that pins these tools, and the file that mise reads them from. */
 function releaseTools(f: Fixture, ...tools: ReadonlyArray<string>): string {
@@ -387,12 +347,7 @@ const follows = {
               const rows = (await plan(f)).blocked.map(({ detail }) => detail);
               expect(rows).toHaveLength(2);
               const row = rows.find((text) => text.includes(mine)) ?? "";
-              expect(stepOf(row)).toBe(
-                STEPS.moveBuild(
-                  owner(f).receiptPath("plugin:claude:kit@codex-aligned"),
-                  mine,
-                ),
-              );
+              expect(stepOf(row)).toBe(STEPS.moveBuild(mine));
               follow(row);
               expect(fs.existsSync(other)).toBe(true);
               expect(read(catalog)).toBe(before);
@@ -481,6 +436,7 @@ const follows = {
       await clears(f, message);
     },
   },
+  makeFolder: { inFile: "moved-paths.test.ts" },
   fixNamed: {
     "a catalog that holds no JSON": async () => {
       const f = fixture();

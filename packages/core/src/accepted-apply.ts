@@ -847,7 +847,7 @@ export class AcceptedApply {
       if (!isMissing(destination) && !same(destination, target)) {
         throw new ConcurrentEditError({
           problem: `Immutable aligned build was edited: ${artifact.destination}`,
-          step: this.owner.buildAside(artifact, artifact.destination),
+          step: STEPS.moveBuild(artifact.destination),
         });
       }
       return {
@@ -1401,7 +1401,7 @@ export class AcceptedApply {
     };
     return new ConcurrentEditError({
       problem,
-      step: recovers() ? step : this.owner.startOver(artifact),
+      step: recovers() ? step : this.owner.unknownPartial(artifact).step,
     });
   }
 

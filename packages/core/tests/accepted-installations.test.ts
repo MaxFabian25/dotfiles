@@ -533,9 +533,9 @@ describe("AcceptedInstallations.inspect", () => {
       accepted: { path: f.rules },
     });
     expect(await inspect(f)).toEqual([
-      `incomplete plugin:codex:kit@personal: Unsupported accepted installation receipt: ${pluginReceipt} · ${STEPS.moveAside(pluginReceipt, path.dirname(f.plugin))}`,
-      `incomplete ${looseId}: Empty accepted installation receipt: ${o.receiptPath(looseId)} · ${STEPS.moveAside(o.receiptPath(looseId), f.loose)}`,
-      `incomplete rules:${f.rules}: Malformed accepted image: ${o.receiptPath(`rules:${f.rules}`)} · ${STEPS.moveAside(o.receiptPath(`rules:${f.rules}`), f.rules)}`,
+      `incomplete plugin:codex:kit@personal: Unsupported accepted installation receipt: ${pluginReceipt} · ${STEPS.moveAside(pluginReceipt)}`,
+      `incomplete ${looseId}: Empty accepted installation receipt: ${o.receiptPath(looseId)} · ${STEPS.moveAside(o.receiptPath(looseId))}`,
+      `incomplete rules:${f.rules}: Malformed accepted image: ${o.receiptPath(`rules:${f.rules}`)} · ${STEPS.moveAside(o.receiptPath(`rules:${f.rules}`))}`,
     ]);
   });
 
@@ -549,7 +549,7 @@ describe("AcceptedInstallations.inspect", () => {
     // The receipt binds the plugin's path, so the link shows first as a changed binding, and
     // without a receipt as a linked working copy.
     expect(await inspect(f)).toEqual([
-      `local-edit plugin:codex:kit@personal: Accepted path binding changed: plugin:codex:kit@personal: ${f.plugin} no longer resolves as ${o.receiptPath("plugin:codex:kit@personal")} records it · ${STEPS.moveAside(o.receiptPath("plugin:codex:kit@personal"), f.plugin)}`,
+      `local-edit plugin:codex:kit@personal: Accepted path binding changed: plugin:codex:kit@personal: ${f.plugin} no longer resolves as ${o.receiptPath("plugin:codex:kit@personal")} records it · ${STEPS.moveAside(f.plugin)}`,
     ]);
     fs.rmSync(o.receiptPath("plugin:codex:kit@personal"));
     const other = path.join(f.dir, "other-rules.md");
@@ -566,7 +566,7 @@ describe("AcceptedInstallations.inspect", () => {
     writeReceipt(o, identity, receipt);
     expect(await inspect(f)).toEqual([
       `local-edit plugin:codex:kit@personal: Refusing a linked working copy: ${f.plugin} · ${STEPS.moveAside(f.plugin)}`,
-      `local-edit ${identity}: Accepted path binding changed: ${identity}: ${f.rules} no longer resolves as ${o.receiptPath(identity)} records it · ${STEPS.moveAside(o.receiptPath(identity), f.rules)}`,
+      `local-edit ${identity}: Accepted path binding changed: ${identity}: ${f.rules} no longer resolves as ${o.receiptPath(identity)} records it · ${STEPS.moveAside(o.receiptPath(identity))}`,
     ]);
   });
 

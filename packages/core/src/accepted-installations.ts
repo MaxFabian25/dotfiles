@@ -70,6 +70,7 @@ import {
   unownedEntry,
 } from "./installed-image.ts";
 import type { FieldSyntax, Image } from "./installed-image.ts";
+import { isGone } from "./host-observation.ts";
 import { stringifyJson } from "./json-io.ts";
 import { STEPS, stopText } from "./stop-steps.ts";
 import type { KeyValue } from "./stop-steps.ts";
@@ -345,28 +346,28 @@ export class AcceptedInstallations {
   /** The step after which a sync installs an artifact over what it can't account for. */
   afresh(artifact: Artifact, accepted: AcceptedRecord | null = null): string {
     const { current } = artifact;
-    return artifact.fields === null
-      ? STEPS.moveAside(current)
-      : STEPS.setBack(current, this.differingKeys(artifact, accepted));
+    if (artifact.kind === "directory") return STEPS.moveBuild(current);
+    if (artifact.fields === null) return STEPS.moveAside(current);
+    const keys = this.differingKeys(artifact, accepted);
+    return keys.length === 0
+      ? STEPS.moveAside(this.receiptPath(artifact.identity))
+      : STEPS.setBack(current, keys);
   }
 
-  /** The step after which a sync installs an artifact as if for the first time, because its receipt is of no use. Without
-   * it nothing accounts for a Codex plugin's other version folders either. */
-  startOver(artifact: Artifact): string {
+  /** The step after which a sync installs an artifact as if for the first time, because its receipt is of no use. Only
+   * for a stopped replacement does the content move too, since a sync takes over what it can account for. */
+  startOver(artifact: Artifact, isStopped = false): string {
     const receipt = this.receiptPath(artifact.identity);
-    const { current, destination } = artifact;
+    const { current } = artifact;
     if (artifact.fields !== null) {
       const keys = this.differingKeys(artifact, null);
       return keys.length === 0
         ? STEPS.moveAside(receipt)
         : STEPS.startOver(receipt, current, keys);
     }
-    if (artifact.kind === "directory") return STEPS.moveAside(receipt);
-    const versions =
-      artifact.kind === "plugin" && artifact.key?.host === "codex";
     return STEPS.moveAside(
       receipt,
-      versions ? path.dirname(destination) : current,
+      ...(isStopped && !isGone(current) ? [current] : []),
     );
   }
 
@@ -420,9 +421,25 @@ export class AcceptedInstallations {
   }
 
   unknownPartial(artifact: Artifact): ConcurrentEditError {
+    const folder = path.dirname(artifact.destination);
+    if (physicalParent(folder) === null) {
+      const at = nearest(folder);
+      const linked = isLinked(at);
+      const receipt = this.receiptPath(artifact.identity);
+      return new ConcurrentEditError({
+        problem: `Refusing to replace ${this.named(artifact)} through ${at}, which is ${linked ? "a link" : "not a folder"}`,
+        step:
+          linked && at !== folder
+            ? STEPS.makeFolder(folder)
+            : STEPS.moveAside(
+                ...(linked && exists(receipt) ? [receipt] : []),
+                at,
+              ),
+      });
+    }
     return new ConcurrentEditError({
       problem: `Unknown partial installation preserved: ${this.named(artifact)}, which no longer fits the unfinished replacement in ${this.receiptPath(artifact.identity)}`,
-      step: this.startOver(artifact),
+      step: this.startOver(artifact, true),
     });
   }
 
@@ -490,7 +507,11 @@ export class AcceptedInstallations {
       accepted: truthy(accepted) ? accepted : null,
       pending: truthy(pending) ? pending : null,
     });
-    if (Option.isNone(decoded)) {
+    if (
+      Option.isNone(decoded) ||
+      (decoded.value.accepted !== null &&
+        !isPlainRecord(decoded.value.accepted.image))
+    ) {
       throw unreadable("Malformed accepted image");
     }
     const receipt: Receipt = {
@@ -516,10 +537,9 @@ export class AcceptedInstallations {
         if (!same(binding, bindings([bound])[0])) {
           throw new ConcurrentEditError({
             problem: `Accepted path binding changed: ${identity}: ${bound} no longer resolves as ${file} records it`,
-            step:
-              artifact === null || artifact.fields === null
-                ? STEPS.moveAside(file, bound)
-                : this.startOver(artifact),
+            step: STEPS.moveAside(
+              ...reboundBy(binding, bound, file, artifact?.kind ?? null),
+            ),
           });
         }
       }
@@ -1490,7 +1510,10 @@ export class AcceptedInstallations {
         }
         return edited(
           `Installed bytes differ from the accepted image: ${artifact.current}`,
-          artifact.kind === "plugin" || artifact.kind === "loose"
+          (artifact.kind === "plugin" || artifact.kind === "loose") &&
+            actual.kind === "tree" &&
+            isPlainRecord(accepted.image) &&
+            accepted.image["kind"] === "tree"
             ? STEPS.backedUp()
             : this.afresh(artifact, accepted),
         );
@@ -1508,7 +1531,7 @@ export class AcceptedInstallations {
         ) {
           return edited(
             `The folder Claude Code runs it from, ${artifact.loaded}, differs from its locked release`,
-            this.buildAside(artifact, artifact.loaded),
+            STEPS.moveBuild(artifact.loaded),
           );
         }
         // An uninstall by hand takes the plugin out of Claude Code's record and leaves its folder.
@@ -1531,17 +1554,6 @@ export class AcceptedInstallations {
     );
   }
 
-  /** The step for an edited folder of a build that Claude Code loads in place. While a receipt accounts for the plugin, a
-   * sync doesn't build the folder that Claude Code loads now again, so for that one the receipt moves too. */
-  buildAside(artifact: Artifact, folder: string): string {
-    const receipt = this.receiptPath(artifact.identity);
-    const inUse = samePath(folder, artifact.loaded ?? artifact.current);
-    return STEPS.moveBuild(
-      ...(inUse && exists(receipt) ? [receipt] : []),
-      folder,
-    );
-  }
-
   // What the aligned build's earlier accepted folder holds now, which apply checks again before it
   // accepts the build. Throws ConcurrentEditError where that content was edited.
   directoryEvidence(
@@ -1556,13 +1568,22 @@ export class AcceptedInstallations {
       accepted.delivery === "directory"
         ? image(accepted.path)
         : claudeCacheImage(accepted.path);
-    if (!isMissing(actual) && !same(actual, accepted.image)) {
+    const isDestination = samePath(accepted.path, artifact.destination);
+    if (
+      !isMissing(actual) &&
+      !same(actual, accepted.image) &&
+      !(
+        isDestination &&
+        this.roots.treeDigestSync(accepted.path) === digestOf(artifact.expected)
+      )
+    ) {
       throw new ConcurrentEditError({
         problem: `Previously accepted aligned content was edited: ${accepted.path}`,
-        step: this.buildAside(artifact, accepted.path),
+        step: STEPS.moveBuild(accepted.path),
       });
     }
-    return [[accepted.path, actual]];
+    // The apply publishes the new build before it asks again, and checks that folder itself.
+    return isDestination ? [] : [[accepted.path, actual]];
   }
 
   // What the plan reports for one artifact: null when it is in step.
@@ -1609,7 +1630,7 @@ export class AcceptedInstallations {
         ) {
           throw new ConcurrentEditError({
             problem: `Loaded aligned build differs from its accepted image: ${this.named(artifact)}`,
-            step: this.buildAside(artifact, artifact.current),
+            step: STEPS.moveBuild(artifact.current),
           });
         }
         if (
@@ -1922,33 +1943,24 @@ function lstatOrUndefined(target: string): fs.Stats | undefined {
   }
 }
 
+/** The folder itself, or the nearest one above it that exists. */
+function nearest(folder: string): string {
+  let at = path.resolve(folder);
+  while (lstatOrUndefined(at) === undefined && path.dirname(at) !== at) {
+    at = path.dirname(at);
+  }
+  return at;
+}
+
 /** Resolve the physical parent directory without following symlinks at the directory itself or at the
  * first existing ancestor of a missing-parent chain. */
 function physicalParent(dir: string): string | null {
-  const missing: Array<string> = [];
-  let cursor = path.resolve(dir);
-  for (;;) {
-    const stat = lstatOrUndefined(cursor);
-    if (stat !== undefined) {
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
-        return null;
-      }
-      let real: string;
-      try {
-        real = fs.realpathSync(cursor);
-      } catch {
-        return null;
-      }
-      return missing.length === 0
-        ? real
-        : path.join(real, ...missing.reverse());
-    }
-    const parent = path.dirname(cursor);
-    if (parent === cursor) {
-      return null;
-    }
-    missing.push(path.basename(cursor));
-    cursor = parent;
+  const at = nearest(dir);
+  if (lstatOrUndefined(at)?.isDirectory() !== true) return null;
+  try {
+    return path.join(fs.realpathSync(at), path.relative(at, path.resolve(dir)));
+  } catch {
+    return null;
   }
 }
 
@@ -2118,6 +2130,28 @@ function isOpencodeAgentField(key: FieldPath): boolean {
     : key.length === 3 &&
         (name === "general" || name === "explore") &&
         field === "model";
+}
+
+/** What to move once bound no longer resolves as the receipt in file records it. A new link in the place of an installed
+ * copy, or of the folder that holds a plugin's or a skill's copies, goes. Any other link may lead to much more than this
+ * installation, so then the receipt goes, and a link that it recorded with another target. */
+function reboundBy(
+  recorded: unknown,
+  bound: string,
+  file: string,
+  kind: ArtifactKind | null,
+): ReadonlyArray<string> {
+  const links =
+    isPlainRecord(recorded) && Array.isArray(recorded["links"])
+      ? recorded["links"]
+      : [];
+  const isNew = (place: string) =>
+    isLinked(place) &&
+    !links.some((link) => isPlainRecord(link) && link["path"] === place);
+  if (isNew(bound)) return [bound];
+  const folder = path.dirname(bound);
+  if ((kind === "plugin" || kind === "loose") && isNew(folder)) return [folder];
+  return isLinked(bound) ? [file, bound] : [file];
 }
 
 const bareKey = (key: string) =>

@@ -9,6 +9,7 @@ import {
   GIT_BASE_ARGS,
   cloneUrl,
   compareCodeUnits,
+  errorCode,
   errorMessage,
   factKeyId,
   isPlainRecord,
@@ -17,6 +18,7 @@ import {
   parseCommit,
   toPosixPath,
 } from "./host-state.ts";
+import { STEPS, withStep } from "./stop-steps.ts";
 import type {
   Commit,
   DeviceRoots,
@@ -44,6 +46,16 @@ export class UnreadError extends Schema.TaggedError<
 export interface TreeHashOptions {
   readonly cache?: typeof DigestCache.Service | undefined;
   readonly snapshotOptions?: SnapshotOptions | undefined;
+}
+
+/** Whether nothing stands at target. A broken link or a path that can't be read is not gone. */
+export function isGone(target: string): boolean {
+  try {
+    fs.lstatSync(target);
+    return false;
+  } catch (error) {
+    return errorCode(error) === "ENOENT";
+  }
 }
 
 export function readUtf8Strict(filePath: string): string {
@@ -554,7 +566,16 @@ export const observeTrees = Effect.fn("observeTrees")(function* (
       ),
       Effect.catch((error) =>
         Effect.sync(() => {
-          observer.unread(rootDir, error, ["tree"], [plugin]);
+          const isFile =
+            fs.statSync(rootDir, { throwIfNoEntry: false })?.isFile() === true;
+          observer.unread(
+            rootDir,
+            isFile
+              ? withStep(errorMessage(error), STEPS.moveAside(rootDir))
+              : error,
+            ["tree"],
+            [plugin],
+          );
         }),
       ),
     );
