@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import { Duration, Effect, Option, Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { runScript, Stdio } from "../../lib/cli.ts";
-import { repr, strip, tail } from "../../lib/py.ts";
 import {
   asBoolean,
   asString,
@@ -64,7 +64,7 @@ const BUSCTL = [
   "Locked",
 ] as const;
 
-// Runs busctl as Python's subprocess.run(timeout=30) did, with errors worded as Python's.
+// Runs busctl to its end, for 30 seconds at most.
 export const askBusctl = (
   command: ReadonlyArray<string>,
   environment: Readonly<Record<string, string | undefined>> | undefined,
@@ -78,7 +78,7 @@ export const askBusctl = (
     if (found === null) {
       return {
         kind: "failed",
-        error: `[Errno 2] No such file or directory: ${repr(program)}`,
+        error: `[Errno 2] No such file or directory: ${jsonText(program)}`,
       } as const;
     }
     const started = Result.try(() =>
@@ -110,7 +110,7 @@ export const askBusctl = (
       yield* Effect.promise(() => child.exited);
       return {
         kind: "failed",
-        error: `Command ${repr([...command])} timed out after 30 seconds`,
+        error: `Command ${jsonText(command)} timed out after 30 seconds`,
       } as const;
     }
     const [stdout, stderr] = yield* Effect.promise(() => output);
@@ -123,14 +123,14 @@ export const refusal = (asked: Asked) => {
   if (asked.kind === "failed") {
     state = `could not ask the keyring whether it is locked (${asked.error})`;
   } else {
-    const answer = strip(asked.stdout);
+    const answer = asked.stdout.trim();
     if (answer === "b false") {
       return "";
     }
     state =
       answer === "b true"
         ? "the default keyring, which holds Chrome's cookie key, is locked"
-        : `the keyring did not say whether it is locked (${tail(strip(asked.stderr === "" ? asked.stdout : asked.stderr), 200)})`;
+        : `the keyring did not say whether it is locked (${(asked.stderr === "" ? asked.stdout : asked.stderr).trim().slice(-200)})`;
   }
   return (
     `${state}. Chrome started on the user's own profile now would delete every cookie it can't decrypt and ` +

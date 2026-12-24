@@ -11,22 +11,18 @@ import {
   Result,
   Schema,
 } from "effect";
-import { runScript, Stdio } from "../../lib/cli.ts";
+import { jsonText } from "@dotfiles/platform/json";
 import {
-  dumps,
-  get,
-  int,
-  isDict,
-  isList,
-  loads,
-  parseFloat,
-  str,
-  strip,
-  truthy,
-} from "../../lib/py.ts";
-import type { PyDict, PyValue } from "../../lib/py.ts";
-import { float, integer, parse, pick } from "../lib/session-argparse.ts";
-import type { Parser } from "../lib/session-argparse.ts";
+  answering,
+  noArguments,
+  numberIn,
+  readArguments,
+  required,
+  wholeNumber,
+  WrongArguments,
+} from "../../lib/arguments.ts";
+import { runScript, Stdio } from "../../lib/cli.ts";
+import { holds, plainly } from "../../lib/json.ts";
 
 export const DESCRIPTION = `Paste text into a window on the Windows desktop from WSL, at a pixel of its screenshot, through cua-driver.exe.
 
@@ -64,7 +60,10 @@ const USAGE = `usage: win_paste.mjs [-h] --pid PID --window-id WINDOW_ID --x X -
                      [--replace] [--settle SETTLE]
 `;
 
-const OPTIONS = `options:
+const HELP = `${USAGE}
+${DESCRIPTION}
+
+options:
   -h, --help            show this help message and exit
   --pid PID
   --window-id WINDOW_ID
@@ -74,24 +73,14 @@ const OPTIONS = `options:
   --settle SETTLE       seconds the app gets to take the paste
 `;
 
-const PARSER: Parser = {
-  prog: "win_paste.mjs",
-  usage: USAGE,
-  help: `${USAGE}\n${DESCRIPTION}\n\n${OPTIONS}`,
-  options: [
-    { flag: "--pid", convert: integer, required: true },
-    { flag: "--window-id", convert: integer, required: true },
-    { flag: "--x", convert: integer, required: true },
-    { flag: "--y", convert: integer, required: true },
-    { flag: "--replace" },
-    {
-      flag: "--settle",
-      convert: float("seconds", (number) =>
-        number >= 0 && number <= 60 ? undefined : "between 0 and 60 seconds",
-      ),
-    },
-  ],
-};
+const OPTIONS = {
+  pid: { type: "string" },
+  "window-id": { type: "string" },
+  x: { type: "string" },
+  y: { type: "string" },
+  replace: { type: "boolean" },
+  settle: { type: "string", default: "2" },
+} as const;
 
 const DRIVER =
   "/mnt/c/Users/{user}/AppData/Local/Programs/Cua/cua-driver/bin/cua-driver.exe";
@@ -162,11 +151,11 @@ export interface Settings {
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-// The settings from the environment, as Python read them at import, or why one is unusable.
+// The settings from the environment, or why one is unusable.
 export const settings = (environment: Environment) => {
   const seconds = (key: string, otherwise: number) => {
     const given = environment[key];
-    return given === undefined || given === "" ? otherwise : parseFloat(given);
+    return given === undefined || given === "" ? otherwise : numberIn(given);
   };
   const timeout = seconds("WIN_PASTE_TIMEOUT", 20);
   const unsureWait = seconds("WIN_PASTE_UNSURE_WAIT", 10);
@@ -194,8 +183,15 @@ export const settings = (environment: Environment) => {
 
 export type Call = (
   tool: string,
-  args: PyDict,
-) => Effect.Effect<PyDict, Refused>;
+  args: Schema.JsonObject,
+) => Effect.Effect<Schema.JsonObject, Refused>;
+
+const decodeReply = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Json),
+  { onExcessProperty: "error" },
+);
+const isObject = Schema.is(Schema.JsonObject);
+const isList = Schema.is(Schema.Array(Schema.Json));
 
 const errnoText: Readonly<Record<string, string>> = {
   ENOENT: "No such file or directory",
@@ -240,7 +236,7 @@ export const driverCall =
       const started = Result.try(() =>
         Bun.spawn([config.driver, "call", tool], {
           cwd: config.home,
-          stdin: new TextEncoder().encode(dumps(args)),
+          stdin: new TextEncoder().encode(jsonText(args)),
           stdout: "pipe",
           stderr: "pipe",
           detached: true,
@@ -278,23 +274,24 @@ export const driverCall =
         return yield* fail(`the driver exited with status ${String(code)}`);
       }
       const bytes = yield* Effect.promise(() => output);
-      const reply = Result.try(() =>
-        loads(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+      const text = Result.try(() =>
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       );
+      const reply = Result.isSuccess(text) ? decodeReply(text.success) : text;
       if (Result.isFailure(reply)) {
         return yield* fail("the driver's reply was not JSON in UTF-8");
       }
       const value = reply.success;
-      if (!isDict(value)) {
+      if (!isObject(value)) {
         return yield* fail("the driver's reply was not a JSON object");
       }
       // A refusal can come with exit 0, as `{"error_code": "clipboard_unavailable", "supported": false}` did.
       if (
-        value.get("supported") === false ||
-        ["error", "error_code", "isError"].some((key) => truthy(value.get(key)))
+        value["supported"] === false ||
+        ["error", "error_code", "isError"].some((key) => holds(value[key]))
       ) {
-        const shown = truthy(value.get("error_code") ?? null)
-          ? str(value.get("error_code") ?? null)
+        const shown = holds(value["error_code"])
+          ? plainly(value["error_code"])
           : "not given";
         return yield* fail(
           `refused, error code ${Array.from(shown).slice(0, 80).join("")}`,
@@ -352,13 +349,8 @@ const byCodePoint = (a: string, b: string) => {
   return left.length - right.length;
 };
 
-const textOf = (reply: PyValue) => {
-  const text = get(reply, "text");
-  return typeof text === "string" ? text : undefined;
-};
-
-const dict = (entries: ReadonlyArray<readonly [string, PyValue]>): PyDict =>
-  new Map(entries);
+const textOf = ({ text }: Schema.JsonObject) =>
+  typeof text === "string" ? text : undefined;
 
 export interface Request {
   readonly pid: number;
@@ -371,7 +363,7 @@ export interface Request {
   readonly session: string;
 }
 
-// The paste itself, after the arguments and the text are read: Python's main() from its signal handlers on.
+// The paste itself, after the arguments and the text are read.
 export const paste = (request: Request, using: Dependencies) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
@@ -389,11 +381,14 @@ export const paste = (request: Request, using: Dependencies) =>
           );
     const stop = (message: string, code = 1) =>
       Effect.as(stdio.err(`win_paste: ${message}\n`), code);
-    const window: ReadonlyArray<readonly [string, PyValue]> = [
-      ["pid", int(request.pid)],
-      ["window_id", int(request.windowId)],
-      ["session", request.session],
-    ];
+    const window = {
+      pid: request.pid,
+      window_id: request.windowId,
+      session: request.session,
+    };
+    const readClipboard = Effect.suspend(() =>
+      using.call("clipboard_read", { include_text: true }),
+    );
 
     // The signals that arrive once the wait and the restore have begun, which must not stop them. Before then a
     // signal ends what runs.
@@ -421,15 +416,12 @@ export const paste = (request: Request, using: Dependencies) =>
         endable(
           Effect.gen(function* () {
             // a pixel click needs a read first
-            yield* using.call(
-              "get_window_state",
-              dict([["include_accessibility_tree", false], ...window]),
-            );
-            const before = yield* using.call(
-              "clipboard_read",
-              dict([["include_text", true]]),
-            );
-            const listed = before.get("types");
+            yield* using.call("get_window_state", {
+              include_accessibility_tree: false,
+              ...window,
+            });
+            const before = yield* readClipboard;
+            const listed = before["types"];
             if (!isList(listed)) {
               return yield* new Refused({
                 message:
@@ -437,7 +429,7 @@ export const paste = (request: Request, using: Dependencies) =>
               });
             }
             return {
-              types: new Set(listed.map((kind) => str(kind))),
+              types: new Set(listed.map(plainly)),
               saved: textOf(before),
             };
           }),
@@ -459,7 +451,7 @@ export const paste = (request: Request, using: Dependencies) =>
             .sort(byCodePoint)
             .slice(0, 6)
             .map((kind) =>
-              Array.from(strip(kind).split(SPACE).join(" "))
+              Array.from(kind.trim().split(SPACE).join(" "))
                 .slice(0, 40)
                 .join(""),
             )
@@ -489,16 +481,8 @@ export const paste = (request: Request, using: Dependencies) =>
       const pasted = yield* Effect.exit(
         endable(
           Effect.gen(function* () {
-            yield* using.call(
-              "clipboard_write",
-              dict([["text", request.text]]),
-            );
-            const back = textOf(
-              yield* using.call(
-                "clipboard_read",
-                dict([["include_text", true]]),
-              ),
-            );
+            yield* using.call("clipboard_write", { text: request.text });
+            const back = textOf(yield* readClipboard);
             if (!same(back ?? "", request.text)) {
               return yield* new Refused({
                 message:
@@ -509,42 +493,26 @@ export const paste = (request: Request, using: Dependencies) =>
             // Sent in the background, a key combination can arrive as its letters alone and still report
             // success: on 11 November 2026 a text box received "av" for Ctrl+A, Ctrl+V. In the foreground the
             // driver brings the window forward for each combination and then puts the user's window back.
-            const steps: Array<PyValue> = [
-              dict([
-                ["tool", "click"],
-                [
-                  "args",
-                  dict([
-                    ["x", int(request.x)],
-                    ["y", int(request.y)],
-                  ]),
-                ],
-              ]),
-              ...keys.map((combination) =>
-                dict([
-                  ["tool", "hotkey"],
-                  [
-                    "args",
-                    dict([
-                      ["keys", [...combination]],
-                      ["delivery_mode", "foreground"],
-                    ]),
-                  ],
-                ]),
-              ),
+            const steps = [
+              { tool: "click", args: { x: request.x, y: request.y } },
+              ...keys.map((combination) => ({
+                tool: "hotkey",
+                args: { keys: combination, delivery_mode: "foreground" },
+              })),
             ];
             wait = Math.max(request.settle, using.unsureWait); // until the driver has answered, the steps may still be running
-            const report = yield* using.call(
-              "run_steps",
-              dict([["steps", steps], ["delay_ms", int(300)], ...window]),
-            );
+            const report = yield* using.call("run_steps", {
+              steps,
+              delay_ms: 300,
+              ...window,
+            });
             wait = request.settle;
-            const results = report.get("steps");
+            const results = report["steps"];
             if (
-              report.get("ok") !== true ||
+              report["ok"] !== true ||
               !isList(results) ||
               results.length !== steps.length ||
-              !results.every((step) => isDict(step) && step.get("ok") === true)
+              !results.every((step) => isObject(step) && step["ok"] === true)
             ) {
               return yield* new Refused({
                 message:
@@ -567,15 +535,13 @@ export const paste = (request: Request, using: Dependencies) =>
           // The app reads the clipboard after the keystroke, so the text stays until the paste has had its time.
           yield* using.wait(wait);
           // after the wait, so a copy made during it is seen
-          const reply = yield* using.call(
-            "clipboard_read",
-            dict([["include_text", true]]),
-          );
+          const reply = yield* readClipboard;
           const now = textOf(reply) ?? "";
           // An image the user copied meanwhile has no text, so only the types tell it from an empty clipboard.
-          const listed = reply.get("types");
+          const listed = reply["types"];
           const plain =
-            isList(listed) && listed.every((kind) => PLAIN_TEXT.has(str(kind)));
+            isList(listed) &&
+            listed.every((kind) => PLAIN_TEXT.has(plainly(kind)));
           if (saved === undefined && same(now, request.text)) {
             yield* say(
               "the clipboard was empty before, so it holds the pasted text now",
@@ -588,13 +554,8 @@ export const paste = (request: Request, using: Dependencies) =>
           ) {
             yield* say("the clipboard is empty, as it was before"); // the first write failed
           } else if (saved !== undefined && same(now, request.text)) {
-            yield* using.call("clipboard_write", dict([["text", saved]]));
-            const back = textOf(
-              yield* using.call(
-                "clipboard_read",
-                dict([["include_text", true]]),
-              ),
-            );
+            yield* using.call("clipboard_write", { text: saved });
+            const back = textOf(yield* readClipboard);
             if (!same(back ?? "", saved)) {
               return yield* new Refused({
                 message: "it does not hold the user's text after writing it",
@@ -648,11 +609,23 @@ export const main = (
     if (Result.isFailure(config)) {
       return yield* stop(config.failure);
     }
-    const parsed = parse(PARSER, argv);
-    if (parsed.kind === "exit") {
-      yield* stdio.out(parsed.out);
-      yield* stdio.err(parsed.err);
-      return parsed.status;
+    const { values, positionals } = yield* readArguments(argv, OPTIONS);
+    yield* noArguments(positionals);
+    const given = yield* required({
+      "--pid": values.pid,
+      "--window-id": values["window-id"],
+      "--x": values.x,
+      "--y": values.y,
+    });
+    const pid = yield* wholeNumber("--pid", given["--pid"]);
+    const windowId = yield* wholeNumber("--window-id", given["--window-id"]);
+    const x = yield* wholeNumber("--x", given["--x"]);
+    const y = yield* wholeNumber("--y", given["--y"]);
+    const settle = numberIn(values.settle);
+    if (settle === undefined || settle < 0 || settle > 60) {
+      return yield* new WrongArguments({
+        message: `argument --settle: ${settle === undefined ? `invalid seconds value: ${jsonText(values.settle)}` : "between 0 and 60 seconds"}`,
+      });
     }
     const bytes = (options.stdin ?? (() => fs.readFileSync(0)))();
     const decoded = Result.try(() =>
@@ -664,18 +637,17 @@ export const main = (
       );
     }
     const text = decoded.success;
-    if (strip(text) === "") {
+    if (text.trim() === "") {
       return yield* stop("no text on standard input");
     }
-    const { values } = parsed;
     return yield* paste(
       {
-        pid: pick.number(values, "--pid"),
-        windowId: pick.number(values, "--window-id"),
-        x: pick.number(values, "--x"),
-        y: pick.number(values, "--y"),
-        replace: pick.flag(values, "--replace"),
-        settle: pick.number(values, "--settle", 2),
+        pid,
+        windowId,
+        x,
+        y,
+        replace: values.replace === true,
+        settle,
         text,
         session: `win-paste-${String(process.pid)}`,
       },
@@ -687,7 +659,7 @@ export const main = (
         ...options.using,
       },
     );
-  });
+  }).pipe(answering({ name: "win_paste.mjs", usage: USAGE, help: HELP }));
 
 if (import.meta.main) {
   runScript(main(process.argv.slice(2), process.env));

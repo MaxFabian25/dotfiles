@@ -26,7 +26,6 @@ import { interruptOnStopSignals } from "../../../../core/src/pull/lock-signals.t
 import { bunScript, runScript, splitLines, Stdio } from "../../lib/cli.ts";
 import { decodeJson } from "../../lib/json.ts";
 import { Processes } from "../../lib/processes.ts";
-import { dumps, fromPlain, str, strip, toPlain } from "../../lib/py.ts";
 import {
   leftLogs,
   officeLogs,
@@ -207,11 +206,20 @@ const list = (value: Plain): Array<Plain> =>
 const pick = (value: Plain, keys: ReadonlyArray<string>) =>
   Object.fromEntries(keys.map((key) => [key, g(value, key) ?? null]));
 
-// str(value), as a FAIL line gives its detail.
-const show = (value: Plain) => str(fromPlain(value));
+// A value as JSON, with a map as an object and a missing value as null.
+const jsonText = (value: Plain, space?: number) =>
+  JSON.stringify(
+    value ?? null,
+    (_key, item: Plain) =>
+      item instanceof Map
+        ? Object.fromEntries<Plain>(item.entries())
+        : (item ?? null),
+    space,
+  );
 
-// json.dumps(value, indent=1), as the evidence files hold it.
-const jsonText = (value: Plain) => dumps(fromPlain(value), 1);
+// A FAIL line's detail: text as it is, and anything else as JSON.
+const show = (value: Plain) =>
+  typeof value === "string" ? value : jsonText(value);
 
 // The JSON a file holds, with any byte-order mark dropped.
 const readJson = (file: string): Plain =>
@@ -808,13 +816,13 @@ export const leftExcels = (
 };
 
 const windowsTemp = () => {
-  const win = strip(
-    run([...POWERSHELL, "[IO.Path]::GetTempPath()"], {
-      check: true,
-      timeout: 60,
-    }).stdout,
-  ).replace(/\\+$/, "");
-  const wsl = strip(run(["wslpath", "-u", win], { check: true }).stdout);
+  const win = run([...POWERSHELL, "[IO.Path]::GetTempPath()"], {
+    check: true,
+    timeout: 60,
+  })
+    .stdout.trim()
+    .replace(/\\+$/, "");
+  const wsl = run(["wslpath", "-u", win], { check: true }).stdout.trim();
   return { temp: wsl, tempWin: win };
 };
 
@@ -877,11 +885,7 @@ export const parseCrashes = (
   said: string,
 ): Map<number, string> | null => {
   const lines = splitLines(said);
-  if (
-    status !== 0 ||
-    lines.length === 0 ||
-    strip(lines.at(-1) ?? "") !== "read"
-  ) {
+  if (status !== 0 || lines.at(-1)?.trim() !== "read") {
     return null;
   }
   const found = new Map<number, string>();
@@ -1000,9 +1004,9 @@ const readJob = (folder: string, wanted: Uint8Array) => {
       return undefined;
     }
     const [excel] = ["excel.pid", "ps.pid"].map((file) => {
-      const id = strip(
-        new TextDecoder().decode(fs.readFileSync(path.join(folder, file))),
-      );
+      const id = new TextDecoder()
+        .decode(fs.readFileSync(path.join(folder, file)))
+        .trim();
       if (!/^[+-]?\d+$/.test(id)) {
         throw new Error("the job is still writing an ID");
       }
@@ -1015,15 +1019,13 @@ const readJob = (folder: string, wanted: Uint8Array) => {
 };
 
 const processName = (pid: number) =>
-  strip(
-    run(
-      [
-        ...POWERSHELL,
-        `(Get-Process -Id ${String(pid)} -ErrorAction SilentlyContinue).ProcessName`,
-      ],
-      { timeout: 60 },
-    ).stdout,
-  );
+  run(
+    [
+      ...POWERSHELL,
+      `(Get-Process -Id ${String(pid)} -ErrorAction SilentlyContinue).ProcessName`,
+    ],
+    { timeout: 60 },
+  ).stdout.trim();
 
 const hasEnded = (outcome: string) => /^(?:stopped|gone)/.test(outcome);
 
@@ -1041,10 +1043,7 @@ export const stopUnreported = Effect.fnUntraced(function* (
       hasEnded(text(g(entry, "outcome"))),
   );
   const stopped = reported ? undefined : yield* stop(pidFile, "EXCEL");
-  return (
-    stopped !== undefined &&
-    !str(stopped.get("outcome") ?? null).startsWith("gone")
-  );
+  return stopped !== undefined && !stopped.outcome.startsWith("gone");
 });
 
 // Start one excel.mjs job, with what it prints in NAME.out and its stderr in NAME.stderr, both in the evidence
@@ -1129,7 +1128,7 @@ export const endJob = (folder: string, folderWin: string) =>
     const ended =
       stopped === undefined
         ? wrote("result.json") || !wrote("ps.pid")
-        : hasEnded(str(stopped.get("outcome") ?? null));
+        : hasEnded(stopped.outcome);
     yield* stop(path.join(folder, "ps.pid"), "powershell");
     if (ended) {
       if (stopped !== undefined) {
@@ -1932,7 +1931,7 @@ const excelCases = (
             };
         writeText(
           path.join(evidence, `${attempt}-helper.json`),
-          jsonText(helped),
+          jsonText(helped, 1),
         );
         attempts.push([found, status, helped]);
         if (status !== 0 || Number(gd(helped, "calls_on_saved_copy", 0)) > 0) {
@@ -2102,7 +2101,7 @@ const excelCases = (
     yield* check(
       "excel.mjs's one-line summary counts the Office logs a job left",
       said.includes(" office_logs_left=0 "),
-      strip(said),
+      said.trim(),
     );
     const folder = path.join(temp, "Diagnostics", "EXCEL");
     const stayed = [...sessions.values()]
@@ -2272,23 +2271,18 @@ const officeLogCases = (
     );
     writeText(
       path.join(helper, "entries.json"),
-      dumps(
-        fromPlain({
-          ...Object.fromEntries(
-            Object.entries(entries).map(([key, value]) => [
-              key,
-              dumps(fromPlain(value)),
-            ]),
-          ),
-          "1006": "",
-        }),
-      ),
+      jsonText({
+        ...Object.fromEntries(
+          Object.entries(entries).map(([key, value]) => [key, jsonText(value)]),
+        ),
+        "1006": "",
+      }),
     );
     writeText(
       path.join(helper, "entries.ps1"),
       "param([string] $Key, [string] $From)\n" +
         "New-Item -Path $Key -Force | Out-Null\n" +
-        "$list = Get-Content -LiteralPath $From -Raw | ConvertFrom-Json\n" +
+        "$list = Get-Content -LiteralPath $From -Raw -Encoding UTF8 | ConvertFrom-Json\n" +
         "foreach ($p in $list.PSObject.Properties) { New-Item -Path (Join-Path $Key $p.Name) -Force | Out-Null; if ($p.Value) { " +
         "New-ItemProperty -LiteralPath (Join-Path $Key $p.Name) -Name '4' -PropertyType Binary -Value ([Text.Encoding]::UTF8.GetBytes($p.Value)) | Out-Null } }\n",
     );
@@ -2365,7 +2359,7 @@ const officeLogCases = (
       );
       const output = new Response(recording.stdout).text();
       yield* appears("late_value.started"); // -Record reads at once, before the next PowerShell can write the value.
-      const value = dumps(fromPlain(entry(1006, "late_value", 5)));
+      const value = jsonText(entry(1006, "late_value", 5));
       run(
         [
           ...POWERSHELL,
@@ -2400,20 +2394,19 @@ const officeLogCases = (
       );
       const recordFile = path.join(helper, "record", "excel.session");
       recordedFile = fs.existsSync(recordFile)
-        ? strip(new TextDecoder().decode(fs.readFileSync(recordFile)))
+        ? new TextDecoder().decode(fs.readFileSync(recordFile)).trim()
         : null;
       fs.mkdirSync(path.join(helper, "no_script"));
-      said["no_script"] = toPlain(
-        yield* officeLogs(path.join(helper, "no_script"), `${win}\\no_script`),
+      const unread = yield* officeLogs(
+        path.join(helper, "no_script"),
+        `${win}\\no_script`,
       );
+      said["no_script"] = unread;
       summaries = [
         { office_logs: { left: 0, reason: null }, runner: {} },
         { office_logs: { left: 1, reason: "1 left: in use" }, runner: {} },
-        { runner: { office_logs: said["no_script"] } },
-      ].map((result) => {
-        const value = fromPlain(result);
-        return value instanceof Map ? toPlain(leftLogs(value)) : null;
-      });
+        { runner: { office_logs: unread } },
+      ].map(leftLogs);
       spared = fs.existsSync(bystander);
     }).pipe(
       Effect.ensuring(
@@ -2440,13 +2433,11 @@ const officeLogCases = (
     );
     writeText(
       path.join(evidence, "office-logs.json"),
-      jsonText({ said, kept }),
+      jsonText({ said, kept }, 1),
     );
-    const gone = strip(
-      run([...POWERSHELL, `Test-Path -LiteralPath '${sessions}'`], {
-        timeout: 60,
-      }).stdout,
-    );
+    const gone = run([...POWERSHELL, `Test-Path -LiteralPath '${sessions}'`], {
+      timeout: 60,
+    }).stdout.trim();
     yield* check(
       "the stand-in cases leave no registry key behind",
       gone === "False",
@@ -2639,7 +2630,7 @@ const standInCases = (
       fs.writeFileSync(path.join(evidence, "read-guard.stderr"), done.stderr);
       const report = path.join(helper, "reads.json");
       guard = fs.existsSync(report) ? readJson(report) : {};
-      writeText(path.join(evidence, "read-guard.json"), jsonText(guard));
+      writeText(path.join(evidence, "read-guard.json"), jsonText(guard, 1));
 
       // A job that excel.mjs turns away for its arguments starts no Excel and says why on stderr only.
       fs.writeFileSync(
@@ -2672,7 +2663,7 @@ const standInCases = (
       while (recorded(pidFile) === undefined && (yield* now) < deadline) {
         yield* sleep(0.2);
       }
-      const sleeperPid = Number(recorded(pidFile)?.value ?? 0);
+      const sleeperPid = recorded(pidFile) ?? 0;
       const asked = run(
         [
           ...POWERSHELL,
@@ -2680,7 +2671,7 @@ const standInCases = (
         ],
         { timeout: 60 },
       );
-      const startedAt = Number(strip(asked.stdout)) / 1000;
+      const startedAt = Number(asked.stdout.trim()) / 1000;
       // As if an earlier process, since ended, had written this ID one second before this one started. Through WSL,
       // a time set on a Windows file keeps whole seconds only.
       fs.utimesSync(
@@ -2688,12 +2679,10 @@ const standInCases = (
         Math.floor(startedAt) - 1,
         Math.floor(startedAt) - 1,
       );
-      const first = yield* stop(pidFile, "powershell");
-      spared = first === undefined ? null : toPlain(first);
+      spared = yield* stop(pidFile, "powershell");
       sparedAlive = processName(sleeperPid) === "powershell";
       fs.utimesSync(pidFile, Math.ceil(startedAt), Math.ceil(startedAt)); // Written in the second the process started.
-      const second = yield* stop(pidFile, "powershell");
-      stopped = second === undefined ? null : toPlain(second);
+      stopped = yield* stop(pidFile, "powershell");
     }).pipe(
       Effect.ensuring(
         Effect.gen(function* () {
@@ -3118,35 +3107,29 @@ const standInCases = (
       truthy(scans) && silent.length === 0,
       silent.length > 0 ? pick(scans, silent) : scans,
     );
-    const failed = fromPlain({
+    const failed = settle({
       ok: false,
       error: "Excel stopped",
       base: { A: { read_error: "no such name" }, B: { value: 1 } },
     });
-    const whole = fromPlain({
+    const whole = settle({
       ok: true,
       error: null,
       base: { B: { value: 1 } },
       errors_unscanned: [],
     });
-    if (failed instanceof Map && whole instanceof Map) {
-      settle(failed);
-      settle(whole);
-    }
-    const failedPlain = toPlain(failed);
-    const wholePlain = toPlain(whole);
     yield* check(
       "a job that Excel stopped keeps its error beside its failed reads, and a whole result stays whole",
-      g(failedPlain, "error") ===
+      failed.error ===
         "Excel stopped; 1 of 2 reads failed; the first is A at open: no such name" &&
-        g(failedPlain, "ok") === false &&
-        same(wholePlain, {
+        !failed.ok &&
+        same(whole, {
           ok: true,
           error: null,
           base: { B: { value: 1 } },
           errors_unscanned: [],
         }),
-      [failedPlain, wholePlain],
+      [failed, whole],
     );
     const complaint = path.join(evidence, "no-value.stderr");
     const complained = isFile(complaint)

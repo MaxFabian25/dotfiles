@@ -1,5 +1,11 @@
 import * as os from "node:os";
 import { Clock, Duration, Effect, Result, Schema } from "effect";
+import {
+  answering,
+  readArguments,
+  required,
+  wholeNumber,
+} from "../../lib/arguments.ts";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import {
   ACTION,
@@ -9,8 +15,6 @@ import {
 } from "../lib/dbus-atspi.ts";
 import type { Node } from "../lib/dbus-atspi.ts";
 import { asBoolean } from "../lib/dbus-connection.ts";
-import { integer, parse, pick } from "../lib/session-argparse.ts";
-import type { Parser } from "../lib/session-argparse.ts";
 
 export const DESCRIPTION = `Run a command that attaches to the user's Chrome on Linux, and approve only the prompts that command raises.
 
@@ -36,16 +40,12 @@ had opened themselves timed out and left its prompt over their window, which is 
 const USAGE =
   "usage: approve_attach.mjs [-h] --pid PID [--max MAX] command [command ...]\n";
 
-const PARSER: Parser = {
-  prog: "approve_attach.mjs",
-  usage: USAGE,
-  help: `${USAGE}\n${DESCRIPTION}\n\npositional arguments:\n  command     the attach command, after --\n\noptions:\n  -h, --help  show this help message and exit\n  --pid PID   process ID of Chrome's browser process\n  --max MAX   most prompts to approve\n`,
-  options: [
-    { flag: "--pid", convert: integer, required: true },
-    { flag: "--max", convert: integer },
-  ],
-  positional: "command",
-};
+const HELP = `${USAGE}\n${DESCRIPTION}\n\npositional arguments:\n  command     the attach command, after --\n\noptions:\n  -h, --help  show this help message and exit\n  --pid PID   process ID of Chrome's browser process\n  --max MAX   most prompts to approve\n`;
+
+const OPTIONS = {
+  pid: { type: "string" },
+  max: { type: "string", default: "4" },
+} as const;
 
 const PROMPT = ["alert", "Allow remote debugging?"] as const;
 const BUTTON_ROLES: ReadonlySet<string> = new Set(["push button", "button"]); // Omarchy's at-spi2-core 2.62.1 names the role "button"
@@ -288,15 +288,13 @@ export const main = (
 ) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
-    const parsed = parse(PARSER, argv);
-    if (parsed.kind === "exit") {
-      yield* stdio.out(parsed.out);
-      yield* stdio.err(parsed.err);
-      return parsed.status;
-    }
-    const pid = pick.number(parsed.values, "--pid");
-    const limit = pick.number(parsed.values, "--max", 4);
-    const command = parsed.positional;
+    const { values, positionals: command } = yield* readArguments(
+      argv,
+      OPTIONS,
+    );
+    const given = yield* required({ "--pid": values.pid, command: command[0] });
+    const pid = yield* wholeNumber("--pid", given["--pid"]);
+    const limit = yield* wholeNumber("--max", values.max);
     const say = (text: string) => stdio.err(`approve_attach: ${text}\n`);
 
     const outcome = yield* Effect.result(
@@ -346,7 +344,7 @@ export const main = (
       return 1;
     }
     return outcome.success;
-  });
+  }).pipe(answering({ name: "approve_attach.mjs", usage: USAGE, help: HELP }));
 
 if (import.meta.main) {
   runScript(main(process.argv.slice(2), process.env));

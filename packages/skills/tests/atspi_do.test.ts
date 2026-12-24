@@ -80,13 +80,13 @@ const run = async (...argv: ReadonlyArray<string>) => {
 const PID = ["--pid", "7"];
 
 describe.skipIf(process.platform === "win32")("atspi_do", () => {
-  test("lists each match with its actions, as Python's repr wrote them", async () => {
+  test("lists each match with its actions, with the name and the actions as JSON", async () => {
     expect(await run(...PID, "--role", "push button", "--name", "")).toEqual({
       status: 0,
       out:
-        "push button 'Save' actions=['press', 'focus']\n" +
-        "push button 'It\\'s \"odd\"\\n' actions=[]\n" +
-        "push button 'Save draft' actions=['press']\n",
+        'push button "Save" actions=["press","focus"]\n' +
+        'push button "It\'s \\"odd\\"\\n" actions=[]\n' +
+        'push button "Save draft" actions=["press"]\n',
       err: "",
     });
     expect(
@@ -100,7 +100,7 @@ describe.skipIf(process.platform === "win32")("atspi_do", () => {
           "--skip-documents",
         )
       ).out,
-    ).toBe("push button 'Save' actions=['press', 'focus']\n");
+    ).toBe('push button "Save" actions=["press","focus"]\n');
   });
 
   test("acts only on exactly one match, and only with an action it offers", async () => {
@@ -117,7 +117,7 @@ describe.skipIf(process.platform === "win32")("atspi_do", () => {
       ),
     ).toEqual({
       status: 0,
-      out: "push button 'Save' actions=['press', 'focus']\npress: True\n",
+      out: 'push button "Save" actions=["press","focus"]\npress: true\n',
       err: "",
     });
     expect(pressed).toEqual(["/f0/save"]);
@@ -132,7 +132,7 @@ describe.skipIf(process.platform === "win32")("atspi_do", () => {
     );
     expect([refused.status, refused.out.split("\n").at(-2)]).toEqual([
       1,
-      "press: False",
+      "press: false",
     ]);
     expect(
       (
@@ -159,7 +159,7 @@ describe.skipIf(process.platform === "win32")("atspi_do", () => {
           "click",
         )
       ).err,
-    ).toBe("action 'click' not offered\n");
+    ).toBe('action "click" not offered\n');
   });
 
   test("prints each page address of the frames with a name, and needs one frame to act", async () => {
@@ -172,7 +172,7 @@ describe.skipIf(process.platform === "win32")("atspi_do", () => {
     expect(await run(...PID, "--frame", "", ...uri)).toEqual({
       status: 1,
       out: "",
-      err: "expected one frame named '', found 0\n",
+      err: 'expected one frame named "", found 0\n',
     });
     expect(
       (
@@ -186,10 +186,10 @@ describe.skipIf(process.platform === "win32")("atspi_do", () => {
           "",
         )
       ).err,
-    ).toBe("expected one frame named 'Home - FT', found 2\n");
+    ).toBe('expected one frame named "Home - FT", found 2\n');
   });
 
-  test("no match, no application and a node limit end as Python's did", async () => {
+  test("no match, no application and a node limit each have their own end", async () => {
     expect(await run(...PID, "--role", "nothing", "--name", "")).toEqual({
       status: 1,
       out: "",
@@ -203,8 +203,32 @@ describe.skipIf(process.platform === "win32")("atspi_do", () => {
     expect(
       (await run(...PID, "--role", ".", "--name", "", "--limit", "2")).out,
     ).toBe(
-      "application 'Google Chrome' actions=[]\nframe 'Home - FT' actions=[]\n",
+      'application "Google Chrome" actions=[]\nframe "Home - FT" actions=[]\n',
     );
+  });
+
+  test("a missing or misspelled option and a pid that is no number exit 2 and act on nothing", async () => {
+    pressed.length = 0;
+    for (const [argv, message] of [
+      [["--role", "x", "--name", ""], "arguments are required: --pid"],
+      [
+        ["--pid", "7a", "--role", "x", "--name", ""],
+        'argument --pid: invalid int value: "7a"',
+      ],
+      [
+        [...PID, "--role", "button", "--name", "^Save$", "--act", "press"],
+        "Unknown option '--act'",
+      ],
+      [
+        [...PID, "--role=button", "--name=^Save$", "--action=press", "again"],
+        "unrecognized arguments: again",
+      ],
+    ] as const) {
+      const done = await run(...argv);
+      expect([done.status, done.out]).toEqual([2, ""]);
+      expect(done.err).toContain(message);
+    }
+    expect(pressed).toEqual([]);
   });
 
   test("a session without a bus address fails with a sentence", async () => {

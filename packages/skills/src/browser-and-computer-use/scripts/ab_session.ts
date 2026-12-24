@@ -1,23 +1,10 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Duration, Effect, Option, Result, Schema } from "effect";
+import { Duration, Effect, Equal, Option, Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { bunScript, runScript, Stdio } from "../../lib/cli.ts";
-import {
-  dumps,
-  get,
-  isDict,
-  isList,
-  loads,
-  parseInt,
-  PyInt,
-  repr,
-  str,
-  strip,
-  tail,
-  truthy,
-} from "../../lib/py.ts";
-import type { PyValue } from "../../lib/py.ts";
+import { holds, plainly } from "../../lib/json.ts";
 import { failStart, Processes } from "../../lib/processes.ts";
 import {
   address,
@@ -131,7 +118,7 @@ export const host = (environment: Environment): Host => {
   };
 };
 
-// A stop with a message on stderr and exit 1, as Python's sys.exit(text) was.
+// A stop with a message on stderr and exit 1.
 export class Exit extends Schema.TaggedError<
   Exit,
   { readonly brand: unique symbol }
@@ -145,15 +132,45 @@ const stateDir = (home: string) =>
 export const stateFile = (home: string, name: string) =>
   /^[A-Za-z0-9_.-]+$/.test(name)
     ? Result.succeed(path.join(stateDir(home), `${name}.json`))
-    : Result.fail(exit(`ab_session: unusable session name ${repr(name)}`));
+    : Result.fail(exit(`ab_session: unusable session name ${jsonText(name)}`));
 
-const display = (environment: Environment): PyValue =>
-  new Map<string, PyValue>(
-    ["DISPLAY", "WAYLAND_DISPLAY"].map((key) => [
-      key,
-      environment[key] ?? null,
-    ]),
-  );
+// What NAME.json holds. browser is the folder of the user's browser that an attached session joined, or null when that
+// is not known.
+const Saved = Schema.StructWithRest(
+  Schema.Struct({
+    flags: Schema.Array(Schema.String),
+    display: Schema.optionalKey(
+      Schema.NullOr(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
+    ),
+    browser: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+type Saved = typeof Saved.Type;
+
+const decodeSaved = Schema.decodeUnknownResult(Schema.fromJsonString(Saved), {
+  onExcessProperty: "error",
+});
+
+// What agent-browser prints for --json.
+const decodeReply = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.StructWithRest(
+      Schema.Struct({
+        success: Schema.optionalKey(Schema.Json),
+        error: Schema.optionalKey(Schema.Json),
+        data: Schema.optionalKey(Schema.Json),
+      }),
+      [Schema.Record(Schema.String, Schema.Json)],
+    ),
+  ),
+  { onExcessProperty: "error" },
+);
+
+const isObject = Schema.is(Schema.JsonObject);
+// A field of what agent-browser answered, as text.
+const field = (data: Schema.Json, key: string) =>
+  plainly(isObject(data) ? data[key] : null);
 
 export const withAccessibility = (
   flags: ReadonlyArray<string>,
@@ -190,15 +207,12 @@ export const withAccessibility = (
   return [...flags, "--args", A11Y_FLAG];
 };
 
-const useDisplay = (environment: Environment, saved: PyValue) => {
-  if (!isDict(saved)) {
-    return;
-  }
-  for (const [key, value] of saved) {
+const useDisplay = (environment: Environment, { display }: Saved) => {
+  for (const [key, value] of Object.entries(display ?? {})) {
     if (value === null) {
       delete environment[key];
     } else {
-      environment[key] = str(value);
+      environment[key] = value;
     }
   }
 };
@@ -400,16 +414,14 @@ export const attachError = (
     if (late) {
       return `not every prompt was allowed within ${Duration.format(ATTACH_LIMIT)}`;
     }
-    const parsed = Result.try(() => loads(done.stdout));
-    const reply = Result.isSuccess(parsed) ? parsed.success : null;
-    if (done.status === 0 && truthy(get(reply, "success"))) {
+    const reply = Option.getOrUndefined(decodeReply(done.stdout));
+    if (done.status === 0 && holds(reply?.success)) {
       return undefined;
     }
-    const error = get(reply, "error");
-    if (truthy(error)) {
-      return str(error);
+    if (holds(reply?.error)) {
+      return plainly(reply?.error);
     }
-    const output = tail(strip(done.stdout + done.stderr), 300);
+    const output = (done.stdout + done.stderr).trim().slice(-300);
     return output === "" ? `exit status ${String(done.status)}` : output;
   });
 
@@ -464,30 +476,23 @@ export const approveCommand = (
 // PID, or another session's daemon, from being stopped.
 export const daemonPid = (name: string, runtime: string, proc: string) => {
   try {
-    const pid = parseInt(
-      fs.readFileSync(path.join(runtime, `${name}.pid`), "utf8"),
-    );
-    if (pid === undefined) {
+    const pid = fs
+      .readFileSync(path.join(runtime, `${name}.pid`), "utf8")
+      .trim();
+    if (!/^\d+$/.test(pid)) {
       return undefined;
     }
     // macOS has no /proc, and its ps prints the environment after the command.
     const environment = fs.existsSync(proc)
       ? fs
-          .readFileSync(path.join(proc, pid.value.toString(), "environ"))
+          .readFileSync(path.join(proc, pid, "environ"))
           .toString("latin1")
           .split("\0")
-      : Bun.spawnSync([
-          "/bin/ps",
-          "eww",
-          "-o",
-          "command=",
-          "-p",
-          pid.value.toString(),
-        ])
+      : Bun.spawnSync(["/bin/ps", "eww", "-o", "command=", "-p", pid])
           .stdout.toString()
           .split(/\s/);
     return environment.includes(`AGENT_BROWSER_SESSION=${name}`)
-      ? Number(pid.value)
+      ? Number(pid)
       : undefined;
   } catch {
     return undefined;
@@ -658,26 +663,22 @@ const asking = (
       onNone: () => "",
       onSome: ({ stdout }) => new TextDecoder().decode(stdout),
     });
-    const reply = Result.getOrElse(
-      Result.try(() => loads(output)),
-      () => null,
-    );
-    if (!truthy(get(reply, "success"))) {
-      const error = get(reply, "error");
+    const reply = Option.getOrUndefined(decodeReply(output));
+    if (!holds(reply?.success)) {
       return yield* new DebuggingError({
-        message: `agent-browser ${command[0] ?? ""}: ${truthy(error) ? str(error) : "no answer"}`,
+        message: `agent-browser ${command[0] ?? ""}: ${holds(reply?.error) ? plainly(reply?.error) : "no answer"}`,
       });
     }
-    return get(reply, "data");
+    return reply?.data ?? null;
   });
 
 // Opens the inspect page in a tab of NAME's and runs PRESS there, which closes the tab once the page has loaded.
 const pressThrough = Effect.fnUntraced(function* (
   ask: ReturnType<typeof asking>,
 ) {
-  const tab = str(get(yield* ask("tab", "new", INSPECT_PAGE), "tabId"));
+  const tab = field(yield* ask("tab", "new", INSPECT_PAGE), "tabId");
   for (let left = 20; ; left -= 1) {
-    const answer = str(get(yield* ask("eval", PRESS), "result"));
+    const answer = field(yield* ask("eval", PRESS), "result");
     if (answer !== "loading") {
       return answer;
     }
@@ -698,7 +699,7 @@ const attachedTo = (
   Effect.gen(function* () {
     const { home, environment, platform } = machine;
     const ask = asking(name, flags, environment);
-    const url = str(get(yield* ask("get", "cdp-url"), "cdpUrl"));
+    const url = field(yield* ask("get", "cdp-url"), "cdpUrl");
     for (const { folder } of knownProfiles(home, environment, platform)) {
       const at = yield* address(folder);
       if (at !== undefined && endpoint(at) === url) {
@@ -836,41 +837,15 @@ export const close = (
       : status;
   });
 
-// Python's == on the values json.loads gives: dicts whatever their order, and 1 == 1.0 == True.
-const same = (a: PyValue, b: PyValue): boolean => {
-  const numeric = (value: PyValue) =>
-    value instanceof PyInt
-      ? Number(value.value)
-      : typeof value === "boolean"
-        ? Number(value)
-        : value;
-  if (isDict(a) || isDict(b)) {
-    return (
-      isDict(a) &&
-      isDict(b) &&
-      a.size === b.size &&
-      [...a].every(
-        ([key, value]) => b.has(key) && same(value, b.get(key) ?? null),
-      )
-    );
-  }
-  if (isList(a) || isList(b)) {
-    return (
-      isList(a) &&
-      isList(b) &&
-      a.length === b.length &&
-      a.every((value, index) => same(value, b[index] ?? null))
-    );
-  }
-  return numeric(a) === numeric(b);
-};
-
 const readSaved = (file: string) =>
   Result.mapError(
-    Result.try(() => loads(fs.readFileSync(file, "utf8"))),
+    Result.flatMap(
+      Result.try(() => fs.readFileSync(file, "utf8")),
+      decodeSaved,
+    ),
     (error) =>
       exit(
-        `ab_session: ${file} is not JSON: ${error instanceof Error ? error.message : String(error)}`,
+        `ab_session: ${file} holds no list of flags: ${(error instanceof Error ? error.message : String(error)).replaceAll("\n", " ")}`,
       ),
   );
 
@@ -891,13 +866,13 @@ const program = (args: ReadonlyArray<string>, machine: Host, using: Closing) =>
       const cut = nameArgument.indexOf("=");
       let wanted: number | undefined;
       if (cut !== -1) {
-        const parsed = parseInt(nameArgument.slice(cut + 1));
-        if (parsed === undefined) {
+        const given = nameArgument.slice(cut + 1);
+        if (!/^\d+$/.test(given)) {
           return yield* exit(
-            `ab_session: invalid literal for int() with base 10: ${repr(nameArgument.slice(cut + 1))}`,
+            `ab_session: --approve needs a process ID, not ${jsonText(given)}`,
           );
         }
-        wanted = Number(parsed.value);
+        wanted = Number(given);
       }
       const file = yield* Effect.fromResult(stateFile(machine.home, session));
       const { profile, pid } = yield* toApprove(machine, wanted);
@@ -965,29 +940,26 @@ const program = (args: ReadonlyArray<string>, machine: Host, using: Closing) =>
       const given = rest.slice(0, cut);
       const command = rest.slice(cut + 1);
       const flags = attach ? given : withAccessibility(given, machine.platform);
-      const record = new Map<string, PyValue>([
-        ["flags", [...flags]],
-        ["display", display(environment)],
-      ]);
+      const record = {
+        flags,
+        display: {
+          DISPLAY: environment["DISPLAY"] ?? null,
+          WAYLAND_DISPLAY: environment["WAYLAND_DISPLAY"] ?? null,
+        },
+      };
       const save = (browser?: string | null) => {
         fs.mkdirSync(stateDir(machine.home), { recursive: true });
         fs.writeFileSync(
           file,
-          dumps(
-            browser === undefined
-              ? record
-              : new Map([...record, ["browser", browser]]),
-          ),
+          jsonText(browser === undefined ? record : { ...record, browser }),
         );
       };
       if (fs.existsSync(file)) {
         const saved = yield* Effect.fromResult(readSaved(file));
-        const kept = isDict(saved)
-          ? new Map([...saved].filter(([key]) => key !== "browser"))
-          : saved;
-        if (!same(kept, record)) {
+        const { browser: _, ...kept } = saved;
+        if (!Equal.equals(kept, record)) {
           return yield* exit(
-            `ab_session: ${name} already runs with ${repr(saved)}; close it first`,
+            `ab_session: ${name} already runs with ${jsonText(saved)}; close it first`,
           );
         }
       } else if (!attach) {
@@ -1034,15 +1006,8 @@ const program = (args: ReadonlyArray<string>, machine: Host, using: Closing) =>
       );
     }
     const saved = yield* Effect.fromResult(readSaved(file));
-    const savedFlags = get(saved, "flags");
-    if (!isList(savedFlags)) {
-      return yield* exit(`ab_session: ${file} holds no list of flags`);
-    }
-    const flags = savedFlags.map((flag) => str(flag));
-    useDisplay(
-      environment,
-      isDict(saved) ? (saved.get("display") ?? null) : null,
-    );
+    const { flags, browser } = saved;
+    useDisplay(environment, saved);
     if (verb === "run") {
       if (rest.length === 0) {
         return yield* exit("ab_session: run needs a COMMAND");
@@ -1052,7 +1017,6 @@ const program = (args: ReadonlyArray<string>, machine: Host, using: Closing) =>
         environment,
       );
     }
-    const browser = isDict(saved) ? saved.get("browser") : undefined;
     return yield* close(
       name,
       flags,

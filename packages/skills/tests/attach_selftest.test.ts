@@ -45,13 +45,32 @@ test("it runs on Linux only", async () => {
   });
 });
 
-test("a count that is no number exits 2 with argparse's lines", async () => {
-  const done = await selftest(["--cycles", "two"], {});
-  expect(done.status).toBe(2);
-  expect(done.err).toEndWith(
-    "attach_selftest.mjs: error: argument --cycles: invalid int value: 'two'\n",
-  );
+test("a count that is no number and an argument it has no use for exit 2 with the usage", async () => {
+  for (const [argv, message] of [
+    [["--cycles", "two"], 'argument --cycles: invalid int value: "two"'],
+    [["3"], "unrecognized arguments: 3"],
+  ] as const) {
+    const done = await selftest(argv, {});
+    expect(done.status).toBe(2);
+    expect(done.err).toEndWith(`attach_selftest.mjs: error: ${message}\n`);
+  }
 });
+
+linux(
+  "an agent-browser configuration that names no path stops before Chrome starts",
+  async () => {
+    write(
+      path.join(root, ".agent-browser/config.json"),
+      '{"executablePath":7}',
+      0o644,
+    );
+    expect(await selftest([], { HOME: root, PATH: root })).toEqual({
+      status: 1,
+      out: "",
+      err: "attach_selftest: no installed Google Chrome found\n",
+    });
+  },
+);
 
 test("--wayland without a Wayland display stops before it starts Chrome", async () => {
   expect(await selftest(["--wayland"], { HOME: root })).toEqual({

@@ -429,7 +429,7 @@ describe.skipIf(process.platform === "win32")("approve_attach on a bus", () => {
     }
   }, 30_000);
 
-  test("wrong arguments exit 2 with argparse's lines", async () => {
+  test("wrong arguments exit 2 with the usage", async () => {
     const done = Bun.spawnSync([process.execPath, "--no-env-file", SCRIPT], {
       stdout: "pipe",
       stderr: "pipe",
