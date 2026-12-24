@@ -73,7 +73,7 @@ function Test-Measure($name, $before, [switch]$AllowRunning, $empty = 0, $fails 
     Add-Member -PassThru ScriptMethod SaveAs { throw 'the PDF failed' }
   $decks = New-Object psobject | Add-Member -PassThru ScriptProperty Count { $world.decks } |
     Add-Member -PassThru ScriptMethod Open { if ($fails -eq 'open') { throw 'the open failed' }; $world.decks++; $opened }
-  $app = [pscustomobject]@{ HWND = 4242; Version = '16.0'; Build = '1'; Presentations = $decks } |
+  $app = [pscustomobject]@{ HWND = $(if ($before) { 7 } else { 4242 }); Version = '16.0'; Build = '1'; Presentations = $decks } |
     Add-Member -PassThru ScriptMethod Quit { $world.quit++; Remove-Stand 4242 }
   function New-Object {
     param($TypeName, $ArgumentList, $ComObject)

@@ -141,6 +141,9 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
   test("a job that finds PowerPoint open stops, or records no process and never quits it", () => {
     expect(cases["open-before"]).toMatchObject({ exit: 3, started: 0 });
     expect(errors).toContain("PowerPoint is already running");
+    expect(cases["open-before-and-allowed"]).not.toHaveProperty(
+      "record.powerpoint",
+    );
     expect(cases["open-before-and-allowed"]).toMatchObject({
       record: { before: 1 },
       closed: 1,
