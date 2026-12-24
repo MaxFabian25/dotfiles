@@ -24,8 +24,8 @@ times runs \`ab_session.mjs attach --approve\` and \`close\` and reads the setti
 and checks that the first close leaves the setting on and the second switches it off, that two closes at once switch
 it off, and that an attach whose prompt gets a Cancel exits 6. The user's own Chrome and profile are never touched,
 but a Chrome window opens on their desktop for the run. --new-tab starts Chrome on its New Tab page, which
-agent-browser's tab list leaves out. --wayland starts Chrome as a native Wayland window instead of through X11. It stops that Chrome and removes the folder, and exits 0 when every step went
-as expected.`;
+agent-browser's tab list leaves out. --wayland starts Chrome as a native Wayland window instead of through X11. It
+stops that Chrome and removes the folder, and exits 0 when every step went as expected.`;
 
 const USAGE = `usage: attach_selftest.mjs [-h] [--cycles CYCLES] [--new-tab]
                            [--wayland] [--scripts SCRIPTS]
