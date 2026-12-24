@@ -29,6 +29,7 @@ namespace PptCom {
     public static object Attach() {
       if (Refusals-- > 0) { throw new COMException("refused", Code); }
       int busy = BusyMs; BusyMs = 0; Thread.Sleep(busy);
+      if (busy > 1000) { throw new COMException("answers after its case is over"); }
       if (WindowAfterMs > 0) { Window = 77; }
       return new App();
     }
@@ -42,7 +43,7 @@ function New-Stand($id, $name, $second, $window = 0) {
 }
 # The job's PowerPoint, which shows a window once the stand-in for its COM object says so.
 function New-Own { New-Stand 4242 'POWERPNT' 5 | Add-Member -Force -PassThru ScriptProperty MainWindowHandle { [PptCom.Win]::Window } }
-$self = New-Stand $PID 'powershell' 0
+$self = New-Stand $PID 'powershell' 0 | Add-Member -Force -PassThru ScriptMethod WaitForExit { $false }
 
 function Get-Process {
   param($Name, $Id, $ErrorAction)
