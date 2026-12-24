@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
+import {
+  NULL_DEVICE,
+  makeTempDir,
+  removeTempDir,
+} from "@dotfiles/platform/testing";
 import { Effect } from "effect";
 import { runSkillTriggersCli } from "../src/index.ts";
 import { checkResultsPlace, writeResults } from "../src/results-file.ts";
@@ -38,6 +42,22 @@ const ROW = {
   end: "result",
   triggered: false,
 };
+
+const TOOL = [
+  process.execPath,
+  "--no-env-file",
+  `--config=${NULL_DEVICE}`,
+  path.resolve(import.meta.dir, "../src/skill-triggers.ts"),
+  "--rerun-cut-off",
+];
+const SUMMARY =
+  "model: m\nprose: should-trigger 0/1, 0 cut off; near-miss false triggers 0/0, 0 cut off\n";
+
+function saveRow(dir: string, row: object = ROW): string {
+  const earlier = path.join(dir, "earlier.json");
+  fs.writeFileSync(earlier, JSON.stringify([row]));
+  return earlier;
+}
 
 describe("an existing results file", () => {
   testAsUser(
@@ -108,8 +128,6 @@ describe("an existing results file", () => {
 });
 
 describe("a file that a shell is appending to", () => {
-  const summary =
-    "model: m\nprose: should-trigger 0/1, 0 cut off; near-miss false triggers 0/0, 0 cut off\n";
   for (const [place, descriptor] of [
     ["/dev/stdout", 1],
     ["/dev/stderr", 2],
@@ -118,9 +136,8 @@ describe("a file that a shell is appending to", () => {
     testPosix(
       `keeps its text and later output when the results go to ${place}`,
       withDir((dir) => {
-        const earlier = path.join(dir, "earlier.json");
+        const earlier = saveRow(dir);
         const log = path.join(dir, "log");
-        fs.writeFileSync(earlier, JSON.stringify([ROW]));
         fs.writeFileSync(log, "before\n");
         const run = Bun.spawnSync(
           [
@@ -129,20 +146,16 @@ describe("a file that a shell is appending to", () => {
             `log=$1; shift; { "$@"; echo after >&${String(descriptor)}; } ${String(descriptor)}>> "$log"`,
             "sh",
             log,
-            process.execPath,
-            "--no-env-file",
-            `--config=${os.devNull}`,
-            path.resolve(import.meta.dir, "../src/skill-triggers.ts"),
-            "--rerun-cut-off",
+            ...TOOL,
             earlier,
             place,
           ],
           { env: { HOME: dir, PATH: process.env["PATH"] } },
         );
         expect(run.stderr.toString()).toBe("");
-        expect(run.stdout.toString()).toBe(descriptor === 1 ? "" : summary);
+        expect(run.stdout.toString()).toBe(descriptor === 1 ? "" : SUMMARY);
         expect(fs.readFileSync(log, "utf-8")).toBe(
-          `before\n${JSON.stringify([ROW], null, 1)}${descriptor === 1 ? summary : ""}after\n`,
+          `before\n${JSON.stringify([ROW], null, 1)}${descriptor === 1 ? SUMMARY : ""}after\n`,
         );
       }),
     );
@@ -186,37 +199,89 @@ describe("a place that can't take the results is refused beforehand", () => {
     }),
   );
 
-  const unshare = ["unshare", "--user", "--map-root-user", "--mount"];
-  const canMount =
-    process.platform === "linux" &&
-    Bun.which("unshare") !== null &&
-    Bun.spawnSync([...unshare, "true"]).exitCode === 0;
-  test.skipIf(!canMount)(
-    "a file that is a mount point",
+  test(
+    "a name that is empty or that of a folder",
     withDir((dir) => {
-      const out = path.join(dir, "mounted file.json");
-      const source = path.join(dir, "source.json");
-      fs.writeFileSync(out, "old");
-      fs.writeFileSync(source, "source");
+      const parent = `${dir}${path.sep}`;
+      for (const out of ["", ".", "..", parent, `${parent}results/`]) {
+        refuses(dir, out, "the name is empty or that of a folder");
+      }
+    }),
+  );
+
+  testPosix(
+    "a descriptor that isn't open",
+    withDir((dir) => {
+      refuses(dir, "/dev/fd/987", "EBADF");
+    }),
+  );
+
+  testPosix(
+    "the file that standard output already goes to",
+    withDir((dir) => {
+      const log = path.join(dir, "log");
       const run = Bun.spawnSync([
-        ...unshare,
         "sh",
         "-c",
-        'mount --bind "$1" "$2" && shift 2 && exec "$@"',
+        'log=$1; shift; "$@" >> "$log"',
         "sh",
-        source,
-        out,
-        process.execPath,
-        "--no-env-file",
-        "-e",
-        `require(${JSON.stringify(path.resolve(import.meta.dir, "../src/results-file.ts"))}).checkResultsPlace(process.argv.at(-1))`,
-        out,
+        log,
+        ...TOOL,
+        saveRow(dir),
+        log,
       ]);
       expect(run.exitCode).toBe(1);
-      expect(run.stderr.toString()).toContain("it is a mount point");
+      expect(run.stderr.toString()).toContain("Name /dev/stdout");
+      expect(fs.readFileSync(log, "utf-8")).toBe("");
+    }),
+  );
+
+  // Only an administrator can make a file that belongs to someone else, and GitHub's runners are one without a password.
+  test.skipIf(IS_WINDOWS || process.env["GITHUB_ACTIONS"] !== "true")(
+    "a file of another user",
+    withDir((dir) => {
+      const out = path.join(dir, "out.json");
+      fs.writeFileSync(out, "old");
+      fs.chmodSync(out, 0o666);
+      expect(Bun.spawnSync(["sudo", "-n", "chown", "0:0", out]).exitCode).toBe(
+        0,
+      );
+      refuses(dir, out, "it belongs to user 0 and group 0");
+      expect(fs.readFileSync(out, "utf-8")).toBe("old");
     }),
   );
 });
+
+testPosix(
+  "/dev/stdout never adds to the results that the runs come from",
+  withDir((dir) => {
+    const earlier = saveRow(dir);
+    const run = Bun.spawnSync([
+      "sh",
+      "-c",
+      'log=$1; shift; "$@" >> "$log"',
+      "sh",
+      earlier,
+      ...TOOL,
+      earlier,
+      "/dev/stdout",
+    ]);
+    expect(run.exitCode).toBe(2);
+    expect(fs.readFileSync(earlier, "utf-8")).toBe(JSON.stringify([ROW]));
+  }),
+);
+
+test(
+  "results to /dev/stdout reach a pipe whole, before the summary",
+  withDir((dir) => {
+    const row = { ...ROW, query: "q".repeat(300_000) };
+    const run = Bun.spawnSync([...TOOL, saveRow(dir, row), "/dev/stdout"]);
+    expect(run.stderr.toString()).toBe("");
+    expect(run.stdout.toString()).toBe(
+      JSON.stringify([row], null, 1) + SUMMARY,
+    );
+  }),
+);
 
 test(
   "the check leaves a usable place as it was",
@@ -226,6 +291,7 @@ test(
     checkResultsPlace(old);
     checkResultsPlace(path.join(dir, "new.json"));
     checkResultsPlace(os.devNull);
+    writeResults(os.devNull, "new");
     expect(fs.readdirSync(dir)).toEqual(["old.json"]);
     expect(fs.readFileSync(old, "utf-8")).toBe("old");
   }),

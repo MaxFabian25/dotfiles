@@ -9,7 +9,11 @@ import {
   TriggerQueryListSchema,
   TriggerQuerySchema,
 } from "./codex-triggers.ts";
-import { checkResultsPlace, writeResults } from "./results-file.ts";
+import {
+  checkResultsPlace,
+  namedDescriptor,
+  writeResults,
+} from "./results-file.ts";
 import type { CliIo } from "./stream-lines.ts";
 import {
   childLines,
@@ -661,7 +665,12 @@ export const runSkillTriggersCli = Effect.fn("runSkillTriggersCli")(function* (
     io.stderr(`${parsed.error}\n`);
     return 2;
   }
-  if (sameFile(parsed.queriesPath, parsed.outPath)) {
+  if (
+    sameFile(
+      parsed.queriesPath,
+      namedDescriptor(parsed.outPath) ?? parsed.outPath,
+    )
+  ) {
     io.stderr(
       `${parsed.outPath} is the same file as ${parsed.queriesPath}, so the results would replace it. Name another file for the results.\n`,
     );
