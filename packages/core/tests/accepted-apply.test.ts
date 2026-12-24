@@ -443,6 +443,36 @@ test.each([
     ],
     after: ["[env._.path]", "mine = 1", "", "[env]", 'BASH_ENV = "x"', ""],
   },
+  {
+    order: "at the end, with a comment under it",
+    before: [
+      "[env]",
+      'BASH_ENV = "x"',
+      "",
+      "[env._.path]",
+      'path = ["npm"]',
+      "tools = true",
+      "# About the block.",
+      "",
+    ],
+    after: ["[env]", 'BASH_ENV = "x"', "", ""],
+  },
+  {
+    order: "beside a block of the machine's own",
+    before: [
+      "[env._.path]",
+      'path = ["npm"]',
+      "tools = true",
+      "",
+      "[env._.mine]",
+      "kept = 1",
+      "",
+      "[env]",
+      'BASH_ENV = "x"',
+      "",
+    ],
+    after: ["[env._.mine]", "kept = 1", "", "[env]", 'BASH_ENV = "x"', ""],
+  },
 ])(
   "a settings block that a release drops leaves the mise file with its header, $order",
   async ({ before, after }) => {
