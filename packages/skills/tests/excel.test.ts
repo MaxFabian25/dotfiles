@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
-import { Effect, FileSystem, Layer, Predicate } from "effect";
+import { Effect, Fiber, FileSystem, Layer, Predicate } from "effect";
+import { TestClock } from "effect/testing";
 import {
   leftLogs,
   main,
@@ -12,7 +13,7 @@ import {
   value,
 } from "../src/excel-com-wsl/excel-cli.ts";
 import { recordingStdio } from "../src/lib/cli.ts";
-import { fakeWindows, WIN_TEMP } from "./office-fake-windows.ts";
+import { fakeWindows, undeletable, WIN_TEMP } from "./office-fake-windows.ts";
 import type { Behaviour, Outcome } from "./office-fake-windows.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
@@ -548,11 +549,54 @@ test("a file that can't be written ends the run with one sentence and exit 1, an
     expect(done.status).toBe(1);
     expect(done.out).toBe("");
     expect(done.err).toStartWith("excel.mjs: ");
+    expect(done.err).toContain("ENOENT: no such file or directory");
     expect(done.err).toContain(missing);
     expect(done.err.split("\n")).toHaveLength(2);
     expect(fs.readdirSync(done.temp)).toEqual([]);
     fake?.cleanup();
   }
+});
+
+test("a powershell.exe that can't start ends the run with one sentence and exit 1, and leaves no job folder", async () => {
+  // At the first question, and when the job starts.
+  for (const [argument, calls] of [
+    ["-Command", 1],
+    ["-File", 3],
+  ] as const) {
+    const done = await excel([book], {
+      missing: (cmd) => cmd.includes(argument),
+    });
+    expect([done.status, done.out]).toEqual([1, ""]);
+    expect(done.err).toBe(
+      "excel.mjs: powershell.exe could not start: it is not there\n",
+    );
+    expect(done.calls).toHaveLength(calls);
+    expect(fs.readdirSync(done.temp)).toEqual([]);
+    fake?.cleanup();
+  }
+});
+
+test("a job folder that can't be deleted is named, and the result is printed all the same", async () => {
+  fake = fakeWindows({ script: job({ "result.json": '{"ok":true}' }) });
+  const stdio = recordingStdio();
+  const status = await Effect.gen(function* () {
+    const running = yield* Effect.forkChild(main([book], HERE));
+    // The program tries again for ten seconds.
+    while (running.pollUnsafe() === undefined) {
+      yield* TestClock.adjust("500 millis");
+      yield* Effect.promise(() => Bun.sleep(1));
+    }
+    return yield* Fiber.join(running);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(stdio.layer, fake.layer, undeletable, TestClock.layer()),
+    ),
+    Effect.runPromise,
+  );
+  expect(stdio.text("err")).toBe(
+    `excel.mjs: could not delete the job folder ${path.join(fake.temp, jobName(fake.calls))}\n`,
+  );
+  expect([status, at(stdio.text("out"), "ok")]).toEqual([0, true]);
 });
 
 test("a process whose record has no time to compare with is not stopped", async () => {

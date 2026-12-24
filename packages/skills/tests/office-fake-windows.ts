@@ -3,8 +3,16 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Duration, Effect, Layer, Option } from "effect";
-import { Processes } from "../src/lib/processes.ts";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import {
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  PlatformError,
+} from "effect";
+import { Processes, StartError } from "../src/lib/processes.ts";
 import type { Request } from "../src/lib/processes.ts";
 
 export const WIN_TEMP = "C:\\Users\\u\\AppData\\Local\\Temp";
@@ -27,7 +35,20 @@ export interface Behaviour {
     cmd: ReadonlyArray<string>,
   ) => Outcome;
   readonly stop?: string; // what the stop of a process prints
+  readonly missing?: (cmd: ReadonlyArray<string>) => boolean; // whether this program can't start
 }
+
+// This machine's files, except that nothing can be deleted.
+export const undeletable = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.map(FileSystem.FileSystem, (files) => ({
+    ...files,
+    remove: () =>
+      Effect.fail(
+        PlatformError.badArgument({ module: "FileSystem", method: "remove" }),
+      ),
+  })),
+).pipe(Layer.provide(BunFileSystem.layer));
 
 export interface Call {
   readonly cmd: ReadonlyArray<string>;
@@ -76,13 +97,20 @@ export const fakeWindows = (behaviour: Behaviour = {}) => {
       stderr: `the fake has no answer for ${request.cmd.join(" ")}`,
     };
   };
+  // Notes the call, and dies as the real service does when the program can't start.
+  const begin = (request: Request) =>
+    Effect.suspend(() => {
+      calls.push({ cmd: request.cmd, cwd: request.cwd });
+      const program = request.cmd[0] ?? "";
+      return behaviour.missing?.(request.cmd) === true
+        ? Effect.die(new StartError({ program, message: "it is not there" }))
+        : Effect.succeed(answer(request));
+    });
   const layer = Layer.succeed(
     Processes,
     Processes.of({
       run: (request) =>
-        Effect.sync(() => {
-          calls.push({ cmd: request.cmd, cwd: request.cwd });
-          const outcome = answer(request);
+        Effect.map(begin(request), (outcome) => {
           return outcome.status === "hang"
             ? Option.none()
             : Option.some({
@@ -92,9 +120,7 @@ export const fakeWindows = (behaviour: Behaviour = {}) => {
               });
         }),
       start: (request) =>
-        Effect.sync(() => {
-          calls.push({ cmd: request.cmd, cwd: request.cwd });
-          const outcome = answer(request);
+        Effect.map(begin(request), (outcome) => {
           let alive = outcome.status === "hang";
           return {
             wait: (limit) =>

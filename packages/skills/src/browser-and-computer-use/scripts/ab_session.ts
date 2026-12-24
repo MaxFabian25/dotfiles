@@ -15,6 +15,7 @@ import { holds, plainly } from "../../lib/json.ts";
 import { failStart, findProgram, Processes } from "../../lib/processes.ts";
 import { onSignals, signalNumber } from "../../lib/signals.ts";
 import { startScript } from "../../lib/start.ts";
+import { systemWords } from "../../lib/system-words.ts";
 import {
   address,
   DebuggingError,
@@ -121,8 +122,8 @@ export class Exit extends Schema.TaggedError<
 const exit = (message: string) => new Exit({ message });
 
 // A file or folder that can't be used ends the script with that message.
-const orExit = Effect.mapError(({ message }: PlatformError.PlatformError) =>
-  exit(`ab_session: ${message}`),
+const orExit = Effect.mapError((error: PlatformError.PlatformError) =>
+  exit(`ab_session: ${systemWords(error)}`),
 );
 
 const exists = (file: string) =>
@@ -815,9 +816,9 @@ const readSaved = (file: string) =>
     files.readFileString(file),
   ).pipe(
     Effect.flatMap((text) => Effect.fromResult(decodeSaved(text))),
-    Effect.mapError(({ message }) =>
+    Effect.mapError((error) =>
       exit(
-        `ab_session: ${file} holds no list of flags: ${message.replaceAll("\n", " ")}`,
+        `ab_session: ${file} holds no list of flags: ${systemWords(error).replaceAll("\n", " ")}`,
       ),
     ),
   );

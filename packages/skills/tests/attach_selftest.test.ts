@@ -103,7 +103,7 @@ linux(
     write(path.join(root, ".local"), "a file", 0o644);
     const done = await selftest([], { HOME: root, PATH: bin });
     expect([done.status, done.out]).toEqual([1, ""]);
-    expect(done.err).toStartWith("attach_selftest: ");
+    expect(done.err).toStartWith("attach_selftest: ENOTDIR: not a directory, ");
     expect(done.err).toContain(path.join(root, ".local/state"));
     expect(done.err.split("\n")).toHaveLength(2);
   },

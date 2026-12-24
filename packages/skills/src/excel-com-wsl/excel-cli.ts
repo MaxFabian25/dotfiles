@@ -24,10 +24,16 @@ import {
 import { Stdio } from "../lib/cli.ts";
 import { jsonReader } from "../lib/json.ts";
 import { resolvePath } from "../lib/paths.ts";
-import { printedPath, Processes } from "../lib/processes.ts";
+import { failStart, Processes } from "../lib/processes.ts";
+import { systemWords } from "../lib/system-words.ts";
+import {
+  lastWords,
+  POWERSHELL,
+  ScriptExit,
+  windowsTemp,
+} from "../lib/windows.ts";
 
 export const PROG = "excel.mjs";
-const POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"];
 // A sheet name in single quotes at the start of a REF, with each apostrophe in it doubled. Excel allows = in one.
 const QUOTED_SHEET = /^'(?:[^']|'')+'!/;
 
@@ -118,12 +124,6 @@ export type JobResult = typeof JobResult.Type;
 const readResult = jsonReader(JobResult);
 const readLogs = jsonReader(Logs);
 
-// A stop the script makes with a message on stderr and exit status 1.
-export class ScriptExit extends Schema.TaggedError<
-  ScriptExit,
-  { readonly brand: unique symbol }
->()("ScriptExit", { message: Schema.String }) {}
-
 // A --set VALUE as JSON: a finite number, true, false, null, or the text itself.
 export const value = (text: string) => {
   const lowered = text.toLowerCase();
@@ -156,36 +156,6 @@ const text = (bytes: Uint8Array) =>
   new TextDecoder("utf-8", { ignoreBOM: true })
     .decode(bytes)
     .replace(/\r\n?/g, "\n");
-
-// The Windows user's temp folder, as a WSL path and as Windows gives it.
-export const windowsTemp = Effect.fn("windowsTemp")(function* (prog: string) {
-  const processes = yield* Processes;
-  const asked = [...POWERSHELL, "-Command", "[IO.Path]::GetTempPath()"];
-  const done = Option.getOrThrow(yield* processes.run({ cmd: asked }));
-  if (done.status !== 0) {
-    return yield* new ScriptExit({
-      message: `${prog}: ${asked.join(" ")} exited ${String(done.status)}: ${ending(done.stderr, "")}`,
-    });
-  }
-  const win = (yield* printedPath("powershell.exe", done.stdout)).replace(
-    /\\+$/,
-    "",
-  );
-  if (win === "") {
-    return yield* new ScriptExit({
-      message: `${prog}: Windows did not report a temp folder`,
-    });
-  }
-  const converted = Option.getOrThrow(
-    yield* processes.run({ cmd: ["wslpath", "-u", win] }),
-  );
-  if (converted.status !== 0) {
-    return yield* new ScriptExit({
-      message: `${prog}: wslpath -u ${win} exited ${String(converted.status)}: ${ending(converted.stderr, "")}`,
-    });
-  }
-  return { wsl: yield* printedPath("wslpath", converted.stdout), win };
-});
 
 // The process ID the job wrote, or none while the file is missing or still empty.
 export const recorded = Effect.fnUntraced(function* (pidFile: string) {
@@ -465,9 +435,9 @@ export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
     const { save } = job;
     yield* Effect.mapError(
       files.copyFile(path.join(work, "out.xlsx"), save),
-      ({ message }) =>
+      (error) =>
         new ScriptExit({
-          message: `${PROG}: could not write ${save}: ${message}`,
+          message: `${PROG}: could not write ${save}: ${systemWords(error)}`,
         }),
     );
     return { ...settle(result), saved: save, runner };
@@ -490,14 +460,6 @@ export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
   });
   return yield* body.pipe(Effect.ensuring(cleanup));
 });
-
-// Says why the program stops, and gives its exit status.
-const says = (message: string) =>
-  Effect.gen(function* () {
-    const stdio = yield* Stdio;
-    yield* stdio.err(`${message}\n`);
-    return 1;
-  });
 
 export const main = (argv: ReadonlyArray<string>, here: string) =>
   Effect.gen(function* () {
@@ -554,10 +516,7 @@ export const main = (argv: ReadonlyArray<string>, here: string) =>
     }
     return result.ok ? 0 : 1;
   }).pipe(
-    Effect.catchTags({
-      ScriptExit: ({ message }) => says(message),
-      UnreadablePath: ({ message }) => says(`${PROG}: ${message}`),
-      PlatformError: ({ message }) => says(`${PROG}: ${message}`),
-    }),
+    failStart,
+    Effect.catchTags(lastWords(PROG)),
     answering({ name: PROG, usage: USAGE, help: HELP }),
   );

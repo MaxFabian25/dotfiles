@@ -12,6 +12,7 @@ import { findProgram } from "../../lib/processes.ts";
 import { signalNumber } from "../../lib/signals.ts";
 import { startScript } from "../../lib/start.ts";
 import type { Environment } from "../../lib/start.ts";
+import { systemWords } from "../../lib/system-words.ts";
 
 export const DESCRIPTION = `Attach to a throwaway Chrome several times and print how many attaches worked and ended with remote debugging off. For Linux.
 
@@ -64,7 +65,7 @@ const IN_USE = 3;
 const REFUSED = 6; // ab_session.mjs attach, after a Cancel
 
 // The self-test gives up at the first file or program that fails, with that message.
-const inWords = Effect.mapError((error: Error) => error.message);
+const inWords = Effect.mapError(systemWords);
 
 interface Ran {
   // The exit status, negative for a signal as Python gave it, or none when the run passed its limit.

@@ -222,6 +222,39 @@ describe("a session", () => {
   });
 
   unix(
+    "a second start with the same flags goes on, whichever browser the session joined",
+    () => {
+      const bin = tool("bin", 'echo "$*"');
+      const environment = {
+        ...process.env,
+        HOME: root,
+        DISPLAY: ":9",
+        WAYLAND_DISPLAY: "wayland-9",
+        PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      };
+      const folder = path.join(root, ".local/state/agent-browser-sessions");
+      fs.mkdirSync(folder, { recursive: true });
+      for (const browser of [null, "/home/u/.config/google-chrome"]) {
+        fs.writeFileSync(
+          path.join(folder, "mine.json"),
+          JSON.stringify({
+            flags: ["--pin-tab"],
+            display: { DISPLAY: ":9", WAYLAND_DISPLAY: "wayland-9" },
+            browser,
+          }),
+        );
+        expect(
+          session(environment, "start", "mine", "--pin-tab", "--", "get"),
+        ).toEqual({
+          status: 0,
+          stdout: "--session mine --pin-tab get\n",
+          stderr: "",
+        });
+      }
+    },
+  );
+
+  unix(
     "a session that an earlier version saved goes on, and saved flags of another shape end in one sentence",
     () => {
       const bin = tool("bin", 'echo "$* on ${DISPLAY-unset}"');
@@ -246,6 +279,13 @@ describe("a session", () => {
       expect(session(environment, "run", "old", "get", "url").stdout).toBe(
         "--session old --profile /tmp/Ø get url on :7\n",
       );
+      const unreadable = path.join(folder, "folder.json");
+      fs.mkdirSync(unreadable);
+      expect(session(environment, "run", "folder", "get", "url")).toEqual({
+        status: 1,
+        stdout: "",
+        stderr: `ab_session: ${unreadable} holds no list of flags: EISDIR: illegal operation on a directory, read (${unreadable})\n`,
+      });
       for (const text of ["[]", '{"flags": "--headed"}', '{"flags": [']) {
         const file = save("odd", text);
         const done = session(environment, "run", "odd", "get", "url");
@@ -736,7 +776,7 @@ describe("a session", () => {
       };
       const local = path.join(root, ".local");
       fs.writeFileSync(local, "a file");
-      expect(start()).toStartWith("ab_session: ");
+      expect(start()).toStartWith("ab_session: ENOTDIR: not a directory, ");
       fs.rmSync(local);
       fs.writeFileSync(path.join(bin, "agent-browser"), "#!/no-such-shell\n");
       expect(start()).toStartWith("ab_session: cannot run agent-browser: ");

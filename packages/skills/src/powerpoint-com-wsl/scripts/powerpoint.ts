@@ -21,12 +21,18 @@ import {
 import { Stdio } from "../../lib/cli.ts";
 import { jsonReader } from "../../lib/json.ts";
 import { resolvePath } from "../../lib/paths.ts";
-import { printedPath, Processes } from "../../lib/processes.ts";
+import { failStart, Processes } from "../../lib/processes.ts";
 import type { Running } from "../../lib/processes.ts";
 import { startScript } from "../../lib/start.ts";
+import { systemWords } from "../../lib/system-words.ts";
+import {
+  lastWords,
+  POWERSHELL,
+  ScriptExit,
+  windowsTemp,
+} from "../../lib/windows.ts";
 
 export const PROG = "powerpoint.mjs";
-const POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"];
 const USAGE = `usage: ${PROG} [-h] [--json JSON] [--pdf PDF] [--allow-running]
                       [--job-timeout JOB_TIMEOUT]
                       deck
@@ -81,46 +87,8 @@ const Deck = Schema.StructWithRest(
 
 const readDeck = jsonReader(Deck);
 
-// A stop with a message on stderr and an exit status.
-export class ScriptExit extends Schema.TaggedError<
-  ScriptExit,
-  { readonly brand: unique symbol }
->()("ScriptExit", { message: Schema.String, status: Schema.Int }) {}
-
 // What a program printed, for a message, whatever its bytes are.
 const printed = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
-
-const windowsTemp = Effect.gen(function* () {
-  const processes = yield* Processes;
-  const asked = [...POWERSHELL, "-Command", "[IO.Path]::GetTempPath()"];
-  const done = Option.getOrThrow(yield* processes.run({ cmd: asked }));
-  if (done.status !== 0) {
-    return yield* new ScriptExit({
-      message: `${PROG}: ${asked.join(" ")} exited ${String(done.status)}: ${printed(done.stderr).slice(-800)}`,
-      status: 1,
-    });
-  }
-  const win = (yield* printedPath("powershell.exe", done.stdout)).replace(
-    /\\+$/,
-    "",
-  );
-  if (win === "") {
-    return yield* new ScriptExit({
-      message: `${PROG}: Windows did not report a temp folder`,
-      status: 1,
-    });
-  }
-  const converted = Option.getOrThrow(
-    yield* processes.run({ cmd: ["wslpath", "-u", win] }),
-  );
-  if (converted.status !== 0) {
-    return yield* new ScriptExit({
-      message: `${PROG}: wslpath -u ${win} exited ${String(converted.status)}: ${printed(converted.stderr).slice(-800)}`,
-      status: 1,
-    });
-  }
-  return { wsl: yield* printedPath("wslpath", converted.stdout), win };
-});
 
 // What measure.ps1 recorded in powerpoint.json: how many PowerPoints it found running, null where Windows gave no
 // count, its own PowerShell, and the PowerPoint it started, or the reason why it can't tell which one that is.
@@ -260,7 +228,7 @@ export const measure = Effect.fn("measure")(function* (
   const processes = yield* Processes;
   const files = yield* FileSystem.FileSystem;
   const stdio = yield* Stdio;
-  const temp = yield* windowsTemp;
+  const temp = yield* windowsTemp(PROG);
   const job = `pptcom-${crypto.randomBytes(4).toString("hex")}`;
   const work = path.join(temp.wsl, job);
   const workWin = `${temp.win}\\${job}`;
@@ -291,7 +259,6 @@ export const measure = Effect.fn("measure")(function* (
       yield* driver.kill;
       return yield* new ScriptExit({
         message: `${PROG}: PowerPoint did not finish measuring ${deck} within ${String(jobTimeout)} s. ${said}`,
-        status: 1,
       });
     }
     const err = printed(yield* driver.stderr);
@@ -303,16 +270,14 @@ export const measure = Effect.fn("measure")(function* (
       const why = err === "" ? "PowerShell printed no error" : err.slice(-800);
       return yield* new ScriptExit({
         message: `${PROG}: PowerPoint could not measure ${deck}: ${why}\n${(yield* endPowerPoint(work, workWin)).said}`,
-        status: 1,
       });
     }
     if (pdf !== undefined) {
       yield* Effect.mapError(
         files.copyFile(path.join(work, "deck.pdf"), pdf),
-        ({ message }) =>
+        (error) =>
           new ScriptExit({
-            message: `${PROG}: could not write ${pdf}: ${message}`,
-            status: 1,
+            message: `${PROG}: could not write ${pdf}: ${systemWords(error)}`,
           }),
       );
     }
@@ -327,7 +292,6 @@ export const measure = Effect.fn("measure")(function* (
       (error) =>
         new ScriptExit({
           message: `${PROG}: deck.json holds no measurements: ${error.message.replaceAll("\n", " ")}`,
-          status: 1,
         }),
     );
   });
@@ -349,11 +313,6 @@ const splits = ({ pages }: typeof Deck.Type) =>
       ...rows.flatMap(({ cells }) => cells),
     ])
     .reduce((total, found) => total + (found.splits?.length ?? 0), 0);
-
-const says = (message: string, status: number) =>
-  Effect.flatMap(Stdio, (stdio) => stdio.err(`${message}\n`)).pipe(
-    Effect.as(status),
-  );
 
 export const main = (argv: ReadonlyArray<string>, here: string) =>
   Effect.gen(function* () {
@@ -377,11 +336,8 @@ export const main = (argv: ReadonlyArray<string>, here: string) =>
     );
     return 0;
   }).pipe(
-    Effect.catchTags({
-      ScriptExit: ({ message, status }) => says(message, status),
-      UnreadablePath: ({ message }) => says(`${PROG}: ${message}`, 1),
-      PlatformError: ({ message }) => says(`${PROG}: ${message}`, 1),
-    }),
+    failStart,
+    Effect.catchTags(lastWords(PROG)),
     answering({ name: PROG, usage: USAGE, help: HELP }),
   );
 

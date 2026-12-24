@@ -75,41 +75,43 @@ const BUSCTL = [
 ] as const;
 
 // Runs busctl to its end, for 30 seconds at most.
-export const askBusctl = Effect.fnUntraced(
-  function* (command: ReadonlyArray<string>, environment: Environment) {
-    const program = command[0] ?? "";
-    const found = yield* findProgram(program, environment);
-    if (found === undefined) {
-      return yield* new KeyringError({
-        message: `[Errno 2] No such file or directory: ${jsonText(program)}`,
-      });
-    }
-    const processes = yield* Processes;
-    const done = yield* failStart(
+export const askBusctl = Effect.fnUntraced(function* (
+  command: ReadonlyArray<string>,
+  environment: Environment,
+) {
+  const unanswered = (error: string): Asked => ({ kind: "failed", error });
+  const program = command[0] ?? "";
+  const found = yield* findProgram(program, environment);
+  if (found === undefined) {
+    return unanswered(
+      `[Errno 2] No such file or directory: ${jsonText(program)}`,
+    );
+  }
+  const processes = yield* Processes;
+  const ran = yield* Effect.result(
+    failStart(
       processes.run(
         { cmd: [found, ...command.slice(1)], env: environment, stdin: "" },
         BUSCTL_LIMIT,
       ),
+    ),
+  );
+  if (Result.isFailure(ran)) {
+    return unanswered(ran.failure.message);
+  }
+  if (Option.isNone(ran.success)) {
+    return unanswered(
+      `Command ${jsonText(command)} timed out after 30 seconds`,
     );
-    if (Option.isNone(done)) {
-      return yield* new KeyringError({
-        message: `Command ${jsonText(command)} timed out after 30 seconds`,
-      });
-    }
-    const text = new TextDecoder();
-    return {
-      kind: "answered",
-      stdout: text.decode(done.value.stdout),
-      stderr: text.decode(done.value.stderr),
-    } satisfies Asked;
-  },
-  Effect.catchTags({
-    KeyringError: ({ message }) =>
-      Effect.succeed({ kind: "failed", error: message } satisfies Asked),
-    StartError: ({ message }) =>
-      Effect.succeed({ kind: "failed", error: message } satisfies Asked),
-  }),
-);
+  }
+  const { stdout, stderr } = ran.success.value;
+  const text = new TextDecoder();
+  return {
+    kind: "answered",
+    stdout: text.decode(stdout),
+    stderr: text.decode(stderr),
+  } satisfies Asked;
+});
 
 // "" when the default keyring is unlocked, else why Chrome must not start on the user's profile and the fix.
 export const refusal = (asked: Asked) => {

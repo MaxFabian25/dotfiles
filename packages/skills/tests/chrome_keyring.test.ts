@@ -144,7 +144,7 @@ describe("check", () => {
     const done = await run(main(["check"], environment));
     expect(done.result).toBe(1);
     expect(done.err).toStartWith(
-      "chrome_keyring: could not ask the keyring whether it is locked (",
+      "chrome_keyring: could not ask the keyring whether it is locked (ENOENT: no such file or directory",
     );
   });
 
