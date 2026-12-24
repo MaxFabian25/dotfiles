@@ -198,9 +198,9 @@ The default is check-only, with the [exit codes](#exit-codes) listed above. When
 installed and recorded, such as the rules or `~/.config/pstack/models.md`, an apply saves and verifies a copy. It prints
 `Hand edit backed up before the release replaces it:` with the backup path and installs the release.
 An edited folder in Claude Code's plugin cache gets the same copy, under
-`CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/copied/`, but not when the setup only turns the plugin on, without a source.
-[The engine's page](packages/core/README.md#copied-installations) says what happens to the folder, and which edits still
-get no copy or stop a sync.
+`CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/copied/`, but not when the setup only turns the plugin on and
+names no source to install it from. [The engine's page](packages/core/README.md#copied-installations) says what happens to
+the folder, and which edits still get no copy or stop a sync.
 For edited Codex plugin folders and loose skill folders recorded at the same path,
 an apply checks for other blockers under the sync lock, then moves each edited folder to
 `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`. If a move or installation fails, sync restores missing
