@@ -40,6 +40,8 @@ shellcheck = "0.12.0"
 yq = "4.55.1"
 ruff = "0.17.8"
 duckdb = "2.0.1"
+restic = { version = "0.20.0", os = ["macos"] }
+age = { version = "1.4.0", os = ["macos"] }
 
 [env]
 # Activate the agent shell environment in non-interactive bash shells without touching interactive terminals or overriding caller BASH_ENV.
