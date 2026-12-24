@@ -55,6 +55,7 @@ import {
 } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
+import { STEPS } from "./stop-steps.ts";
 
 export interface Mirror {
   readonly profile: string;
@@ -132,7 +133,8 @@ function copied(
   profile: string,
   subject: string,
 ): CopyRecord | null {
-  const data = contents(receiptPath(roots, profile, subject));
+  const file = receiptPath(roots, profile, subject);
+  const data = contents(file);
   if (data === null) {
     return null;
   }
@@ -143,8 +145,9 @@ function copied(
     record["profile"] !== profile ||
     record["subject"] !== subject
   ) {
-    throw new BuildError({
-      message: `Unsupported account home receipt for ${subject} in ${profile}`,
+    throw new ConcurrentEditError({
+      problem: `Unsupported account home receipt for ${subject} in ${profile}: ${file}`,
+      step: STEPS.moveAside(file),
     });
   }
   return {
@@ -384,8 +387,7 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
             ? atHome
             : yield* Effect.try({
                 try: () => child(profile, relative),
-                catch: (error) =>
-                  new ConcurrentEditError({ message: errorMessage(error) }),
+                catch: unreadablePart,
               }).pipe(
                 Effect.catch((error) =>
                   switchedOn ? Effect.fail(error) : Effect.succeed(null),
@@ -446,7 +448,8 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
               );
               if (!same(actual, ABSENT) && !knownCopy(actual, references)) {
                 return yield* new ConcurrentEditError({
-                  message: `${target} has files that are in none of the accepted ~/.codex copy, the copy it replaced, the release Codex installs, or the copy sync made; preserved for review`,
+                  problem: `${target} has files that are in none of the accepted ~/.codex copy, the copy it replaced, the release Codex installs, or the copy sync made; preserved for review`,
+                  step: STEPS.moveAside(target),
                 });
               }
               // An edit to an install that is left alone stays there, so there is no accepted copy to share.
@@ -504,11 +507,7 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
           }
         }).pipe(
           // Reads, parses and path checks above throw; each one blocks this plugin as a local edit.
-          Effect.catchDefect((defect) =>
-            Effect.fail(
-              new ConcurrentEditError({ message: errorMessage(defect) }),
-            ),
-          ),
+          Effect.catchDefect((defect) => Effect.fail(unreadablePart(defect))),
           Effect.catchTags({
             // An account home has a sign-in of its own, so what depends on it doesn't stop a sync either.
             UnreadError: (error) =>
@@ -536,10 +535,20 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
   },
 );
 
+function unreadablePart(error: unknown): ConcurrentEditError {
+  return error instanceof ConcurrentEditError
+    ? error
+    : new ConcurrentEditError({
+        problem: errorMessage(error),
+        step: STEPS.fixNamed(),
+      });
+}
+
 function unchangedCopy(target: string, planned: Image): void {
   if (!same(image(target), planned)) {
     throw new ConcurrentEditError({
-      message: `Account home plugin changed during sync: ${target}`,
+      problem: `Account home plugin changed during sync: ${target}`,
+      step: STEPS.pullAgain(),
     });
   }
 }
@@ -547,7 +556,8 @@ function unchangedCopy(target: string, planned: Image): void {
 function verifiedCopy(staged: string, expected: unknown): void {
   if (!same(image(staged), expected)) {
     throw new ConcurrentEditError({
-      message: `Staged copy failed verification: ${staged}`,
+      problem: `Staged copy failed verification: ${staged}`,
+      step: STEPS.pullAgain(),
     });
   }
 }
@@ -558,7 +568,8 @@ export function preflightMirrors(mirrors: ReadonlyArray<Mirror>): void {
     const config = contents(path.join(mirror.profile, "config.toml"));
     if (config === null || !Buffer.from(config).equals(mirror.config)) {
       throw new ConcurrentEditError({
-        message: `Account home settings changed during sync: ${mirror.profile}`,
+        problem: `Account home settings changed during sync: ${path.join(mirror.profile, "config.toml")}`,
+        step: STEPS.pullAgain(),
       });
     }
     for (const [target, planned] of [
@@ -614,7 +625,8 @@ function moveCopy(
       fs.cpSync(aside, to, { recursive: true, verbatimSymlinks: true });
       if (!same(image(to), image(aside))) {
         throw new ConcurrentEditError({
-          message: `Cross-device backup copy failed verification: ${to}`,
+          problem: `Cross-device backup copy failed verification: ${to}`,
+          step: STEPS.pullAgain(),
         });
       }
     } catch (copyError) {
@@ -687,7 +699,8 @@ export function applyMirrors(
       !same(image(mirror.canonical), record.image)
     ) {
       throw new ConcurrentEditError({
-        message: `~/.codex has no verified copy of ${mirror.subject} to share: ${mirror.canonical}`,
+        problem: `~/.codex has no verified copy of ${mirror.subject} to share: ${mirror.canonical}`,
+        step: STEPS.pullAgain(),
       });
     }
     const work = stagingFolder(
@@ -785,7 +798,8 @@ export function applyMirrors(
     }
     if (!same(image(mirror.target), record.image)) {
       throw new ConcurrentEditError({
-        message: `Account home copy failed verification: ${mirror.target}`,
+        problem: `Account home copy failed verification: ${mirror.target}`,
+        step: STEPS.moveAside(mirror.target),
       });
     }
     saveMirror(roots, mirror, record.image);

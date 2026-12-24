@@ -54,6 +54,7 @@ import { inspectProfilePlugins, profiles } from "./profile-plugins.ts";
 import type { Mirror } from "./profile-plugins.ts";
 import { PackageBuilder } from "./recipe-builder.ts";
 import { validateRuntime } from "./runtime-validation.ts";
+import { STEPS, stopOf, stopText } from "./stop-steps.ts";
 import { backupDirectory, failureText } from "./sync-files.ts";
 import { HostApply } from "./sync-hosts.ts";
 import type { RuntimeInstaller } from "./sync-hosts.ts";
@@ -264,8 +265,11 @@ export class SyncApplyError extends Schema.TaggedError<
 
 const blockedSync = () =>
   new SyncApplyError({
-    message:
-      "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals or hosts that are not installed; no host files changed, and each attention row names its fix",
+    message: stopText({
+      problem:
+        "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals or hosts that are not installed; no host files changed",
+      step: STEPS.clearRows(),
+    }),
   });
 
 const backupCandidates = Effect.fnUntraced(function* (
@@ -310,7 +314,8 @@ const backupCandidates = Effect.fnUntraced(function* (
       if (edits.length > 0) writes.checkBeforeMoves(checked, edits, builder);
       return edits;
     },
-    catch: (error) => new SyncApplyError({ message: failureText(error) }),
+    catch: (error) =>
+      new SyncApplyError({ message: stopOf(error, failureText(error)) }),
   });
 });
 
@@ -396,8 +401,31 @@ function differenceKey(difference: Difference): string {
   });
 }
 
+// An online error can differ from one read to the next, and an apply acts on none of those rows.
+const reviewed = (plan: Plan) =>
+  plan.result.differences.filter((d) => verdictOf(d) !== "unread");
+
+/** What two plans disagree on, each row as "host surface subject", or as its own text when it has no key. */
+function changedRows(before: Plan, now: Plan): ReadonlyArray<string> {
+  const keys = [before, now].map(
+    (plan) => new Set(reviewed(plan).map(differenceKey)),
+  );
+  return [
+    ...new Set(
+      [...reviewed(before), ...reviewed(now)]
+        .filter((row) => !keys.every((set) => set.has(differenceKey(row))))
+        .map(({ key, detail, kind }) =>
+          key === null
+            ? detail || kind
+            : `${key.host} ${key.surface} ${key.subject}`,
+        ),
+    ),
+  ];
+}
+
 /** device_sync.apply: under the sync lock, the old Codex plugin folders swept, whatever the plan says, then the plan
- * made again and compared with the reviewed one, then each host step, then the plan once more. */
+ * made again and compared with the reviewed one, then each host step, then the plan once more, and the folders that
+ * these steps left old. */
 export const applySync = Effect.fn("applySync")(function* (
   setup: Setup,
   device: DeviceInfo,
@@ -419,21 +447,33 @@ export const applySync = Effect.fn("applySync")(function* (
     homes: profiles(device.roots.home, current.accountHomes),
     processes: options?.codexProcesses,
   });
-  if (oldPlugins.due()) {
+  const notSwept = Effect.catch((error: Error) =>
+    Effect.sync(() => {
+      warn(`Old plugin folders not checked: ${failureText(error)}`);
+    }),
+  );
+  const sweep = (writes: AcceptedApply, { observations }: Plan) =>
+    Effect.try({
+      try: () => {
+        oldPlugins.sweep(writes.loadedPlugins(observations));
+      },
+      catch: (error) => new SyncApplyError({ message: failureText(error) }),
+    }).pipe(notSwept);
+  const projected = setupForPlatform(setup, device.platform, {
+    profile:
+      options?.profile ?? defaultHostProfile(device.platform, device.wsl),
+    machine: options?.runtimeMachine,
+  });
+  if (current.observations.codex !== undefined) {
+    const owner = new AcceptedInstallations(projected, device, {
+      configurations: false,
+    });
     yield* lock
-      .withLock(
-        lockPath,
-        Effect.sync(() => {
-          oldPlugins.sweep();
-        }),
-        holder,
-      )
+      .withLock(lockPath, sweep(new AcceptedApply(owner), current), holder)
+      // The next sync looks at the folders. One with changes stops at the same lock below, and says so.
       .pipe(
-        Effect.catch((error) =>
-          Effect.sync(() => {
-            warn(`Old plugin folders not checked: ${failureText(error)}`);
-          }),
-        ),
+        Effect.catchTag("LockHeldError", () => Effect.void),
+        notSwept,
       );
   }
   if (
@@ -457,27 +497,19 @@ export const applySync = Effect.fn("applySync")(function* (
     configurations,
     observations: options?.observe?.(),
   });
-  const projected = setupForPlatform(setup, device.platform, {
-    profile:
-      options?.profile ?? defaultHostProfile(device.platform, device.wsl),
-    machine: options?.runtimeMachine,
-  });
   const apply = Effect.fnUntraced(function* (writes: AcceptedApply) {
     const checked = yield* planSync(setup, device, planOptions());
-    // An online error can differ from one read to the next, and nothing below acts on those rows.
-    const reviewed = (plan: Plan) =>
-      plan.result.differences
-        .filter((d) => verdictOf(d) !== "unread")
-        .map(differenceKey);
-    const before = reviewed(current);
-    const now = reviewed(checked);
+    const before = reviewed(current).map(differenceKey);
+    const now = reviewed(checked).map(differenceKey);
     if (
       before.length !== now.length ||
       before.some((key, at) => key !== now[at])
     ) {
       return yield* new SyncApplyError({
-        message:
-          "The device changed after planning; run sync again to review its current state",
+        message: stopText({
+          problem: `The device changed after planning: ${changedRows(current, checked).join("; ")}`,
+          step: STEPS.pullAgain(),
+        }),
       });
     }
     const epochNanos = yield* Clock.currentTimeNanos;
@@ -512,7 +544,7 @@ export const applySync = Effect.fn("applySync")(function* (
       epochNanos,
       installTools: options?.installTools,
       installRuntime: options?.installRuntime,
-      codexProcesses: options?.codexProcesses,
+      oldPlugins,
       warn: options?.warn,
       held: options?.held,
     });
@@ -522,6 +554,7 @@ export const applySync = Effect.fn("applySync")(function* (
     yield* operation.prepare(validate);
     yield* operation.run();
     const after = yield* planSync(setup, device, planOptions());
+    yield* sweep(writes, after);
     const backup = operation.files.backup;
     return {
       plan: after,

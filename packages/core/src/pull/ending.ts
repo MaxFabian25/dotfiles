@@ -6,6 +6,7 @@ import type { HostProfile } from "../host-profile.ts";
 import type { Platform } from "../host-state.ts";
 import type { MiseInstallError } from "../mise-tools.ts";
 import type { FinishedPull, PullRunId } from "../pull-runs.ts";
+import { STEPS, withStep } from "../stop-steps.ts";
 
 export class PullError extends Schema.TaggedError<
   PullError,
@@ -166,7 +167,7 @@ export function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
     return {
       status: "failed",
       exitCode: 3,
-      stop: Cause.pretty(exit.cause),
+      stop: withStep(Cause.pretty(exit.cause), STEPS.crashed()),
     } as const;
   }
   let exitCode = 130;
@@ -176,12 +177,11 @@ export function outcomeFromExit(exit: Exit.Exit<PullOutcome>) {
   return {
     status: "stopped",
     exitCode,
-    stop: `Pull interrupted (exit ${String(exitCode)})`,
+    stop: withStep(
+      `Pull interrupted (exit ${String(exitCode)})`,
+      STEPS.pullAgain(),
+    ),
   } as const;
-}
-
-export function quoteCommandArg(arg: string): string {
-  return `'${arg.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 }
 
 export function decodeTrimmedText(bytes: Uint8Array): string {

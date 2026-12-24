@@ -16,6 +16,7 @@ import {
   parseJson,
   stringifyJson,
 } from "./json-io.ts";
+import { STEPS, stopText } from "./stop-steps.ts";
 import { patchTomlFields } from "./sync-settings.ts";
 import { editToml } from "./toml-edit.ts";
 
@@ -427,6 +428,24 @@ export function installedChrome(
   return installed[0] ?? null;
 }
 
+/** A settings file of the release that can't be used, which no change on this machine repairs. */
+const unusable = (file: string, problem: string) =>
+  new ConfigurationError({
+    message: stopText({
+      problem: `${file}: ${problem}`,
+      step: STEPS.newerRelease(),
+    }),
+  });
+
+function releaseToml(file: string): unknown {
+  const text = fs.readFileSync(file, "utf8");
+  try {
+    return Bun.TOML.parse(text);
+  } catch (error) {
+    throw unusable(file, String(error));
+  }
+}
+
 export function desiredConfigurations(options: {
   readonly publicRoot: string | null;
   readonly privateRoot: string | null;
@@ -442,7 +461,7 @@ export function desiredConfigurations(options: {
   if (publicRoot !== null) {
     const misePath = path.join(publicRoot, "config", "mise", "config.toml");
     if (fs.existsSync(misePath) && fs.statSync(misePath).isFile()) {
-      const parsed: unknown = Bun.TOML.parse(fs.readFileSync(misePath, "utf8"));
+      const parsed = releaseToml(misePath);
       if (
         !isPlainRecord(parsed) ||
         !isPlainRecord(parsed["tools"]) ||
@@ -451,10 +470,10 @@ export function desiredConfigurations(options: {
         ) ||
         Object.values(parsed).some((v) => !isPlainRecord(v))
       ) {
-        throw new ConfigurationError({
-          message:
-            "Public mise configuration must contain only a tools table and optional env and settings tables",
-        });
+        throw unusable(
+          misePath,
+          "Public mise configuration must contain only a tools table and optional env and settings tables",
+        );
       }
       const fields: Array<FieldEntry> = Object.entries(parsed["tools"]).map(
         ([k, v]) => [["tools", k], v] as const,
@@ -476,7 +495,7 @@ export function desiredConfigurations(options: {
 
     const npmPath = path.join(publicRoot, "config", "npm", "npmrc.toml");
     if (fs.existsSync(npmPath) && fs.statSync(npmPath).isFile()) {
-      const parsed: unknown = Bun.TOML.parse(fs.readFileSync(npmPath, "utf8"));
+      const parsed = releaseToml(npmPath);
       if (
         !isPlainRecord(parsed) ||
         Object.keys(parsed).length === 0 ||
@@ -487,10 +506,10 @@ export function desiredConfigurations(options: {
             typeof v !== "boolean",
         )
       ) {
-        throw new ConfigurationError({
-          message:
-            "Public npm configuration must contain only top-level string, integer or boolean keys",
-        });
+        throw unusable(
+          npmPath,
+          "Public npm configuration must contain only top-level string, integer or boolean keys",
+        );
       }
       result.push(
         ConfigurationItem.NpmrcConfiguration({
@@ -506,12 +525,13 @@ export function desiredConfigurations(options: {
 
     const bunPath = path.join(publicRoot, "config", "bun", "bunfig.toml");
     if (fs.existsSync(bunPath) && fs.statSync(bunPath).isFile()) {
-      const parsed: unknown = Bun.TOML.parse(fs.readFileSync(bunPath, "utf8"));
+      const parsed = releaseToml(bunPath);
       const fields = isPlainRecord(parsed) ? leafFields(parsed) : [];
       if (fields.length === 0) {
-        throw new ConfigurationError({
-          message: "Public bun configuration must name at least one key",
-        });
+        throw unusable(
+          bunPath,
+          "Public bun configuration must name at least one key",
+        );
       }
       const folders: ReadonlyArray<readonly [string, string]> =
         platform === "windows"
@@ -542,9 +562,7 @@ export function desiredConfigurations(options: {
       fs.existsSync(chromePath) &&
       fs.statSync(chromePath).isFile()
     ) {
-      const parsed: unknown = Bun.TOML.parse(
-        fs.readFileSync(chromePath, "utf8"),
-      );
+      const parsed = releaseToml(chromePath);
       if (
         !isPlainRecord(parsed) ||
         ALL_PLATFORMS.some(
@@ -557,10 +575,10 @@ export function desiredConfigurations(options: {
         ) ||
         Object.keys(parsed).length !== ALL_PLATFORMS.length
       ) {
-        throw new ConfigurationError({
-          message:
-            "agent-browser Chrome candidates need a list of paths for each of macos, linux and windows",
-        });
+        throw unusable(
+          chromePath,
+          "agent-browser Chrome candidates need a list of paths for each of macos, linux and windows",
+        );
       }
       const dest = path.join(roots.home, ".agent-browser", "config.json");
       const rawPlatformList = parsed[platform];
@@ -609,9 +627,8 @@ export function desiredConfigurations(options: {
     if (fs.existsSync(pstackDir) && fs.statSync(pstackDir).isDirectory()) {
       const modelsBytes = fs.readFileSync(path.join(pstackDir, "models.md"));
       const entries = parseModelEntries(modelsBytes);
-      const settingsRaw: unknown = Bun.TOML.parse(
-        fs.readFileSync(path.join(pstackDir, "runtime.toml"), "utf8"),
-      );
+      const runtimePath = path.join(pstackDir, "runtime.toml");
+      const settingsRaw = releaseToml(runtimePath);
       if (
         !isPlainRecord(settingsRaw) ||
         typeof settingsRaw["spawn_overrides"] !== "boolean" ||
@@ -619,10 +636,10 @@ export function desiredConfigurations(options: {
           (k) => k !== "spawn_overrides" && k !== "excluded_codex_models",
         )
       ) {
-        throw new ConfigurationError({
-          message:
-            "Pstack runtime configuration needs boolean spawn_overrides and optional excluded_codex_models",
-        });
+        throw unusable(
+          runtimePath,
+          "Pstack runtime configuration needs boolean spawn_overrides and optional excluded_codex_models",
+        );
       }
       const rawExcluded = settingsRaw["excluded_codex_models"] ?? [];
       if (
@@ -636,10 +653,10 @@ export function desiredConfigurations(options: {
             slug === "inherit-parent",
         )
       ) {
-        throw new ConfigurationError({
-          message:
-            "Pstack excluded_codex_models must be a list of nonempty bare model slugs",
-        });
+        throw unusable(
+          runtimePath,
+          "Pstack excluded_codex_models must be a list of nonempty bare model slugs",
+        );
       }
       const excluded = new Set(
         rawExcluded.filter((v): v is string => typeof v === "string"),
@@ -653,9 +670,10 @@ export function desiredConfigurations(options: {
           entry.model,
         );
         if (harness === "codex" && excluded.has(slug)) {
-          throw new ConfigurationError({
-            message: `Excluded Codex model for ${entry.section}/${entry.role}: ${slug} (excluded_codex_models)`,
-          });
+          throw unusable(
+            runtimePath,
+            `Excluded Codex model for ${entry.section}/${entry.role}: ${slug} (excluded_codex_models)`,
+          );
         }
       }
       result.push(
@@ -684,14 +702,13 @@ export function desiredConfigurations(options: {
       "settings.toml",
     );
     if (fs.existsSync(codexSettings) && fs.statSync(codexSettings).isFile()) {
-      const parsed: unknown = Bun.TOML.parse(
-        fs.readFileSync(codexSettings, "utf8"),
-      );
+      const parsed = releaseToml(codexSettings);
       const fields = isPlainRecord(parsed) ? leafFields(parsed) : [];
       if (fields.length === 0) {
-        throw new ConfigurationError({
-          message: "Private Codex settings must name at least one key",
-        });
+        throw unusable(
+          codexSettings,
+          "Private Codex settings must name at least one key",
+        );
       }
       result.push(
         ConfigurationItem.TomlConfiguration({

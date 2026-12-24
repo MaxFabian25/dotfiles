@@ -76,7 +76,7 @@ import {
 import type { Py, PyDict } from "./python-compat.ts";
 
 export const CLAUDE_BASE = [
-  "claude", "-p", "--model", "claude-opus-5-5", "--effort", "high", "--permission-mode", "bypassPermissions",
+  "claude", "-p", "--model", "claude-opus-5-6", "--effort", "high", "--permission-mode", "bypassPermissions",
   "--no-session-persistence", "--disallowedTools", "WebFetch", "WebSearch", "--output-format", "stream-json",
   "--verbose",
 ] as const; // prettier-ignore

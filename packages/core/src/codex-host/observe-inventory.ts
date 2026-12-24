@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import {
   UnreadError,
   inspectCheckout,
+  isGone,
   runCliOutput,
 } from "../host-observation.ts";
 import type { Observer, TreeHashOptions } from "../host-observation.ts";
@@ -46,6 +47,7 @@ import {
   parseCodexPlugin,
 } from "./model.ts";
 import type { CodexPluginRecord } from "./model.ts";
+import { STEPS, withStep } from "../stop-steps.ts";
 
 export interface ObservedPluginInventory {
   readonly listed: boolean;
@@ -506,11 +508,15 @@ export const observeMarketplacesAndPlugins = Effect.fn(
       );
       const expectedParent = path.join(protectedDir, plugin.name);
       const base = path.basename(srcPath);
-      if (
+      const own =
         exact &&
         path.resolve(path.dirname(srcPath)) === path.resolve(expectedParent) &&
-        /^[0-9a-f]{64}$/u.test(base)
-      ) {
+        /^[0-9a-f]{64}$/u.test(base);
+      if (own && isGone(srcPath)) {
+        // Codex runs its own copy, and a sync stages the source again.
+        releases.delete(identity);
+        localReleases.add(identity);
+      } else if (own) {
         const digestResult = yield* roots.treeDigest(srcPath, treeOptions).pipe(
           Effect.match({
             onSuccess: (digest) => ({ ok: true as const, digest }),
@@ -521,11 +527,24 @@ export const observeMarketplacesAndPlugins = Effect.fn(
           releases.set(
             identity,
             new UnreadError({
-              message: `The staged engine source is unreadable: ${digestResult.error.message}`,
+              message: withStep(
+                `The staged engine source is unreadable: ${digestResult.error.message}`,
+                STEPS.moveAside(srcPath),
+              ),
             }),
           );
         } else if (digestResult.digest === `sha256:${base}`) {
           releases.set(identity, srcPath);
+        } else {
+          releases.set(
+            identity,
+            new UnreadError({
+              message: withStep(
+                "The staged engine source was edited",
+                STEPS.moveAside(srcPath),
+              ),
+            }),
+          );
         }
       }
     } else if (

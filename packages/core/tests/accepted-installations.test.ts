@@ -13,6 +13,7 @@ import {
   FactValue,
   Install,
   RuntimeValidationError,
+  STEPS,
   bindings,
   bytesDigest,
   computeIntent,
@@ -33,6 +34,9 @@ import type {
   Package,
   Setup,
 } from "../src/index.ts";
+
+const UNACCOUNTED =
+  "which holds something that neither a receipt nor the release accounts for";
 
 const made: Array<string> = [];
 
@@ -306,7 +310,7 @@ describe("AcceptedInstallations.inspect", () => {
     acceptAll(f);
     write(path.join(f.plugin, "skills", "one", "SKILL.md"), "Edited.\n");
     expect(await inspect(f)).toEqual([
-      "local-edit plugin:codex:kit@personal: Installed bytes differ from the accepted image",
+      `local-edit plugin:codex:kit@personal: Installed bytes differ from the accepted image: ${f.plugin} · ${STEPS.backedUp()}`,
     ]);
   });
 
@@ -316,7 +320,7 @@ describe("AcceptedInstallations.inspect", () => {
     write(f.rules, "Edited rules.\n");
     write(path.join(f.loose, "notes.md"), "mine\n");
     expect(await inspect(f)).toEqual([
-      "local-edit codex:LOOSE_SKILL:{codex_home}/skills/loose: Installed bytes differ from the accepted image",
+      `local-edit codex:LOOSE_SKILL:{codex_home}/skills/loose: Installed bytes differ from the accepted image: ${f.loose} · ${STEPS.backedUp()}`,
       `changed rules:${f.rules}: Back up the hand edit, then install the release over it`,
     ]);
   });
@@ -360,8 +364,8 @@ describe("AcceptedInstallations.inspect", () => {
     write(path.join(f.loose, "SKILL.md"), "Someone else's skill.\n");
     write(f.rules, "Someone else's rules.\n");
     expect(await inspect(f)).toEqual([
-      "local-edit codex:LOOSE_SKILL:{codex_home}/skills/loose: Unverified existing content preserved: codex:LOOSE_SKILL:{codex_home}/skills/loose; an independently pinned baseline is required",
-      `local-edit rules:${f.rules}: Unverified existing content preserved: rules:${f.rules}; an independently pinned baseline is required`,
+      `local-edit codex:LOOSE_SKILL:{codex_home}/skills/loose: Unverified existing content preserved: codex:LOOSE_SKILL:{codex_home}/skills/loose at ${f.loose}, ${UNACCOUNTED} · ${STEPS.moveAside(f.loose)}`,
+      `local-edit rules:${f.rules}: Unverified existing content preserved: rules:${f.rules}, ${UNACCOUNTED} · ${STEPS.moveAside(f.rules)}`,
     ]);
   });
 
@@ -405,7 +409,7 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
     write(path.join(f.loose, "SKILL.md"), "Edited.\n");
     expect(await inspect(f)).toEqual([
-      `local-edit ${identity}: Unverified existing content preserved: ${identity}; an independently pinned baseline is required`,
+      `local-edit ${identity}: Unverified existing content preserved: ${identity} at ${f.loose}, ${UNACCOUNTED} · ${STEPS.moveAside(f.loose)}`,
     ]);
   });
 
@@ -472,7 +476,7 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
     write(path.join(f.loose, "SKILL.md"), "Neither.\n");
     expect(await inspect(f)).toEqual([
-      `local-edit ${identity}: Unknown partial installation preserved: ${identity}`,
+      `local-edit ${identity}: Unknown partial installation preserved: ${identity} at ${f.loose}, which no longer fits the unfinished replacement in ${o.receiptPath(identity)} · ${STEPS.moveAside(o.receiptPath(identity), f.loose)}`,
     ]);
   });
 
@@ -529,9 +533,9 @@ describe("AcceptedInstallations.inspect", () => {
       accepted: { path: f.rules },
     });
     expect(await inspect(f)).toEqual([
-      `incomplete plugin:codex:kit@personal: Unsupported accepted installation receipt: ${pluginReceipt}`,
-      `incomplete ${looseId}: Empty accepted installation receipt: ${o.receiptPath(looseId)}`,
-      `incomplete rules:${f.rules}: Malformed accepted image: ${o.receiptPath(`rules:${f.rules}`)}`,
+      `incomplete plugin:codex:kit@personal: Unsupported accepted installation receipt: ${pluginReceipt} · ${STEPS.moveAside(pluginReceipt)}`,
+      `incomplete ${looseId}: Empty accepted installation receipt: ${o.receiptPath(looseId)} · ${STEPS.moveAside(o.receiptPath(looseId))}`,
+      `incomplete rules:${f.rules}: Malformed accepted image: ${o.receiptPath(`rules:${f.rules}`)} · ${STEPS.moveAside(o.receiptPath(`rules:${f.rules}`))}`,
     ]);
   });
 
@@ -545,7 +549,7 @@ describe("AcceptedInstallations.inspect", () => {
     // The receipt binds the plugin's path, so the link shows first as a changed binding, and
     // without a receipt as a linked working copy.
     expect(await inspect(f)).toEqual([
-      "local-edit plugin:codex:kit@personal: Accepted path binding changed: plugin:codex:kit@personal",
+      `local-edit plugin:codex:kit@personal: Accepted path binding changed: plugin:codex:kit@personal: ${f.plugin} no longer resolves as ${o.receiptPath("plugin:codex:kit@personal")} records it · ${STEPS.moveAside(f.plugin)}`,
     ]);
     fs.rmSync(o.receiptPath("plugin:codex:kit@personal"));
     const other = path.join(f.dir, "other-rules.md");
@@ -561,8 +565,8 @@ describe("AcceptedInstallations.inspect", () => {
     ];
     writeReceipt(o, identity, receipt);
     expect(await inspect(f)).toEqual([
-      `local-edit plugin:codex:kit@personal: Refusing a linked working copy: ${f.plugin}`,
-      `local-edit ${identity}: Accepted path binding changed: ${identity}`,
+      `local-edit plugin:codex:kit@personal: Refusing a linked working copy: ${f.plugin} · ${STEPS.moveAside(f.plugin)}`,
+      `local-edit ${identity}: Accepted path binding changed: ${identity}: ${f.rules} no longer resolves as ${o.receiptPath(identity)} records it · ${STEPS.moveAside(o.receiptPath(identity))}`,
     ]);
   });
 
@@ -610,11 +614,11 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
     write(npmrc, "min-release-age=3\nfund=true\n");
     expect(await inspect(f, true)).toEqual([
-      "local-edit configuration:npm-user: Unverified existing content preserved: configuration:npm-user; an independently pinned baseline is required",
+      `local-edit configuration:npm-user: Unverified existing content preserved: configuration:npm-user at ${npmrc}, ${UNACCOUNTED} · ${STEPS.setBack(npmrc, [["fund", "false"]])}`,
     ]);
     write(npmrc, "min-release-age=5\n");
     expect(await inspect(f, true)).toEqual([
-      "local-edit configuration:npm-user: Unverified existing content preserved: configuration:npm-user; an independently pinned baseline is required",
+      `local-edit configuration:npm-user: Unverified existing content preserved: configuration:npm-user at ${npmrc}, ${UNACCOUNTED} · ${STEPS.setBack(npmrc, [["min-release-age", "3"]])}`,
     ]);
   });
 
@@ -686,7 +690,7 @@ describe("planSync", () => {
     const edited = await plan(f);
     expect(planExitCode(edited)).toBe(2);
     expect(rows(edited.blocked)).toEqual([
-      "local-edit loose codex:LOOSE_SKILL:{codex_home}/skills/loose: Installed bytes differ from the accepted image",
+      `local-edit loose codex:LOOSE_SKILL:{codex_home}/skills/loose: Installed bytes differ from the accepted image: ${f.loose} · ${STEPS.backedUp()}`,
     ]);
     write(owner(f).receiptPath(`rules:${f.rules}`), "{");
     expect(planExitCode(await plan(f))).toBe(3);
@@ -710,7 +714,7 @@ describe("planSync", () => {
     const p = await plan(f);
     expect(planExitCode(p)).toBe(2);
     expect(rows(p.blocked)).toEqual([
-      "stale-lock loose its lock is missing or no longer matches the entry; run bun packages/cli/src/index.ts lock --entry loose --write",
+      "stale-lock loose its lock is missing or no longer matches the entry · run bun packages/cli/src/index.ts lock --entry loose --write in the checkout that you edit and release it, or pull again once a newer release has the lock",
     ]);
   });
 
