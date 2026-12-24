@@ -1,12 +1,15 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Duration, Effect, Option, Result } from "effect";
+import { Duration, Effect, Option, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
+import {
+  answering,
+  noArguments,
+  readArguments,
+  wholeNumber,
+} from "../../lib/arguments.ts";
 import { bunScript, runScript, Stdio } from "../../lib/cli.ts";
-import { dumps, get, loads, parseInt, strip, tail } from "../../lib/py.ts";
-import { integer, parse, pick, text } from "../lib/session-argparse.ts";
-import type { Parser } from "../lib/session-argparse.ts";
 
 export const DESCRIPTION = `Attach to a throwaway Chrome several times and print how many attaches worked and ended with remote debugging off. For Linux.
 
@@ -32,7 +35,10 @@ const USAGE = `usage: attach_selftest.mjs [-h] [--cycles CYCLES] [--new-tab]
                            [--wayland] [--scripts SCRIPTS]
 `;
 
-const OPTIONS = `options:
+const HELP = `${USAGE}
+${DESCRIPTION}
+
+options:
   -h, --help         show this help message and exit
   --cycles CYCLES    attach and close this many times
   --new-tab          start Chrome on its New Tab page instead of about:blank
@@ -40,19 +46,13 @@ const OPTIONS = `options:
   --scripts SCRIPTS  folder with ab_session.mjs and approve_attach.mjs
 `;
 
-const PARSER: Parser = {
-  prog: "attach_selftest.mjs",
-  usage: USAGE,
-  help: `${USAGE}\n${DESCRIPTION}\n\n${OPTIONS}`,
-  options: [
-    { flag: "--cycles", convert: integer },
-    { flag: "--new-tab" },
-    { flag: "--wayland" },
-    { flag: "--scripts", convert: text },
-  ],
-};
-
 const HERE = import.meta.dir;
+const OPTIONS = {
+  cycles: { type: "string", default: "5" },
+  "new-tab": { type: "boolean" },
+  wayland: { type: "boolean" },
+  scripts: { type: "string", default: HERE },
+} as const;
 const EXTENSION = path.extname(import.meta.path); // .ts from the sources, .mjs from the skill's bundle
 const ATTACH_LIMIT = Duration.seconds(90);
 const CLOSE_LIMIT = Duration.seconds(60);
@@ -117,36 +117,38 @@ const run = (
 const chromePid = (profile: string) => {
   try {
     const target = fs.readlinkSync(path.join(profile, "SingletonLock"));
-    const pid = parseInt(target.slice(target.lastIndexOf("-") + 1));
-    if (target.lastIndexOf("-") === -1 || pid === undefined) {
+    const pid = /-(\d+)$/.exec(target)?.[1];
+    if (pid === undefined) {
       return undefined;
     }
-    process.kill(Number(pid.value), 0);
+    process.kill(Number(pid), 0);
     return fs.existsSync(path.join(profile, "DevToolsActivePort"))
-      ? Number(pid.value)
+      ? Number(pid)
       : undefined;
   } catch {
     return undefined;
   }
 };
 
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- agent-browser's config holds many settings that this script doesn't read
+const decodeConfig = Schema.decodeUnknownResult(
+  Schema.fromJsonString(
+    Schema.Struct({ executablePath: Schema.NonEmptyString }),
+  ),
+  { onExcessProperty: "ignore" },
+);
+
 // The Chrome the dotfiles pull names in agent-browser's config, else one on PATH: Omarchy's Chrome package installs
 // google-chrome-stable and no google-chrome.
 const findBrowser = (home: string, environment: Environment) => {
-  const named = Result.try(() =>
-    get(
-      loads(
-        fs.readFileSync(path.join(home, ".agent-browser/config.json"), "utf8"),
-      ),
-      "executablePath",
+  const named = Result.flatMap(
+    Result.try(() =>
+      fs.readFileSync(path.join(home, ".agent-browser/config.json"), "utf8"),
     ),
+    decodeConfig,
   );
-  if (
-    Result.isSuccess(named) &&
-    typeof named.success === "string" &&
-    named.success !== ""
-  ) {
-    return named.success;
+  if (Result.isSuccess(named)) {
+    return named.success.executablePath;
   }
   const PATH = { PATH: environment["PATH"] ?? "" };
   return (
@@ -163,16 +165,10 @@ export const main = (
 ) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
-    const parsed = parse(PARSER, argv);
-    if (parsed.kind === "exit") {
-      yield* stdio.out(parsed.out);
-      yield* stdio.err(parsed.err);
-      return parsed.status;
-    }
-    const cycles = pick.number(parsed.values, "--cycles", 5);
-    const newTab = pick.flag(parsed.values, "--new-tab");
-    const wayland = pick.flag(parsed.values, "--wayland");
-    const scripts = pick.text(parsed.values, "--scripts") ?? HERE;
+    const { values, positionals } = yield* readArguments(argv, OPTIONS);
+    yield* noArguments(positionals);
+    const cycles = yield* wholeNumber("--cycles", values.cycles);
+    const { "new-tab": newTab = false, wayland = false, scripts } = values;
     const stop = (message: string) =>
       Effect.as(stdio.err(`attach_selftest: ${message}\n`), 1);
     if (platform !== "linux") {
@@ -204,7 +200,7 @@ export const main = (
     const mise = yield* Effect.result(
       run(["mise", "which", "agent-browser"], environment),
     );
-    const named = Result.isSuccess(mise) ? strip(mise.success.output) : "";
+    const named = Result.isSuccess(mise) ? mise.success.output.trim() : "";
     const real = named === "" || named.includes("\n") ? found : named;
     const children: Environment = {
       ...environment,
@@ -268,16 +264,7 @@ export const main = (
       fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
       fs.writeFileSync(
         path.join(profile, "Local State"),
-        dumps(
-          new Map([
-            [
-              "devtools",
-              new Map([
-                ["remote_debugging", new Map([["user-enabled", true]])],
-              ]),
-            ],
-          ]),
-        ),
+        jsonText({ devtools: { remote_debugging: { "user-enabled": true } } }),
       );
       const started = yield* run(chrome, environment);
       if (Option.getOrElse(started.status, () => 1) !== 0) {
@@ -311,7 +298,7 @@ export const main = (
       if (status === String(expected)) {
         return undefined;
       }
-      yield* stdio.out(`${tail(ran.output, 600)}\n`);
+      yield* stdio.out(`${ran.output.slice(-600)}\n`);
       return status;
     });
     const attach = (pid: number, name: string) =>
@@ -461,7 +448,7 @@ export const main = (
       `${String(outcome.success.worked)} of ${String(cycles)} attached and switched off\n`,
     );
     return outcome.success.worked === cycles && outcome.success.stories ? 0 : 1;
-  });
+  }).pipe(answering({ name: "attach_selftest.mjs", usage: USAGE, help: HELP }));
 
 if (import.meta.main) {
   runScript(main(process.argv.slice(2), process.env));

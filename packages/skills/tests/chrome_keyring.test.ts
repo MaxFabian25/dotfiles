@@ -45,7 +45,7 @@ describe("refusal", () => {
     expect(
       refusal({
         kind: "failed",
-        error: "[Errno 2] No such file or directory: 'busctl'",
+        error: '[Errno 2] No such file or directory: "busctl"',
       }),
     ).toContain("could not ask the keyring");
   });
@@ -124,13 +124,13 @@ describe("check", () => {
     expect(stdio.text("out")).toBe("the default keyring is unlocked\n");
   });
 
-  test("a missing busctl is said in Python's words", async () => {
+  test("a missing busctl is named", async () => {
     const asked = await Effect.runPromise(
       askBusctl(["no-such-busctl-here"], { PATH: folder }),
     );
     expect(asked).toEqual({
       kind: "failed",
-      error: "[Errno 2] No such file or directory: 'no-such-busctl-here'",
+      error: '[Errno 2] No such file or directory: "no-such-busctl-here"',
     });
   });
 
@@ -164,7 +164,9 @@ describe("check", () => {
       );
       expect(asked.kind).toBe("failed");
       if (asked.kind === "failed") {
-        expect(asked.error).toContain("timed out after 30 seconds");
+        expect(asked.error).toBe(
+          'Command ["busctl","--user","get-property"] timed out after 30 seconds',
+        );
       }
       expect(refusal(asked)).toContain("could not ask the keyring");
     },

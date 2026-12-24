@@ -12,26 +12,18 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Clock, Duration, Effect, Option, Schema } from "effect";
-import * as argparse from "../../lib/argparse.ts";
+import { jsonText } from "@dotfiles/platform/json";
+import {
+  answering,
+  onlyArgument,
+  readArguments,
+  wholeNumber,
+} from "../../lib/arguments.ts";
 import { runScript, Stdio } from "../../lib/cli.ts";
+import { jsonReader } from "../../lib/json.ts";
+import { resolvePath } from "../../lib/paths.ts";
 import { Processes } from "../../lib/processes.ts";
 import type { Running } from "../../lib/processes.ts";
-import {
-  decodeReplace,
-  decodeUtf8Sig,
-  dumps,
-  isDict,
-  isList,
-  len,
-  loads,
-  resolvePath,
-  rmtree,
-  rstrip,
-  str,
-  strip,
-  tail,
-} from "../../lib/py.ts";
-import type { PyValue } from "../../lib/py.ts";
 
 export const PROG = "powerpoint.mjs";
 const POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"];
@@ -40,17 +32,14 @@ const USAGE = `usage: ${PROG} [-h] [--json JSON] [--pdf PDF] [--allow-running]
                       deck
 `;
 
-export const PARSER: argparse.Parser = {
-  prog: PROG,
-  positional: "deck",
-  options: [
-    { flag: "--json", kind: "store" },
-    { flag: "--pdf", kind: "store" },
-    { flag: "--allow-running", kind: "flag" },
-    { flag: "--job-timeout", kind: "int" },
-  ],
-  usage: USAGE,
-  help: `${USAGE}
+const OPTIONS = {
+  json: { type: "string" },
+  pdf: { type: "string" },
+  "allow-running": { type: "boolean" },
+  "job-timeout": { type: "string", default: "900" },
+} as const;
+
+const HELP = `${USAGE}
 Measure a deck in desktop PowerPoint on Windows from WSL.
 
 positional arguments:
@@ -63,16 +52,45 @@ options:
   --allow-running       measure in a PowerPoint that is already open
   --job-timeout JOB_TIMEOUT
                         seconds before the job is stopped (900)
-`,
-};
+`;
 
-// A stop with a message on stderr and an exit status, as Python's sys.exit(message) and SystemExit(3) were.
+const Text = Schema.StructWithRest(
+  Schema.Struct({ splits: Schema.optionalKey(Schema.Array(Schema.String)) }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+const Row = Schema.StructWithRest(
+  Schema.Struct({ cells: Schema.Array(Text) }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+const Shape = Schema.StructWithRest(
+  Schema.Struct({
+    text: Schema.optionalKey(Text),
+    rows: Schema.optionalKey(Schema.Array(Row)),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+const Page = Schema.StructWithRest(
+  Schema.Struct({ shapes: Schema.Array(Shape) }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+// What measure.ps1 writes into deck.json, with the parts that this program reads named.
+const Deck = Schema.StructWithRest(
+  Schema.Struct({ version: Schema.String, pages: Schema.Array(Page) }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+
+const readDeck = jsonReader(Deck);
+
+// A stop with a message on stderr and an exit status.
 export class ScriptExit extends Schema.TaggedError<
   ScriptExit,
   { readonly brand: unique symbol }
 >()("ScriptExit", { message: Schema.String, status: Schema.Int }) {}
 
-// Text a program printed, as Python's text mode reads it: UTF-8, with each \r\n or \r as \n.
+// What a program printed, for a message, whatever its bytes are.
+const printed = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
+
+// Text a program printed: UTF-8, with each \r\n or \r as \n.
 const text = (bytes: Uint8Array) =>
   new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
     .decode(bytes)
@@ -84,11 +102,11 @@ const windowsTemp = Effect.gen(function* () {
   const done = Option.getOrThrow(yield* processes.run({ cmd: asked }));
   if (done.status !== 0) {
     return yield* new ScriptExit({
-      message: `${PROG}: ${asked.join(" ")} exited ${String(done.status)}: ${tail(strip(decodeReplace(done.stderr)), 800)}`,
+      message: `${PROG}: ${asked.join(" ")} exited ${String(done.status)}: ${printed(done.stderr).slice(-800)}`,
       status: 1,
     });
   }
-  const win = rstrip(strip(text(done.stdout)), "\\");
+  const win = text(done.stdout).trim().replace(/\\+$/, "");
   if (win === "") {
     return yield* new ScriptExit({
       message: `${PROG}: Windows did not report a temp folder`,
@@ -100,11 +118,11 @@ const windowsTemp = Effect.gen(function* () {
   );
   if (converted.status !== 0) {
     return yield* new ScriptExit({
-      message: `${PROG}: wslpath -u ${win} exited ${String(converted.status)}: ${tail(strip(decodeReplace(converted.stderr)), 800)}`,
+      message: `${PROG}: wslpath -u ${win} exited ${String(converted.status)}: ${printed(converted.stderr).slice(-800)}`,
       status: 1,
     });
   }
-  return { wsl: strip(text(converted.stdout)), win };
+  return { wsl: text(converted.stdout).trim(), win };
 });
 
 // What measure.ps1 recorded in powerpoint.json: how many PowerPoints it found running, null where Windows gave no
@@ -212,8 +230,7 @@ const endPowerPoint = Effect.fn("endPowerPoint")(function* (
   const answer = Option.match(done, {
     onNone: () => "no answer within 180 s",
     onSome: (ended) =>
-      strip(decodeReplace(ended.stdout)) ||
-      tail(strip(decodeReplace(ended.stderr)), 300),
+      printed(ended.stdout) || printed(ended.stderr).slice(-300),
   });
   const [, state = "", decks, silent] =
     /^(\w+)(?: deck (.+)| (silent))?$/.exec(answer) ?? [];
@@ -281,13 +298,13 @@ export const measure = Effect.fn("measure")(function* (
         status: 1,
       });
     }
-    const err = strip(decodeReplace(yield* driver.stderr));
+    const err = printed(yield* driver.stderr);
     if (finished.value === 3) {
       return yield* new ScriptExit({ message: `${PROG}: ${err}`, status: 3 });
     }
     const report = path.join(work, "deck.json");
     if (finished.value !== 0 || !fs.existsSync(report)) {
-      const why = err === "" ? "PowerShell printed no error" : tail(err, 800);
+      const why = err === "" ? "PowerShell printed no error" : err.slice(-800);
       return yield* new ScriptExit({
         message: `${PROG}: PowerPoint could not measure ${deck}: ${why}\n${(yield* endPowerPoint(work, workWin)).said}`,
         status: 1,
@@ -302,10 +319,24 @@ export const measure = Effect.fn("measure")(function* (
         yield* stdio.err(`${PROG}: ${end.said}\n`);
       }
     }
-    return loads(decodeUtf8Sig(fs.readFileSync(report)));
+    return yield* Effect.mapError(
+      readDeck(new TextDecoder().decode(fs.readFileSync(report))),
+      (error) =>
+        new ScriptExit({
+          message: `${PROG}: deck.json holds no measurements: ${error.message.replaceAll("\n", " ")}`,
+          status: 1,
+        }),
+    );
   });
   const cleanup = Effect.gen(function* () {
-    rmtree(work);
+    yield* Effect.ignore(
+      Effect.try({
+        try: () => {
+          fs.rmSync(work, { recursive: true, force: true });
+        },
+        catch: String,
+      }),
+    );
     if (fs.existsSync(work)) {
       yield* stdio.err(`${PROG}: could not delete the job folder ${work}\n`);
     }
@@ -313,72 +344,28 @@ export const measure = Effect.fn("measure")(function* (
   return yield* body.pipe(Effect.ensuring(cleanup));
 });
 
-// result[key], which fails as Python's KeyError did where the key is missing.
-const item = (value: PyValue, key: string | number): PyValue => {
-  if (typeof key === "string" && isDict(value) && value.has(key)) {
-    return value.get(key) ?? null;
-  }
-  if (typeof key === "number" && isList(value) && key < value.length) {
-    return value[key] ?? null;
-  }
-  throw new TypeError(`${str(value)} has no ${String(key)}`);
-};
-
-const list = (value: PyValue): Array<PyValue> => {
-  if (isList(value)) {
-    return value;
-  }
-  if (isDict(value)) {
-    return [...value.keys()];
-  }
-  if (typeof value === "string") {
-    return Array.from(value);
-  }
-  throw new TypeError(`${str(value)} is not iterable`);
-};
-
 // How many words PowerPoint broke across lines, in text boxes and table cells.
-export const splits = (result: PyValue) => {
-  const shapes = list(item(result, "pages")).flatMap((page) =>
-    list(item(page, "shapes")),
-  );
-  const texts = [
-    ...shapes.flatMap((shape) =>
-      isDict(shape) && shape.has("text") ? [item(shape, "text")] : [],
-    ),
-    ...shapes.flatMap((shape) => {
-      const rows = isDict(shape)
-        ? (shape.get("rows") ?? [])
-        : item(shape, "rows");
-      return list(rows).flatMap((row) => list(item(row, "cells")));
-    }),
-  ];
-  return texts.reduce<number>((total, found) => {
-    const broken = isDict(found)
-      ? (found.get("splits") ?? [])
-      : item(found, "splits");
-    return total + len(broken);
-  }, 0);
-};
+const splits = ({ pages }: typeof Deck.Type) =>
+  pages
+    .flatMap(({ shapes }) => shapes)
+    .flatMap(({ text, rows = [] }) => [
+      ...(text === undefined ? [] : [text]),
+      ...rows.flatMap(({ cells }) => cells),
+    ])
+    .reduce((total, found) => total + (found.splits?.length ?? 0), 0);
 
 export const main = (argv: ReadonlyArray<string>, here: string) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
-    const parsed = argparse.parse(PARSER, argv);
-    if (parsed.kind === "exit") {
-      yield* stdio.out(parsed.out);
-      yield* stdio.err(parsed.err);
-      return parsed.status;
-    }
-    const json = parsed.values.get("--json");
-    const pdf = parsed.values.get("--pdf");
-    const limit = parsed.values.get("--job-timeout");
+    const { values, positionals } = yield* readArguments(argv, OPTIONS);
+    const { json, pdf } = values;
+    const limit = yield* wholeNumber("--job-timeout", values["job-timeout"]);
     const result = yield* measure(
       here,
-      resolvePath(parsed.positional),
-      typeof pdf === "string" ? resolvePath(pdf) : undefined,
-      parsed.values.get("--allow-running") === true,
-      typeof limit === "bigint" ? Math.max(0, Number(limit)) : 900,
+      resolvePath(yield* onlyArgument("deck", positionals)),
+      pdf === undefined ? undefined : resolvePath(pdf),
+      values["allow-running"] === true,
+      Math.max(0, limit),
     ).pipe(
       Effect.catchTag("ScriptExit", (stopped) =>
         stdio.err(`${stopped.message}\n`).pipe(Effect.as(stopped.status)),
@@ -387,15 +374,14 @@ export const main = (argv: ReadonlyArray<string>, here: string) =>
     if (typeof result === "number") {
       return result;
     }
-    if (typeof json === "string") {
-      fs.writeFileSync(json, dumps(result), "utf8");
+    if (json !== undefined) {
+      fs.writeFileSync(json, jsonText(result), "utf8");
     }
-    const count = splits(result);
     yield* stdio.out(
-      `PowerPoint ${str(item(result, "version"))}: ${String(len(item(result, "pages")))} pages, ${String(count)} words broken across lines\n`,
+      `PowerPoint ${result.version}: ${String(result.pages.length)} pages, ${String(splits(result))} words broken across lines\n`,
     );
     return 0;
-  });
+  }).pipe(answering({ name: PROG, usage: USAGE, help: HELP }));
 
 if (import.meta.main) {
   runScript(

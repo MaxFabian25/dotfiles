@@ -2,7 +2,7 @@
 
 A dated record of what happened before a rule of this skill was written. Each rule stands in `SKILL.md`, or in the reference that its row names. [ref-parsing-history.md](ref-parsing-history.md) and [error-scan-history.md](error-scan-history.md) keep what each release changed for callers. Read this before you propose changing or dropping one of those rules.
 
-These records name the scripts that ran at the time. Until 30 November 2026 those were `scripts/excel.py` and `scripts/test_fixtures.py`, run with `python3 -I`, which are now `scripts/excel.mjs` and `scripts/test_fixtures.mjs`, with the same flags, JSON, printed lines and exit statuses.
+These records name the scripts that ran at the time. Until 30 November 2026 those were `scripts/excel.py` and `scripts/test_fixtures.py`, run with `python3 -I`, which are now `scripts/excel.mjs` and `scripts/test_fixtures.mjs`.
 
 | Rule | What happened |
 | --- | --- |

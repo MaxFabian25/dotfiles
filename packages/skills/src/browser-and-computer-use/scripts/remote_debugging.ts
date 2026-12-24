@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { CdpClient } from "@dotfiles/platform";
 import { Duration, Effect, Layer, Option } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
+import { answering, readArguments, required } from "../../lib/arguments.ts";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import { failStart, Processes } from "../../lib/processes.ts";
 import {
@@ -24,8 +25,6 @@ import {
   switchOff,
 } from "../lib/remote-debugging.ts";
 import type { Outcome, Profile } from "../lib/remote-debugging.ts";
-import { parse, pick, text } from "../lib/session-argparse.ts";
-import type { Parser } from "../lib/session-argparse.ts";
 
 const DESCRIPTION = `Say whether the user's own Chrome allows remote debugging, or switch that off and read it back.
 
@@ -46,13 +45,12 @@ Exit status: 0 it is off, 3 it stays on for another connection, 1 it is or may b
 const USAGE =
   "usage: remote_debugging.mjs [-h] [--profile FOLDER] [--windows] {status,off}\n";
 
-const PARSER: Parser = {
-  prog: "remote_debugging.mjs",
-  usage: USAGE,
-  help: `${USAGE}\n${DESCRIPTION}\n\npositional arguments:\n  {status,off}\n\noptions:\n  -h, --help        show this help message and exit\n  --profile FOLDER  Chrome's user data folder, the one that holds Local State\n  --windows         from WSL, the Chrome on Windows\n`,
-  options: [{ flag: "--profile", convert: text }, { flag: "--windows" }],
-  positional: "command",
-};
+const HELP = `${USAGE}\n${DESCRIPTION}\n\npositional arguments:\n  {status,off}\n\noptions:\n  -h, --help        show this help message and exit\n  --profile FOLDER  Chrome's user data folder, the one that holds Local State\n  --windows         from WSL, the Chrome on Windows\n`;
+
+const OPTIONS = {
+  profile: { type: "string" },
+  windows: { type: "boolean" },
+} as const;
 
 const APPROVAL_LIMIT = Duration.minutes(2);
 const CALL_LIMIT = Duration.seconds(30);
@@ -138,22 +136,17 @@ export const main = (
 ) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
-    const parsed = parse(PARSER, argv);
-    if (parsed.kind === "exit") {
-      yield* stdio.out(parsed.out);
-      yield* stdio.err(parsed.err);
-      return parsed.status;
-    }
-    const [command, ...more] = parsed.positional;
+    const { values, positionals } = yield* readArguments(argv, OPTIONS);
+    const [command, ...more] = positionals;
+    yield* required({ command });
     if ((command !== "status" && command !== "off") || more.length > 0) {
       yield* stdio.err(USAGE);
       return 2;
     }
-    const given = pick.text(parsed.values, "--profile");
     const profile =
-      given !== undefined
-        ? profileAt(path.resolve(given))
-        : pick.flag(parsed.values, "--windows")
+      values.profile !== undefined
+        ? profileAt(path.resolve(values.profile))
+        : values.windows === true
           ? yield* windowsProfile
           : defaultProfile(
               environment["HOME"] ?? os.homedir(),
@@ -188,6 +181,7 @@ export const main = (
         return 1;
       }),
     ),
+    answering({ name: "remote_debugging.mjs", usage: USAGE, help: HELP }),
   );
 
 const live = Layer.mergeAll(

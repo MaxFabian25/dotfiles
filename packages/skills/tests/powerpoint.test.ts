@@ -17,9 +17,9 @@ const USAGE =
 
 // What measure.ps1 writes for a deck of two slides: three words broken in a text box and two table cells.
 const DECK =
-  '\uFEFF{"version": "16.0", "pages": [{"shapes": [{"text": {"splits": ["Alexande|r"]}, "left": 1.5}, ' +
+  '\uFEFF{"note": "first", "version": "16.0", "pages": [{"index": 1, "shapes": [{"left": 1.5, "text": {"splits": ["Alexande|r"]}}, ' +
   '{"rows": [{"cells": [{"splits": ["a|b", "c|d"]}, {"lines": 1}]}]}, {"name": "pic"}]}, {"shapes": []}], ' +
-  '"note": "Ø", "w": 960.0, "h": 5.4E-05}';
+  '"name": "Ø", "w": 960.0, "h": 5.4E-05}';
 
 let base = "";
 let deck = "";
@@ -120,11 +120,11 @@ test("measures a deck with powerpoint.py's command line, writes its JSON and PDF
   ]);
   expect(done.calls[2]?.cwd).toBe(path.join(done.temp, name));
   expect(copied).toEqual(["deck.pptx", "measure.ps1", "own-powerpoint.ps1"]);
-  // As Python's json.dumps wrote it: spaces after separators, ASCII only, and floats in Python's form.
+  // Everything that measure.ps1 wrote, in its order, also what this program doesn't read.
   expect(fs.readFileSync(json, "utf8")).toBe(
-    '{"version": "16.0", "pages": [{"shapes": [{"text": {"splits": ["Alexande|r"]}, "left": 1.5}, ' +
-      '{"rows": [{"cells": [{"splits": ["a|b", "c|d"]}, {"lines": 1}]}]}, {"name": "pic"}]}, {"shapes": []}], ' +
-      '"note": "\\u00d8", "w": 960.0, "h": 5.4e-05}',
+    '{"note":"first","version":"16.0","pages":[{"index":1,"shapes":[{"left":1.5,"text":{"splits":["Alexande|r"]}},' +
+      '{"rows":[{"cells":[{"splits":["a|b","c|d"]},{"lines":1}]}]},{"name":"pic"}]},{"shapes":[]}],' +
+      '"name":"Ø","w":960,"h":0.000054}',
   );
   expect(fs.readFileSync(pdf, "utf8")).toBe("%PDF");
   expect(fs.readdirSync(done.temp)).toEqual([]);
@@ -341,6 +341,27 @@ test("a limit that falls while PowerPoint starts waits for the process ID", asyn
   expect(done.err).toContain("(process 4242) was stopped.");
 });
 
+test("a deck.json without a list of pages ends in one sentence, exit 1 and no JSON file", async () => {
+  const json = path.join(base, "layout.json");
+  for (const [written, reason] of [
+    ['{"version":"16.0","pages":{}}', '["pages"]'],
+    ["not json", "JSON"],
+  ] as const) {
+    const done = await powerpoint([deck, "--json", json], {
+      script: measure({ "deck.json": written }),
+    });
+    expect(done.status).toBe(1);
+    expect(done.out).toBe("");
+    expect(done.err).toStartWith(
+      "powerpoint.mjs: deck.json holds no measurements: ",
+    );
+    expect(done.err).toContain(reason);
+    expect(done.err.split("\n")).toHaveLength(2);
+    expect(fs.existsSync(json)).toBe(false);
+    fake?.cleanup();
+  }
+});
+
 test("Windows that reports no temp folder ends the run with exit 1", async () => {
   const done = await powerpoint([deck], { temp: "\r\n" });
   expect(done.status).toBe(1);
@@ -349,15 +370,19 @@ test("Windows that reports no temp folder ends the run with exit 1", async () =>
   );
 });
 
-test("wrong arguments exit 2 with argparse's usage and start nothing", async () => {
+test("wrong arguments exit 2 with the usage and start nothing", async () => {
   const cases: ReadonlyArray<readonly [ReadonlyArray<string>, string]> = [
     [[], "the following arguments are required: deck"],
-    [[deck, "--pdf"], "argument --pdf: expected one argument"],
+    [[deck, "--pdf"], "Option '--pdf <value>' argument missing"],
     [
       [deck, "--allow-running=x"],
-      "argument --allow-running: ignored explicit argument 'x'",
+      "Option '--allow-running' does not take an argument",
     ],
-    [[deck, "--frob"], "unrecognized arguments: --frob"],
+    [[deck, "other.pptx"], "unrecognized arguments: other.pptx"],
+    [
+      [deck, "--job-timeout", "soon"],
+      'argument --job-timeout: invalid int value: "soon"',
+    ],
   ];
   for (const [argv, message] of cases) {
     const done = await powerpoint(argv);
@@ -368,7 +393,7 @@ test("wrong arguments exit 2 with argparse's usage and start nothing", async () 
   }
 });
 
-test("-h prints argparse's help", async () => {
+test("-h prints the help", async () => {
   const done = await powerpoint(["-h"]);
   expect(done.status).toBe(0);
   expect(done.out).toBe(
@@ -380,7 +405,7 @@ test("-h prints argparse's help", async () => {
   );
 });
 
-test("the bundled powerpoint.mjs exits 2 with argparse's usage for wrong arguments", () => {
+test("the bundled powerpoint.mjs exits 2 with the usage for wrong arguments", () => {
   const done = Bun.spawnSync([process.execPath, "--no-env-file", BUNDLE], {
     stdout: "pipe",
     stderr: "pipe",

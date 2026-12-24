@@ -203,8 +203,51 @@ describe("a session", () => {
       "about:blank",
     );
     expect([moved.status, moved.stdout]).toEqual([1, ""]);
-    expect(moved.stderr).toContain("close it first");
+    expect(moved.stderr).toBe(
+      'ab_session: top already runs with {"flags":["--headed"' +
+        (process.platform === "linux"
+          ? ',"--args","--force-renderer-accessibility"'
+          : "") +
+        '],"display":{"DISPLAY":":0","WAYLAND_DISPLAY":"wayland-0"}}; close it first\n',
+    );
   });
+
+  unix(
+    "a session that an earlier version saved goes on, and saved flags of another shape end in one sentence",
+    () => {
+      const bin = tool("bin", 'echo "$* on ${DISPLAY-unset}"');
+      const environment = {
+        ...process.env,
+        HOME: root,
+        DISPLAY: ":9",
+        PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      };
+      const folder = path.join(root, ".local/state/agent-browser-sessions");
+      fs.mkdirSync(folder, { recursive: true });
+      const save = (name: string, text: string) => {
+        const file = path.join(folder, `${name}.json`);
+        fs.writeFileSync(file, text);
+        return file;
+      };
+      // Spaces after the separators and letters escaped, as the state files of 24 December 2026 and before have them.
+      save(
+        "old",
+        '{"flags": ["--profile", "/tmp/\\u00d8"], "display": {"WAYLAND_DISPLAY": null, "DISPLAY": ":7"}, "browser": null}',
+      );
+      expect(session(environment, "run", "old", "get", "url").stdout).toBe(
+        "--session old --profile /tmp/Ø get url on :7\n",
+      );
+      for (const text of ["[]", '{"flags": "--headed"}', '{"flags": [']) {
+        const file = save("odd", text);
+        const done = session(environment, "run", "odd", "get", "url");
+        expect([done.status, done.stdout]).toEqual([1, ""]);
+        expect(done.stderr).toStartWith(
+          `ab_session: ${file} holds no list of flags: `,
+        );
+        expect(done.stderr.split("\n")).toHaveLength(2);
+      }
+    },
+  );
 
   linux(
     "a headed session starts Chrome readable by accessibility tools on every command",
@@ -634,7 +677,12 @@ describe("a session", () => {
       expect(session(environment, "start", "a b", "--")).toEqual({
         status: 1,
         stdout: "",
-        stderr: "ab_session: unusable session name 'a b'\n",
+        stderr: 'ab_session: unusable session name "a b"\n',
+      });
+      expect(session(environment, "attach", "--approve=12a", "x")).toEqual({
+        status: 1,
+        stdout: "",
+        stderr: 'ab_session: --approve needs a process ID, not "12a"\n',
       });
       expect(session(environment, "run", "nobody", "get", "url").stderr).toBe(
         "ab_session: no saved flags for nobody; run start first\n",

@@ -4,33 +4,19 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Clock, Duration, Effect, Option, Schema } from "effect";
-import * as argparse from "../lib/argparse.ts";
-import { Stdio } from "../lib/cli.ts";
-import { Processes } from "../lib/processes.ts";
+import { jsonText } from "@dotfiles/platform/json";
 import {
-  contains,
-  decodeReplace,
-  decodeUtf8Sig,
-  dumps,
-  get,
-  int,
-  isDict,
-  isList,
-  len,
-  loads,
-  or,
-  parseFloat,
-  parseInt,
-  pathText,
-  resolvePath,
-  rmtree,
-  rstrip,
-  str,
-  strip,
-  tail,
-  truthy,
-} from "../lib/py.ts";
-import type { PyDict, PyValue } from "../lib/py.ts";
+  answering,
+  numberIn,
+  onlyArgument,
+  readArguments,
+  wholeNumber,
+  WrongArguments,
+} from "../lib/arguments.ts";
+import { Stdio } from "../lib/cli.ts";
+import { jsonReader } from "../lib/json.ts";
+import { resolvePath } from "../lib/paths.ts";
+import { Processes } from "../lib/processes.ts";
 
 export const PROG = "excel.mjs";
 const POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"];
@@ -43,21 +29,7 @@ const USAGE = `usage: ${PROG} [-h] [--read REF] [--set REF=VALUE] [--save SAVE]
                  workbook
 `;
 
-export const PARSER: argparse.Parser = {
-  prog: PROG,
-  positional: "workbook",
-  options: [
-    { flag: "--read", kind: "append" },
-    { flag: "--set", kind: "append" },
-    { flag: "--save", kind: "store" },
-    { flag: "--json", kind: "store" },
-    { flag: "--job-timeout", kind: "int" },
-    { flag: "--calc-timeout", kind: "int" },
-    { flag: "--test-hold", kind: "int" },
-    { flag: "--test-tag", kind: "store" },
-  ],
-  usage: USAGE,
-  help: `${USAGE}
+const HELP = `${USAGE}
 Check a workbook in desktop Excel on Windows from WSL.
 
 positional arguments:
@@ -71,30 +43,86 @@ options:
   --json JSON           write the result here
   --job-timeout JOB_TIMEOUT
   --calc-timeout CALC_TIMEOUT
-`,
-};
+`;
 
-// A stop the script makes with a message on stderr and exit status 1, as Python's sys.exit(message) did.
+const OPTIONS = {
+  read: { type: "string", multiple: true },
+  set: { type: "string", multiple: true },
+  save: { type: "string" },
+  json: { type: "string" },
+  "job-timeout": { type: "string", default: "300" },
+  "calc-timeout": { type: "string", default: "120" },
+  "test-hold": { type: "string", default: "0" },
+  "test-tag": { type: "string", default: "" },
+} as const;
+
+// What one REF gave, a read_error among it when the read failed.
+const Reads = Schema.Record(
+  Schema.String,
+  Schema.StructWithRest(
+    Schema.Struct({ read_error: Schema.optionalKey(Schema.String) }),
+    [Schema.Record(Schema.String, Schema.Json)],
+  ),
+);
+
+const maybe = <S extends Schema.Constraint>(schema: S) =>
+  Schema.optionalKey(Schema.NullOr(schema));
+
+// What office-logs.ps1 prints, or a reason alone when it printed nothing.
+const Logs = Schema.StructWithRest(
+  Schema.Struct({
+    left: maybe(Schema.Finite),
+    reason: maybe(Schema.String),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+type Logs = typeof Logs.Type;
+
+// What excel-job.ps1 writes into result.json, with the parts that this program reads named.
+const JobResult = Schema.StructWithRest(
+  Schema.Struct({
+    ok: Schema.Boolean,
+    error: maybe(Schema.String),
+    open: maybe(
+      Schema.StructWithRest(Schema.Struct({ load: maybe(Schema.String) }), [
+        Schema.Record(Schema.String, Schema.Json),
+      ]),
+    ),
+    base: maybe(Reads),
+    after: maybe(Reads),
+    reopened: maybe(
+      Schema.StructWithRest(Schema.Struct({ values: maybe(Reads) }), [
+        Schema.Record(Schema.String, Schema.Json),
+      ]),
+    ),
+    errors: maybe(Schema.Array(Schema.String)),
+    errors_unscanned: maybe(
+      Schema.Array(
+        Schema.Struct({ sheet: Schema.String, reason: Schema.String }),
+      ),
+    ),
+    office_logs: maybe(Logs),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+export type JobResult = typeof JobResult.Type;
+
+const readResult = jsonReader(JobResult);
+const readLogs = jsonReader(Logs);
+
+// A stop the script makes with a message on stderr and exit status 1.
 export class ScriptExit extends Schema.TaggedError<
   ScriptExit,
   { readonly brand: unique symbol }
 >()("ScriptExit", { message: Schema.String }) {}
 
-// A --set VALUE as JSON: a whole number, a float, true, false, null, or the text itself.
-export const value = (text: string): PyValue => {
-  const whole = parseInt(text);
-  if (whole !== undefined) {
-    return whole;
-  }
-  const real = parseFloat(text);
-  if (real !== undefined) {
-    return real;
-  }
+// A --set VALUE as JSON: a finite number, true, false, null, or the text itself.
+export const value = (text: string) => {
   const lowered = text.toLowerCase();
   if (lowered === "true" || lowered === "false") {
     return lowered === "true";
   }
-  return lowered === "null" ? null : text;
+  return lowered === "null" ? null : (numberIn(text) ?? text);
 };
 
 // The REF and the VALUE of a --set REF=VALUE, or none when it holds no = to cut at.
@@ -109,7 +137,13 @@ export const splitSet = (
   return cut >= 0 ? [item.slice(0, cut), item.slice(cut + 1)] : undefined;
 };
 
-// Text a program printed, as Python's text mode reads it: UTF-8, with each \r\n or \r as \n.
+// The end of what a program said went wrong, or what to say when it said nothing.
+const ending = (said: Uint8Array | string, silence: string, count = 800) =>
+  (typeof said === "string" ? said : new TextDecoder().decode(said))
+    .trim()
+    .slice(-count) || silence;
+
+// Text a program printed: UTF-8, with each \r\n or \r as \n.
 const text = (bytes: Uint8Array) =>
   new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
     .decode(bytes)
@@ -122,10 +156,10 @@ export const windowsTemp = Effect.fn("windowsTemp")(function* (prog: string) {
   const done = Option.getOrThrow(yield* processes.run({ cmd: asked }));
   if (done.status !== 0) {
     return yield* new ScriptExit({
-      message: `${prog}: ${asked.join(" ")} exited ${String(done.status)}: ${tail(strip(decodeReplace(done.stderr)), 800)}`,
+      message: `${prog}: ${asked.join(" ")} exited ${String(done.status)}: ${ending(done.stderr, "")}`,
     });
   }
-  const win = rstrip(strip(text(done.stdout)), "\\");
+  const win = text(done.stdout).trim().replace(/\\+$/, "");
   if (win === "") {
     return yield* new ScriptExit({
       message: `${prog}: Windows did not report a temp folder`,
@@ -136,22 +170,23 @@ export const windowsTemp = Effect.fn("windowsTemp")(function* (prog: string) {
   );
   if (converted.status !== 0) {
     return yield* new ScriptExit({
-      message: `${prog}: wslpath -u ${win} exited ${String(converted.status)}: ${tail(strip(decodeReplace(converted.stderr)), 800)}`,
+      message: `${prog}: wslpath -u ${win} exited ${String(converted.status)}: ${ending(converted.stderr, "")}`,
     });
   }
-  return { wsl: strip(text(converted.stdout)), win };
+  return { wsl: text(converted.stdout).trim(), win };
 });
 
 // The process ID the job wrote, or none while the file is missing or still empty.
 export const recorded = (pidFile: string) => {
   try {
-    return parseInt(decodeUtf8Sig(fs.readFileSync(pidFile)));
+    const id = new TextDecoder().decode(fs.readFileSync(pidFile)).trim();
+    return /^\d+$/.test(id) ? Number(id) : undefined;
   } catch {
     return undefined;
   }
 };
 
-// The file's modification time in seconds, as Python's st_mtime gives it.
+// The file's modification time in seconds.
 const modified = (file: string) => {
   const nanoseconds = fs.statSync(file, { bigint: true }).mtimeNs;
   return (
@@ -173,7 +208,7 @@ export const stop = Effect.fn("stop")(function* (
   if (pid === undefined) {
     return undefined;
   }
-  const id = pid.value.toString();
+  const id = String(pid);
   const written = String(Math.ceil(modified(pidFile)));
   const script =
     `$p = Get-Process -Id ${id} -ErrorAction SilentlyContinue; ` +
@@ -189,14 +224,10 @@ export const stop = Effect.fn("stop")(function* (
   );
   const outcome = Option.match(done, {
     onNone: () => "the stop did not answer",
-    onSome: (finished) => strip(text(finished.stdout)),
+    onSome: (finished) =>
+      text(finished.stdout).trim() || "the stop printed nothing",
   });
-  const said: PyDict = new Map<string, PyValue>([
-    ["pid", pid],
-    ["program", program],
-    ["outcome", outcome === "" ? "the stop printed nothing" : outcome],
-  ]);
-  return said;
+  return { pid, program, outcome };
 });
 
 // Delete the Office log files of the session of the job's Excel, which the job did not get to delete itself.
@@ -221,91 +252,55 @@ export const officeLogs = Effect.fn("officeLogs")(function* (
     Duration.seconds(120),
   );
   if (Option.isNone(done)) {
-    return new Map<string, PyValue>([
-      ["reason", "the deletion did not answer"],
-    ]);
+    return { reason: "the deletion did not answer" };
   }
-  return deletion(text(done.value.stdout), text(done.value.stderr));
+  const { stdout, stderr } = done.value;
+  return yield* Effect.orElseSucceed(readLogs(text(stdout)), (): Logs => ({
+    reason: `the deletion printed no result: ${ending(stderr, "and no error", 300)}`,
+  }));
 });
-
-// What office-logs.ps1 printed, or why it printed no result.
-const deletion = (stdout: string, stderr: string): PyValue => {
-  try {
-    return loads(stdout);
-  } catch {
-    const why = tail(strip(stderr), 300);
-    return new Map<string, PyValue>([
-      [
-        "reason",
-        `the deletion printed no result: ${why === "" ? "and no error" : why}`,
-      ],
-    ]);
-  }
-};
-
-const item = (value: PyValue, key: string) => {
-  if (isDict(value) && value.has(key)) {
-    return value.get(key) ?? null;
-  }
-  throw new TypeError(`no ${key} in ${str(value)}`);
-};
-
-const entries = (value: PyValue): Array<[string, PyValue]> => {
-  if (!truthy(value)) {
-    return [];
-  }
-  if (isDict(value)) {
-    return [...value];
-  }
-  throw new TypeError(`${str(value)} has no items()`);
-};
 
 // How many Office log files of the job's Excel stayed, or unknown when the deletion gave a reason and counted no file
 // left, such as when it found no session or failed.
-export const leftLogs = (result: PyDict): PyValue => {
-  const logs = or(
-    or(result.get("office_logs"), get(item(result, "runner"), "office_logs")),
-    new Map(),
-  );
-  return truthy(get(logs, "reason")) && !truthy(get(logs, "left"))
-    ? "unknown"
-    : get(logs, "left");
+export const leftLogs = (result: {
+  readonly office_logs?: Logs | null;
+  readonly runner: { readonly office_logs?: Logs };
+}) => {
+  const logs = result.office_logs ?? result.runner.office_logs;
+  return logs?.reason && !logs.left ? "unknown" : (logs?.left ?? null);
 };
 
 // How many reads failed, and a sentence for each kind of answer the result lacks: a read, or a sheet's error scan.
 export const unanswered = (
-  result: PyDict,
+  result: Pick<JobResult, "base" | "after" | "reopened" | "errors_unscanned">,
 ): readonly [number, Array<string>] => {
   // A REF that fails at every stage counts once for each, because each stage's value is missing.
-  const stages: Array<[string, PyValue]> = [
-    ["at open", get(result, "base")],
-    ["after the sets", get(result, "after")],
-    [
-      "after the save and reopen",
-      get(or(get(result, "reopened"), new Map()), "values"),
-    ],
-  ];
+  const stages = [
+    ["at open", result.base],
+    ["after the sets", result.after],
+    ["after the save and reopen", result.reopened?.values],
+  ] as const;
   const reads = stages.flatMap(([stage, found]) =>
-    entries(found).map(([ref, entry]) => ({ ref, stage, entry })),
+    Object.entries(found ?? {}).map(([ref, { read_error }]) => ({
+      ref,
+      stage,
+      read_error,
+    })),
   );
-  const failed = reads.filter((read) => contains(read.entry, "read_error"));
+  const failed = reads.filter(({ read_error }) => read_error !== undefined);
   const said: Array<string> = [];
   const [first] = failed;
   if (first !== undefined) {
     said.push(
-      `${String(failed.length)} of ${String(reads.length)} reads failed; the first is ${first.ref} ${first.stage}: ${str(item(first.entry, "read_error"))}`,
+      `${String(failed.length)} of ${String(reads.length)} reads failed; the first is ${first.ref} ${first.stage}: ${String(first.read_error)}`,
     );
   }
-  const skipped = or(get(result, "errors_unscanned"), []);
-  if (truthy(skipped)) {
-    if (!isList(skipped)) {
-      throw new TypeError("errors_unscanned is no list");
-    }
-    const count = skipped.length;
-    const head = skipped[0] ?? null;
+  const skipped = result.errors_unscanned ?? [];
+  const [head] = skipped;
+  if (head !== undefined) {
     said.push(
-      `the error scan could not list the error cells of ${String(count)} sheet${count > 1 ? "s" : ""}; ` +
-        `the first is ${str(item(head, "sheet"))}: ${str(item(head, "reason"))}`,
+      `the error scan could not list the error cells of ${String(skipped.length)} sheet${skipped.length > 1 ? "s" : ""}; ` +
+        `the first is ${head.sheet}: ${head.reason}`,
     );
   }
   return [failed.length, said];
@@ -315,22 +310,15 @@ export const unanswered = (
 //
 // Where Excel finished, the copy it saved is whole. The result is not: a caller that reads only ok or the exit
 // status would take a read that failed for an empty value, or a sheet nobody scanned for one without errors.
-export const settle = (result: PyDict) => {
+export const settle = (result: JobResult): JobResult => {
   const gaps = unanswered(result)[1];
-  if (gaps.length > 0) {
-    const error = get(result, "error");
-    if (truthy(error) && typeof error !== "string") {
-      throw new TypeError("sequence item 0: expected str instance");
-    }
-    result.set("ok", false);
-    result.set(
-      "error",
-      [
-        ...(typeof error === "string" && error !== "" ? [error] : []),
-        ...gaps,
-      ].join("; "),
-    );
-  }
+  return gaps.length === 0
+    ? result
+    : {
+        ...result,
+        ok: false,
+        error: [...(result.error ? [result.error] : []), ...gaps].join("; "),
+      };
 };
 
 const exists = (file: string) => fs.existsSync(file);
@@ -338,12 +326,27 @@ const exists = (file: string) => fs.existsSync(file);
 export interface Job {
   readonly book: string;
   readonly read: ReadonlyArray<string>;
-  readonly sets: ReadonlyArray<PyDict>;
+  readonly sets: ReadonlyArray<{
+    readonly ref: string;
+    readonly value: ReturnType<typeof value>;
+  }>;
   readonly save: string | undefined;
-  readonly jobTimeout: bigint;
-  readonly calcTimeout: bigint;
-  readonly hold: bigint;
+  readonly jobTimeout: number;
+  readonly calcTimeout: number;
+  readonly hold: number;
   readonly tag: string; // what the job folder's name starts with after xlcom-, for test_fixtures.mjs to know its own
+}
+
+// What this program itself saw of a job.
+interface Runner {
+  readonly job_timeout_s: number;
+  timed_out: boolean;
+  readonly stopped: Array<{
+    readonly pid: number;
+    readonly program: string;
+    readonly outcome: string;
+  }>;
+  office_logs?: Logs;
 }
 
 export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
@@ -356,27 +359,26 @@ export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
   yield* Effect.sync(() => {
     fs.mkdirSync(work);
   });
-  const stopped: Array<PyValue> = [];
-  const runner: PyDict = new Map<string, PyValue>([
-    ["job_timeout_s", int(job.jobTimeout)],
-    ["timed_out", false],
-    ["stopped", stopped],
-  ]);
+  const runner: Runner = {
+    job_timeout_s: job.jobTimeout,
+    timed_out: false,
+    stopped: [],
+  };
   const body = Effect.gen(function* () {
     yield* Effect.sync(() => {
       for (const script of ["excel-job.ps1", "office-logs.ps1"]) {
         fs.copyFileSync(path.join(here, script), path.join(work, script));
       }
       fs.copyFileSync(job.book, path.join(work, "in.xlsx"));
-      const spec: PyDict = new Map<string, PyValue>([
-        ["workbook", `${workWin}\\in.xlsx`],
-        ["out", `${workWin}\\out.xlsx`],
-        ["read", [...job.read]],
-        ["set", [...job.sets]],
-        ["calc_timeout_s", int(job.calcTimeout)],
-        ["hold_s", int(job.hold)],
-      ]);
-      fs.writeFileSync(path.join(work, "job.json"), dumps(spec), "utf8");
+      const spec = jsonText({
+        workbook: `${workWin}\\in.xlsx`,
+        out: `${workWin}\\out.xlsx`,
+        read: job.read,
+        set: job.sets,
+        calc_timeout_s: job.calcTimeout,
+        hold_s: job.hold,
+      });
+      fs.writeFileSync(path.join(work, "job.json"), spec, "utf8");
     });
     let said: Uint8Array = new Uint8Array();
     const driver = yield* processes.start({
@@ -391,13 +393,13 @@ export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
       ],
       cwd: work,
     });
-    const limit = Duration.seconds(Math.max(0, Number(job.jobTimeout)));
+    const limit = Duration.seconds(Math.max(0, job.jobTimeout));
     const ended = yield* driver.wait(limit);
     const pidFile = path.join(work, "excel.pid");
     if (Option.isSome(ended)) {
       said = yield* driver.stderr;
     } else {
-      runner.set("timed_out", true);
+      runner.timed_out = true;
       // A limit that falls while Excel is starting finds no process ID yet. Ending PowerShell then would leave
       // that Excel running with nothing to find it by, so give the job a moment to write the ID first.
       const deadline = (yield* Clock.currentTimeMillis) + 60_000;
@@ -410,8 +412,7 @@ export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
       }
     }
     const report = path.join(work, "result.json");
-    const timedOut = runner.get("timed_out") === true;
-    if (timedOut || !exists(report)) {
+    if (runner.timed_out || !exists(report)) {
       // The job's PowerShell is past its limit, or ended before it could quit its Excel.
       for (const [file, program] of [
         ["excel.pid", "EXCEL"],
@@ -422,47 +423,45 @@ export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
         }
         const outcome = yield* stop(path.join(work, file), program);
         if (outcome !== undefined) {
-          stopped.push(outcome);
+          runner.stopped.push(outcome);
         }
       }
       if (recorded(pidFile) !== undefined) {
-        runner.set("office_logs", yield* officeLogs(work, workWin));
+        runner.office_logs = yield* officeLogs(work, workWin);
       }
     }
     if (driver.running()) {
       yield* driver.kill;
     }
-    let result: PyDict;
-    if (exists(report)) {
-      const found = loads(decodeUtf8Sig(fs.readFileSync(report)));
-      if (!isDict(found)) {
-        return yield* new ScriptExit({
-          message: `${PROG}: result.json holds no object`,
-        });
-      }
-      result = found;
-    } else {
-      const why = strip(decodeReplace(said));
-      const reason = timedOut
-        ? " (timed out)"
-        : `: ${why === "" ? "PowerShell printed no error" : tail(why, 800)}`;
-      result = new Map<string, PyValue>([
-        ["ok", false],
-        ["error", `the job ended without a result${reason}`],
-      ]);
+    const result: JobResult = exists(report)
+      ? yield* Effect.mapError(
+          readResult(new TextDecoder().decode(fs.readFileSync(report))),
+          (error) =>
+            new ScriptExit({
+              message: `${PROG}: result.json holds no job result: ${error.message.replaceAll("\n", " ")}`,
+            }),
+        )
+      : {
+          ok: false,
+          error: `the job ended without a result${runner.timed_out ? " (timed out)" : `: ${ending(said, "PowerShell printed no error")}`}`,
+        };
+    if (job.save === undefined || !result.ok) {
+      return { ...settle(result), runner };
     }
-    if (job.save !== undefined && truthy(result.get("ok"))) {
-      fs.copyFileSync(path.join(work, "out.xlsx"), job.save);
-      result.set("saved", job.save);
-    }
-    settle(result);
-    result.set("runner", runner);
-    return result;
+    fs.copyFileSync(path.join(work, "out.xlsx"), job.save);
+    return { ...settle(result), saved: job.save, runner };
   });
   const cleanup = Effect.gen(function* () {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       // An Excel that has just ended can hold its workbook for a moment longer.
-      rmtree(work);
+      yield* Effect.ignore(
+        Effect.try({
+          try: () => {
+            fs.rmSync(work, { recursive: true, force: true });
+          },
+          catch: String,
+        }),
+      );
       if (!exists(work)) {
         break;
       }
@@ -483,66 +482,44 @@ const isFile = (file: string) => {
   }
 };
 
-const write = (stdio: Stdio["Service"], parsed: argparse.Parsed) =>
-  Effect.gen(function* () {
-    if (parsed.kind === "exit") {
-      yield* stdio.out(parsed.out);
-      yield* stdio.err(parsed.err);
-    }
-  });
-
 export const main = (argv: ReadonlyArray<string>, here: string) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
-    const parsed = argparse.parse(PARSER, argv);
-    if (parsed.kind === "exit") {
-      yield* write(stdio, parsed);
-      return parsed.status;
-    }
-    const option = (flag: string) => parsed.values.get(flag);
-    const workbook = parsed.positional;
+    const { values, positionals } = yield* readArguments(argv, OPTIONS);
+    const workbook = yield* onlyArgument("workbook", positionals);
+    const jobTimeout = yield* wholeNumber(
+      "--job-timeout",
+      values["job-timeout"],
+    );
+    const calcTimeout = yield* wholeNumber(
+      "--calc-timeout",
+      values["calc-timeout"],
+    );
+    const hold = yield* wholeNumber("--test-hold", values["test-hold"]);
     if (!isFile(workbook)) {
-      const refused = argparse.error(
-        PARSER,
-        `${pathText(workbook)} is not a file`,
-      );
-      yield* write(stdio, refused);
-      return 2;
+      return yield* new WrongArguments({
+        message: `${workbook} is not a file`,
+      });
     }
-    const sets: Array<PyDict> = [];
-    const given = option("--set");
-    for (const set of typeof given === "object" ? given : []) {
+    const sets: Array<Job["sets"][number]> = [];
+    for (const set of values.set ?? []) {
       const cut = splitSet(set);
       if (cut === undefined) {
-        yield* write(
-          stdio,
-          argparse.error(PARSER, `--set needs REF=VALUE, not ${set}`),
-        );
-        return 2;
+        return yield* new WrongArguments({
+          message: `--set needs REF=VALUE, not ${set}`,
+        });
       }
-      sets.push(
-        new Map<string, PyValue>([
-          ["ref", cut[0]],
-          ["value", value(cut[1])],
-        ]),
-      );
+      sets.push({ ref: cut[0], value: value(cut[1]) });
     }
-    const read = option("--read");
-    const save = option("--save");
-    const tag = option("--test-tag");
-    const number = (flag: string, otherwise: bigint) => {
-      const found = option(flag);
-      return typeof found === "bigint" ? found : otherwise;
-    };
     const result = yield* runJob(here, {
       book: resolvePath(workbook),
-      read: typeof read === "object" ? read : [],
+      read: values.read ?? [],
       sets,
-      save: typeof save === "string" ? resolvePath(save) : undefined,
-      jobTimeout: number("--job-timeout", 300n),
-      calcTimeout: number("--calc-timeout", 120n),
-      hold: number("--test-hold", 0n),
-      tag: typeof tag === "string" ? tag : "",
+      save: values.save === undefined ? undefined : resolvePath(values.save),
+      jobTimeout,
+      calcTimeout,
+      hold,
+      tag: values["test-tag"],
     }).pipe(
       Effect.catchTag("ScriptExit", (stopped) =>
         stdio.err(`${stopped.message}\n`).pipe(Effect.as(undefined)),
@@ -551,20 +528,18 @@ export const main = (argv: ReadonlyArray<string>, here: string) =>
     if (result === undefined) {
       return 1;
     }
-    const json = option("--json");
-    if (typeof json === "string") {
-      yield* Effect.sync(() => {
-        fs.writeFileSync(json, dumps(result, 1), "utf8");
-      });
-      const load = get(or(result.get("open"), new Map()), "load");
-      const listed = (key: string) => len(or(result.get(key), []));
-      yield* stdio.out(
-        `${PROG}: ok=${str(get(result, "ok"))} load=${str(load)} errors=${String(listed("errors"))} ` +
-          `unscanned_sheets=${String(listed("errors_unscanned"))} read_errors=${String(unanswered(result)[0])} ` +
-          `office_logs_left=${str(leftLogs(result))} error=${str(get(result, "error"))}\n`,
-      );
+    const { json } = values;
+    if (json === undefined) {
+      yield* stdio.out(`${jsonText(result, 1)}\n`);
     } else {
-      yield* stdio.out(`${dumps(result, 1)}\n`);
+      yield* Effect.sync(() => {
+        fs.writeFileSync(json, jsonText(result, 1), "utf8");
+      });
+      yield* stdio.out(
+        `${PROG}: ok=${String(result.ok)} load=${String(result.open?.load ?? null)} errors=${String(result.errors?.length ?? 0)} ` +
+          `unscanned_sheets=${String(result.errors_unscanned?.length ?? 0)} read_errors=${String(unanswered(result)[0])} ` +
+          `office_logs_left=${String(leftLogs(result))} error=${String(result.error ?? null)}\n`,
+      );
     }
-    return truthy(result.get("ok")) ? 0 : 1;
-  });
+    return result.ok ? 0 : 1;
+  }).pipe(answering({ name: PROG, usage: USAGE, help: HELP }));

@@ -1,5 +1,12 @@
 import { Effect, Result } from "effect";
-import { repr } from "../../lib/py.ts";
+import { jsonText } from "@dotfiles/platform/json";
+import {
+  answering,
+  noArguments,
+  readArguments,
+  required,
+  wholeNumber,
+} from "../../lib/arguments.ts";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import {
   ACTION,
@@ -9,8 +16,6 @@ import {
 } from "../lib/dbus-atspi.ts";
 import type { Atspi, Node } from "../lib/dbus-atspi.ts";
 import { asBoolean, asNumber, asString } from "../lib/dbus-connection.ts";
-import { integer, parse, pick, text } from "../lib/session-argparse.ts";
-import type { Parser } from "../lib/session-argparse.ts";
 
 export const DESCRIPTION = `List or act on elements in one process's AT-SPI tree, such as Chrome on WSLg's display :0.
 
@@ -30,7 +35,10 @@ const USAGE = `usage: atspi_do.mjs [-h] --pid PID --role ROLE --name NAME [--act
                     [--frame FRAME] [--skip-documents] [--uri] [--limit LIMIT]
 `;
 
-const OPTIONS = `options:
+const HELP = `${USAGE}
+${DESCRIPTION}
+
+options:
   -h, --help        show this help message and exit
   --pid PID         process ID of the app, such as Chrome's browser process
   --role ROLE       regular expression for the role name, such as 'push
@@ -44,21 +52,16 @@ const OPTIONS = `options:
   --limit LIMIT     most nodes to visit
 `;
 
-const PARSER: Parser = {
-  prog: "atspi_do.mjs",
-  usage: USAGE,
-  help: `${USAGE}\n${DESCRIPTION}\n\n${OPTIONS}`,
-  options: [
-    { flag: "--pid", convert: integer, required: true },
-    { flag: "--role", convert: text, required: true },
-    { flag: "--name", convert: text, required: true },
-    { flag: "--action", convert: text },
-    { flag: "--frame", convert: text },
-    { flag: "--skip-documents" },
-    { flag: "--uri" },
-    { flag: "--limit", convert: integer },
-  ],
-};
+const OPTIONS = {
+  pid: { type: "string" },
+  role: { type: "string" },
+  name: { type: "string" },
+  action: { type: "string" },
+  frame: { type: "string" },
+  "skip-documents": { type: "boolean" },
+  uri: { type: "boolean" },
+  limit: { type: "string", default: "20000" },
+} as const;
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -86,22 +89,20 @@ export const main = (
 ) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
-    const parsed = parse(PARSER, argv);
-    if (parsed.kind === "exit") {
-      yield* stdio.out(parsed.out);
-      yield* stdio.err(parsed.err);
-      return parsed.status;
-    }
-    const { values } = parsed;
-    const pid = pick.number(values, "--pid");
-    const frame = pick.text(values, "--frame");
-    const action = pick.text(values, "--action");
-    const uri = pick.flag(values, "--uri");
-    const skipDocuments = pick.flag(values, "--skip-documents");
-    const limit = pick.number(values, "--limit", 20000);
+    const { values, positionals } = yield* readArguments(argv, OPTIONS);
+    yield* noArguments(positionals);
+    const { action, frame, uri = false } = values;
+    const skipDocuments = values["skip-documents"] === true;
+    const given = yield* required({
+      "--pid": values.pid,
+      "--role": values.role,
+      "--name": values.name,
+    });
+    const pid = yield* wholeNumber("--pid", given["--pid"]);
+    const limit = yield* wholeNumber("--limit", values.limit);
     const patterns = Result.try(() => [
-      new RegExp(pick.text(values, "--role") ?? "", "i"),
-      new RegExp(pick.text(values, "--name") ?? "", "i"),
+      new RegExp(given["--role"], "i"),
+      new RegExp(given["--name"], "i"),
     ]);
     if (Result.isFailure(patterns)) {
       yield* stdio.err(`atspi_do: ${message(patterns.failure)}\n`);
@@ -144,7 +145,7 @@ export const main = (
           // --uri reads; it acts on nothing
           if (roots.length === 0 || (roots.length > 1 && !uri)) {
             return yield* stop(
-              `expected one frame named ${repr(frame)}, found ${String(roots.length)}`,
+              `expected one frame named ${jsonText(frame)}, found ${String(roots.length)}`,
             );
           }
         }
@@ -188,7 +189,9 @@ export const main = (
             continue;
           }
           const offered = yield* actions(bus, node);
-          yield* stdio.out(`${role} ${repr(label)} actions=${repr(offered)}\n`);
+          yield* stdio.out(
+            `${role} ${jsonText(label)} actions=${jsonText(offered)}\n`,
+          );
         }
         if (action === undefined) {
           // --uri's answer may be an empty list, such as a page still loading
@@ -202,13 +205,13 @@ export const main = (
         }
         const offered = yield* actions(bus, only[0]);
         if (!offered.includes(action)) {
-          return yield* stop(`action ${repr(action)} not offered`);
+          return yield* stop(`action ${jsonText(action)} not offered`);
         }
         const [answer] = yield* bus.call(only[0], ACTION, "DoAction", "i", [
           offered.indexOf(action),
         ]);
         const done = yield* asBoolean(answer);
-        yield* stdio.out(`${action}: ${done ? "True" : "False"}\n`);
+        yield* stdio.out(`${action}: ${String(done)}\n`);
         return done ? 0 : 1;
       }).pipe(Effect.scoped),
     );
@@ -220,7 +223,7 @@ export const main = (
       return 1;
     }
     return walked.success;
-  });
+  }).pipe(answering({ name: "atspi_do.mjs", usage: USAGE, help: HELP }));
 
 if (import.meta.main) {
   runScript(main(process.argv.slice(2), process.env));
