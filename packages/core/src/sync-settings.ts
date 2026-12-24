@@ -195,6 +195,7 @@ export function patchTomlFields(
     if (operation === "remove") {
       if (current !== undefined) {
         document.delete(path);
+        document.dropEmptyTable(path.slice(0, -1));
       }
     } else if (!sameValue(current, desired)) {
       document.set(path, tomlValueOf(desired, path.join(".")));

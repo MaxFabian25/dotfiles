@@ -172,7 +172,7 @@ const loginEnvironment = Effect.fnUntraced(function* (
 });
 
 /** The environment that mise itself sets in the home folder. Its PATH order decides between two tools that offer the
- * same program, such as Node and npm. */
+ * same program. */
 const miseEnvironment = Effect.fnUntraced(function* (
   mise: string,
   home: string,
@@ -243,14 +243,13 @@ const dockerPluginFolders = Effect.fnUntraced(function* (home: string) {
 
 /** What the program answers to --version. Null when it fails or names no version. */
 const versionOf = Effect.fnUntraced(function* (
-  name: string,
   file: string,
   home: string,
   env: Env,
 ) {
   const result = yield* run(
     file,
-    [file, name === "go" ? "version" : "--version"],
+    [file, "--version"],
     home,
     // A startup file can have set these again.
     { ...env, ...NO_INSTALL },
@@ -358,8 +357,8 @@ const checkTools = Effect.fnUntraced(function* (options: ShadowCheckOptions) {
       Effect.all(
         {
           copy: Effect.succeed(copy),
-          runs: versionOf(copy.name, copy.runs, home, login),
-          chosen: versionOf(copy.name, copy.chosen, home, {
+          runs: versionOf(copy.runs, home, login),
+          chosen: versionOf(copy.chosen, home, {
             ...login,
             ...miseEnv,
             PATH: `${miseEnv["PATH"] ?? ""}:${login.PATH}`,

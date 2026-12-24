@@ -133,22 +133,23 @@ describe.skipIf(process.platform === "win32")("programs", () => {
 
   test("of two tools that offer a program, mise's first one is the chosen one, behind a shim too", async () => {
     const device = new Device();
-    const [npm, node] = ["installs/npm-npm/12.2.3", "installs/node/26.15.1"];
-    device.script(`${npm}/demo-npm`, "echo 12.2.3");
-    device.script(`${node}/demo-npm`, "echo 11.21.3");
-    device.chose([npm, node]);
-    device.login([npm, node]);
+    // As `npm install --global pnpm` leaves it: a second pnpm in Node's folder.
+    const [pnpm, node] = ["installs/pnpm/12.30.1", "installs/node/26.15.1"];
+    device.script(`${pnpm}/demo-pnpm`, "echo 12.30.1");
+    device.script(`${node}/demo-pnpm`, "echo 12.29.0");
+    device.chose([pnpm, node]);
+    device.login([pnpm, node]);
     expect(await device.find()).toEqual(NONE);
-    device.login([node, npm]);
+    device.login([node, pnpm]);
     expect((await device.find()).programs).toEqual([
-      `a new login shell runs demo-npm 11.21.3 from ${device.at(`${node}/demo-npm`)}, but the chosen version is 12.2.3 at ${device.at(`${npm}/demo-npm`)}`,
+      `a new login shell runs demo-pnpm 12.29.0 from ${device.at(`${node}/demo-pnpm`)}, but the chosen version is 12.30.1 at ${device.at(`${pnpm}/demo-pnpm`)}`,
     ]);
-    device.link("shims/demo-npm", device.at("bin/mise"));
+    device.link("shims/demo-pnpm", device.at("bin/mise"));
     device.login(["shims"]);
     expect((await device.find()).programs).toEqual([
       expect.stringContaining(
-        "is 12.2.3 at " +
-          `${device.at(`${npm}/demo-npm`)} (mise's shim takes another tool's copy)`,
+        "is 12.30.1 at " +
+          `${device.at(`${pnpm}/demo-pnpm`)} (mise's shim takes another tool's copy)`,
       ),
     ]);
   });

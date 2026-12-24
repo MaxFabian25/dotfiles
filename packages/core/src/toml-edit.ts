@@ -1162,6 +1162,47 @@ export class TomlDocument {
     );
   }
 
+  // Takes out the header of a table that has lost its last key, with the comment lines right above it, because a reader
+  // can refuse an empty table: mise reads no file with an empty [env._.path]. A comment above the next header stays.
+  dropEmptyTable(path: ReadonlyArray<string>): void {
+    const at = this.sections.findIndex((s) => !s.aot && samePath(s.path, path));
+    const section = this.sections[at];
+    if (
+      section === undefined ||
+      section.body.some((entry) => entry.kind === "pair") ||
+      this.sections.some(
+        (s) => s.path.length > path.length && startsWith(s.path, path),
+      )
+    ) {
+      return;
+    }
+    const isComment = (entry: Entry | undefined) =>
+      entry?.kind === "other" && !entry.blank;
+    const before = this.sections[at - 1]?.body ?? this.root;
+    while (isComment(before.at(-1))) {
+      before.pop();
+    }
+    if (at + 1 < this.sections.length) {
+      const own = section.body.findLastIndex((entry) => !isComment(entry));
+      before.push(...section.body.slice(own + 1));
+    }
+    this.deleteTable(path);
+    // A table that only its subtable's header named is gone with it.
+    for (let end = path.length - 1; end > 0; end -= 1) {
+      const parent = path.slice(0, end);
+      if (
+        this.tableSection(parent) !== undefined ||
+        Object.keys(this.tableAt(parent)).length > 0
+      ) {
+        return;
+      }
+      Reflect.deleteProperty(
+        this.tableAt(parent.slice(0, -1)),
+        must(parent.at(-1), "an empty key path"),
+      );
+    }
+  }
+
   hasRowSections(path: ReadonlyArray<string>): boolean {
     return this.sections.some((s) => s.aot && samePath(s.path, path));
   }
