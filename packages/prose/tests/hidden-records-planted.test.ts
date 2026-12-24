@@ -1608,6 +1608,14 @@ const ORDINARY: Readonly<Record<string, () => Uint8Array>> = {
   "a table of contents": () => doc(words("5", "<w:webHidden/>")),
   "the end of a paragraph": () =>
     doc(words("Page 5", "", "<w:rPr><w:vanish/></w:rPr>")),
+  "words that were hidden before a tracked change": () =>
+    doc(
+      words("Page 5", "<w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange>"),
+    ),
+  "words behind an empty piece that is hidden": () =>
+    doc(
+      "<w:p><w:r><w:rPr><w:vanish/></w:rPr></w:r><w:r><w:t>Page 5</w:t></w:r></w:p>",
+    ),
   "hidden words that say nothing": () => doc(words("Page", "<w:vanish/>")),
   "a second copy for older programs": () =>
     doc(
@@ -1621,7 +1629,11 @@ const ORDINARY: Readonly<Record<string, () => Uint8Array>> = {
     workbook(
       '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>',
       {},
-      strings("<t>Page</t><rPh><t>Page</t></rPh>"),
+      // Without its word, the second reading says nothing.
+      strings(
+        "<t>Page</t><rPh><t>Page</t></rPh>",
+        "<t></t><rPh><t>Page</t></rPh>",
+      ),
     ),
   "an empty row and an empty column": () =>
     workbook(

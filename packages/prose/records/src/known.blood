@@ -145,9 +145,9 @@ pub fn is_packed(d: [u8]) -> bool {
     (d.len() - lines) % 4 == 0
 }
 
-/// `en-US`, `da`, `uz-Cyrl-UZ`, and Office's `x-none` and `LID4096`.
+/// `en-US`, `da`, `uz-Cyrl-UZ`, and Office's `x-none`.
 pub fn is_language(d: [u8]) -> bool {
-    if std.bytes.cmp(d, b"x-none") == .Equal || (records.bytes.starts(d, b"LID") && is_code(d)) { return true }
+    if std.bytes.cmp(d, b"x-none") == .Equal { return true }
     let parts: u64 = 0
     let length: u64 = 0
     for c in d {

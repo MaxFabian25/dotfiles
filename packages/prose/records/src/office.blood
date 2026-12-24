@@ -77,16 +77,18 @@ pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.repor
         }
         if e.name != "[Content_Types].xml" && !records.known.is_known(e.name) { look.keep("names of parts", e.name) }
     }
-    all.finish(mut look, { id => document_part(links, id) })
+    let named = [(l.id.clone(), l.target.clone()) for l in links.of(links.main)]
+    named.sort()
+    all.finish(mut look, { id => target_of(named, id) })
     archive_data(mut look, archive)
     look.clean = writer.finish()
     look
 }
 
-/// The part to which a link of the main part leads.
-fn document_part(links: Links, id: str) -> str {
-    for l in links.of(links.main) { if l.id == id { return l.target.clone() } }
-    ""
+/// The part to which a link leads, from a sorted list.
+fn target_of(links: Vec<(str, str)>, id: str) -> str {
+    let i = place_in(links.len(), { i => links[i].0 < id })
+    if i < links.len() && links[i].0 == id { links[i].1.clone() } else { "" }
 }
 
 /// Whether a link says nothing unless an element of its part uses it. The others, such as the one to a list of styles, count

@@ -182,6 +182,16 @@ test.each([
   },
 );
 
+test("a percent sign in a text starts no comment, also in a broken one", async () => {
+  const file = (value: string) =>
+    pdf({ ...BASE, 1: `<</Type/Catalog/Pages 2 0 R/Lang${value}>>` });
+  for (const value of ["(da%)", "<6461%>"]) {
+    const { report, bytes: cleaned } = await clean(file(value));
+    expect(report.records).toEqual([]);
+    expect(text(cleaned)).toContain(value);
+  }
+});
+
 test("a layer loses the program and the person that made it", async () => {
   const file = (layer: string) =>
     pdf({
@@ -196,11 +206,10 @@ test("a layer loses the program and the person that made it", async () => {
   );
   expect(report.records).toMatchObject([{ kind: "program data" }]);
   expect(text(cleaned)).not.toContain("Creator");
-  // In any other place, only the name can be given.
-  expect((await clean(file("<</Creator(Ann)>>"))).report.kept).toContainEqual({
-    what: "text that this tool doesn't know",
-    value: "Creator: Ann",
-  });
+  // In any other place, only the name can be given, also when it is an ordinary word.
+  expect((await clean(file("<</Creator(Word)>>"))).report.kept).toEqual([
+    { what: "text that this tool doesn't know", value: "Creator: Word" },
+  ]);
 });
 
 test("the small preview of a page goes", async () => {

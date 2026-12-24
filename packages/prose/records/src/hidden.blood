@@ -134,12 +134,25 @@ struct Area { row: u64, column: u64, last_row: u64, last_column: u64 }
 @derive(Copy)
 struct Run { mark: u64, is_by_style: bool, is_by_paragraph: bool }
 
+/// An element that says something about all that stands in it.
+@derive(Copy, Eq)
+enum Zone { Fill, Background, Reading, Field, Labels, None }
+
+fn zone_of(name: [u8]) -> Zone {
+    if is(name, "hiddenFill") { return .Fill }
+    if is(name, "background") { return .Background }
+    if is(name, "rPh") { return .Reading }
+    if is(name, "fld") { return .Field }
+    if is(name, "dlblRangeCache") { return .Labels }
+    .None
+}
+
 /// What is known about a part up to the tag that is read. The numbers named after an element are its depth, or 0.
 pub struct Watch {
     name: str, kind: Kind, done: Vec<Place>
-    shape: u64, covered: u64, table: u64, section: u64, deleted: u64
+    shape: u64, covered: u64, table: u64, section: u64, deleted: u64, zone: Zone, zone_from: u64
     runs: Vec<Run>
-    row: u64, column: u64, is_row_hidden: bool, columns: Vec<bool>
+    row: u64, column: u64, is_row_hidden: bool, hidden: Vec<(u64, u64)>, columns: Vec<bool>
     areas: Vec<Area>, near: Vec<Area>, next: u64, near_row: u64
     has_hidden_formula: bool, is_hidden_format: bool, is_string: bool
     is_first_off: bool, is_other_off: bool
@@ -149,9 +162,9 @@ pub struct Watch {
 pub fn Watch.new(name: str, kind: str) -> Watch {
     Watch {
         name: name.clone(), kind: kind_of(kind), done: []
-        shape: 0, covered: 0, table: 0, section: 0, deleted: 0
+        shape: 0, covered: 0, table: 0, section: 0, deleted: 0, zone: .None, zone_from: 0
         runs: []
-        row: 0, column: 0, is_row_hidden: false, columns: []
+        row: 0, column: 0, is_row_hidden: false, hidden: [], columns: []
         areas: [], near: [], next: 0, near_row: 0
         has_hidden_formula: false, is_hidden_format: false, is_string: false
         is_first_off: false, is_other_off: false
@@ -210,12 +223,6 @@ fn number(d: [u8]) -> u64 {
     n
 }
 
-/// Whether one of the elements around the current one has this name.
-fn is_inside(open: Vec<[u8]>, name: str) -> bool {
-    for o in open { if is(o, name) { return true } }
-    false
-}
-
 // What other parts say about this one
 
 /// Reads the styles and the settings, which decide what the other parts show.
@@ -259,18 +266,18 @@ fn styles(mut a: Across, xml: [u8]) {
     // A style takes over what the one below it says, and says so only when one of them is hidden at all.
     let hidden = [s.id.clone() for s in all if s.mark == 1]
     if hidden.len() == 0 { return }
+    hidden.sort()
     for _ in 0..20 {
-        let more: Vec<str> = []
-        for s in all { if s.mark == 0 && hidden.contains(s.base) && !hidden.contains(s.id) { more.push(s.id.clone()) } }
+        let more = [s.id.clone() for s in all if s.mark == 0 && records.office.has(hidden, s.base) && !records.office.has(hidden, s.id)]
         if more.len() == 0 { break }
         for m in more { hidden.push(m.clone()) }
+        hidden.sort()
     }
-    if hidden.contains(standard) { a.is_hidden_from_start = true }
-    hidden.sort()
+    if records.office.has(hidden, standard) { a.is_hidden_from_start = true }
     a.styles = move hidden
 }
 
-fn Across.hides(a: Across, tag: records.xml.Tag) -> bool { a.styles.len() > 0 && a.styles.contains(records.xml.whole(records.xml.attribute(tag.text, b"val"))) }
+fn Across.hides(a: Across, tag: records.xml.Tag) -> bool { a.styles.len() > 0 && records.office.has(a.styles, records.xml.whole(records.xml.attribute(tag.text, b"val"))) }
 
 /// Which of a workbook's formats hide the formula of a cell on a protected sheet.
 fn formats(mut a: Across, xml: [u8]) {
@@ -289,6 +296,10 @@ fn formats(mut a: Across, xml: [u8]) {
 pub fn tag(mut look: records.report.Look, mut a: Across, mut w: Watch, open: Vec<[u8]>, t: records.xml.Tag) {
     let depth = open.len()
     let outer = if t.shape == .Open { depth - 1 } else { depth }
+    if t.shape == .Open && w.zone == .None && zone_of(t.name) != .None {
+        w.zone = zone_of(t.name)
+        w.zone_from = depth
+    }
     match w.kind {
         .Sheet => {
             in_sheet(mut look, a, mut w, t)
@@ -344,7 +355,7 @@ pub fn tag(mut look: records.report.Look, mut a: Across, mut w: Watch, open: Vec
         }
     } else if one_of(t.name, ["imagedata", "image"]) {
         for side in ["cropleft", "croptop", "cropright", "cropbottom"] { if part_of(records.xml.attribute(t.text, std.bytes.of_str(side)) ?? [], 1) > 100 { w.tell(mut look, .Crops) } }
-    } else if is(t.name, "blip") && is_inside(open, "hiddenFill") { w.tell(mut look, .Shapes) } else if is(t.name, "tc") && (is_on(records.xml.attribute(t.text, b"hMerge")) || is_on(records.xml.attribute(t.text, b"vMerge"))) && t.shape == .Open && w.covered == 0 { w.covered = depth }
+    } else if is(t.name, "blip") && w.zone == .Fill { w.tell(mut look, .Shapes) } else if is(t.name, "tc") && (is_on(records.xml.attribute(t.text, b"hMerge")) || is_on(records.xml.attribute(t.text, b"vMerge"))) && t.shape == .Open && w.covered == 0 { w.covered = depth }
 }
 
 /// A side of a picture's crop in hundred-thousandths. Office writes 25000 or 25%, and VML 16384f or .25. `whole` is what a
@@ -418,7 +429,7 @@ fn in_story(mut look: records.report.Look, mut a: Across, mut w: Watch, open: Ve
         w.says = false
         // The lines between the text and its notes have a type.
         w.note = if one_of(records.xml.attribute(t.text, b"type") ?? [], ["", "normal"]) { "${records.bytes.text(t.name)} ${records.xml.whole(records.xml.attribute(t.text, b"id"))}" } else { "" }
-    } else if one_of(t.name, ["drawing", "pict", "object"]) && w.is_hidden_run() { w.tell(mut look, .Text) } else if is(t.name, "fill") && records.xml.attribute(t.text, b"id").is_some() && !a.has_background && is_inside(open, "background") { w.tell(mut look, .Shapes) } else if one_of(t.name, ["blip", "imagedata"]) { a.header_says(w.name) }
+    } else if one_of(t.name, ["drawing", "pict", "object"]) && w.is_hidden_run() { w.tell(mut look, .Text) } else if is(t.name, "fill") && records.xml.attribute(t.text, b"id").is_some() && !a.has_background && w.zone == .Background { w.tell(mut look, .Shapes) } else if one_of(t.name, ["blip", "imagedata"]) { a.header_says(w.name) }
 }
 
 /// Notes that a header or a footer holds more than a page's number.
@@ -441,6 +452,7 @@ const COLUMNS: u64 = 16_384
 
 fn in_sheet(mut look: records.report.Look, a: Across, mut w: Watch, t: records.xml.Tag) {
     if is(t.name, "c") {
+        w.settle()
         w.column += 1
         w.is_string = false
         w.is_hidden_format = false
@@ -459,13 +471,25 @@ fn in_sheet(mut look: records.report.Look, a: Across, mut w: Watch, t: records.x
         w.is_row_hidden = is_on(records.xml.attribute(t.text, b"hidden"))
     } else if is(t.name, "col") {
         if !is_on(records.xml.attribute(t.text, b"hidden")) { return }
-        if w.columns.len() == 0 { w.columns = std.Vec.filled<bool>(COLUMNS + 1, false) }
         let last = number(records.xml.attribute(t.text, b"max") ?? [])
-        for i in number(records.xml.attribute(t.text, b"min") ?? [])..=(if last > COLUMNS { COLUMNS } else { last }) { w.columns[i] = true }
+        w.hidden.push((number(records.xml.attribute(t.text, b"min") ?? []), if last > COLUMNS { COLUMNS } else { last }))
     } else if is(t.name, "inputCells") { w.tell(mut look, .Scenarios) } else if is(t.name, "sheetProtection") { if w.has_hidden_formula && is_on(records.xml.attribute(t.text, b"sheet")) { w.tell(mut look, .Formulas) } } else if is(t.name, "headerFooter") {
         w.is_first_off = !is_on(records.xml.attribute(t.text, b"differentFirst"))
         w.is_other_off = !is_on(records.xml.attribute(t.text, b"differentOddEven"))
     }
+}
+
+/// Marks the hidden columns once all of them are known, so that none is marked twice.
+fn Watch.settle(mut w: Watch) {
+    if w.hidden.len() == 0 { return }
+    w.columns = std.Vec.filled<bool>(COLUMNS + 1, false)
+    w.hidden.sort()
+    let next: u64 = 0
+    for h in w.hidden {
+        for i in (if h.0 > next { h.0 } else { next })..=h.1 { w.columns[i] = true }
+        if h.1 >= next { next = h.1 + 1 }
+    }
+    w.hidden = []
 }
 
 /// The column of a cell such as `AB12`.
@@ -530,12 +554,12 @@ pub fn text(mut look: records.report.Look, mut a: Across, mut w: Watch, open: Ve
                 if element[0] == 'f' && w.is_hidden_format { w.has_hidden_formula = true }
             } else if (w.is_first_off && one_of(element, ["firstHeader", "firstFooter"]) || w.is_other_off && one_of(element, ["evenHeader", "evenFooter"])) && !records.known.is_known(records.xml.decoded(raw)) { w.tell(mut look, .Headers) }
         }
-        .Strings => if !is_inside(open, "rPh") { w.says = true },
+        .Strings => if w.zone != .Reading { w.says = true },
         .Log => if one_of(element, ["v", "f", "t"]) { w.tell(mut look, .Earlier) },
         .Elsewhere => if is(element, "v") { w.tell(mut look, .Elsewhere) },
         .Types => if is(element, "v") && !records.known.is_known(records.xml.decoded(raw)) { w.tell(mut look, .Types) },
-        .Notes => if is(element, "t") && !is_inside(open, "fld") && says(raw) { w.tell(mut look, .Notes) },
-        .Chart => if is(element, "v") && is_inside(open, "dlblRangeCache") { w.says = true },
+        .Notes => if is(element, "t") && w.zone != .Field && says(raw) { w.tell(mut look, .Notes) },
+        .Chart => if is(element, "v") && w.zone == .Labels { w.says = true },
         .Library => if is(element, "t") { w.says = true },
         .Story => {
             if is(element, "delText") || (is(element, "t") && w.deleted > 0) {
@@ -554,6 +578,10 @@ pub fn text(mut look: records.report.Look, mut a: Across, mut w: Watch, open: Ve
 
 /// Looks at an element's end. `depth` counts the element itself.
 pub fn close(mut look: records.report.Look, mut a: Across, mut w: Watch, name: [u8], depth: u64) {
+    if depth == w.zone_from {
+        w.zone = .None
+        w.zone_from = 0
+    }
     if w.kind == .Strings { if is(name, "si") { a.strings.push(w.says) } }
     if w.has_cells() || w.kind == .Pivot { return }
     if w.kind == .Library && is(name, "docPart") && w.says && !w.is_quiet { w.tell(mut look, .Blocks) }

@@ -5,8 +5,21 @@ namespace records.pages
 /// A name that a stream's instructions draw.
 pub struct Drawn { stream: u64, name: Vec<u8> }
 
-/// A list of pictures and drawings, and a stream that can draw from it.
-struct Use { list: records.syntax.Value, stream: u64 }
+/// What a page or a drawing can use, and a stream that can draw from it.
+struct Use { resources: records.syntax.Value, stream: u64 }
+
+/// What going through the pages finds. `is_placed` holds for each object to which a page's list of notes and fields leads, and
+/// for such a list when it is an object.
+/// `work` counts the items of all lists.
+struct Walk { uses: Vec<Use>, is_placed: Vec<bool>, work: u64 }
+
+/// Pages can share a list, and no real file shares so much. A file that is built to do so would take hours.
+const MOST_WORK: u64 = 5_000_000
+
+fn Walk.spend(mut w: Walk, items: u64) fails { records.report.Refusal } {
+    w.work += items
+    if w.work > MOST_WORK { fail .Unsupported { what: "pages that share very long lists" } }
+}
 
 /// A page or a group of pages, and what it takes over.
 @derive(Copy)
@@ -18,29 +31,27 @@ pub fn look(mut f: records.index.File, mut look: records.report.Look, root: u64,
     if entry(mut f, document.body, b"Names")? is .Some(names) {
         for name in ["Templates", "AlternatePresentations"] { if has(f, names, std.bytes.of_str(name)) { look.keep(records.hidden.label(.Pages), name) } }
     }
-    let uses: Vec<Use> = []
-    // What a page's list of notes and fields leads to.
-    let is_placed = std.Vec.filled<bool>(f.slots.len(), false)
-    pages(mut f, mut look, document.body, mut uses, mut is_placed)?
+    let walk = Walk { uses: [], is_placed: std.Vec.filled<bool>(f.slots.len(), false), work: 0 }
+    pages(mut f, mut look, document.body, mut walk)?
     for i in 0..f.slots.len() {
         if !is_live[i] { continue }
         let .Some(o) = f.object(f.slots[i].number)? else { continue }
         if o.body.kind != .Dict { continue }
         let place = "object ${o.number}"
         if entry(mut f, o.body, b"Resources")? is .Some(r) && !has(f, o.body, b"Annots") {
-            if o.is_stream { add(mut f, r, o.number, mut uses)? }
+            if o.is_stream { walk.uses.push(Use { resources: r, stream: o.number }) }
             // The letters of a font can be small drawings.
-            if entry(mut f, o.body, b"CharProcs")? is .Some(letters) { for p in records.syntax.pairs(f.all.view_of(), letters) { if records.syntax.target(f.all.view_of(), p.value) is .Some(n) { add(mut f, r, n, mut uses)? } } }
+            if entry(mut f, o.body, b"CharProcs")? is .Some(letters) { for p in records.syntax.pairs(f.all.view_of(), letters) { if records.syntax.target(f.all.view_of(), p.value) is .Some(n) { walk.uses.push(Use { resources: r, stream: n }) } } }
         }
         let has_kids = has(f, o.body, b"Kids")
         let is_field = is(mut f, o.body, b"Subtype", b"Widget")? || (has(f, o.body, b"FT") && !has_kids)
-        if is_field && !is_placed[i] { look.keep(records.hidden.label(.Fields), place) }
+        if is_field && !walk.is_placed[i] { look.keep(records.hidden.label(.Fields), place) }
         // The value of a field that shows a dot for each letter.
         if integer(mut f, o.body, b"Ff")? & 8192 != 0 && has(f, o.body, b"V") { look.keep(records.hidden.label(.Fields), place) }
         if has(f, o.body, b"Alternates") { look.keep(records.hidden.label(.Pictures), "another version of the one in $place") }
-        if is(mut f, o.body, b"Type", b"OCMD")? && is_reversed(mut f, o.body)? { look.keep(records.hidden.label(.Layers), "$place, which shows while a layer is off") }
+        if is(mut f, o.body, b"Type", b"OCMD")? && is_reversed(mut f, o.body, mut walk)? { look.keep(records.hidden.label(.Layers), "$place, which shows while a layer is off") }
     }
-    undrawn(mut f, mut look, mut uses, mut drawn)?
+    undrawn(mut f, mut look, mut walk, mut drawn)?
 }
 
 // Values
@@ -83,7 +94,7 @@ fn members(mut f: records.index.File, dict: records.syntax.Value, key: [u8]) -> 
 
 // Pages
 
-fn pages(mut f: records.index.File, mut look: records.report.Look, document: records.syntax.Value, mut uses: Vec<Use>, mut is_placed: Vec<bool>) fails { records.report.Refusal } {
+fn pages(mut f: records.index.File, mut look: records.report.Look, document: records.syntax.Value, mut walk: Walk) fails { records.report.Refusal } {
     let seen = std.Vec.filled<bool>(f.slots.len(), false)
     let queue: Vec<Node> = []
     if records.syntax.get(f.all.view_of(), document, b"Pages") is .Some(v) && records.syntax.target(f.all.view_of(), v) is .Some(n) { queue.push(Node { number: n, media: .None, crop: .None, resources: .None }) }
@@ -100,23 +111,31 @@ fn pages(mut f: records.index.File, mut look: records.report.Look, document: rec
         if entry(mut f, o.body, b"Resources")? is .Some(v) { node.resources = .Some(v) }
         let kids = members(mut f, o.body, b"Kids")?
         if kids.len() > 0 {
+            walk.spend(kids.len())?
             for k in 0..kids.len() { queue.push(Node { number: kids[kids.len() - 1 - k], media: node.media, crop: node.crop, resources: node.resources }) }
             continue
         }
         count += 1
-        page(mut f, mut look, o, node, "page $count", mut uses, mut is_placed)?
+        page(mut f, mut look, o, node, "page $count", mut walk)?
     }
 }
 
-fn page(mut f: records.index.File, mut look: records.report.Look, o: records.index.Object, node: Node, place: str, mut uses: Vec<Use>, mut is_placed: Vec<bool>) fails { records.report.Refusal } {
+fn page(mut f: records.index.File, mut look: records.report.Look, o: records.index.Object, node: Node, place: str, mut walk: Walk) fails { records.report.Refusal } {
     if entry(mut f, o.body, b"Hid")? is .Some(v) && records.bytes.holds_at(f.all.view_of(), v.from, b"true") { look.keep(records.hidden.label(.Pages), place) }
-    if node.media is .Some(media) && node.crop is .Some(crop) && is_cut(corners(mut f, media)?, corners(mut f, crop)?) { look.keep(records.hidden.label(.Edges), place) }
-    if entry(mut f, o.body, b"Annots")? is .Some(list) {
-        for item in records.syntax.items(f.all.view_of(), list) {
+    if node.media is .Some(media) && node.crop is .Some(crop) && is_cut(corners(mut f, media, mut walk)?, corners(mut f, crop, mut walk)?) { look.keep(records.hidden.label(.Edges), place) }
+    // Two pages with the same list have the same notes, which need only one name.
+    let raw = records.syntax.get(f.all.view_of(), o.body, b"Annots")
+    let slot: Option<u64> = if raw is .Some(v) && records.syntax.target(f.all.view_of(), v) is .Some(n) { f.slot(n) } else { .None }
+    let is_new = !(slot is .Some(i) && walk.is_placed[i])
+    if slot is .Some(i) { walk.is_placed[i] = true }
+    if is_new && entry(mut f, o.body, b"Annots")? is .Some(list) {
+        let notes = records.syntax.items(f.all.view_of(), list)
+        walk.spend(notes.len())?
+        for item in notes {
             // A field's own dictionary can stand above the ones of its buttons.
             let at: Option<records.syntax.Value> = .Some(item)
-            while at is .Some(v) && records.syntax.target(f.all.view_of(), v) is .Some(n) && f.slot(n) is .Some(i) && !is_placed[i] {
-                is_placed[i] = true
+            while at is .Some(v) && records.syntax.target(f.all.view_of(), v) is .Some(n) && f.slot(n) is .Some(i) && !walk.is_placed[i] {
+                walk.is_placed[i] = true
                 let .Some(o) = f.object(n)? else { break }
                 at = records.syntax.get(f.all.view_of(), o.body, b"Parent")
             }
@@ -131,13 +150,17 @@ fn page(mut f: records.index.File, mut look: records.report.Look, o: records.ind
     let streams = members(mut f, o.body, b"Contents")?
     if records.syntax.get(f.all.view_of(), o.body, b"Contents") is .Some(v) && records.syntax.target(f.all.view_of(), v) is .Some(n) { streams.push(n) }
     if streams.len() == 0 { streams.push(0) }
-    for s in streams { add(mut f, resources, s, mut uses)? }
+    walk.spend(streams.len())?
+    for s in streams { walk.uses.push(Use { resources, stream: s }) }
 }
 
 /// The four sides of a box in whole points, the smaller ones first.
-fn corners(mut f: records.index.File, box: records.syntax.Value) -> Vec<i64> fails { records.report.Refusal } {
+fn corners(mut f: records.index.File, box: records.syntax.Value, mut walk: Walk) -> Vec<i64> fails { records.report.Refusal } {
     let all: Vec<i64> = []
-    for item in records.syntax.items(f.all.view_of(), box) {
+    let items = records.syntax.items(f.all.view_of(), box)
+    walk.spend(items.len())?
+    if items.len() != 4 { return [] }
+    for item in items {
         let v = resolved(mut f, item)?
         let n: i64 = 0
         let is_below = false
@@ -147,7 +170,6 @@ fn corners(mut f: records.index.File, box: records.syntax.Value) -> Vec<i64> fai
         }
         all.push(if records.bytes.holds_at(f.all.view_of(), v.from, b"-") { 0 - n } else { n })
     }
-    if all.len() != 4 { return [] }
     for i in 0..2 { if all[i] > all[i + 2] {
             let low = all[i + 2]
             all[i + 2] = all[i]
@@ -168,22 +190,30 @@ fn layers(mut f: records.index.File, mut look: records.report.Look, all: records
     let .Some(standard) = entry(mut f, all, b"D")? else { return }
     let off = if is(mut f, standard, b"BaseState", b"OFF")? { members(mut f, all, b"OCGs")? } else { [] }
     let on = members(mut f, standard, b"ON")?
-    off = [n for n in off if !on.contains(n)]
+    on.sort()
+    off = [n for n in off if !holds(on, n)]
     for n in members(mut f, standard, b"OFF")? { off.push(n) }
     // A list of rules can set a layer by its own notes on how it is used, each time that somebody looks at the document.
+    let is_used = std.Vec.filled<bool>(f.slots.len(), false)
+    let shown: Vec<u64> = []
     if entry(mut f, standard, b"AS")? is .Some(rules) {
         for item in records.syntax.items(f.all.view_of(), rules) {
             let rule = resolved(mut f, item)?
             if !is(mut f, rule, b"Event", b"View")? { continue }
             for n in members(mut f, rule, b"OCGs")? {
+                let .Some(slot) = f.slot(n) else { continue }
+                if is_used[slot] { continue }
+                is_used[slot] = true
                 let .Some(layer) = f.object(n)? else { continue }
                 if entry(mut f, layer.body, b"Usage")? is .Some(usage) && entry(mut f, usage, b"View")? is .Some(view) {
-                    if is(mut f, view, b"ViewState", b"OFF")? { off.push(n) } else { off = [o for o in off if o != n] }
+                    if is(mut f, view, b"ViewState", b"OFF")? { off.push(n) } else { shown.push(n) }
                 }
             }
         }
     }
+    shown.sort()
     for n in off {
+        if holds(shown, n) { continue }
         let .Some(layer) = f.object(n)? else { continue }
         let name = if entry(mut f, layer.body, b"Name")? is .Some(v) { records.syntax.words(f.all.view_of(), v) } else { "" }
         look.keep(records.hidden.label(.Layers), if name == "" { "object $n" } else { name })
@@ -191,23 +221,20 @@ fn layers(mut f: records.index.File, mut look: records.report.Look, all: records
 }
 
 /// Whether something shows only while a layer is off.
-fn is_reversed(mut f: records.index.File, group: records.syntax.Value) -> bool fails { records.report.Refusal } {
+fn is_reversed(mut f: records.index.File, group: records.syntax.Value, mut walk: Walk) -> bool fails { records.report.Refusal } {
     if is(mut f, group, b"P", b"AllOff")? || is(mut f, group, b"P", b"AnyOff")? { return true }
     let .Some(rule) = entry(mut f, group, b"VE")? else { return false }
+    walk.spend((rule.to - rule.from) / 10)?
     records.bytes.holds(f.all.view_range(rule.from, rule.to), b"/Not")
 }
 
 // Pictures
 
-/// Notes that a stream can draw what a list of resources holds.
-fn add(mut f: records.index.File, resources: records.syntax.Value, stream: u64, mut uses: Vec<Use>) fails { records.report.Refusal } {
-    if entry(mut f, resources, b"XObject")? is .Some(list) { uses.push(Use { list, stream }) }
-}
-
 /// Reports what stands in a list of resources, though none of the streams with this list draws it. Pages often share one.
-fn undrawn(mut f: records.index.File, mut look: records.report.Look, mut uses: Vec<Use>, mut drawn: Vec<Drawn>) fails { records.report.Refusal } {
+fn undrawn(mut f: records.index.File, mut look: records.report.Look, mut walk: Walk, mut drawn: Vec<Drawn>) fails { records.report.Refusal } {
     drawn.sort_by_key { d => d.stream }
-    uses.sort_by_key { u => u.list.from }
+    let uses = walk.uses.clone()
+    uses.sort_by_key { u => u.resources.from }
     let is_listed = std.Vec.filled<bool>(f.slots.len(), false)
     let is_drawn = std.Vec.filled<bool>(f.slots.len(), false)
     // A drawing without a list of its own takes the page's. Which page's it is doesn't matter here.
@@ -218,19 +245,24 @@ fn undrawn(mut f: records.index.File, mut look: records.report.Look, mut uses: V
     free.sort()
     let i: u64 = 0
     while i < uses.len() {
-        let list = uses[i].list
+        let resources = uses[i].resources
         let names = free.clone()
-        while i < uses.len() && uses[i].list.from == list.from {
+        walk.spend(free.len())?
+        while i < uses.len() && uses[i].resources.from == resources.from {
             let stream = uses[i].stream
             let k = records.office.place_in(drawn.len(), { k => drawn[k].stream < stream })
             while k < drawn.len() && drawn[k].stream == stream {
                 names.push(drawn[k].name.clone())
+                walk.spend(1)?
                 k += 1
             }
             i += 1
         }
         names.sort()
-        for p in records.syntax.pairs(f.all.view_of(), list) {
+        let .Some(list) = entry(mut f, resources, b"XObject")? else { continue }
+        let pictures = records.syntax.pairs(f.all.view_of(), list)
+        walk.spend(pictures.len())?
+        for p in pictures {
             let .Some(n) = records.syntax.target(f.all.view_of(), p.value) else { continue }
             let .Some(slot) = f.slot(n) else { continue }
             let name = records.syntax.name(f.all.view_of(), p.key)

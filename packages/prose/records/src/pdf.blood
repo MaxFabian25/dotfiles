@@ -192,9 +192,14 @@ fn comments(mut look: records.report.Look, d: [u8], o: records.index.Object, mut
     let i = o.from
     let last = if o.is_stream { o.data } else { o.to }
     while i < last {
-        i = std.bytes.find_byte2(d, i, last, '%', '(')
+        // A `%` inside a text is no comment, and a text can stand in hexadecimal between `<` and `>`.
+        while i < last && d[i] != '%' && d[i] != '(' && d[i] != '<' { i += 1 }
         if i >= last { return }
-        if d[i] == '(' {
+        if records.bytes.holds_at(d, i, b"<<") {
+            i += 2
+            continue
+        }
+        if d[i] != '%' {
             i = if records.syntax.value(d, i) is .Some(v) { v.to } else { last }
             continue
         }

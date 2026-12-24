@@ -272,14 +272,17 @@ fn judge(mut look: records.report.Look, what: Rule, label: str, element: [u8], n
 }
 
 /// Looks into the packed copy of a drawing that VML carries for newer programs, which is a small Office file. Gives `false`
-/// when it holds something that can't be looked into here.
+/// when it holds something that can't be looked into here, such as another packed copy, or far more than Office packs.
 fn copy(mut look: records.report.Look, packed: [u8]) -> bool {
     let .Some(data) = records.bytes.from_64(packed) else { return false }
     let .Ok(archive) = try records.zip.read(data) else { return false }
     let inner = records.report.Look.new("", 0)
+    let size: u64 = 0
+    for e in archive.entries { size += e.size }
+    if size > 100 * data.len() { return false }
     for e in archive.entries {
         let .Ok(raw) = try e.unpacked(data) else { return false }
-        if !(e.name.ends_with(".xml") || e.name.ends_with(".rels")) || !records.known.is_known(e.name) { return false }
+        if !(e.name.ends_with(".xml") || e.name.ends_with(".rels")) || !records.known.is_known(e.name) || records.bytes.holds(raw, b"gfxdata") { return false }
         let part = Part.new(e.name, "", false)
         let all = records.hidden.Across.new()
         let .Some(cuts) = read(mut inner, mut all, mut part, raw, [], []) else { return false }

@@ -467,8 +467,15 @@ describe("the copy of a drawing that Word packs into an attribute", () => {
     );
   });
 
-  test("is named itself when it can't be opened", async () => {
-    expect(await kept(bytes("Ann Smith's drawing"))).toEqual([
+  test.each([
+    ["it can't be opened", bytes("Ann Smith's drawing")],
+    [
+      "it holds another packed copy",
+      drawing(` o:gfxdata="${Buffer.from(drawing("")).toString("base64")}"`),
+    ],
+    ["it holds far more than Office packs", drawing(" ".repeat(1_000_000))],
+  ])("is named itself when %s", async (_name, packed) => {
+    expect(await kept(packed)).toEqual([
       {
         what: "text that this tool doesn't know",
         value: "shape gfxdata: a packed drawing",
