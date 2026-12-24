@@ -202,7 +202,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   let known: Record<string, ReadonlyArray<string>> = {
     ...(yield* io(() => readRecord(record))),
   };
-  let saved = JSON.stringify(sortedKeys(known));
+  let saved = jsonText(sortedKeys(known));
   const sources =
     options.sources ?? (yield* io(() => homeSourceFiles(privateRoot)));
   const files = new Files(
@@ -245,7 +245,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
               : { ...known, [relative]: [...ours, digest(data)] };
           yield* io(() => writeRecord(record, ahead));
           known = ahead;
-          saved = JSON.stringify(sortedKeys(known));
+          saved = jsonText(sortedKeys(known));
         }
         if (foreign) {
           edited.push([relative, yield* files.keep(destination, current)]);
@@ -277,7 +277,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
       left.push([relative, reason]);
     }
   }
-  if (options.apply && JSON.stringify(sortedKeys(known)) !== saved) {
+  if (options.apply && jsonText(sortedKeys(known)) !== saved) {
     yield* Effect.try({
       try: () => writeRecord(record, known),
       catch: (error) =>

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { CommandRunner, decodeJson } from "@dotfiles/platform";
 import type { DigestCache, SnapshotOptions } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   Detail,
   FactValue,
@@ -315,7 +316,7 @@ export const inspectCheckout = Effect.fn("inspectCheckout")(function* (
   const head = parseCommit(headRaw.trim());
   if (head === undefined) {
     return yield* new UnreadError({
-      message: `git cannot read the checkout: invalid HEAD commit ${JSON.stringify(headRaw.trim())}`,
+      message: `git cannot read the checkout: invalid HEAD commit ${jsonText(headRaw.trim())}`,
     });
   }
   const statusRaw = yield* runCliOutput([

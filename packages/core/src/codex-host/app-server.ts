@@ -2,7 +2,6 @@ import * as path from "node:path";
 import { CodexRefused, hooksList, safeText } from "@dotfiles/platform/codex";
 import type { Codex, CodexGone, CodexRequest } from "@dotfiles/platform/codex";
 import { Effect, Schema } from "effect";
-import { jsonText } from "@dotfiles/platform/json";
 import { withCodex } from "../codex-session.ts";
 import { UnreadError } from "../host-observation.ts";
 import { errorMessage, getStringProp, isPlainRecord } from "../host-state.ts";
@@ -167,9 +166,9 @@ function findRemoteMarketplaceLoadError(rawErrors: unknown): string | null {
       name === ACCOUNT_CATALOG ||
       name.includes(ACCOUNT_CATALOG) ||
       message.includes(ACCOUNT_CATALOG) ||
-      jsonText(entry).includes(ACCOUNT_CATALOG)
+      JSON.stringify(entry).includes(ACCOUNT_CATALOG)
     ) {
-      return message || jsonText(entry);
+      return message || JSON.stringify(entry);
     }
   }
   return null;

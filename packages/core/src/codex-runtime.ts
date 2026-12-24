@@ -1392,7 +1392,7 @@ function pythonStr(value: unknown): string {
   if (typeof value === "bigint" || typeof value === "number") {
     return String(value);
   }
-  return jsonText(value);
+  return JSON.stringify(value);
 }
 
 function pythonValueRepr(value: unknown): string {
@@ -1573,7 +1573,7 @@ function inspectExtractedContents(
     found.targetArch !== "x64"
   ) {
     throw new CodexRuntimeError({
-      message: `runtime.json describes ${jsonText(found)}`,
+      message: `runtime.json describes ${JSON.stringify(found)}`,
     });
   }
   const catalog = path.join(tree, CATALOG);

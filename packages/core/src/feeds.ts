@@ -439,7 +439,7 @@ export function parseFeedToml(
   const kind: FeedKind = isFeedKind(rawKind) ? rawKind : "target";
   if (!isFeedKind(rawKind)) {
     errors.push(
-      `${filePath}: kind must be "target" or "discovery" (got ${jsonText(rawKind)})`,
+      `${filePath}: kind must be "target" or "discovery" (got ${JSON.stringify(rawKind)})`,
     );
   }
 
@@ -1183,7 +1183,7 @@ const resolveRemoteHead = Effect.fn("resolveRemoteHead")(function* (
   const sha = matches[0];
   if (matches.length !== 1 || sha === undefined || !COMMIT_PATTERN.test(sha)) {
     return yield* new FeedError({
-      message: `git ls-remote ${repository} ${ref} returned unexpected output: ${JSON.stringify(stdout.trim())}`,
+      message: `git ls-remote ${repository} ${ref} returned unexpected output: ${jsonText(stdout.trim())}`,
     });
   }
   return sha;
@@ -1764,11 +1764,11 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
   if (options.outDir !== undefined) {
     yield* atomicFs.writeAtomicText(
       path.join(options.outDir, "feed-scan.json"),
-      `${JSON.stringify(scan, null, 2)}\n`,
+      `${jsonText(scan, 2)}\n`,
     );
     yield* atomicFs.writeAtomicText(
       path.join(options.outDir, "feed-plan.json"),
-      `${JSON.stringify(plan, null, 2)}\n`,
+      `${jsonText(plan, 2)}\n`,
     );
   }
 
@@ -1842,7 +1842,7 @@ export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
   const commit = parseCommitHex(input.commit);
   if (commit === null) {
     return yield* new FeedError({
-      message: `invalid commit SHA: ${JSON.stringify(input.commit)} (expected 40-char lowercase hex)`,
+      message: `invalid commit SHA: ${jsonText(input.commit)} (expected 40-char lowercase hex)`,
     });
   }
 

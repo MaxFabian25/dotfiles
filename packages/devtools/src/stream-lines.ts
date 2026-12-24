@@ -10,7 +10,6 @@ import {
 import { decodeJson } from "@dotfiles/platform";
 import { quoteCmdArg } from "@dotfiles/platform/codex";
 import { Cause, Effect, Exit, Option, Runtime, Schema, Stream } from "effect";
-import { jsonText } from "@dotfiles/platform/json";
 
 export interface CliIo {
   readonly stdout: (text: string) => void;
@@ -41,7 +40,7 @@ export function stringifyUnknown(value: unknown): string {
     return "";
   }
   try {
-    return jsonText(value);
+    return JSON.stringify(value);
   } catch {
     return Object.prototype.toString.call(value);
   }

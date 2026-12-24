@@ -312,7 +312,7 @@ export function transformPolicyText(
   allow = true,
 ): string | null {
   const before = parseYamlRecord(text ?? "", "Skill sidecar must be a mapping");
-  const clonedRaw: unknown = decodeJson(jsonText(before));
+  const clonedRaw: unknown = decodeJson(JSON.stringify(before));
   const expected: Record<string, unknown> = isPlainRecord(clonedRaw)
     ? clonedRaw
     : {};

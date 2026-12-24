@@ -154,7 +154,7 @@ function formatYamlScalar(
     return Number.isFinite(value) ? String(value) : "null";
   }
   if (typeof value !== "string") {
-    return jsonText(value);
+    return JSON.stringify(value);
   }
   if (canEmitPlain(value)) {
     return wrapSingleLineText(

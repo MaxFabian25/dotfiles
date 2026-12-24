@@ -1,24 +1,49 @@
-/** What JSON text can't hold. `undefined` and a function give no text, a bigint throws, and the others lose their content. */
+/** A bigint throws, and the others give no text. */
 type NotJson =
   | bigint
   | symbol
   | undefined
-  | Error
-  | ReadonlyMap<unknown, unknown>
-  | ReadonlySet<unknown>
-  | ((...args: never) => unknown);
+  | void
+  | ((...args: never) => unknown)
+  | (abstract new (...args: never) => unknown);
 
-type IsAny<A> = 0 extends 1 & A ? true : false;
+type AnyJson =
+  string | number | boolean | null | AnyJson[] | { [key: string]: AnyJson };
+type ReadonlyJson =
+  | string
+  | number
+  | boolean
+  | null
+  | ReadonlyArray<ReadonlyJson>
+  | { readonly [key: string]: ReadonlyJson | undefined };
 
-/** `A`, or `never` when a value of that type may have no JSON text. That includes `any` and `unknown`. */
+/**
+ * `A`, or a type that `A` doesn't fit when a value may throw, have no JSON text
+ * or lose a part of its content. It looks at every property, so it also refuses
+ * an error, a `Map`, a promise and data with a part of the type `unknown`.
+ */
 export type PlainJson<A> =
-  IsAny<A> extends true
+  // `any`, `unknown` and `{}` take a bigint too.
+  [bigint] extends [A]
     ? never
-    : unknown extends A
-      ? never
-      : [Extract<A, NotJson>] extends [never]
+    : // A type for all JSON contains itself, so looking at each part never ends.
+      [AnyJson] extends [A]
+      ? [A] extends [ReadonlyJson]
         ? A
-        : never;
+        : never
+      : A extends string | number | boolean | null
+        ? A
+        : A extends NotJson
+          ? never
+          : A extends { toJSON: (...args: never) => string }
+            ? A
+            : [keyof A] extends [never]
+              ? never
+              : { [K in keyof A]: PlainProperty<A[K]> };
+
+/** `JSON.stringify` leaves a property out when it's `undefined`. */
+type PlainProperty<A> =
+  PlainJson<Exclude<A, undefined>> | Extract<A, undefined>;
 
 /**
  * The JSON text of plain data. Its type refuses what `JSON.stringify` answers

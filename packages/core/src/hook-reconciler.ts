@@ -580,7 +580,7 @@ export function mergeHookSettings(options: {
       message: "Existing hook settings document has invalid hooks shape",
     });
   }
-  const clonedRaw: unknown = decodeJson(jsonText(current));
+  const clonedRaw: unknown = decodeJson(JSON.stringify(current));
   const result: Record<string, unknown> = isPlainRecord(clonedRaw)
     ? clonedRaw
     : {};
@@ -610,7 +610,7 @@ export function mergeHookSettings(options: {
       if (!isPlainRecord(rawGroup) || !Array.isArray(rawGroup["hooks"])) {
         continue;
       }
-      const groupJson = jsonText(rawGroup);
+      const groupJson = JSON.stringify(rawGroup);
       if (wantedJson.includes(groupJson)) {
         if (!keptJson.has(groupJson)) {
           keptGroups.push(rawGroup);
@@ -765,7 +765,7 @@ export const reconcileCodexHookTrust = (options: {
 
     const foundCmds = found.map((h) => h.command).sort();
     const expectedCmds = [...managedCommands].sort();
-    if (JSON.stringify(foundCmds) !== JSON.stringify(expectedCmds)) {
+    if (jsonText(foundCmds) !== jsonText(expectedCmds)) {
       return yield* new HookReconcileError({
         message: `${codexHome}: hooks/list does not show each managed hook exactly once`,
       });

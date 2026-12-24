@@ -332,13 +332,13 @@ export const materializeNodePathShims = Effect.fn("materializeNodePathShims")(
       const segments = validatePackageName(packageName);
       if (segments === null) {
         return yield* new AgentBunError({
-          message: `Invalid package name ${JSON.stringify(packageName)}`,
+          message: `Invalid package name ${jsonText(packageName)}`,
         });
       }
       const pkgLinkPath = path.resolve(nodeModulesRoot, ...segments);
       if (!isStrictlyInside(nodeModulesRoot, pkgLinkPath)) {
         return yield* new AgentBunError({
-          message: `Package ${JSON.stringify(packageName)} resolves outside node_modules`,
+          message: `Package ${jsonText(packageName)} resolves outside node_modules`,
         });
       }
       const pkgRoot = yield* Effect.try({
@@ -350,7 +350,7 @@ export const materializeNodePathShims = Effect.fn("materializeNodePathShims")(
       });
       if (!isStrictlyInside(realNodeModulesRoot, pkgRoot)) {
         return yield* new AgentBunError({
-          message: `Package ${JSON.stringify(packageName)} resolves via symlink outside node_modules`,
+          message: `Package ${jsonText(packageName)} resolves via symlink outside node_modules`,
         });
       }
       const pkgJsonPath = path.join(pkgRoot, "package.json");
@@ -410,14 +410,14 @@ export const materializeNodePathShims = Effect.fn("materializeNodePathShims")(
         const subpathSegments = validateSubpathKey(subpathKey);
         if (subpathSegments === null) {
           return yield* new AgentBunError({
-            message: `${packageName}: invalid export subpath ${JSON.stringify(subpathKey)}`,
+            message: `${packageName}: invalid export subpath ${jsonText(subpathKey)}`,
           });
         }
         const subpathRel = subpathSegments.join("/");
         const subpathDir = path.resolve(pkgRoot, ...subpathSegments);
         if (!isStrictlyInside(pkgRoot, subpathDir)) {
           return yield* new AgentBunError({
-            message: `${packageName}: export subpath ${JSON.stringify(subpathKey)} escapes package root`,
+            message: `${packageName}: export subpath ${jsonText(subpathKey)} escapes package root`,
           });
         }
         const target = resolveExportTarget(entry);
@@ -445,13 +445,12 @@ export const materializeNodePathShims = Effect.fn("materializeNodePathShims")(
           }
         }
         const relativeMain = toPosixRelative(subpathDir, targetAbs);
-        const shimContent = `${JSON.stringify(
+        const shimContent = `${jsonText(
           {
             type: "module",
             main: relativeMain,
             [AGENT_BUN_SHIM_MARKER]: true,
           },
-          null,
           2,
         )}\n`;
         const shimPkgPath = path.join(subpathDir, "package.json");
@@ -756,12 +755,11 @@ export const syncAgentBun = Effect.fn("syncAgentBun")(function* (
     try: () => {
       writeAtomicFileSync(
         statePath,
-        `${JSON.stringify(
+        `${jsonText(
           {
             digest,
             schemaVersion: AGENT_BUN_SHIM_SCHEMA_VERSION,
           },
-          null,
           2,
         )}\n`,
         { tempPrefix: ".sync-state-" },
