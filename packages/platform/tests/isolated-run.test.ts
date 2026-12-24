@@ -205,41 +205,79 @@ testPosix.each([
   expect(run.code).toBe(0);
 });
 
-// oxlint-disable-next-line anti-slop/require-excess-property-error -- the workflow holds many fields beyond the commands
+testPosix.each([
+  ["-t", "--cwd"],
+  ["-t", "--cwd=inner"],
+  ["--test-name-pattern", "--cwd"],
+])("a plain bun test keeps the name filter %s %s", async (option, name) => {
+  fs.writeFileSync(
+    path.join(root, "bunfig.toml"),
+    `[test]\npreload = [${JSON.stringify(path.join(ROOT, LAUNCHER))}]\n`,
+  );
+  fs.renameSync(fixture(name, ""), path.join(root, "named.test.ts"));
+  fs.copyFileSync(
+    path.join(root, "named.test.ts"),
+    path.join(root, "other.test.ts"),
+  );
+  const run = await finish(
+    start(["test", option, name, "./named.test.ts"], root),
+  );
+  expect(run.said).toContain("1 pass");
+  expect(run.code).toBe(0);
+});
+
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- the workflow holds many fields beyond the ones checked here
 const decodeWorkflow = Schema.decodeUnknownSync(
   Schema.Struct({
     jobs: Schema.Struct({
       "effect-verify": Schema.Struct({
+        if: Schema.optional(Schema.Unknown),
+        "continue-on-error": Schema.optional(Schema.Unknown),
         steps: Schema.Array(
-          Schema.Struct({ run: Schema.optional(Schema.String) }),
+          Schema.Struct({
+            run: Schema.optional(Schema.String),
+            if: Schema.optional(Schema.Unknown),
+            "continue-on-error": Schema.optional(Schema.Unknown),
+          }),
         ),
       }),
     }),
   }),
   { onExcessProperty: "ignore" },
 );
+const job = decodeWorkflow(
+  Bun.YAML.parse(
+    fs.readFileSync(path.join(ROOT, ".github/workflows/tests.yml"), "utf8"),
+  ),
+).jobs["effect-verify"];
+const launcherStep = job.steps.find(({ run }) => run?.includes(LAUNCHER));
 
-testPosix("a launcher that always reports success fails the CI run", () => {
-  const workflow = decodeWorkflow(
-    Bun.YAML.parse(
-      fs.readFileSync(path.join(ROOT, ".github/workflows/tests.yml"), "utf8"),
-    ),
-  );
-  const command = workflow.jobs["effect-verify"].steps.find(({ run }) =>
-    run?.includes(LAUNCHER),
-  )?.run;
-  const passes = (source: string) => {
-    fs.mkdirSync(path.dirname(path.join(root, LAUNCHER)), { recursive: true });
-    fs.writeFileSync(path.join(root, LAUNCHER), source);
-    return (
-      Bun.spawnSync(["bash", "-e", "-c", command ?? ""], { cwd: root })
-        .exitCode === 0
-    );
-  };
-  const source = fs.readFileSync(path.join(ROOT, LAUNCHER), "utf8");
-  const broken = source.replace("return status;", "return 0;");
+test("CI checks the launcher on every system and in every run, and no failure there is ignored", () => {
+  expect(launcherStep).toBeDefined();
+  for (const part of [job, launcherStep]) {
+    expect(part?.if).toBeUndefined();
+    expect(part?.["continue-on-error"]).toBeUndefined();
+  }
+});
+
+testPosix.each([
+  "return 0;",
+  "return status === 1 ? 0 : status;",
+  'return args.includes("test") ? 0 : status;',
+])("a launcher with `%s` fails the CI run", (plant) => {
+  const setup = path.join(root, path.dirname(LAUNCHER));
+  fs.cpSync(path.join(ROOT, path.dirname(LAUNCHER)), setup, {
+    recursive: true,
+  });
+  const passes = () =>
+    Bun.spawnSync(["bash", "-e", "-c", launcherStep?.run ?? ""], { cwd: root })
+      .exitCode === 0;
+  expect(passes()).toBe(true);
+  const source = fs.readFileSync(path.join(root, LAUNCHER), "utf8");
+  const broken = source.replace("return status;", plant);
   expect(broken).not.toBe(source);
-  expect([passes(source), passes(broken)]).toEqual([true, false]);
+  fs.writeFileSync(path.join(root, LAUNCHER), broken);
+  expect(passes()).toBe(false);
 });
 
 test("the next run removes what a killed one left, and leaves a running one alone", async () => {

@@ -171,20 +171,32 @@ function ownArguments(): Array<string> | undefined {
   return undefined;
 }
 
+/** Bun is already in the folder that --cwd names, and a relative one doesn't lead there a second time. */
+function inThisFolder(args: ReadonlyArray<string>): Array<string> {
+  let option: string | undefined;
+  return args.map((arg) => {
+    const before = option;
+    // The word after these is a value, also when it looks like an option.
+    option =
+      before === undefined && /^(?:--cwd|-t|--test-name-pattern)$/u.test(arg)
+        ? arg
+        : undefined;
+    if (before === "--cwd") return process.cwd();
+    return before === undefined && arg.startsWith("--cwd=")
+      ? `--cwd=${process.cwd()}`
+      : arg;
+  });
+}
+
 if (import.meta.main) {
   process.exit(await run(process.argv.slice(2)));
 } else if (process.env[RUN_HOME] === undefined) {
-  // Bun is already in the folder that --cwd names, and a relative one doesn't lead there a second time.
-  const args = ownArguments()?.map((arg, index, all) =>
-    all[index - 1] === "--cwd"
-      ? process.cwd()
-      : arg.replace(/^--cwd=.*/su, () => `--cwd=${process.cwd()}`),
-  );
+  const args = ownArguments();
   if (args === undefined || args.includes("--test-worker")) {
     throw new Error(
       "This run would see your home folder and your session's secrets. Start it with: " +
         "bun run test:paths FILE...",
     );
   }
-  process.exit(await run(args));
+  process.exit(await run(inThisFolder(args)));
 }

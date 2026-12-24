@@ -41,6 +41,10 @@ jobs:
             echo "::error::packages/platform/testing/isolated-run.ts ended with $code instead of 7, so failed tests could pass here."
             exit 1
           fi
+          if bun --no-env-file packages/platform/testing/isolated-run.ts test --parallel=4 ./packages/platform/testing/always-fails.ts >/dev/null 2>&1; then
+            echo "::error::packages/platform/testing/isolated-run.ts ended with 0 although a test failed."
+            exit 1
+          fi
       - name: Select tests for the pull request
         id: scope
         if: github.event_name == 'pull_request' && github.run_attempt == 1
