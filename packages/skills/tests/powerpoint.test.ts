@@ -64,6 +64,7 @@ const powerpoint = async (
     err: stdio.text("err"),
     calls: fake.calls,
     kills: fake.kills,
+    limits: fake.limits,
     temp: fake.temp,
   };
 };
@@ -136,6 +137,7 @@ test("without --pdf and --allow-running the job gets neither switch", async () =
   expect(done.status).toBe(0);
   const command = done.calls[2]?.cmd ?? [];
   expect(command.slice(-2)).toEqual(["-Name", "deck"]);
+  expect(done.limits).toEqual([900]);
   expect(command.at(-3)).toEndWith("\\measure.ps1");
 });
 
@@ -206,6 +208,7 @@ test("a job past its limit has its PowerShell stopped, and then its own PowerPoi
     "-End",
     folder,
   ]);
+  expect(done.limits).toEqual([7]);
   expect(done.kills).toHaveLength(1);
   expect(fs.readdirSync(done.temp)).toEqual([]);
 });
