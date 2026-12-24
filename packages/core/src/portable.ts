@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Schema } from "effect";
+import { STEPS, stopText } from "./stop-steps.ts";
 
 /** The words Python's OSError.strerror gives for the errors a pull meets, so a message names a failure as the Python
  * engine named it. */
@@ -126,13 +127,12 @@ export function textModeLines(text: string): string {
   return process.platform === "win32" ? text.replaceAll("\n", "\r\n") : text;
 }
 
-/** What Python's portable.exclusive_lock raises while another run holds the lock: flock's EWOULDBLOCK, or on Windows
- * its own message. */
+/** What a sync stops with while another run holds a lock that it needs. */
 export function lockHeldText(lockPath: string): string {
-  if (process.platform === "win32") {
-    return `Another run holds ${lockPath}`;
-  }
-  return `[Errno ${process.platform === "darwin" ? "35" : "11"}] Resource temporarily unavailable`;
+  return stopText({
+    problem: `Another run holds ${lockPath}`,
+    step: STEPS.waitForLock(),
+  });
 }
 
 /** A move Windows still refused after while_held's last attempt, as portable.StillHeld: its text is the last

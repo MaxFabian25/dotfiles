@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
 import { Schema } from "effect";
 import {
+  alignedCatalog,
   digestOf,
   isCatalogued,
   isClaudeCache,
@@ -50,7 +51,6 @@ import {
   contents,
   exists,
   fieldsImageOf,
-  hasUnowned,
   image,
   imageDigest,
   isFile,
@@ -60,8 +60,10 @@ import {
   same,
   samePath,
   treeEntries,
+  unownedEntry,
 } from "./installed-image.ts";
 import type { Image } from "./installed-image.ts";
+import { STEPS } from "./stop-steps.ts";
 import {
   HELD_RETRIES,
   StillHeldError,
@@ -333,7 +335,9 @@ function rebound(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {
     recorded.map((binding) => {
       const bound = isPlainRecord(binding) ? binding["path"] : undefined;
       if (typeof bound !== "string") {
-        throw new ApplyError({ message: "'path'" });
+        throw new ApplyError({
+          message: "A path binding of the installation names no path",
+        });
       }
       return bound;
     }),
@@ -382,7 +386,8 @@ export class AcceptedApply {
       !same(this.read(artifact), actual)
     ) {
       throw new ConcurrentEditError({
-        message: `Edited folder changed before backup: ${artifact.current}`,
+        problem: `Edited folder changed before backup: ${artifact.current}`,
+        step: STEPS.pullAgain(),
       });
     }
     fs.renameSync(artifact.current, to);
@@ -530,7 +535,9 @@ export class AcceptedApply {
   private incomingImages(artifact: Artifact, builder: PackageBuilder) {
     const name = artifact.entry?.name ?? "";
     const pkg = this.owner.setup.packages[name];
-    if (pkg === undefined) throw new ApplyError({ message: `'${name}'` });
+    if (pkg === undefined) {
+      throw new BuildError({ message: `The setup has no package ${name}` });
+    }
     const { pristine, source } = this.pluginSource(
       artifact,
       builder,
@@ -576,8 +583,8 @@ export class AcceptedApply {
     const name = artifact.entry?.name ?? "";
     const host = artifact.key?.host ?? "codex";
     if (release === undefined) {
-      throw new ApplyError({
-        message: `'${host === "codex" ? name : (artifact.key?.subject ?? "")}'`,
+      throw new BuildError({
+        message: `The release has no ${host} build of ${artifact.key?.subject ?? name}`,
       });
     }
     if (
@@ -585,7 +592,7 @@ export class AcceptedApply {
       this.owner.setup.lock[name]?.trees[host]?.digest
     ) {
       throw new BuildError({
-        message: `Prepared plugin differs from its pinned tree: ${artifact.identity}`,
+        message: `Prepared plugin differs from its pinned tree: ${artifact.identity}: ${release.root}`,
       });
     }
     const pristine = image(release.root);
@@ -613,25 +620,20 @@ export class AcceptedApply {
       if (key !== null && isLeftAlone(observations[key.host], key)) {
         continue;
       }
-      const { kind, detail } = this.owner.assess(artifact);
-      if (kind === "local-edit") {
+      const outcome = this.owner.assess(artifact);
+      if (outcome.kind === "local-edit") {
         throw new ConcurrentEditError({
-          message: `${artifact.identity}: ${detail}`,
+          problem: `${artifact.identity}: ${outcome.detail}`,
+          step: outcome.step,
         });
       }
-      if (kind !== null) {
+      if (outcome.kind !== null) {
         needed.push(artifact);
       }
     }
     const catalogs = new Map<string, Uint8Array | null>();
     if (artifacts.some((artifact) => artifact.kind === "directory")) {
-      const catalog = path.join(
-        this.roots.claudeHome,
-        "marketplaces",
-        "codex-aligned",
-        ".claude-plugin",
-        "marketplace.json",
-      );
+      const catalog = alignedCatalog(this.roots);
       catalogs.set(catalog, contents(catalog));
     }
     const names = new Set(packages);
@@ -696,7 +698,9 @@ export class AcceptedApply {
       } else if (artifact.kind === "role") {
         const role = roles[subject];
         if (role === undefined) {
-          throw new ApplyError({ message: `'${subject}'` });
+          throw new BuildError({
+            message: `The release has no agent definition ${subject}`,
+          });
         }
         data = role;
         if (
@@ -749,13 +753,14 @@ export class AcceptedApply {
       ) {
         continue;
       }
-      const { kind, detail } = this.owner.assess(artifact);
-      if (kind === "local-edit") {
+      const outcome = this.owner.assess(artifact);
+      if (outcome.kind === "local-edit") {
         throw new ConcurrentEditError({
-          message: `${artifact.identity}: ${detail}`,
+          problem: `${artifact.identity}: ${outcome.detail}`,
+          step: outcome.step,
         });
       }
-      if (kind !== null) {
+      if (outcome.kind !== null) {
         this.prepareArtifact(artifact, null, artifact.data, null);
       }
     }
@@ -833,7 +838,7 @@ export class AcceptedApply {
     };
     const current = bindings([...artifact.aliases, artifact.current]);
     if (artifact.kind === "directory") {
-      const retained = this.owner.directoryEvidence(receipt);
+      const retained = this.owner.directoryEvidence(artifact, receipt);
       verified = [target, ...directoryBaselines(receipt)].map(
         (known) => [artifact.current, known] as const,
       );
@@ -841,7 +846,8 @@ export class AcceptedApply {
       const destination = read(artifact.destination);
       if (!isMissing(destination) && !same(destination, target)) {
         throw new ConcurrentEditError({
-          message: `Immutable aligned build was edited: ${artifact.destination}`,
+          problem: `Immutable aligned build was edited: ${artifact.destination}`,
+          step: STEPS.moveBuild(artifact.destination),
         });
       }
       return {
@@ -909,9 +915,7 @@ export class AcceptedApply {
         };
       }
       if (state === null) {
-        throw new ConcurrentEditError({
-          message: `Unknown partial installation preserved: ${artifact.identity}`,
-        });
+        throw this.owner.unknownPartial(artifact);
       }
       ({ accepted, read, verified } = this.owner.takenOver(
         artifact,
@@ -947,7 +951,8 @@ export class AcceptedApply {
       if (stat === undefined) return [];
       if (!stat.isDirectory()) {
         throw new ConcurrentEditError({
-          message: `Unverified plugin cache preserved: ${root}`,
+          problem: `Unverified plugin cache preserved: ${root}`,
+          step: STEPS.moveAside(root),
         });
       }
       return fs
@@ -959,7 +964,8 @@ export class AcceptedApply {
     } catch (error) {
       if (error instanceof ConcurrentEditError) throw error;
       throw new ConcurrentEditError({
-        message: `Could not verify plugin cache ${root}: ${errorMessage(error)}`,
+        problem: `Could not verify plugin cache ${root}: ${errorMessage(error)}`,
+        step: STEPS.fixNamed(),
       });
     }
   }
@@ -981,7 +987,8 @@ export class AcceptedApply {
       )
         continue;
       throw new ConcurrentEditError({
-        message: `Unverified cached version preserved: ${where}`,
+        problem: `Unverified cached version preserved: ${where}, from which a running Codex session can still read its skills`,
+        step: STEPS.moveAside(where),
       });
     }
     return versions;
@@ -1084,7 +1091,8 @@ export class AcceptedApply {
       )
     ) {
       throw new ConcurrentEditError({
-        message: `Plugin receipt changed after preparation: ${this.owner.receiptPath(artifact.identity)}`,
+        problem: `Plugin receipt changed after preparation: ${this.owner.receiptPath(artifact.identity)}`,
+        step: STEPS.pullAgain(),
       });
     }
     const before = new Map(retained);
@@ -1092,7 +1100,8 @@ export class AcceptedApply {
     for (const where of new Set([...before.keys(), ...now.keys()])) {
       if (!same(before.get(where) ?? null, now.get(where) ?? null)) {
         throw new ConcurrentEditError({
-          message: `Plugin cache changed after preparation: ${where}`,
+          problem: `Plugin cache changed after preparation: ${where}`,
+          step: STEPS.pullAgain(),
         });
       }
     }
@@ -1132,10 +1141,12 @@ export class AcceptedApply {
 
   private check(prepared: PreparedArtifact): void {
     const artifact = prepared.artifact;
+    const changed = (problem: string) =>
+      new ConcurrentEditError({ problem, step: STEPS.pullAgain() });
     if (!same(prepared.bindings, rebound(prepared.bindings))) {
-      throw new ConcurrentEditError({
-        message: `Path binding changed after preparation: ${artifact.identity}`,
-      });
+      throw changed(
+        `Path binding changed after preparation: ${this.owner.named(artifact)}`,
+      );
     }
     if (prepared.pending !== null) {
       this.owner.knownPending(artifact, prepared.pending);
@@ -1144,9 +1155,7 @@ export class AcceptedApply {
       if (prepared.takenOver !== null) {
         const state = this.owner.stopped(artifact, prepared.takenOver);
         if (state === null) {
-          throw new ConcurrentEditError({
-            message: `Unknown partial installation preserved: ${artifact.identity}`,
-          });
+          throw this.owner.unknownPartial(artifact);
         }
         read = this.settledRead(artifact, prepared.takenOver, state);
       }
@@ -1159,18 +1168,18 @@ export class AcceptedApply {
           read,
         )
       )) {
-        throw new ConcurrentEditError({
-          message: `Changed after preparation: ${artifact.identity}`,
-        });
+        throw changed(
+          `Changed after preparation: ${this.owner.named(artifact)}`,
+        );
       }
     }
     if (
       prepared.source !== null &&
       !same(image(prepared.source), prepared.target)
     ) {
-      throw new ConcurrentEditError({
-        message: `Prepared source changed: ${artifact.identity}`,
-      });
+      throw changed(
+        `Prepared source changed: ${artifact.identity}: ${prepared.source}`,
+      );
     }
     if (
       artifact.kind === "directory" &&
@@ -1179,13 +1188,13 @@ export class AcceptedApply {
         prepared.receipt?.stored ?? null,
       ) ||
         !same(
-          this.owner.directoryEvidence(prepared.receipt),
+          this.owner.directoryEvidence(artifact, prepared.receipt),
           prepared.retained,
         ))
     ) {
-      throw new ConcurrentEditError({
-        message: `Aligned receipt evidence changed after preparation: ${artifact.identity}`,
-      });
+      throw changed(
+        `Aligned receipt evidence changed after preparation: ${artifact.identity}: ${this.owner.receiptPath(artifact.identity)}`,
+      );
     }
   }
 
@@ -1198,7 +1207,8 @@ export class AcceptedApply {
           : before !== null && Buffer.from(now).equals(before))
       ) {
         throw new ConcurrentEditError({
-          message: `Aligned catalog changed after preparation: ${catalog}`,
+          problem: `Aligned catalog changed after preparation: ${catalog}`,
+          step: STEPS.pullAgain(),
         });
       }
     }
@@ -1243,7 +1253,8 @@ export class AcceptedApply {
         const move = this.moved.get(artifact.identity);
         if (move && !this.ownsReceipt(move)) {
           throw new ConcurrentEditError({
-            message: `Receipt changed after backup: ${artifact.identity}`,
+            problem: `Receipt changed after backup: ${artifact.identity}: ${target}`,
+            step: STEPS.pullAgain(),
           });
         }
       },
@@ -1295,7 +1306,8 @@ export class AcceptedApply {
         bytesDigest(before) !== installed.sha256
       ) {
         throw new ConcurrentEditError({
-          message: `Content changed before backup: ${artifact.identity}`,
+          problem: `Content changed before backup: ${this.owner.named(artifact)}`,
+          step: STEPS.pullAgain(),
         });
       }
       const copy = files.keepSync(destination, before);
@@ -1356,14 +1368,41 @@ export class AcceptedApply {
       ) {
         throw HeldMoveError.of(destination, this.refusedMove);
       }
-      throw error;
+      throw error instanceof ConcurrentEditError ||
+        error instanceof ChangedDuringWriteError
+        ? this.leftPending(artifact, pending, error)
+        : error;
     }
     if (!same(this.read(artifact, destination), prepared.target)) {
-      throw new ConcurrentEditError({
-        message: `Effective output failed verification: ${artifact.identity}`,
+      throw this.leftPending(artifact, pending, {
+        problem: `Effective output failed verification: ${this.owner.named(artifact)}`,
+        step: STEPS.pullAgain(),
       });
     }
     this.accept(artifact, record, accepted, pending);
+  }
+
+  // A stop after the receipt recorded the replacement as pending. The next pull finishes it, unless what
+  // stands there now is neither the old content nor the new.
+  private leftPending(
+    artifact: Artifact,
+    pending: PendingRecord,
+    { problem, step }: { readonly problem: string; readonly step: string },
+  ): ConcurrentEditError {
+    const recovers = () => {
+      try {
+        return (
+          this.owner.receipt(artifact)?.pending === null ||
+          this.owner.stopped(artifact, pending) !== null
+        );
+      } catch {
+        return true;
+      }
+    };
+    return new ConcurrentEditError({
+      problem,
+      step: recovers() ? step : this.owner.unknownPartial(artifact).step,
+    });
   }
 
   private restoreUnstartedFile(
@@ -1404,7 +1443,8 @@ export class AcceptedApply {
           !same(this.read(artifact, destination), actual)
         ) {
           throw new ConcurrentEditError({
-            message: `Changed before retirement: ${artifact.identity}`,
+            problem: `Changed before retirement: ${this.owner.named(artifact)}`,
+            step: STEPS.pullAgain(),
           });
         }
       };
@@ -1418,7 +1458,8 @@ export class AcceptedApply {
     }
     if (!same(this.read(artifact, destination), actual)) {
       throw new ConcurrentEditError({
-        message: `Changed before write: ${artifact.identity}`,
+        problem: `Changed before write: ${this.owner.named(artifact)}`,
+        step: STEPS.pullAgain(),
       });
     }
     const before = contents(destination);
@@ -1439,7 +1480,8 @@ export class AcceptedApply {
     }
     if (!same(read, actual)) {
       throw new ConcurrentEditError({
-        message: `Content changed before write: ${artifact.identity}`,
+        problem: `Content changed before write: ${this.owner.named(artifact)}`,
+        step: STEPS.pullAgain(),
       });
     }
     files.writeSync(destination, data, before);
@@ -1462,7 +1504,7 @@ export class AcceptedApply {
         if (!isWriteFailure(error)) {
           throw error;
         }
-        changed = failureText(error);
+        changed = problemOf(error);
       }
       if (changed === null) {
         record["backup"] = pending.displaced;
@@ -1581,7 +1623,7 @@ export class AcceptedApply {
       if (!isWriteFailure(error)) {
         throw error;
       }
-      reason = failureText(error);
+      reason = problemOf(error);
     }
     if (reason !== null) {
       this.warn(`Work folder left in place: ${work}: ${reason}`);
@@ -1619,7 +1661,8 @@ export class AcceptedApply {
     const state = this.owner.stopped(artifact, stale);
     if (state === null || receipt === null || !same(receipt.pending, stale)) {
       throw new ConcurrentEditError({
-        message: `Pending replacement changed after preparation: ${artifact.identity}`,
+        problem: `Pending replacement changed after preparation: ${this.owner.named(artifact)}, recorded in ${this.owner.receiptPath(artifact.identity)}`,
+        step: STEPS.pullAgain(),
       });
     }
     if (state === "swapped") {
@@ -1633,8 +1676,9 @@ export class AcceptedApply {
         if (!isWriteFailure(error)) {
           throw error;
         }
-        throw new ConcurrentEditError({
-          message: `Old tree left aside: ${stale.displaced}, from ${stale.target.path}: ${failureText(error)}`,
+        throw this.leftPending(artifact, stale, {
+          problem: `Old tree left aside: ${stale.displaced}, from ${stale.target.path}: ${problemOf(error)}`,
+          step: STEPS.pullAgain(),
         });
       }
     }
@@ -1644,9 +1688,7 @@ export class AcceptedApply {
   private putBack(artifact: Artifact, pending: PendingRecord): void {
     const bound = resolvePendingWork(artifact.destination, pending);
     if (bound === null) {
-      throw new ConcurrentEditError({
-        message: `Unknown partial installation preserved: ${artifact.identity}`,
-      });
+      throw this.owner.unknownPartial(artifact);
     }
     const destination = bound.destination;
     const displaced = bound.displaced;
@@ -1656,11 +1698,15 @@ export class AcceptedApply {
     const ready = () => {
       if (!same(this.read(artifact, displaced), pending.swap_before)) {
         throw new ConcurrentEditError({
-          message: "it changed after it was moved aside",
+          problem: "it changed after it was moved aside",
+          step: STEPS.pullAgain(),
         });
       }
       if (exists(destination) || isLinked(destination)) {
-        throw new ConcurrentEditError({ message: "its place is taken" });
+        throw new ConcurrentEditError({
+          problem: "its place is taken",
+          step: STEPS.pullAgain(),
+        });
       }
     };
     ready();
@@ -1681,7 +1727,7 @@ export class AcceptedApply {
         throw error;
       }
       this.warn(
-        `Old tree left aside: ${pending.displaced}, from ${pending.target.path}: ${failureText(error)}`,
+        `Old tree left aside: ${pending.displaced}, from ${pending.target.path}: ${problemOf(error)}`,
       );
     }
   }
@@ -1698,18 +1744,24 @@ export class AcceptedApply {
     const artifact = prepared.artifact;
     const bound = resolvePendingWork(artifact.destination, pending);
     if (bound === null) {
-      throw new ConcurrentEditError({
-        message: `Unknown partial installation preserved: ${artifact.identity}`,
-      });
+      throw this.owner.unknownPartial(artifact);
     }
     const destination = bound.destination;
     const staged = bound.staged;
     const displaced = bound.displaced;
-    if (hasUnowned(actual)) {
+    const unowned = unownedEntry(actual);
+    if (unowned !== undefined) {
+      const entry = path.join(destination, unowned);
       throw new ConcurrentEditError({
-        message: `Unowned tree content preserved: ${destination}`,
+        problem: `Unowned tree content preserved: ${entry}`,
+        step: STEPS.moveAside(entry),
       });
     }
+    const editedStage = () =>
+      new ConcurrentEditError({
+        problem: `Prepared stage was edited: ${staged}`,
+        step: STEPS.moveAside(staged),
+      });
     fs.mkdirSync(bound.work, { recursive: true });
     if (exists(staged)) {
       const found = image(staged);
@@ -1719,9 +1771,7 @@ export class AcceptedApply {
         (same(found, prepared.target) ||
           unfinishedStage(found, prepared.target, staged, source))
       )) {
-        throw new ConcurrentEditError({
-          message: `Prepared stage was edited: ${staged}`,
-        });
+        throw editedStage();
       }
       if (!same(found, prepared.target)) {
         removeTree(staged);
@@ -1740,27 +1790,28 @@ export class AcceptedApply {
     }
     if (!same(image(staged), prepared.target)) {
       throw new ConcurrentEditError({
-        message: `Prepared stage failed verification: ${staged}`,
+        problem: `Prepared stage failed verification: ${staged}`,
+        step: STEPS.moveAside(staged),
       });
     }
     const stageIntact = () => {
       if (!same(image(staged), prepared.target)) {
-        throw new ConcurrentEditError({
-          message: `Prepared stage was edited: ${staged}`,
-        });
+        throw editedStage();
       }
     };
     const unchanged = () => {
       if (!same(this.read(artifact, destination), actual)) {
         throw new ConcurrentEditError({
-          message: `Tree changed before replacement: ${destination}`,
+          problem: `Tree changed before replacement: ${destination}`,
+          step: STEPS.pullAgain(),
         });
       }
     };
     const ready = () => {
       if (exists(destination)) {
         throw new ConcurrentEditError({
-          message: `Tree changed during replacement: ${destination}`,
+          problem: `Tree changed during replacement: ${destination}`,
+          step: STEPS.pullAgain(),
         });
       }
       stageIntact();
@@ -1775,7 +1826,8 @@ export class AcceptedApply {
     if (exists(destination)) {
       if (exists(displaced)) {
         throw new ConcurrentEditError({
-          message: `Displaced tree already exists: ${displaced}`,
+          problem: `Displaced tree already exists: ${displaced}`,
+          step: STEPS.moveAside(displaced),
         });
       }
       stageIntact();
@@ -1810,35 +1862,40 @@ export class AcceptedApply {
   // earlier folders and the published folder still read as prepare saw them.
   private directory(prepared: PreparedArtifact): void {
     const artifact = prepared.artifact;
+    const changed = (problem: string) =>
+      new ConcurrentEditError({ problem, step: STEPS.pullAgain() });
     if (
       !same(
         this.owner.receipt(artifact)?.stored ?? null,
         prepared.receipt?.stored ?? null,
       )
     ) {
-      throw new ConcurrentEditError({
-        message: `Aligned receipt changed after preparation: ${artifact.identity}`,
-      });
+      throw changed(
+        `Aligned receipt changed after preparation: ${artifact.identity}: ${this.owner.receiptPath(artifact.identity)}`,
+      );
     }
     if (
-      !same(this.owner.directoryEvidence(prepared.receipt), prepared.retained)
+      !same(
+        this.owner.directoryEvidence(artifact, prepared.receipt),
+        prepared.retained,
+      )
     ) {
-      throw new ConcurrentEditError({
-        message: `Previous aligned content changed after preparation: ${artifact.identity}`,
-      });
+      throw changed(
+        `Previous aligned content changed after preparation: ${this.owner.named(artifact)}`,
+      );
     }
     if (!same(prepared.bindings, rebound(prepared.bindings))) {
-      throw new ConcurrentEditError({
-        message: `Path binding changed after preparation: ${artifact.identity}`,
-      });
+      throw changed(
+        `Path binding changed after preparation: ${this.owner.named(artifact)}`,
+      );
     }
     if (
       !samePath(artifact.current, artifact.destination) &&
       !same(this.read(artifact), prepared.before)
     ) {
-      throw new ConcurrentEditError({
-        message: `Loaded aligned content changed after preparation: ${artifact.identity}`,
-      });
+      throw changed(
+        `Loaded aligned content changed after preparation: ${this.owner.named(artifact)}`,
+      );
     }
     const directory = path.join(
       this.roots.claudeHome,
@@ -1858,18 +1915,18 @@ export class AcceptedApply {
       directory,
     );
     if (!samePath(loaded, artifact.destination)) {
-      throw new ConcurrentEditError({
-        message: `Aligned catalog no longer selects the prepared build: ${artifact.identity}`,
-      });
+      throw changed(
+        `Aligned catalog no longer selects the prepared build: ${artifact.identity}: ${path.join(directory, ".claude-plugin", "marketplace.json")}`,
+      );
     }
     if (
       !same(image(artifact.destination), prepared.target) ||
       prepared.source === null ||
       !same(image(prepared.source), prepared.target)
     ) {
-      throw new ConcurrentEditError({
-        message: `Published aligned content differs from preparation: ${artifact.identity}`,
-      });
+      throw changed(
+        `Published aligned content differs from preparation: ${artifact.identity} at ${artifact.destination}`,
+      );
     }
     const record: Fields = {
       path: artifact.destination,
@@ -1931,7 +1988,8 @@ export class AcceptedApply {
         )
       ) {
         throw new ConcurrentEditError({
-          message: `Unknown native output preserved: ${artifact.identity}`,
+          problem: `Unknown native output preserved: ${artifact.identity} at ${loaded}`,
+          step: STEPS.moveAside(loaded),
         });
       }
       retained = [[loaded, output]];
@@ -1949,14 +2007,15 @@ export class AcceptedApply {
     if (record !== null && !samePath(record.installPath, folder)) {
       record.entry["installPath"] = folder;
       files.writeSync(
-        path.join(this.roots.claudeHome, "plugins", "installed_plugins.json"),
+        this.claudeInstalls,
         encodeStrictUtf8(stringifyJson(record.data, 2)),
         record.before,
       );
     }
     if (!same(this.read(artifact, folder), prepared.target)) {
       throw new ConcurrentEditError({
-        message: `Effective output failed verification: ${artifact.identity}`,
+        problem: `Effective output failed verification: ${artifact.identity} at ${folder}`,
+        step: STEPS.moveAside(folder),
       });
     }
     // After the check, so that a folder Codex replaced meanwhile stops the sync with the catalog naming
@@ -2045,19 +2104,22 @@ export class AcceptedApply {
       if (exists(into) || isLinked(into)) {
         if (!same(image(into), expected)) {
           throw new ConcurrentEditError({
-            message: `Cached immutable source was edited: ${into}`,
+            problem: `Cached immutable source was edited: ${into}`,
+            step: STEPS.moveAside(into),
           });
         }
       } else {
         const ready = () => {
           if (exists(into) || isLinked(into)) {
             throw new ConcurrentEditError({
-              message: `Tree changed during replacement: ${into}`,
+              problem: `Tree changed during replacement: ${into}`,
+              step: STEPS.pullAgain(),
             });
           }
           if (!same(image(staged), expected)) {
             throw new ConcurrentEditError({
-              message: `Prepared stage was edited: ${staged}`,
+              problem: `Prepared stage was edited: ${staged}`,
+              step: STEPS.pullAgain(),
             });
           }
         };
@@ -2103,7 +2165,8 @@ export class AcceptedApply {
     );
     if (!same(this.read(artifact, copy), held)) {
       throw new ConcurrentEditError({
-        message: `Content changed before backup: ${artifact.identity}`,
+        problem: `Content changed before backup: ${artifact.identity} at ${folder}`,
+        step: STEPS.pullAgain(),
       });
     }
     this.warn(
@@ -2125,6 +2188,14 @@ export class AcceptedApply {
       : destination;
   }
 
+  private get claudeInstalls(): string {
+    return path.join(
+      this.roots.claudeHome,
+      "plugins",
+      "installed_plugins.json",
+    );
+  }
+
   // Claude Code's install record as read, parsed, and with the plugin's user-scope entry, which must
   // name the folder it loads. Only that entry's installPath changes.
   private claudeRecord(artifact: Artifact, loaded: string) {
@@ -2135,7 +2206,12 @@ export class AcceptedApply {
       !samePath(installPath, loaded)
     ) {
       throw new ConcurrentEditError({
-        message: `Claude Code's install record does not name ${loaded} for ${artifact.identity}`,
+        problem: `Claude Code's install record does not name ${loaded} for ${artifact.identity}: ${this.claudeInstalls}`,
+        step: STEPS.repairRecord(
+          this.claudeInstalls,
+          artifact.key?.subject ?? "",
+          loaded,
+        ),
       });
     }
     return { before, data, entry, installPath };
@@ -2147,9 +2223,7 @@ export class AcceptedApply {
     readonly entry: Record<string, unknown> | undefined;
     readonly installPath: string | undefined;
   } {
-    const before = contents(
-      path.join(this.roots.claudeHome, "plugins", "installed_plugins.json"),
-    );
+    const before = contents(this.claudeInstalls);
     const parsed = before === null ? {} : utf8Json(before);
     const data = isPlainRecord(parsed) ? parsed : {};
     const plugins = data["plugins"];
@@ -2209,12 +2283,14 @@ export class AcceptedApply {
     const ready = () => {
       if (exists(folder) || isLinked(folder)) {
         throw new ConcurrentEditError({
-          message: `Tree changed during replacement: ${folder}`,
+          problem: `Tree changed during replacement: ${folder}`,
+          step: STEPS.pullAgain(),
         });
       }
       if (!same(this.read(artifact, staged), prepared.target)) {
         throw new ConcurrentEditError({
-          message: `Prepared stage was edited: ${staged}`,
+          problem: `Prepared stage was edited: ${staged}`,
+          step: STEPS.pullAgain(),
         });
       }
     };
@@ -2238,6 +2314,13 @@ export class AcceptedApply {
     }
     return { folder, source };
   }
+}
+
+/** What a stop found, without the step that clears it, for a line that goes on. */
+function problemOf(error: unknown): string {
+  return error instanceof ConcurrentEditError
+    ? error.problem
+    : failureText(error);
 }
 
 function truthy(value: unknown): boolean {

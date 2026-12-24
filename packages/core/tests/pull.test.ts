@@ -3,7 +3,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { processStart } from "@dotfiles/platform";
 import { Effect, Layer, Schema } from "effect";
-import { Ending, MiseInstallError, SyncStep } from "../src/index.ts";
+import {
+  Ending,
+  MiseInstallError,
+  STEPS,
+  SyncStep,
+  changedStop,
+  withPullLock,
+} from "../src/index.ts";
 import {
   bun,
   commit,
@@ -19,7 +26,9 @@ import {
   recordingBunSync,
   runIdOf,
   runPull,
+  runWithLock,
 } from "./pull-fixtures.ts";
+import { expectStopLine } from "./stop-readers.ts";
 
 const pairs: Array<Pair> = [];
 function pair(): Pair {
@@ -527,6 +536,77 @@ describe("pull", () => {
     expect(installs).toBe(2);
   });
 
+  test("a stop differs from the last one by its text or its rows, and not by an id or a time", () => {
+    const { state } = pair();
+    fs.mkdirSync(state, { recursive: true });
+    const said = (stop: string, ...rows: ReadonlyArray<string>) =>
+      Effect.runSync(changedStop(state, stop, rows));
+    const mark = (last: string) =>
+      `This stop differs from the last one, which was: ${last}`;
+    const staged = (id: string) => `refused: .sync-${id}/staged`;
+    expect(said(staged("cebca25d1d26"))).toBeNull();
+    expect(said(staged("0f3b9a7712ce"))).toBeNull();
+    expect(said("on local-work-20261223T101500")).toBe(
+      mark(staged("0f3b9a7712ce")),
+    );
+    expect(said("on local-work-20261223T104500")).toBeNull();
+    expect(said("blocked\nbelow", "one")).toBe(
+      mark("on local-work-20261223T104500"),
+    );
+    expect(said("blocked\nbelow", "one")).toBeNull();
+    expect(said("blocked\nbelow", "two")).toBe(mark("blocked"));
+  });
+
+  test("an applying pull says above its stop that it differs from the last one, until a pull goes through", async () => {
+    const p = pair();
+    const errors = async (file: string | null, apply = true) => {
+      const heard = listener();
+      const draft = path.join(p.public, file ?? "none");
+      if (file !== null) fs.writeFileSync(draft, "mine");
+      await runPull(p, { apply, update: true, heard });
+      fs.rmSync(draft, { force: true });
+      return heard.err;
+    };
+    const text = (file: string) =>
+      `${p.public}: local changes in ${file}; pull left all checkouts untouched · ${STEPS.clearCheckout("untracked")}`;
+    const stopped = (file: string) => `Dotfiles pull stopped: ${text(file)}`;
+    expect(await errors("one")).toEqual([stopped("one")]);
+    expect(await errors("one")).toEqual([stopped("one")]);
+    // One that only looks leaves the mark alone.
+    expect(await errors("two", false)).toEqual([stopped("two")]);
+    const changed = await errors("two");
+    expect(changed).toEqual([
+      `This stop differs from the last one, which was: ${text("one")}`,
+      stopped("two"),
+    ]);
+    expectStopLine({ stdout: "", stderr: changed.join("\n") }, stopped("two"));
+    expect(await errors(null)).toEqual([]);
+    expect(await errors("three")).toEqual([stopped("three")]);
+  });
+
+  test("a pull that never got the lock leaves the last stop as it is", async () => {
+    const p = pair();
+    fs.mkdirSync(p.state, { recursive: true });
+    const file = path.join(p.state, "last-stop.txt");
+    fs.writeFileSync(file, "An older stop");
+    const heard = listener();
+    const outcome = await runWithLock(
+      withPullLock(
+        path.join(p.state, "pull.lock"),
+        0,
+        { command: "dotfiles pull", say: listener().say },
+        Effect.promise(() => runPull(p, { apply: true, heard })),
+      ),
+    );
+    expect(outcome).toMatchObject({ success: { exitCode: 3, steps: [] } });
+    // The command that pulls on other machines waits when it reads this, so it stays word for word.
+    expect(heard.err).toHaveLength(1);
+    expect(heard.err[0]).toStartWith(
+      "Dotfiles pull stopped: another pull still runs on this machine",
+    );
+    expect(fs.readFileSync(file, "utf8")).toBe("An older stop");
+  });
+
   test("a failed final mise install leaves the previous release receipt intact", async () => {
     const p = pair();
     expect((await runPull(p, { apply: true })).exitCode).toBe(0);
@@ -534,7 +614,7 @@ describe("pull", () => {
     const publicCommit = commit(p.publicOrigin, "content", "second");
     const privateCommit = commit(p.privateOrigin, "note", "new private half");
     const sync = fakeSync(0);
-    const message = "mise install exited 17; the next pull retries it";
+    const message = `mise install exited 17 · ${STEPS.lookAbove("mise")}`;
     let installs = 0;
     const ending = await runPull(p, {
       update: true,
@@ -563,7 +643,7 @@ describe("pull", () => {
       private: commit(p.privateOrigin, "note", "new private half"),
     };
     const failed = runIdOf("failed-install");
-    const message = "mise install exited 17; the next pull retries it";
+    const message = `mise install exited 17 · ${STEPS.lookAbove("mise")}`;
     let installs = 0;
     const ending = await runPull(p, {
       runId: failed,
@@ -863,7 +943,10 @@ describe("pull", () => {
       });
       expect(ending.exitCode).toBe(3);
       expect(ending.status).toBe("stopped");
-      expect(heard.err.at(-1)).toStartWith("Dotfiles pull stopped: ");
+      expect(heard.err).toContain(`Dotfiles pull stopped: ${ending.stop}`);
+      expect(ending.stop?.split("\n")[0]).toEndWith(
+        ` · ${kind === "crash" ? STEPS.crashed() : STEPS.fixNamed()}`,
+      );
       if (kind === "crash") {
         expect(ending.stop).toContain("dotfiles pull crashed with");
         expect(ending.stop).toContain("'list' object has no attribute 'get'");

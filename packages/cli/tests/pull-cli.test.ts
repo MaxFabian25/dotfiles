@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Schema } from "effect";
-import { Ending } from "@dotfiles/core";
+import { Ending, STEPS } from "@dotfiles/core";
 import { runCli } from "../src/index.ts";
 import {
   clone,
@@ -587,7 +587,7 @@ describe("dotfiles pull end to end", () => {
           stage: "sync",
           configApplied: false,
           toolsInstalled: false,
-          summary: "Pull interrupted (exit 143)",
+          summary: `Pull interrupted (exit 143) · ${STEPS.pullAgain()}`,
         });
         expect(await new Response(child.stderr).text()).not.toContain(
           "Dotfiles pull stopped",

@@ -14,6 +14,7 @@ import {
   EntrySource,
   Files,
   Install,
+  STEPS,
   UnreadError,
   applyMirrors,
   image,
@@ -960,7 +961,8 @@ describe("applyMirrors", () => {
       }
       expect(thrown).toBeInstanceOf(ConcurrentEditError);
       expect(thrown).toMatchObject({
-        message: `~/.codex has no verified copy of kit@personal to share: ${kit.canonical}`,
+        problem: `~/.codex has no verified copy of kit@personal to share: ${kit.canonical}`,
+        step: STEPS.pullAgain(),
       });
       expect(fs.statSync(old).isDirectory()).toBe(true);
       expect(fs.existsSync(kit.target)).toBe(false);
@@ -1104,7 +1106,7 @@ describe("applyMirrors", () => {
       });
       try {
         expect(() => applyTo(kit, mirrors, { retries: true })).toThrow(
-          /^Staged copy failed verification: .*staged$/u,
+          /^Staged copy failed verification: .*staged · pull again/u,
         );
       } finally {
         restore();

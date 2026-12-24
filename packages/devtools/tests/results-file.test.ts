@@ -236,6 +236,36 @@ describe("a place that can't take the results is refused beforehand", () => {
     }),
   );
 
+  testPosix(
+    "the file that standard error already goes to",
+    withDir((dir) => {
+      const log = path.join(dir, "log");
+      fs.writeFileSync(log, "before\n");
+      const run = Bun.spawnSync([
+        "sh",
+        "-c",
+        'log=$1; shift; "$@" 2>> "$log"',
+        "sh",
+        log,
+        ...TOOL,
+        saveRow(dir),
+        log,
+      ]);
+      expect(run.exitCode).toBe(1);
+      expect(run.stdout.toString()).toBe("");
+      expect(fs.readFileSync(log, "utf-8")).toStartWith(
+        `before\nCannot write output ${log}: standard output or standard error already goes to this file`,
+      );
+    }),
+  );
+
+  testPosix(
+    "standard input",
+    withDir((dir) => {
+      refuses(dir, "/dev/stdin", "it is standard input");
+    }),
+  );
+
   // Only an administrator can make a file that belongs to someone else, and GitHub's runners are one without a password.
   test.skipIf(IS_WINDOWS || process.env["GITHUB_ACTIONS"] !== "true")(
     "a file of another user",
@@ -268,6 +298,102 @@ testPosix(
     ]);
     expect(run.exitCode).toBe(2);
     expect(fs.readFileSync(earlier, "utf-8")).toBe(JSON.stringify([ROW]));
+  }),
+);
+
+testPosix(
+  "results never replace the earlier ones that come through /dev/stdin",
+  withDir((dir) => {
+    const earlier = saveRow(dir);
+    const run = Bun.spawnSync([
+      "sh",
+      "-c",
+      'earlier=$1; shift; "$@" < "$earlier"',
+      "sh",
+      earlier,
+      ...TOOL,
+      "/dev/stdin",
+      earlier,
+    ]);
+    expect(run.exitCode).toBe(2);
+    expect(fs.readFileSync(earlier, "utf-8")).toBe(JSON.stringify([ROW]));
+  }),
+);
+
+/** A named pipe that is open for reading and writing, where a full pipe refuses a write and an empty one a read. */
+function withPipe(
+  dir: string,
+  use: (pipe: string, descriptor: number) => void,
+): void {
+  const pipe = path.join(dir, "pipe");
+  expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+  const descriptor = fs.openSync(
+    pipe,
+    fs.constants.O_RDWR | fs.constants.O_NONBLOCK,
+  );
+  try {
+    use(pipe, descriptor);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+testPosix(
+  "a slow reader gets every row from a pipe that refuses writes while it is full",
+  withDir(async (dir) => {
+    const text = "é".repeat(150_000);
+    const received = path.join(dir, "received");
+    const pipe = path.join(dir, "pipe");
+    // The writes start here and not in a child, because Bun.spawn makes a pipe that it passes on wait again.
+    let reader: Bun.Subprocess | undefined;
+    try {
+      withPipe(dir, (_, descriptor) => {
+        reader = Bun.spawn(
+          ["sh", "-c", 'sleep 0.3; exec cat "$1"', "sh", pipe],
+          { stdout: Bun.file(received) },
+        );
+        writeResults(`/dev/fd/${String(descriptor)}`, text);
+      });
+      expect(await reader?.exited).toBe(0);
+    } finally {
+      reader?.kill();
+    }
+    expect(fs.readFileSync(received, "utf-8") === text).toBe(true);
+  }),
+);
+
+testPosix(
+  "a reader that closes early makes the write fail",
+  withDir((dir) => {
+    const pipe = path.join(dir, "pipe");
+    expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+    const { O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
+    const reader = fs.openSync(pipe, O_RDONLY | O_NONBLOCK);
+    const writer = fs.openSync(pipe, O_WRONLY | O_NONBLOCK);
+    fs.closeSync(reader);
+    try {
+      expect(() => {
+        writeResults(`/dev/fd/${String(writer)}`, "new");
+      }).toThrow("EPIPE");
+    } finally {
+      fs.closeSync(writer);
+    }
+  }),
+);
+
+testPosix(
+  "results reach a pipe that has a name of its own, and it stays a pipe",
+  withDir((dir) => {
+    withPipe(dir, (pipe, descriptor) => {
+      const bytes = Buffer.alloc(100);
+      checkResultsPlace(pipe);
+      expect(() => fs.readSync(descriptor, bytes)).toThrow("EAGAIN");
+      writeResults(pipe, "new");
+      expect(bytes.toString("utf-8", 0, fs.readSync(descriptor, bytes))).toBe(
+        "new",
+      );
+      expect(fs.statSync(pipe).isFIFO()).toBe(true);
+    });
   }),
 );
 

@@ -9,11 +9,31 @@ import { sameFile } from "./stream-lines.ts";
  */
 export function namedDescriptor(file: string): number | undefined {
   const [, stream, number] =
-    /^\/dev\/(?:std(out|err)|fd\/(\d+))$/u.exec(file) ?? [];
+    /^\/dev\/(?:std(in|out|err)|fd\/(\d+))$/u.exec(file) ?? [];
   if (stream !== undefined) {
-    return stream === "out" ? 1 : 2;
+    return ["in", "out", "err"].indexOf(stream);
   }
   return number === undefined ? undefined : Number(number);
+}
+
+/** Write all of `text`. A pipe that another program left non-blocking refuses a write with EAGAIN while it is full. */
+function writeDescriptor(descriptor: number, text: string): void {
+  const bytes = Buffer.from(text, "utf-8");
+  let offset = 0;
+  while (offset < bytes.length) {
+    try {
+      offset += fs.writeSync(descriptor, bytes, offset);
+    } catch (error) {
+      if (!(
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "EAGAIN"
+      )) {
+        throw error;
+      }
+      Bun.sleepSync(10);
+    }
+  }
 }
 
 /** The file that a missing name leads to: the name itself, or the end of a link to a file that doesn't exist yet. */
@@ -68,11 +88,14 @@ function replaceFile(
 
 function putResults(file: string, text: string, isRehearsal: boolean): void {
   const descriptor = namedDescriptor(file);
+  if (descriptor === 0) {
+    throw new Error("it is standard input");
+  }
   if (descriptor !== undefined) {
     if (isRehearsal) {
       fs.fstatSync(descriptor);
     } else {
-      fs.writeFileSync(descriptor, text, "utf-8");
+      writeDescriptor(descriptor, text);
     }
     return;
   }

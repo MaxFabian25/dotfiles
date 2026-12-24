@@ -23,12 +23,14 @@ import { projectClaude } from "./claude-host.ts";
 import { projectCodex } from "./codex-host.ts";
 import type { HostProfile } from "./host-profile.ts";
 import {
+  ALIGNED_MARKETPLACE,
   Detail,
   ENGINE_MARKETPLACE,
   FactValue,
   Pin,
   bytesDigest,
   canonicalJsonDigest,
+  errorCode,
   errorMessage,
   factKeyId,
   isPlainRecord,
@@ -65,8 +67,13 @@ import {
   same,
   samePath,
   treeEntries,
+  unownedEntry,
 } from "./installed-image.ts";
 import type { FieldSyntax, Image } from "./installed-image.ts";
+import { isGone } from "./host-observation.ts";
+import { stringifyJson } from "./json-io.ts";
+import { STEPS, stopText } from "./stop-steps.ts";
+import type { KeyValue } from "./stop-steps.ts";
 import { planProjection } from "./projection-harness.ts";
 import type { ProjectionPlan } from "./projection-harness.ts";
 import {
@@ -213,20 +220,48 @@ const RawReceipt = Schema.Struct({
 class ReadError extends Schema.TaggedError<
   ReadError,
   { readonly brand: unique symbol }
->()("ReadError", { message: Schema.String }) {}
+>()("ReadError", { problem: Schema.String, step: Schema.String }) {
+  override get message(): string {
+    return stopText(this);
+  }
+}
 
 // Where a replacement stopped: swapped in, its old tree moved aside, not started, or with its tree gone.
 export type Stop = "swapped" | "aside" | "unstarted" | "lost";
 
-interface Assessment {
-  readonly kind: DifferenceKind | null;
-  readonly detail: string;
-}
+type Assessment =
+  | {
+      readonly kind: Exclude<DifferenceKind, "local-edit"> | null;
+      readonly detail: string;
+    }
+  | {
+      readonly kind: "local-edit";
+      readonly detail: string;
+      /** What clears it: one of STEPS. */
+      readonly step: string;
+    };
 
 const NONE: Assessment = { kind: null, detail: "" };
 
-function assessed(kind: DifferenceKind, detail: string): Assessment {
+function assessed(
+  kind: Exclude<DifferenceKind, "local-edit">,
+  detail: string,
+): Assessment {
   return { kind, detail };
+}
+
+/** The catalog from which Claude Code loads the builds aligned with Codex. */
+export const alignedCatalog = (roots: DeviceRoots): string =>
+  path.join(
+    roots.claudeHome,
+    "marketplaces",
+    ALIGNED_MARKETPLACE,
+    ".claude-plugin",
+    "marketplace.json",
+  );
+
+function edited(detail: string, step: string): Assessment {
+  return { kind: "local-edit", detail, step };
 }
 
 // A recorded image read back from a receipt is stored JSON, compared only with same().
@@ -308,9 +343,109 @@ export class AcceptedInstallations {
     );
   }
 
+  /** The step after which a sync installs an artifact over what it can't account for. */
+  afresh(artifact: Artifact, accepted: AcceptedRecord | null = null): string {
+    const { current } = artifact;
+    if (artifact.kind === "directory") return STEPS.moveBuild(current);
+    if (artifact.fields === null) return STEPS.moveAside(current);
+    const keys = this.differingKeys(artifact, accepted);
+    return keys.length === 0
+      ? STEPS.moveAside(this.receiptPath(artifact.identity))
+      : STEPS.setBack(current, keys);
+  }
+
+  /** The step after which a sync installs an artifact as if for the first time, because its receipt is of no use. Only
+   * for a stopped replacement does the content move too, since a sync takes over what it can account for. */
+  startOver(artifact: Artifact, isStopped = false): string {
+    const receipt = this.receiptPath(artifact.identity);
+    const { current } = artifact;
+    if (artifact.fields !== null) {
+      const keys = this.differingKeys(artifact, null);
+      return keys.length === 0
+        ? STEPS.moveAside(receipt)
+        : STEPS.startOver(receipt, current, keys);
+    }
+    return STEPS.moveAside(
+      receipt,
+      ...(isStopped && !isGone(current) ? [current] : []),
+    );
+  }
+
+  /** The managed keys that don't hold what the receipt recorded, or without one what the release sets, each with that
+   * value. A key that the release adds is not in the receipt, so then the release's values count for every key. */
+  private differingKeys(
+    artifact: Artifact,
+    accepted: AcceptedRecord | null,
+  ): ReadonlyArray<KeyValue> {
+    const { current, fields, syntax } = artifact;
+    const release = recordedFields(desiredFieldsImage(fields ?? [], syntax));
+    const recorded =
+      accepted !== null && samePath(accepted.path, current)
+        ? recordedFields(accepted.image)
+        : [];
+    const held = (keys: ReadonlyArray<RecordedField>) =>
+      new Map(
+        recordedFields(
+          readFieldsImage(
+            current,
+            keys.map((key) => key.path),
+            syntax,
+          ),
+        ).map((field) => [field.path.join("\0"), field]),
+      );
+    const now = held(release);
+    const isAdded = release.some(
+      ({ path: key, present }) =>
+        present &&
+        now.get(key.join("\0"))?.present === true &&
+        !recorded.some(
+          (field) => field.present && compareFieldPaths(field.path, key) === 0,
+        ),
+    );
+    const wanted = isAdded || recorded.length === 0 ? release : recorded;
+    const actual = held(wanted);
+    return wanted
+      .filter(
+        (field) =>
+          !same(actual.get(field.path.join("\0"))?.image ?? null, field.image),
+      )
+      .map(({ path: key, present, image: { value } }) => [
+        key.map(bareKey).join("."),
+        present ? written(value, syntax) : undefined,
+      ]);
+  }
+
+  /** An artifact as a stop names it. */
+  named({ identity, current }: Artifact): string {
+    return identity.endsWith(current) ? identity : `${identity} at ${current}`;
+  }
+
+  unknownPartial(artifact: Artifact): ConcurrentEditError {
+    const folder = path.dirname(artifact.destination);
+    if (physicalParent(folder) === null) {
+      const at = nearest(folder);
+      const linked = isLinked(at);
+      const receipt = this.receiptPath(artifact.identity);
+      return new ConcurrentEditError({
+        problem: `Refusing to replace ${this.named(artifact)} through ${at}, which is ${linked ? "a link" : "not a folder"}`,
+        step:
+          linked && at !== folder
+            ? STEPS.makeFolder(folder)
+            : STEPS.moveAside(
+                ...(linked && exists(receipt) ? [receipt] : []),
+                at,
+              ),
+      });
+    }
+    return new ConcurrentEditError({
+      problem: `Unknown partial installation preserved: ${this.named(artifact)}, which no longer fits the unfinished replacement in ${this.receiptPath(artifact.identity)}`,
+      step: this.startOver(artifact, true),
+    });
+  }
+
   // A plugin's accepted record, or null when it has none or a replacement is pending.
   accepted(identity: string): AcceptedRecord | null {
-    const receipt = this.readReceipt(identity, []);
+    const receipt = this.readReceipt(identity, null);
     return receipt !== null && receipt.pending === null
       ? receipt.accepted
       : null;
@@ -318,17 +453,30 @@ export class AcceptedInstallations {
 
   private readReceipt(
     identity: string,
-    aliases: ReadonlyArray<string>,
-    skipCompletedRetirement = false,
+    artifact: Artifact | null,
   ): Receipt | null {
     const file = this.receiptPath(identity);
     if (!exists(file)) {
       if (identity.startsWith("rules:")) {
-        this.refuseRetargetedRules(aliases);
+        this.refuseRetargetedRules(artifact?.aliases ?? []);
       }
       return null;
     }
-    const value = parseJson(fs.readFileSync(file, "utf8"), file);
+    const unreadable = (problem: string) =>
+      new ReadError({
+        problem: `${problem}: ${file}`,
+        step:
+          artifact === null ? STEPS.moveAside(file) : this.startOver(artifact),
+      });
+    let value: unknown;
+    try {
+      value = decodeJson(fs.readFileSync(file, "utf8"));
+    } catch (error) {
+      if (errorCode(error) !== "") throw error;
+      throw unreadable(
+        `Accepted installation receipt that is not JSON (${errorMessage(error)})`,
+      );
+    }
     // oxlint-disable-next-line anti-slop/require-excess-property-error -- receipts keep fields this plan does not read, such as a migrated aligned build's legacy record
     const raw = Schema.decodeUnknownOption(RawReceipt, {
       onExcessProperty: "ignore",
@@ -338,9 +486,7 @@ export class AcceptedInstallations {
       raw.value.schema !== 1 ||
       raw.value.identity !== identity
     ) {
-      throw new ReadError({
-        message: `Unsupported accepted installation receipt: ${file}`,
-      });
+      throw unreadable("Unsupported accepted installation receipt");
     }
     const accepted = raw.value.accepted ?? null;
     const pending = raw.value.pending ?? null;
@@ -348,14 +494,10 @@ export class AcceptedInstallations {
       (accepted !== null && !isPlainRecord(accepted)) ||
       (pending !== null && !isPlainRecord(pending))
     ) {
-      throw new ReadError({
-        message: `Malformed accepted installation receipt: ${file}`,
-      });
+      throw unreadable("Malformed accepted installation receipt");
     }
     if (!truthy(accepted) && !truthy(pending)) {
-      throw new ReadError({
-        message: `Empty accepted installation receipt: ${file}`,
-      });
+      throw unreadable("Empty accepted installation receipt");
     }
     // oxlint-disable-next-line anti-slop/require-excess-property-error -- as above, for the records inside
     const decoded = Schema.decodeUnknownOption(ReceiptSchema, {
@@ -365,8 +507,12 @@ export class AcceptedInstallations {
       accepted: truthy(accepted) ? accepted : null,
       pending: truthy(pending) ? pending : null,
     });
-    if (Option.isNone(decoded)) {
-      throw new ReadError({ message: `Malformed accepted image: ${file}` });
+    if (
+      Option.isNone(decoded) ||
+      (decoded.value.accepted !== null &&
+        !isPlainRecord(decoded.value.accepted.image))
+    ) {
+      throw unreadable("Malformed accepted image");
     }
     const receipt: Receipt = {
       accepted: decoded.value.accepted,
@@ -375,7 +521,7 @@ export class AcceptedInstallations {
     };
     // A completed retirement owns no file, so its historical bindings no longer apply.
     if (
-      skipCompletedRetirement &&
+      artifact?.kind === "retired-file" &&
       receipt.pending === null &&
       receipt.accepted !== null &&
       same(receipt.accepted.image, ABSENT)
@@ -383,10 +529,19 @@ export class AcceptedInstallations {
       return null;
     }
     for (const record of [receipt.accepted, receipt.pending?.target ?? null]) {
-      if (record !== null && !same(record.bindings, rebind(record.bindings))) {
-        throw new ConcurrentEditError({
-          message: `Accepted path binding changed: ${identity}`,
-        });
+      for (const binding of record?.bindings ?? []) {
+        const bound = isPlainRecord(binding) ? binding["path"] : undefined;
+        if (typeof bound !== "string") {
+          throw unreadable("Malformed path binding");
+        }
+        if (!same(binding, bindings([bound])[0])) {
+          throw new ConcurrentEditError({
+            problem: `Accepted path binding changed: ${identity}: ${bound} no longer resolves as ${file} records it`,
+            step: STEPS.moveAside(
+              ...reboundBy(binding, bound, file, artifact?.kind ?? null),
+            ),
+          });
+        }
       }
     }
     return receipt;
@@ -404,7 +559,11 @@ export class AcceptedInstallations {
         continue;
       }
       const file = path.join(this.directory, name);
-      const record = parseJson(fs.readFileSync(file, "utf8"), file);
+      const record = parseJson(
+        fs.readFileSync(file, "utf8"),
+        file,
+        STEPS.moveAside(file),
+      );
       if (!isPlainRecord(record)) {
         continue;
       }
@@ -428,7 +587,8 @@ export class AcceptedInstallations {
           !same(binding, bindings([bound])[0])
         ) {
           throw new ConcurrentEditError({
-            message: `Shared rules link was retargeted: ${bound}`,
+            problem: `Shared rules link was retargeted: ${bound} no longer resolves as ${file} records it`,
+            step: STEPS.moveAside(file, bound),
           });
         }
       }
@@ -436,11 +596,7 @@ export class AcceptedInstallations {
   }
 
   receipt(artifact: Artifact): Receipt | null {
-    return this.readReceipt(
-      artifact.identity,
-      artifact.aliases,
-      artifact.kind === "retired-file",
-    );
+    return this.readReceipt(artifact.identity, artifact);
   }
 
   resolveArtifact(artifact: Artifact): {
@@ -692,7 +848,10 @@ export class AcceptedInstallations {
     const version = lock?.trees[key.host]?.version;
     const pkg = this.setup.packages[entryName];
     if (lock === undefined || version === undefined || pkg === undefined) {
-      throw new ReadError({ message: `'${entryName}'` });
+      throw new ReadError({
+        problem: `${key.subject}: setup.toml and lock.toml hold no complete entry for ${entryName}`,
+        step: STEPS.newerRelease(),
+      });
     }
     const at = key.subject.indexOf("@");
     const name = key.subject.slice(0, at);
@@ -765,7 +924,10 @@ export class AcceptedInstallations {
     if (pkg.source !== null && EntrySource.$is("RepoSource")(pkg.source)) {
       const repository = this.setup.repos[pkg.source.repo];
       if (repository === undefined) {
-        throw new ReadError({ message: `'${pkg.source.repo}'` });
+        throw new ReadError({
+          problem: `${pkg.name}: the setup has no repository ${pkg.source.repo}`,
+          step: STEPS.newerRelease(),
+        });
       }
       fingerprint["repository"] = {
         url: repository.url,
@@ -905,9 +1067,7 @@ export class AcceptedInstallations {
   knownPending(artifact: Artifact, pending: PendingRecord): Image {
     const bound = resolvePendingWork(artifact.destination, pending);
     if (bound === null) {
-      throw new ConcurrentEditError({
-        message: `Unknown partial installation preserved: ${artifact.identity}`,
-      });
+      throw this.unknownPartial(artifact);
     }
     let actual = this.readAsRecorded(artifact, pending, bound.destination);
     let displacedKnown = false;
@@ -928,9 +1088,7 @@ export class AcceptedInstallations {
       !same(actual, pending.target.image) &&
       !same(actual, pending.before)
     ) {
-      throw new ConcurrentEditError({
-        message: `Unknown partial installation preserved: ${artifact.identity}`,
-      });
+      throw this.unknownPartial(artifact);
     }
     return actual;
   }
@@ -1030,9 +1188,12 @@ export class AcceptedInstallations {
       return null;
     }
     const held = this.read(artifact, where);
-    if (hasUnowned(held)) {
+    const unowned = unownedEntry(held);
+    if (unowned !== undefined) {
+      const entry = path.join(where, unowned);
       throw new ConcurrentEditError({
-        message: `Unowned tree content preserved: ${where}`,
+        problem: `Unowned tree content preserved: ${entry}`,
+        step: STEPS.moveAside(entry),
       });
     }
     return [where, held];
@@ -1051,8 +1212,13 @@ export class AcceptedInstallations {
     ) {
       return actual;
     }
+    const unowned = isClaudeCache(artifact) ? unownedEntry(actual) : undefined;
     throw new ConcurrentEditError({
-      message: `Unverified existing content preserved: ${artifact.identity}; an independently pinned baseline is required`,
+      problem: `Unverified existing content preserved: ${this.named(artifact)}, which holds something that neither a receipt nor the release accounts for`,
+      step:
+        unowned === undefined
+          ? this.afresh(artifact, accepted)
+          : STEPS.moveAside(path.join(artifact.current, unowned)),
     });
   }
 
@@ -1095,9 +1261,12 @@ export class AcceptedInstallations {
       target !== null && same(atTarget, target)
         ? read(artifact.current)
         : this.baseline(artifact, accepted, read, verified);
-    if (hasUnowned(atTarget)) {
+    const unowned = unownedEntry(atTarget);
+    if (unowned !== undefined) {
+      const entry = path.join(artifact.destination, unowned);
       throw new ConcurrentEditError({
-        message: `Unowned tree content preserved: ${artifact.destination}`,
+        problem: `Unowned tree content preserved: ${entry}`,
+        step: STEPS.moveAside(entry),
       });
     }
     return { start, atTarget };
@@ -1124,7 +1293,10 @@ export class AcceptedInstallations {
         ? this.setup.loose[artifact.entry.name]
         : undefined;
     if (skill === undefined) {
-      throw new ReadError({ message: `'${artifact.entry?.name ?? ""}'` });
+      throw new ReadError({
+        problem: `${this.named(artifact)}: the setup has no such loose skill`,
+        step: STEPS.newerRelease(),
+      });
     }
     const rootName = (["codex", "claude", "agents"] as const).find((root) =>
       samePath(
@@ -1134,7 +1306,8 @@ export class AcceptedInstallations {
     );
     if (rootName === undefined) {
       throw new ReadError({
-        message: `no skill root holds ${artifact.destination}`,
+        problem: `no skill root holds ${artifact.destination}`,
+        step: STEPS.newerRelease(),
       });
     }
     let source: string;
@@ -1148,13 +1321,15 @@ export class AcceptedInstallations {
       const privateRoot = rootOf(this.setup.roots, "private");
       if (privateRoot === null) {
         throw new ReadError({
-          message: `${skill.name}: its snapshot requires the private repository`,
+          problem: `${skill.name}: its snapshot requires the private repository`,
+          step: STEPS.fixNamed(),
         });
       }
       const snapshot = skill.source.snapshots[rootName];
       if (snapshot === undefined) {
         throw new ReadError({
-          message: `<SkillRoot.${rootName.toUpperCase()}: '${rootName}'>`,
+          problem: `${skill.name}: the setup names no snapshot for ${rootName}`,
+          step: STEPS.newerRelease(),
         });
       }
       source = path.join(
@@ -1165,7 +1340,8 @@ export class AcceptedInstallations {
     }
     if (this.roots.treeDigestSync(source) !== digestOf(artifact.expected)) {
       throw new ReadError({
-        message: `${skill.name}: source bytes do not match the locked loose skill`,
+        problem: `${skill.name}: source bytes do not match the locked loose skill: ${source}`,
+        step: STEPS.newerRelease(),
       });
     }
     return source;
@@ -1201,12 +1377,14 @@ export class AcceptedInstallations {
       entries.some((entry) => entry === ".in_use" || entry === ".orphaned_at")
     ) {
       throw new ReadError({
-        message: `Claude runtime metadata is not source content: ${artifact.identity}`,
+        problem: `Claude runtime metadata is not source content: ${artifact.identity}: ${source}`,
+        step: STEPS.newerRelease(),
       });
     }
     if (hasUnowned(target)) {
       throw new ReadError({
-        message: `Excluded source content is not ownership evidence: ${artifact.identity}`,
+        problem: `Excluded source content is not ownership evidence: ${artifact.identity}: ${source}`,
+        step: STEPS.newerRelease(),
       });
     }
     return target;
@@ -1214,12 +1392,15 @@ export class AcceptedInstallations {
 
   // The source the personal catalog names for a plugin, or null.
   private catalogSource(artifact: Artifact): string | null {
-    const data = contents(
-      path.join(this.roots.agentsHome, "plugins", "marketplace.json"),
+    const file = path.join(
+      this.roots.agentsHome,
+      "plugins",
+      "marketplace.json",
     );
+    const data = contents(file);
     const parsed: unknown =
       data !== null
-        ? parseJson(new TextDecoder().decode(data), "marketplace.json")
+        ? parseJson(new TextDecoder().decode(data), file, STEPS.fixNamed())
         : {};
     const plugins =
       isPlainRecord(parsed) && Array.isArray(parsed["plugins"])
@@ -1269,9 +1450,9 @@ export class AcceptedInstallations {
       );
     }
     if (!same(actual, source.image)) {
-      return assessed(
-        "local-edit",
+      return edited(
         `The adapted build the personal catalog names was edited: ${source.path}`,
+        STEPS.moveAside(source.path),
       );
     }
     return NONE;
@@ -1301,10 +1482,12 @@ export class AcceptedInstallations {
             "Back up the hand edit, then install the release over it",
           );
         }
-        if (hasUnowned(actual)) {
-          return assessed(
-            "local-edit",
-            `Unowned tree content preserved: ${artifact.current}`,
+        const unowned = unownedEntry(actual);
+        if (unowned !== undefined) {
+          const entry = path.join(artifact.current, unowned);
+          return edited(
+            `Unowned tree content preserved: ${entry}`,
+            STEPS.moveAside(entry),
           );
         }
         if (this.copiedAside(artifact, actual)) {
@@ -1325,9 +1508,14 @@ export class AcceptedInstallations {
             "Write the accepted image again in place of the copy Codex made of its catalog source",
           );
         }
-        return assessed(
-          "local-edit",
-          "Installed bytes differ from the accepted image",
+        return edited(
+          `Installed bytes differ from the accepted image: ${artifact.current}`,
+          (artifact.kind === "plugin" || artifact.kind === "loose") &&
+            actual.kind === "tree" &&
+            isPlainRecord(accepted.image) &&
+            accepted.image["kind"] === "tree"
+            ? STEPS.backedUp()
+            : this.afresh(artifact, accepted),
         );
       }
       if (
@@ -1341,9 +1529,9 @@ export class AcceptedInstallations {
           this.roots.treeDigestSync(artifact.loaded) !==
             digestOf(artifact.expected)
         ) {
-          return assessed(
-            "local-edit",
-            `The folder Claude Code runs it from, ${this.roots.tokens(artifact.loaded)}, differs from its locked release`,
+          return edited(
+            `The folder Claude Code runs it from, ${artifact.loaded}, differs from its locked release`,
+            STEPS.moveBuild(artifact.loaded),
           );
         }
         // An uninstall by hand takes the plugin out of Claude Code's record and leaves its folder.
@@ -1369,6 +1557,7 @@ export class AcceptedInstallations {
   // What the aligned build's earlier accepted folder holds now, which apply checks again before it
   // accepts the build. Throws ConcurrentEditError where that content was edited.
   directoryEvidence(
+    artifact: Artifact,
     receipt: Receipt | null,
   ): ReadonlyArray<readonly [string, Image]> {
     const accepted = receipt?.accepted ?? null;
@@ -1379,12 +1568,22 @@ export class AcceptedInstallations {
       accepted.delivery === "directory"
         ? image(accepted.path)
         : claudeCacheImage(accepted.path);
-    if (!isMissing(actual) && !same(actual, accepted.image)) {
+    const isDestination = samePath(accepted.path, artifact.destination);
+    if (
+      !isMissing(actual) &&
+      !same(actual, accepted.image) &&
+      !(
+        isDestination &&
+        this.roots.treeDigestSync(accepted.path) === digestOf(artifact.expected)
+      )
+    ) {
       throw new ConcurrentEditError({
-        message: `Previously accepted aligned content was edited: ${accepted.path}`,
+        problem: `Previously accepted aligned content was edited: ${accepted.path}`,
+        step: STEPS.moveBuild(accepted.path),
       });
     }
-    return [[accepted.path, actual]];
+    // The apply publishes the new build before it asks again, and checks that folder itself.
+    return isDestination ? [] : [[accepted.path, actual]];
   }
 
   // What the plan reports for one artifact: null when it is in step.
@@ -1415,12 +1614,12 @@ export class AcceptedInstallations {
       // Only an engine that swapped plugin folders in place wrote these; no device held one on
       // 2026-11-30, and this engine does not recover them.
       throw new ReadError({
-        message:
-          "its receipt records an in-place plugin replacement that an earlier engine left unfinished, which this engine does not recover; finish it with that engine's pull",
+        problem: `its receipt records an in-place plugin replacement that an earlier engine left unfinished, which this engine does not recover: ${this.receiptPath(artifact.identity)}`,
+        step: this.startOver(artifact),
       });
     }
     if (artifact.kind === "directory") {
-      this.directoryEvidence(receipt);
+      this.directoryEvidence(artifact, receipt);
       const accepted = receipt?.accepted ?? null;
       const actual = this.read(artifact);
       if (accepted !== null && !isMissing(actual)) {
@@ -1430,7 +1629,8 @@ export class AcceptedInstallations {
             digestOf(artifact.expected)
         ) {
           throw new ConcurrentEditError({
-            message: `Loaded aligned build differs from its accepted image: ${artifact.identity}`,
+            problem: `Loaded aligned build differs from its accepted image: ${this.named(artifact)}`,
+            step: STEPS.moveBuild(artifact.current),
           });
         }
         if (
@@ -1455,9 +1655,7 @@ export class AcceptedInstallations {
         return assessed("changed", "Finish a verified pending replacement");
       }
       if (state === null) {
-        throw new ConcurrentEditError({
-          message: `Unknown partial installation preserved: ${artifact.identity}`,
-        });
+        throw this.unknownPartial(artifact);
       }
       const over = this.takenOver(artifact, receipt, pending, state);
       this.before(
@@ -1578,7 +1776,8 @@ export class AcceptedInstallations {
       }
     }
     throw new ReadError({
-      message: `Not a managed device-relative path: ${value}`,
+      problem: `Not a managed device-relative path: ${value}`,
+      step: STEPS.newerRelease(),
     });
   }
 
@@ -1669,7 +1868,7 @@ export class AcceptedInstallations {
       } catch (error) {
         outcome =
           error instanceof ConcurrentEditError
-            ? assessed("local-edit", error.message)
+            ? edited(error.problem, error.step)
             : assessed("incomplete", pythonErrorText(error));
       }
       if (outcome.kind !== null) {
@@ -1679,7 +1878,7 @@ export class AcceptedInstallations {
             artifact.key,
             artifact.expected,
             artifact.entry,
-            `${artifact.identity}: ${outcome.detail}`,
+            assessmentText(artifact, outcome),
           ),
         );
       }
@@ -1744,33 +1943,24 @@ function lstatOrUndefined(target: string): fs.Stats | undefined {
   }
 }
 
+/** The folder itself, or the nearest one above it that exists. */
+function nearest(folder: string): string {
+  let at = path.resolve(folder);
+  while (lstatOrUndefined(at) === undefined && path.dirname(at) !== at) {
+    at = path.dirname(at);
+  }
+  return at;
+}
+
 /** Resolve the physical parent directory without following symlinks at the directory itself or at the
  * first existing ancestor of a missing-parent chain. */
 function physicalParent(dir: string): string | null {
-  const missing: Array<string> = [];
-  let cursor = path.resolve(dir);
-  for (;;) {
-    const stat = lstatOrUndefined(cursor);
-    if (stat !== undefined) {
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
-        return null;
-      }
-      let real: string;
-      try {
-        real = fs.realpathSync(cursor);
-      } catch {
-        return null;
-      }
-      return missing.length === 0
-        ? real
-        : path.join(real, ...missing.reverse());
-    }
-    const parent = path.dirname(cursor);
-    if (parent === cursor) {
-      return null;
-    }
-    missing.push(path.basename(cursor));
-    cursor = parent;
+  const at = nearest(dir);
+  if (lstatOrUndefined(at)?.isDirectory() !== true) return null;
+  try {
+    return path.join(fs.realpathSync(at), path.relative(at, path.resolve(dir)));
+  } catch {
+    return null;
   }
 }
 
@@ -1917,16 +2107,11 @@ export function ownPendingWork(
   return resolvePendingWork(destination, pending) !== null;
 }
 
-function rebind(recorded: ReadonlyArray<unknown>): ReadonlyArray<unknown> {
-  return bindings(
-    recorded.map((binding) => {
-      const bound = isPlainRecord(binding) ? binding["path"] : undefined;
-      if (typeof bound !== "string") {
-        throw new ReadError({ message: "'path'" });
-      }
-      return bound;
-    }),
-  );
+function assessmentText(artifact: Artifact, outcome: Assessment): string {
+  const problem = `${artifact.identity}: ${outcome.detail}`;
+  return outcome.kind === "local-edit"
+    ? stopText({ problem, step: outcome.step })
+    : problem;
 }
 
 // Whether a key that a receipt records and the release no longer names is taken out of the file. OpenCode's
@@ -1945,6 +2130,47 @@ function isOpencodeAgentField(key: FieldPath): boolean {
     : key.length === 3 &&
         (name === "general" || name === "explore") &&
         field === "model";
+}
+
+/** What to move once bound no longer resolves as the receipt in file records it. A new link in the place of an installed
+ * copy, or of the folder that holds a plugin's or a skill's copies, goes. Any other link may lead to much more than this
+ * installation, so then the receipt goes, and a link that it recorded with another target. */
+function reboundBy(
+  recorded: unknown,
+  bound: string,
+  file: string,
+  kind: ArtifactKind | null,
+): ReadonlyArray<string> {
+  const links =
+    isPlainRecord(recorded) && Array.isArray(recorded["links"])
+      ? recorded["links"]
+      : [];
+  const isNew = (place: string) =>
+    isLinked(place) &&
+    !links.some((link) => isPlainRecord(link) && link["path"] === place);
+  if (isNew(bound)) return [bound];
+  const folder = path.dirname(bound);
+  if ((kind === "plugin" || kind === "loose") && isNew(folder)) return [folder];
+  return isLinked(bound) ? [file, bound] : [file];
+}
+
+const bareKey = (key: string) =>
+  /^[\w-]+$/u.test(key) ? key : JSON.stringify(key);
+
+/** A value as its file writes it, so that a reader can copy it from a message. */
+function written(value: unknown, syntax: FieldSyntax): string {
+  if (syntax === "npmrc" && typeof value === "string") return value;
+  if (syntax !== "toml") return stringifyJson(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => written(item, syntax)).join(", ")}]`;
+  }
+  if (isPlainRecord(value)) {
+    const pairs = Object.entries(value).map(
+      ([key, item]) => `${bareKey(key)} = ${written(item, syntax)}`,
+    );
+    return `{ ${pairs.join(", ")} }`;
+  }
+  return stringifyJson(value);
 }
 
 interface RecordedField {
@@ -1997,10 +2223,10 @@ export function digestOf(value: FactValue | null): string {
   return "";
 }
 
-function parseJson(text: string, where: string): unknown {
+function parseJson(text: string, where: string, step: string): unknown {
   try {
     return decodeJson(text);
   } catch (error) {
-    throw new ReadError({ message: `${where}: ${errorMessage(error)}` });
+    throw new ReadError({ problem: `${where}: ${errorMessage(error)}`, step });
   }
 }
