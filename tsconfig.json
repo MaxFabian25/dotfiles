@@ -10,6 +10,8 @@
         "includeSuggestionsInTsc": false,
         "diagnosticSeverity": { "floatingEffect": "error" },
         "allowedUnstableApis": [
+          "effect/FileSystem",
+          "effect/PlatformError",
           "effect/encoding",
           "effect/http",
           "effect/process",

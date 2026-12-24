@@ -516,7 +516,7 @@ const on = (reason: string, unconnected = false): Outcome => ({
 });
 
 const describe = ({ name, pid }: Connection) =>
-  pid === undefined ? name : `${name} (process ${String(pid)})`;
+  Effect.succeed(pid === undefined ? name : `${name} (process ${String(pid)})`);
 
 export interface SwitchOff<R = never> {
   readonly profile: Profile;
@@ -525,7 +525,8 @@ export interface SwitchOff<R = never> {
   // Runs PRESS on the inspect page over the caller's approved connection and gives its answer. Its connection ends as
   // the setting goes off, so only the read-back says whether it worked.
   readonly press?: Effect.Effect<string, DebuggingError, R> | undefined;
-  readonly describe?: ((connection: Connection) => string) | undefined;
+  readonly describe?:
+    ((connection: Connection) => Effect.Effect<string, never, R>) | undefined;
 }
 
 // Switches the setting off unless another connection is open, and reads it back. It never ends in a failure: what went
@@ -556,7 +557,9 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
     if (others.length > 0) {
       return {
         state: "in-use",
-        by: others.map(using.describe ?? describe),
+        by: yield* Effect.forEach(others, using.describe ?? describe, {
+          concurrency: 1,
+        }),
       } satisfies Outcome;
     }
     if (using.press === undefined || seen.connections.length === 0) {

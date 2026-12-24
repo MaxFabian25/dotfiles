@@ -6,9 +6,9 @@ import {
   makeTempDir,
   removeTempDir,
 } from "@dotfiles/platform/testing";
-import { Duration, Effect, Fiber, Layer, Option } from "effect";
+import { Duration, Effect, Fiber, Layer, Option, Result } from "effect";
 import { TestClock } from "effect/testing";
-import { Processes } from "../src/lib/processes.ts";
+import { printedPath, Processes } from "../src/lib/processes.ts";
 
 // Holds its stdout open. It says when the program that started it has gone, and ends when the test asks for it, or
 // by itself after a minute.
@@ -34,6 +34,20 @@ const exists = async (file: string) => {
     await Bun.sleep(10);
   }
 };
+
+test("a printed path is trimmed, and one in another encoding than UTF-8 is refused", () => {
+  const path = (bytes: ReadonlyArray<number>) =>
+    Effect.runSync(Effect.result(printedPath("tool", Uint8Array.from(bytes))));
+  // C:\Ø and a line end, in UTF-8 and in code page 1252.
+  expect(path([0x43, 0x3a, 0x5c, 0xc3, 0x98, 0x0d, 0x0a])).toEqual(
+    Result.succeed("C:\\Ø"),
+  );
+  expect(path([0x43, 0x3a, 0x5c, 0xd8, 0x0d, 0x0a])).toMatchObject({
+    failure: {
+      message: "tool printed a path that is not UTF-8: C:\\\uFFFD",
+    },
+  });
+});
 
 // On the Windows runner the holder never reports that its starter has gone, so the state under test is not reached.
 const testPosix = test.skipIf(IS_WINDOWS);

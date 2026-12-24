@@ -12,15 +12,9 @@
 // recalculates and reads again. It then saves the copy, reopens it and reads once more. Prints the result as JSON, or
 // writes it to --json and prints one line. Exits 0 when Excel finished the job, every read gave an answer and the error
 // scan could tell for every sheet, 1 otherwise, and 2 for wrong arguments.
-import { Effect } from "effect";
-import { runScript } from "../../lib/cli.ts";
-import { Processes } from "../../lib/processes.ts";
+import { startScript } from "../../lib/start.ts";
 import { main } from "../excel-cli.ts";
 
 if (import.meta.main) {
-  runScript(
-    main(process.argv.slice(2), import.meta.dir).pipe(
-      Effect.provide(Processes.layer),
-    ),
-  );
+  startScript((argv) => main(argv, import.meta.dir));
 }

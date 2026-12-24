@@ -11,6 +11,7 @@ import {
   Result,
   Schema,
 } from "effect";
+import type { Scope } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import {
   answering,
@@ -21,8 +22,11 @@ import {
   wholeNumber,
   WrongArguments,
 } from "../../lib/arguments.ts";
-import { runScript, Stdio } from "../../lib/cli.ts";
+import { Stdio } from "../../lib/cli.ts";
 import { holds, plainly } from "../../lib/json.ts";
+import { onSignals, signalNumber } from "../../lib/signals.ts";
+import { startScript } from "../../lib/start.ts";
+import type { Environment } from "../../lib/start.ts";
 
 export const DESCRIPTION = `Paste text into a window on the Windows desktop from WSL, at a pixel of its screenshot, through cua-driver.exe.
 
@@ -149,10 +153,9 @@ export interface Settings {
   readonly driver: string;
 }
 
-type Environment = Readonly<Record<string, string | undefined>>;
-
-// The settings from the environment, or why one is unusable.
-export const settings = (environment: Environment) => {
+// The settings from the environment, or why one is unusable. The Windows user is taken to have the name of the user's
+// own home folder.
+export const settings = (environment: Environment, userHome: string) => {
   const seconds = (key: string, otherwise: number) => {
     const given = environment[key];
     return given === undefined || given === "" ? otherwise : numberIn(given);
@@ -167,7 +170,7 @@ export const settings = (environment: Environment) => {
   const given = environment["WIN_PASTE_HOME"];
   const home =
     given === undefined || given === ""
-      ? `/mnt/c/Users/${path.basename(environment["HOME"] ?? os.homedir())}`
+      ? `/mnt/c/Users/${path.basename(userHome)}`
       : given;
   const driver = environment["WIN_PASTE_DRIVER"];
   return Result.succeed({
@@ -215,9 +218,6 @@ const oserror = (error: unknown, file: string) => {
       : String(error)
     : `[Errno ${String(number)}] ${text}: '${file}'`;
 };
-
-const signalNumber = (signal: NodeJS.Signals | number) =>
-  typeof signal === "number" ? signal : (os.constants.signals[signal] ?? 1);
 
 // One driver call. An interrupt kills the call, as Python's subprocess.run killed its child on any exception.
 export const driverCall =
@@ -300,26 +300,18 @@ export const driverCall =
       return value;
     });
 
-// Calls back for each SIGTERM, SIGHUP, SIGINT and SIGQUIT, by number, until the returned function stops it.
+// Calls back for each SIGTERM, SIGHUP, SIGINT and SIGQUIT, by number, until the scope ends.
 export interface Signals {
-  readonly listen: (on: (number: number) => void) => () => void;
+  readonly listen: (
+    on: (number: number) => void,
+  ) => Effect.Effect<void, never, Scope.Scope>;
 }
 
 export const processSignals: Signals = {
-  listen: (on) => {
-    const handlers = SIGNALS.map((name) => {
-      const handler = () => {
-        on(signalNumber(name));
-      };
-      process.on(name, handler);
-      return [name, handler] as const;
-    });
-    return () => {
-      for (const [name, handler] of handlers) {
-        process.removeListener(name, handler);
-      }
-    };
-  },
+  listen: (on) =>
+    onSignals(SIGNALS, (name) => {
+      on(signalNumber(name));
+    }),
 };
 
 export interface Dependencies {
@@ -332,10 +324,9 @@ export interface Dependencies {
 const same = (a: string, b: string) =>
   a.replaceAll("\r\n", "\n") === b.replaceAll("\r\n", "\n");
 
-const SPACE = new RegExp(
-  String.raw`[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+`,
-  "u",
-);
+const SPACE =
+  // oxlint-disable-next-line no-control-regex -- a program that names a clipboard format can put these separators in it
+  /[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/u;
 
 const byCodePoint = (a: string, b: string) => {
   const left = Array.from(a, (c) => c.codePointAt(0) ?? 0);
@@ -395,7 +386,7 @@ export const paste = (request: Request, using: Dependencies) =>
     let held: Array<number> | undefined;
     let early: number | undefined;
     const signalled = Deferred.makeUnsafe<number>();
-    const stopListening = using.signals.listen((number) => {
+    const listening = using.signals.listen((number) => {
       if (held !== undefined) {
         held.push(number);
       } else {
@@ -412,6 +403,7 @@ export const paste = (request: Request, using: Dependencies) =>
       );
 
     return yield* Effect.gen(function* () {
+      yield* listening;
       const first = yield* Effect.exit(
         endable(
           Effect.gen(function* () {
@@ -584,12 +576,13 @@ export const paste = (request: Request, using: Dependencies) =>
       }
       yield* say("pasted; look at the window before you send");
       return 0;
-    }).pipe(Effect.ensuring(Effect.sync(stopListening)));
+    }).pipe(Effect.scoped);
   });
 
 export const main = (
   argv: ReadonlyArray<string>,
   environment: Environment,
+  home: string,
   options: {
     readonly platform?: NodeJS.Platform;
     readonly stdin?: () => Uint8Array;
@@ -605,7 +598,7 @@ export const main = (
         "run this from WSL, not from Windows itself; nothing was changed",
       );
     }
-    const config = settings(environment);
+    const config = settings(environment, home);
     if (Result.isFailure(config)) {
       return yield* stop(config.failure);
     }
@@ -627,9 +620,14 @@ export const main = (
         message: `argument --settle: ${settle === undefined ? `invalid seconds value: ${jsonText(values.settle)}` : "between 0 and 60 seconds"}`,
       });
     }
-    const bytes = (options.stdin ?? (() => fs.readFileSync(0)))();
+    const input = Result.try(options.stdin ?? (() => fs.readFileSync(0)));
+    if (Result.isFailure(input)) {
+      return yield* stop(
+        "standard input could not be read; nothing was changed",
+      );
+    }
     const decoded = Result.try(() =>
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      new TextDecoder("utf-8", { fatal: true }).decode(input.success),
     );
     if (Result.isFailure(decoded)) {
       return yield* stop(
@@ -662,5 +660,5 @@ export const main = (
   }).pipe(answering({ name: "win_paste.mjs", usage: USAGE, help: HELP }));
 
 if (import.meta.main) {
-  runScript(main(process.argv.slice(2), process.env));
+  startScript(main);
 }

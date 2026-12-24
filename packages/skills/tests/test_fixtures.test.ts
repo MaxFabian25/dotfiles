@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Workbook } from "exceljs";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
@@ -354,7 +355,9 @@ test("after a stop, a job whose PowerShell ran and gave no Excel ID in a minute 
         yield* TestClock.adjust("2 seconds");
         return [done, yield* Fiber.join(ending)] as const;
       }).pipe(
-        Effect.provide(Layer.merge(fake.layer, TestClock.layer())),
+        Effect.provide(
+          Layer.mergeAll(fake.layer, BunFileSystem.layer, TestClock.layer()),
+        ),
         Effect.runPromise,
       );
       expect(early).toBe(false);
@@ -380,7 +383,7 @@ test("the case of a job that died looks for its Excel only when excel.mjs didn't
       ];
       const left = await Effect.runPromise(
         stopUnreported({ runner: { stopped } }, 4242, pidFile).pipe(
-          Effect.provide(fake.layer),
+          Effect.provide(Layer.merge(fake.layer, BunFileSystem.layer)),
         ),
       );
       return { left, asked: fake.calls.map((call) => call.cmd.join(" ")) };
@@ -456,7 +459,9 @@ test("wrong arguments print the usage and start no suite", async () => {
     const stdio = recordingStdio();
     const status = await Effect.runPromise(
       main(argv, "", "").pipe(
-        Effect.provide(Layer.merge(stdio.layer, Processes.layer)),
+        Effect.provide(
+          Layer.mergeAll(stdio.layer, Processes.layer, BunFileSystem.layer),
+        ),
       ),
     );
     expect(status).toBe(1);

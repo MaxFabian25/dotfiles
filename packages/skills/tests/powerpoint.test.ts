@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Effect, Layer } from "effect";
 import { recordingStdio } from "../src/lib/cli.ts";
 import { main } from "../src/powerpoint-com-wsl/scripts/powerpoint.ts";
@@ -26,7 +27,8 @@ let deck = "";
 let fake: ReturnType<typeof fakeWindows> | undefined;
 
 beforeEach(() => {
-  base = fs.realpathSync(
+  // The native one writes out a short Windows name such as RUNNER~1, as the script does.
+  base = fs.realpathSync.native(
     fs.mkdtempSync(path.join(os.tmpdir(), "powerpoint-test-")),
   );
   deck = path.join(base, "deck.pptx");
@@ -56,7 +58,11 @@ const powerpoint = async (
   fake = fakeWindows(behaviour);
   const stdio = recordingStdio();
   const status = await Effect.runPromise(
-    main(argv, HERE).pipe(Effect.provide(Layer.merge(stdio.layer, fake.layer))),
+    main(argv, HERE).pipe(
+      Effect.provide(
+        Layer.mergeAll(stdio.layer, fake.layer, BunFileSystem.layer),
+      ),
+    ),
   );
   return {
     status,
@@ -358,6 +364,26 @@ test("a deck.json without a list of pages ends in one sentence, exit 1 and no JS
     expect(done.err).toContain(reason);
     expect(done.err.split("\n")).toHaveLength(2);
     expect(fs.existsSync(json)).toBe(false);
+    fake?.cleanup();
+  }
+});
+
+test("a deck that isn't there and a file that can't be written end the run with one sentence and exit 1, and leave no job folder", async () => {
+  const missing = path.join(base, "no-such-folder/file");
+  for (const argv of [
+    [missing],
+    [deck, "--json", missing],
+    [deck, "--pdf", missing],
+  ]) {
+    const done = await powerpoint(argv, {
+      script: measure({ "deck.json": DECK, "deck.pdf": "%PDF" }),
+    });
+    expect(done.status).toBe(1);
+    expect(done.out).toBe("");
+    expect(done.err).toStartWith("powerpoint.mjs: ");
+    expect(done.err).toContain(missing);
+    expect(done.err.split("\n")).toHaveLength(2);
+    expect(fs.readdirSync(done.temp)).toEqual([]);
     fake?.cleanup();
   }
 });

@@ -9,9 +9,8 @@
 // After each job, own-powerpoint.ps1 sees to it that the PowerPoint the job started ends, or decides that it has to
 // stay. Unless it ended by itself, stderr says what became of it.
 import * as crypto from "node:crypto";
-import * as fs from "node:fs";
 import * as path from "node:path";
-import { Clock, Duration, Effect, Option, Schema } from "effect";
+import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import {
   answering,
@@ -19,11 +18,12 @@ import {
   readArguments,
   wholeNumber,
 } from "../../lib/arguments.ts";
-import { runScript, Stdio } from "../../lib/cli.ts";
+import { Stdio } from "../../lib/cli.ts";
 import { jsonReader } from "../../lib/json.ts";
 import { resolvePath } from "../../lib/paths.ts";
-import { Processes } from "../../lib/processes.ts";
+import { printedPath, Processes } from "../../lib/processes.ts";
 import type { Running } from "../../lib/processes.ts";
+import { startScript } from "../../lib/start.ts";
 
 export const PROG = "powerpoint.mjs";
 const POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"];
@@ -90,12 +90,6 @@ export class ScriptExit extends Schema.TaggedError<
 // What a program printed, for a message, whatever its bytes are.
 const printed = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
 
-// Text a program printed: UTF-8, with each \r\n or \r as \n.
-const text = (bytes: Uint8Array) =>
-  new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-    .decode(bytes)
-    .replace(/\r\n?/g, "\n");
-
 const windowsTemp = Effect.gen(function* () {
   const processes = yield* Processes;
   const asked = [...POWERSHELL, "-Command", "[IO.Path]::GetTempPath()"];
@@ -106,7 +100,10 @@ const windowsTemp = Effect.gen(function* () {
       status: 1,
     });
   }
-  const win = text(done.stdout).trim().replace(/\\+$/, "");
+  const win = (yield* printedPath("powershell.exe", done.stdout)).replace(
+    /\\+$/,
+    "",
+  );
   if (win === "") {
     return yield* new ScriptExit({
       message: `${PROG}: Windows did not report a temp folder`,
@@ -122,7 +119,7 @@ const windowsTemp = Effect.gen(function* () {
       status: 1,
     });
   }
-  return { wsl: text(converted.stdout).trim(), win };
+  return { wsl: yield* printedPath("wslpath", converted.stdout), win };
 });
 
 // What measure.ps1 recorded in powerpoint.json: how many PowerPoints it found running, null where Windows gave no
@@ -139,10 +136,10 @@ const PowerPointRecord = Schema.fromJsonString(
 
 const recorded = Effect.fn("recorded")(
   function* (work: string) {
-    const text = yield* Effect.try({
-      try: () => fs.readFileSync(path.join(work, "powerpoint.json"), "utf8"),
-      catch: () => new ScriptExit({ message: "no record yet", status: 1 }),
-    });
+    const files = yield* FileSystem.FileSystem;
+    const text = yield* files.readFileString(
+      path.join(work, "powerpoint.json"),
+    );
     return yield* Schema.decodeEffect(PowerPointRecord, {
       onExcessProperty: "error",
     })(text);
@@ -261,19 +258,18 @@ export const measure = Effect.fn("measure")(function* (
   jobTimeout: number,
 ) {
   const processes = yield* Processes;
+  const files = yield* FileSystem.FileSystem;
   const stdio = yield* Stdio;
   const temp = yield* windowsTemp;
   const job = `pptcom-${crypto.randomBytes(4).toString("hex")}`;
   const work = path.join(temp.wsl, job);
   const workWin = `${temp.win}\\${job}`;
-  yield* Effect.sync(() => {
-    fs.mkdirSync(work);
-  });
+  yield* files.makeDirectory(work);
   const body = Effect.gen(function* () {
     for (const script of ["measure.ps1", "own-powerpoint.ps1"]) {
-      fs.copyFileSync(path.join(here, script), path.join(work, script));
+      yield* files.copyFile(path.join(here, script), path.join(work, script));
     }
-    fs.copyFileSync(deck, path.join(work, "deck.pptx"));
+    yield* files.copyFile(deck, path.join(work, "deck.pptx"));
     const command = [
       ...POWERSHELL,
       "-ExecutionPolicy",
@@ -303,7 +299,7 @@ export const measure = Effect.fn("measure")(function* (
       return yield* new ScriptExit({ message: `${PROG}: ${err}`, status: 3 });
     }
     const report = path.join(work, "deck.json");
-    if (finished.value !== 0 || !fs.existsSync(report)) {
+    if (finished.value !== 0 || !(yield* files.exists(report))) {
       const why = err === "" ? "PowerShell printed no error" : err.slice(-800);
       return yield* new ScriptExit({
         message: `${PROG}: PowerPoint could not measure ${deck}: ${why}\n${(yield* endPowerPoint(work, workWin)).said}`,
@@ -311,7 +307,14 @@ export const measure = Effect.fn("measure")(function* (
       });
     }
     if (pdf !== undefined) {
-      fs.copyFileSync(path.join(work, "deck.pdf"), pdf);
+      yield* Effect.mapError(
+        files.copyFile(path.join(work, "deck.pdf"), pdf),
+        ({ message }) =>
+          new ScriptExit({
+            message: `${PROG}: could not write ${pdf}: ${message}`,
+            status: 1,
+          }),
+      );
     }
     if ((yield* recorded(work))?.before === 0) {
       const end = yield* endPowerPoint(work, workWin);
@@ -320,7 +323,7 @@ export const measure = Effect.fn("measure")(function* (
       }
     }
     return yield* Effect.mapError(
-      readDeck(new TextDecoder().decode(fs.readFileSync(report))),
+      readDeck(yield* files.readFileString(report)),
       (error) =>
         new ScriptExit({
           message: `${PROG}: deck.json holds no measurements: ${error.message.replaceAll("\n", " ")}`,
@@ -329,15 +332,8 @@ export const measure = Effect.fn("measure")(function* (
     );
   });
   const cleanup = Effect.gen(function* () {
-    yield* Effect.ignore(
-      Effect.try({
-        try: () => {
-          fs.rmSync(work, { recursive: true, force: true });
-        },
-        catch: String,
-      }),
-    );
-    if (fs.existsSync(work)) {
+    yield* Effect.ignore(files.remove(work, { recursive: true, force: true }));
+    if (yield* Effect.orElseSucceed(files.exists(work), () => true)) {
       yield* stdio.err(`${PROG}: could not delete the job folder ${work}\n`);
     }
   });
@@ -354,39 +350,41 @@ const splits = ({ pages }: typeof Deck.Type) =>
     ])
     .reduce((total, found) => total + (found.splits?.length ?? 0), 0);
 
+const says = (message: string, status: number) =>
+  Effect.flatMap(Stdio, (stdio) => stdio.err(`${message}\n`)).pipe(
+    Effect.as(status),
+  );
+
 export const main = (argv: ReadonlyArray<string>, here: string) =>
   Effect.gen(function* () {
+    const files = yield* FileSystem.FileSystem;
     const stdio = yield* Stdio;
     const { values, positionals } = yield* readArguments(argv, OPTIONS);
     const { json, pdf } = values;
     const limit = yield* wholeNumber("--job-timeout", values["job-timeout"]);
     const result = yield* measure(
       here,
-      resolvePath(yield* onlyArgument("deck", positionals)),
-      pdf === undefined ? undefined : resolvePath(pdf),
+      yield* resolvePath(yield* onlyArgument("deck", positionals)),
+      pdf === undefined ? undefined : yield* resolvePath(pdf),
       values["allow-running"] === true,
       Math.max(0, limit),
-    ).pipe(
-      Effect.catchTag("ScriptExit", (stopped) =>
-        stdio.err(`${stopped.message}\n`).pipe(Effect.as(stopped.status)),
-      ),
     );
-    if (typeof result === "number") {
-      return result;
-    }
     if (json !== undefined) {
-      fs.writeFileSync(json, jsonText(result), "utf8");
+      yield* files.writeFileString(json, jsonText(result));
     }
     yield* stdio.out(
       `PowerPoint ${result.version}: ${String(result.pages.length)} pages, ${String(splits(result))} words broken across lines\n`,
     );
     return 0;
-  }).pipe(answering({ name: PROG, usage: USAGE, help: HELP }));
+  }).pipe(
+    Effect.catchTags({
+      ScriptExit: ({ message, status }) => says(message, status),
+      UnreadablePath: ({ message }) => says(`${PROG}: ${message}`, 1),
+      PlatformError: ({ message }) => says(`${PROG}: ${message}`, 1),
+    }),
+    answering({ name: PROG, usage: USAGE, help: HELP }),
+  );
 
 if (import.meta.main) {
-  runScript(
-    main(process.argv.slice(2), import.meta.dir).pipe(
-      Effect.provide(Processes.layer),
-    ),
-  );
+  startScript((argv) => main(argv, import.meta.dir));
 }

@@ -152,6 +152,7 @@ test("on Windows itself it stops with a sentence before anything runs", async ()
       main(
         ARGS,
         { WIN_PASTE_DRIVER: path.join(box, "driver"), WIN_PASTE_HOME: box },
+        box,
         {
           platform: "win32",
           stdin: () => new TextEncoder().encode("text"),
@@ -195,6 +196,7 @@ test("wrong arguments exit 2 with the usage, before the text is read or the driv
       main(
         argv,
         { WIN_PASTE_DRIVER: "/nowhere", WIN_PASTE_HOME: "/nowhere" },
+        "/nowhere",
         {
           platform: "linux",
           stdin: () => {
@@ -208,6 +210,29 @@ test("wrong arguments exit 2 with the usage, before the text is read or the driv
     expect(stdio.text("err")).toStartWith("usage: win_paste.mjs [-h] --pid");
     expect(stdio.text("err")).toEndWith(`win_paste.mjs: error: ${message}\n`);
   }
+});
+
+test("standard input that can't be read stops it before the driver is called", async () => {
+  const stdio = recordingStdio();
+  const status = await Effect.runPromise(
+    main(
+      ARGS,
+      { WIN_PASTE_DRIVER: "/nowhere", WIN_PASTE_HOME: "/nowhere" },
+      "/nowhere",
+      {
+        platform: "linux",
+        stdin: () => {
+          throw new Error("EISDIR");
+        },
+        using: { call: () => Effect.die("the driver was called") },
+      },
+    ).pipe(Effect.provide(stdio.layer)),
+  );
+  expect([status, stdio.text("out"), stdio.text("err")]).toEqual([
+    1,
+    "",
+    "win_paste: standard input could not be read; nothing was changed\n",
+  ]);
 });
 
 test("the driver's timeout is written as Python's format(x, 'g') writes it", () => {
@@ -916,12 +941,16 @@ describe("win_paste's waits, writes and signals", () => {
               options.onWait?.(fire);
             }),
           signals: {
-            listen: (on) => {
-              listener = on;
-              return () => {
-                listener = undefined;
-              };
-            },
+            listen: (on) =>
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  listener = on;
+                }),
+                () =>
+                  Effect.sync(() => {
+                    listener = undefined;
+                  }),
+              ),
           },
           unsureWait: 7,
         },

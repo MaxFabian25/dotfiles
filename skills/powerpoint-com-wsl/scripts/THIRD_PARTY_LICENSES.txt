@@ -3,6 +3,8 @@ used here under the MIT licence.
 
 ================================================================================
 
+@effect/platform-bun 4.2.1 (MIT)
+@effect/platform-node-shared 4.2.1 (MIT)
 effect 4.2.1 (MIT)
 
 MIT License
