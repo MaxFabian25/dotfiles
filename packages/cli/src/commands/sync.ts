@@ -49,8 +49,10 @@ class SyncRefused extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+const STOPPED = 3;
+
 interface Stopped {
-  readonly status: 3;
+  readonly status: typeof STOPPED;
   readonly stop: string;
 }
 
@@ -96,7 +98,7 @@ export const sayBlockers = Effect.fnUntraced(function* <E, R>(
   );
   if (now === undefined) return now;
   if (json) {
-    yield* Console.log(diffToJson(now.result));
+    yield* Console.log(diffToJson(now.result, STOPPED));
   } else if (now.blocked.length === 0) {
     // Without the usual summary, which says that an update ran through and left changes.
     yield* Console.log(
@@ -215,7 +217,7 @@ export const runSync = Effect.fn("runSync")(function* (
     yield* sayBackups;
     yield* sayChange(stop);
     yield* Console.error(`Sync stopped: ${stop}`);
-    return { status: 3, stop } satisfies Stopped;
+    return { status: STOPPED, stop } satisfies Stopped;
   });
   const runEffect = Effect.gen(function* () {
     yield* refuseLinkedAgentHomes(env);
@@ -350,18 +352,17 @@ export const runSync = Effect.fn("runSync")(function* (
       return current;
     }).pipe(Effect.provide(DigestCache.makeLayer(cacheDbPath)));
     if ("stop" in plan) return plan;
+    const status =
+      candidate && plan.blocked.length === 0 ? 0 : planExitCode(plan);
     if (jsonOutput) {
-      yield* Console.log(diffToJson(plan.result));
+      yield* Console.log(diffToJson(plan.result, status));
     } else {
       yield* Console.log(
         renderDiff(plan.result, { notes: showNotes }).replace(/\n$/u, ""),
       );
       yield* Console.log(planSummary(plan));
     }
-    if (candidate && plan.blocked.length === 0) {
-      return { status: 0 } as const;
-    }
-    return { status: planExitCode(plan) };
+    return { status };
   });
 
   const result = yield* runEffect.pipe(

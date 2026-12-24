@@ -31,6 +31,20 @@ jobs:
           bun-version-file: "package.json"
       - run: bun install --frozen-lockfile
       - run: bun audit --audit-level=high
+      # Every test starts through this file, its own tests too, so none of them can stop a run whose failures it hides.
+      - name: Check that the test launcher reports a failure
+        shell: bash
+        run: |
+          code=0
+          bun --no-env-file packages/platform/testing/isolated-run.ts -e "process.exit(7)" || code=$?
+          if [ "$code" -ne 7 ]; then
+            echo "::error::packages/platform/testing/isolated-run.ts ended with $code instead of 7, so failed tests could pass here."
+            exit 1
+          fi
+          if bun --no-env-file packages/platform/testing/isolated-run.ts test --parallel=4 ./packages/platform/testing/always-fails.ts >/dev/null 2>&1; then
+            echo "::error::packages/platform/testing/isolated-run.ts ended with 0 although a test failed."
+            exit 1
+          fi
       - name: Select tests for the pull request
         id: scope
         if: github.event_name == 'pull_request' && github.run_attempt == 1

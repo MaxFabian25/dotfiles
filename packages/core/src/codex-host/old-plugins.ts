@@ -459,7 +459,11 @@ export class OldPlugins {
           schema: 1,
           path: version,
           processes:
-            recorded && !recorded.left && recorded.next === successor(version)
+            recorded &&
+            !recorded.left &&
+            // Without a name, nothing tells whether Codex loaded this folder again.
+            recorded.next !== null &&
+            recorded.next === successor(version)
               ? recorded.processes
               : null,
         },
@@ -584,6 +588,7 @@ export class OldPlugins {
       fs.rmSync(gone, { recursive: true, force: true });
       fs.renameSync(kept.path, gone);
       if (before !== null && digestOf(gone) === before) {
+        this.passOn(kept.path);
         this.discard(entry);
         this.remove(gone);
         return;
@@ -596,6 +601,18 @@ export class OldPlugins {
     this.options.warn(
       `Old plugin folder left in place, because it doesn't hold what a sync put there: ${kept.path}`,
     );
+  }
+
+  /** Name the following folder in each record that names this one, which a sweep has just taken out of the cache. Codex had
+   * a later one to load all along, so the processes needn't be listed again. */
+  private passOn(gone: string): void {
+    for (const name of subfolders(this.store)) {
+      const entry = path.join(this.store, name);
+      const kept = ENTRY.test(name) ? this.readable(entry) : null;
+      if (kept?.next === path.basename(gone)) {
+        this.write(entry, { ...kept, next: successor(kept.path) });
+      }
+    }
   }
 
   /** Move a folder back that left the cache, or keep it under a name of its own where its place is taken or gone. The next

@@ -104,10 +104,17 @@ await call('Browser.setWindowBounds', { windowId, bounds: { windowState } });
 socket.close();
 `;
 
+/** The live broker runs as a unit of the user's own systemd, which a test run otherwise can't reach. */
+const WITH_SYSTEMD = {
+  ...process.env,
+  XDG_RUNTIME_DIR: `/run/user/${String(process.getuid?.())}`,
+};
+
 function brokerSkipReason(): string | null {
   if (CHROME === null) return "Google Chrome is not installed";
   if (Bun.which("systemd-run") === null) return "systemd-run is not installed";
   const systemd = Bun.spawnSync(["systemctl", "--user", "show-environment"], {
+    env: WITH_SYSTEMD,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -116,7 +123,9 @@ function brokerSkipReason(): string | null {
   return null;
 }
 
-const SKIP_BROKER = brokerSkipReason() !== null;
+const SKIP_REASON = brokerSkipReason();
+if (SKIP_REASON !== null)
+  process.stderr.write(`Skipping the live broker's tests: ${SKIP_REASON}.\n`);
 
 function heldForms(value: string): ReadonlyArray<string> {
   const once = JSON.stringify(value).slice(1, -1);
@@ -424,7 +433,7 @@ class BrokerRig {
     this.unit = `chrome-broker-test-${crypto.randomUUID().slice(0, 8)}`;
     this.socket = path.join(this.scratch, "broker.sock");
     this.env = {
-      ...process.env,
+      ...WITH_SYSTEMD,
       CHROME_BROKER_SOCKET: this.socket,
       CHROME_BROKER_UNIT: this.unit,
       CHROME_BROKER_PORT_FILE: path.join(
@@ -449,6 +458,7 @@ class BrokerRig {
         // ignore
       }
       Bun.spawnSync(["systemctl", "--user", "stop", this.unit], {
+        env: WITH_SYSTEMD,
         stdout: "ignore",
         stderr: "ignore",
       });
@@ -1383,7 +1393,7 @@ describe.skipIf(!LISTS_SOCKETS)("ending the broker", () => {
     }));
 });
 
-describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {
+describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
   const rig = new BrokerRig();
   let plantedPage = "";
   let plantedRead: CmdResult = { exitCode: -1, stdout: "", stderr: "" };
@@ -1405,6 +1415,7 @@ describe.skipIf(SKIP_BROKER)("BrokerRig (chrome-broker live)", () => {
     const active = Bun.spawnSync(
       ["systemctl", "--user", "is-active", rig.unit],
       {
+        env: WITH_SYSTEMD,
         stdout: "pipe",
         stderr: "pipe",
       },

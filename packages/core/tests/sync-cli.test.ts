@@ -447,9 +447,34 @@ test.skipIf(process.platform === "win32")(
     );
     expect(run.stderr).toStartWith(PLANNED);
     const shown: unknown = JSON.parse(run.stdout);
+    expect(dig(shown, "exit")).toBe(3);
     expect(dig(shown, "differences")).toContainEqual(
       expect.objectContaining({ kind: "local-edit" }),
     );
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
+  "the exit in the JSON of sync and drift is the code that the process exits with",
+  () => {
+    const d = deviceWithSeats();
+    write(d.models, seats("gpt-5.3-codex"));
+    const codes = (name: "sync" | "drift", ...flags: ReadonlyArray<string>) => {
+      const { code, stdout } = d.command(name, [...flags, "--json"], d.hosts);
+      const shown: unknown = JSON.parse(stdout);
+      return [code, dig(shown, "exit")];
+    };
+    expect(codes("sync", "--check")).toEqual([1, 1]);
+    expect(codes("sync", "--candidate")).toEqual([0, 0]);
+    expect(codes("sync", "--apply")).toEqual([0, 0]);
+    // Sync leaves alone a skill that no entry names, and what the signed-out Codex didn't answer. Drift counts both.
+    write(
+      path.join(d.home, ".agents", "skills", "mine", "SKILL.md"),
+      "Mine.\n",
+    );
+    expect(codes("sync", "--check")).toEqual([0, 0]);
+    expect(codes("drift")).toEqual([3, 3]);
   },
   CHILD_RUNS,
 );

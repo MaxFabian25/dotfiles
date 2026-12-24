@@ -946,10 +946,14 @@ export function toPlainValue(value: FactValue | null): unknown {
   });
 }
 
-export function diffToJsonObject(diff: DiffResult): Record<string, unknown> {
+/** exit is the command's own status, because sync and drift count different rows. */
+export function diffToJsonObject(
+  diff: DiffResult,
+  exit: number,
+): Record<string, unknown> {
   return {
     platform: diff.platform,
-    exit: diffExitCode(diff),
+    exit,
     hosts: { ...diff.hosts },
     compared: { ...diff.compared },
     trees: diff.trees,
@@ -975,8 +979,8 @@ export function diffToJsonObject(diff: DiffResult): Record<string, unknown> {
   };
 }
 
-export function diffToJson(diff: DiffResult): string {
-  return JSON.stringify(diffToJsonObject(diff), null, 1);
+export function diffToJson(diff: DiffResult, exit: number): string {
+  return JSON.stringify(diffToJsonObject(diff, exit), null, 1);
 }
 
 function shortHome(p: string | null): string {

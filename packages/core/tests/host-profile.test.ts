@@ -797,6 +797,21 @@ describe("public-only standalone mode and schedule", () => {
     ).toThrow(DescriptionError);
   });
 
+  test("resolveRoots finds the private/ beside a release worktree, after dotfiles-private", () => {
+    const base = makeTempDir("dotfiles-release-worktree-");
+    const engineDir = path.join(base, "public");
+    const found = (publicOnly?: boolean) =>
+      resolveRoots({ engineDir, publicOnly, env: {} }).privateRoot;
+    expect(found()).toBeNull();
+    const release = path.join(base, "private", "setup");
+    fs.mkdirSync(release, { recursive: true });
+    expect(found()).toBe(release);
+    expect(found(true)).toBeNull();
+    const usual = path.join(base, "dotfiles-private", "setup");
+    fs.mkdirSync(usual, { recursive: true });
+    expect(found()).toBe(usual);
+  });
+
   test("scheduledCommand supports public-only (privateRoot: null) and --profile", () => {
     expect(
       scheduledCommand("/repo", null, "/bin/bun", {

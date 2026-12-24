@@ -1,0 +1,6 @@
+# Bun reads only the bunfig.toml of the folder it starts in.
+[test]
+preload = [
+  "../platform/testing/isolated-run.ts",
+  "../platform/testing/default-timeout.ts",
+]

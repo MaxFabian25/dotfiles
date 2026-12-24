@@ -525,6 +525,34 @@ describe.skipIf(process.platform === "win32")(
       },
     );
 
+    test("goes with the last session listed for it, also when the folder that took over goes first", async () => {
+      const f = await installedKit("1.0.0");
+      const old = installed(f) ?? "";
+      f.codexProcesses = ["10:1"];
+      revise(f, "newer");
+      expect(await update(f)).toBe(0);
+      const second = installed(f) ?? "";
+      f.codexProcesses = ["10:1", "20:2"];
+      revise(f, "newest");
+      expect(await update(f)).toBe(0);
+      // Its record is written again, for one process more than the folder that took over has.
+      const id = new Bun.CryptoHasher("sha256").update(old).digest("hex");
+      const kept = path.join(f.roots.codexHome, "dotfiles", "old-plugins", id);
+      write(path.join(kept, "kept.json"), "{");
+      f.codexProcesses = ["10:1", "20:2", "30:3"];
+      expect(await update(f)).toBe(0);
+
+      f.codexProcesses = ["30:3", "40:4"];
+      expect(await update(f)).toBe(0);
+      expect(folders(f)).toContain(old);
+      expect(folders(f)).not.toContain(second);
+      expect(await update(f)).toBe(0);
+      f.codexProcesses = ["40:4"];
+      expect(await update(f)).toBe(0);
+      expect(folders(f)).not.toContain(old);
+      expect(f.warnings).toEqual([]);
+    });
+
     // The folders and the desktop app's start on the machine where the pile was found.
     const written = [
       "2026-12-18T20:38:27Z",
@@ -1070,6 +1098,20 @@ describe.skipIf(process.platform === "win32")("OldPlugins", () => {
     expect(read(file)).toBe("one\n");
   });
 
+  test("copies a folder for every process that runs when its record names no folder that took over", () => {
+    const { f, plugin, file, old, install } = replaced();
+    // Without a time in its name, no folder is known to have taken over.
+    const newest = path.join(plugin, "2");
+    write(path.join(newest, "skills", "SKILL.md"), "two\n");
+    old.sweep([{ loaded: newest, complete: () => true, known: () => true }]);
+    fs.rmSync(newest, { recursive: true });
+    f.codexProcesses = ["10:1", "20:2"];
+    old.replacing([plugin], install);
+    f.codexProcesses = ["20:2"];
+    old.sweep();
+    expect(read(file)).toBe("one\n");
+  });
+
   test("keeps a process that was listed when a start time fits no longer", () => {
     const { f, plugin } = replaced();
     const next = "1+notes.20260101T000000Z.0123456789ab";
@@ -1098,15 +1140,10 @@ describe.skipIf(process.platform === "win32")("OldPlugins", () => {
 
   test("copies a folder left in place for every process that runs", () => {
     const { f, plugin, file, old, install } = replaced();
-    write(path.join(plugin, "2", "skills", "SKILL.md"), "two\n");
+    const next = path.join(plugin, "1+notes.20260101T000000Z.0123456789ab");
+    write(path.join(next, "skills", "SKILL.md"), "two\n");
     f.codexProcesses = [];
-    old.sweep([
-      {
-        loaded: path.join(plugin, "2"),
-        complete: () => true,
-        known: () => false,
-      },
-    ]);
+    old.sweep([{ loaded: next, complete: () => true, known: () => false }]);
     f.codexProcesses = ["20:2"];
     old.replacing([plugin], install);
     expect(read(file)).toBe("one\n");

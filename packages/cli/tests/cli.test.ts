@@ -75,6 +75,80 @@ describe("runCli", () => {
     }
   }, 60_000);
 
+  test("the commands that take setup folders refuse a checkout and name its setup folder", async () => {
+    const dir = tempRoot("dotfiles-checkout-root-");
+    try {
+      const home = path.join(dir, "home");
+      const checkouts = {
+        public: path.join(dir, "a"),
+        private: path.join(dir, "b"),
+      };
+      for (const checkout of Object.values(checkouts)) {
+        // A checkout has folders of these names too, which hold no entries.
+        for (const folder of ["setup", "packages/cli", "skills/one"]) {
+          fs.mkdirSync(path.join(checkout, folder), { recursive: true });
+        }
+      }
+      fs.mkdirSync(home);
+      fs.writeFileSync(
+        path.join(checkouts.public, "setup", "setup.toml"),
+        "schema = 1\npublic = true\n",
+      );
+      const runs = [
+        ["sync", "--check"],
+        ["drift"],
+        ["lock", "--check"],
+        ["build", "--output", path.join(dir, "out")],
+        ["feeds", "audit"],
+      ].flatMap((command) =>
+        (["public", "private"] as const).map(async (wrong) => {
+          const folder = (side: "public" | "private") =>
+            side === wrong
+              ? checkouts[side]
+              : path.join(checkouts[side], "setup");
+          const child = Bun.spawn(
+            [
+              process.execPath,
+              path.resolve(import.meta.dir, "../src/index.ts"),
+              ...command,
+              "--public",
+              folder("public"),
+              "--private",
+              folder("private"),
+            ],
+            {
+              env: { ...ENV, HOME: home, USERPROFILE: home },
+              stdout: "pipe",
+              stderr: "pipe",
+            },
+          );
+          const [code, stdout, stderr] = await Promise.all([
+            child.exited,
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+          ]);
+          const root = checkouts[wrong];
+          return {
+            command: [...command, wrong].join(" "),
+            refused: code !== 0 && stdout === "",
+            said: stderr.includes(
+              `${root}:: the ${wrong} root holds no entries, but it has a setup folder · name ${path.join(root, "setup")} instead\n`,
+            ),
+          };
+        }),
+      );
+      for (const { command, ...outcome } of await Promise.all(runs)) {
+        expect({ command, ...outcome }).toEqual({
+          command,
+          refused: true,
+          said: true,
+        });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("with --ending, sync records its stop reason and status and exits 0", () => {
     const home = tempRoot("dotfiles-ending-");
     try {
