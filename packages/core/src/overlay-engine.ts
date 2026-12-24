@@ -4,6 +4,7 @@ import * as path from "node:path";
 import * as posixPath from "node:path/posix";
 import { decodeJson } from "@dotfiles/platform";
 import { Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { compileForbidRegex } from "./description-toml.ts";
 import {
   GIT_BASE_ARGS,
@@ -311,7 +312,7 @@ export function transformPolicyText(
   allow = true,
 ): string | null {
   const before = parseYamlRecord(text ?? "", "Skill sidecar must be a mapping");
-  const clonedRaw: unknown = decodeJson(JSON.stringify(before));
+  const clonedRaw: unknown = decodeJson(jsonText(before));
   const expected: Record<string, unknown> = isPlainRecord(clonedRaw)
     ? clonedRaw
     : {};
@@ -1159,7 +1160,7 @@ export function checkForbiddenText(
         const line = text.slice(0, match.index).split("\n").length;
         const rel = toPosixPath(path.relative(resolvedRoot, filePath));
         throw new OverlayError({
-          message: `${identity}: ${rel}:${String(line)} still holds ${JSON.stringify(match[0])}, which the package forbids with ${JSON.stringify(pattern)}; extend its edits to cover it`,
+          message: `${identity}: ${rel}:${String(line)} still holds ${jsonText(match[0])}, which the package forbids with ${jsonText(pattern)}; extend its edits to cover it`,
         });
       }
     }

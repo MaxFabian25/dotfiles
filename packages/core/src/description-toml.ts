@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   ALIGNED_MARKETPLACE,
   ALL_HOSTS,
@@ -268,7 +269,7 @@ function parseCommitField(table: TableReader, key: string): Commit {
   }
   const commit = parseCommit(text);
   if (commit === undefined) {
-    table.error(key, `not a full commit: ${JSON.stringify(text)}`);
+    table.error(key, `not a full commit: ${jsonText(text)}`);
     return "";
   }
   return commit;
@@ -316,7 +317,7 @@ function parseRecipe(table: TableReader, build: string): Recipe | undefined {
         if (parsed === undefined) {
           originTable.error(
             "commit",
-            `not a full commit: ${JSON.stringify(commitRaw)}`,
+            `not a full commit: ${jsonText(commitRaw)}`,
           );
         } else {
           commit = parsed;
@@ -357,7 +358,7 @@ function parseRecipe(table: TableReader, build: string): Recipe | undefined {
   }
   table.error(
     "build",
-    `unknown build ${JSON.stringify(build)}; expected one of [${VALID_BUILDS.map((b) => `'${b}'`).join(", ")}]`,
+    `unknown build ${jsonText(build)}; expected one of [${VALID_BUILDS.map((b) => `'${b}'`).join(", ")}]`,
   );
   return undefined;
 }
@@ -583,7 +584,7 @@ function parsePackage(
   const platforms = new Set<Platform>();
   for (const value of table.getStrings("platforms")) {
     if (!isPlatform(value)) {
-      table.error("platforms", `invalid platform: ${JSON.stringify(value)}`);
+      table.error("platforms", `invalid platform: ${jsonText(value)}`);
     } else {
       platforms.add(value);
     }
@@ -611,7 +612,7 @@ function parsePackage(
     if (!isToolNotes(rawToolNotes)) {
       skills.error(
         "tool_notes",
-        `invalid tool_notes: ${JSON.stringify(rawToolNotes)}`,
+        `invalid tool_notes: ${jsonText(rawToolNotes)}`,
       );
     } else {
       toolNotes = rawToolNotes;
@@ -623,7 +624,7 @@ function parsePackage(
       } catch (error) {
         skills.error(
           "forbid",
-          `${JSON.stringify(pattern)} is not a regular expression: ${errorMessage(error)}`,
+          `${jsonText(pattern)} is not a regular expression: ${errorMessage(error)}`,
         );
       }
     }
@@ -656,7 +657,7 @@ function parsePackage(
     const rawHooks = codexTable.getString("hooks", false, "off");
     let hooks: Hooks = "off";
     if (!isHooks(rawHooks)) {
-      codexTable.error("hooks", `invalid hooks: ${JSON.stringify(rawHooks)}`);
+      codexTable.error("hooks", `invalid hooks: ${jsonText(rawHooks)}`);
     } else {
       hooks = rawHooks;
     }
@@ -791,7 +792,7 @@ function parseLoose(
       for (const [root, digest] of Object.entries(rawSnap)) {
         const key = `snapshot.${root}`;
         if (!isSkillRoot(root)) {
-          sourceTable.error(key, `invalid skill root: ${JSON.stringify(root)}`);
+          sourceTable.error(key, `invalid skill root: ${jsonText(root)}`);
           continue;
         }
         const parsed = parseDigest(digest);
@@ -848,7 +849,7 @@ function parseHostSkills(
       const value = skills.getString(key, true);
       if (value !== undefined) {
         if (!isSkillMode(value)) {
-          skills.error(key, `invalid skill mode: ${JSON.stringify(value)}`);
+          skills.error(key, `invalid skill mode: ${jsonText(value)}`);
         } else {
           modes[key] = value;
         }
@@ -884,7 +885,7 @@ function parseDevice(
     ) {
       table.error(
         "account_homes",
-        `expected a glob under the home folder, not ${JSON.stringify(pattern)}`,
+        `expected a glob under the home folder, not ${jsonText(pattern)}`,
       );
       accountHomes = [];
     }
@@ -947,7 +948,7 @@ function parseLockFile(
       if (!isSkillRoot(root)) {
         table.error(
           `placements.${root}`,
-          `invalid skill root: ${JSON.stringify(root)}`,
+          `invalid skill root: ${jsonText(root)}`,
         );
         continue;
       }

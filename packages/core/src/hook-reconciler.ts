@@ -3,6 +3,7 @@ import { decodeJson } from "@dotfiles/platform";
 import { configUpsert, hooksList } from "@dotfiles/platform/codex";
 import type { Codex } from "@dotfiles/platform/codex";
 import { Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   errorMessage,
   isPlainRecord,
@@ -203,7 +204,7 @@ export function validateHookTable(table: HookTable): void {
   for (const hook of table.hooks) {
     if (hook.id.length < 4) {
       throw new HookReconcileError({
-        message: `Hook id must be at least 4 characters: ${JSON.stringify(hook.id)}`,
+        message: `Hook id must be at least 4 characters: ${jsonText(hook.id)}`,
       });
     }
     if (seen.has(hook.id)) {
@@ -579,7 +580,7 @@ export function mergeHookSettings(options: {
       message: "Existing hook settings document has invalid hooks shape",
     });
   }
-  const clonedRaw: unknown = decodeJson(JSON.stringify(current));
+  const clonedRaw: unknown = decodeJson(jsonText(current));
   const result: Record<string, unknown> = isPlainRecord(clonedRaw)
     ? clonedRaw
     : {};
@@ -590,7 +591,7 @@ export function mergeHookSettings(options: {
   for (const [event, wantedGroups] of Object.entries(wanted.hooks)) {
     wantedJsonByEvent.set(
       event,
-      wantedGroups.map((g) => JSON.stringify(g)),
+      wantedGroups.map((g) => jsonText(g)),
     );
   }
 
@@ -609,7 +610,7 @@ export function mergeHookSettings(options: {
       if (!isPlainRecord(rawGroup) || !Array.isArray(rawGroup["hooks"])) {
         continue;
       }
-      const groupJson = JSON.stringify(rawGroup);
+      const groupJson = jsonText(rawGroup);
       if (wantedJson.includes(groupJson)) {
         if (!keptJson.has(groupJson)) {
           keptGroups.push(rawGroup);
@@ -633,7 +634,7 @@ export function mergeHookSettings(options: {
       } else if (filteredHooks.length > 0) {
         const nextGroup = { ...rawGroup, hooks: filteredHooks };
         keptGroups.push(nextGroup);
-        keptJson.add(JSON.stringify(nextGroup));
+        keptJson.add(jsonText(nextGroup));
       }
     }
     if (keptGroups.length > 0) {

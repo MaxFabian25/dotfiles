@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson } from "@dotfiles/platform";
 import { Effect } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   ALIGNED_MARKETPLACE,
   ANTHROPIC_SKILLS,
@@ -99,7 +100,7 @@ export function resolveLoadedDir(
   const plugins = entry.catalog["plugins"] ?? [];
   if (!Array.isArray(plugins)) {
     throw new Error(
-      `the ${marketplace} catalog lists no plugins: ${JSON.stringify(plugins)}`,
+      `the ${marketplace} catalog lists no plugins: ${jsonText(plugins)}`,
     );
   }
   const found = plugins.find(

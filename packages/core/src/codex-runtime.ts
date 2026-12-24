@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
 import type { ProcessLockError } from "@dotfiles/platform";
 import { Data, Effect, Equal, Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import type { Roots } from "./description.ts";
 import { loadSetup } from "./description-toml.ts";
 import type { Difference, DifferenceKind } from "./drift.ts";
@@ -220,7 +221,7 @@ function digest(manifest: Manifest): Digest {
   const rows = [...manifest.entries()]
     .sort(([a], [b]) => compareCodePoints(a, b))
     .map(([relative, entry]) =>
-      JSON.stringify(
+      jsonText(
         Entry.$match(entry, {
           File: ({ sha256, executable }) => [
             relative,
@@ -782,9 +783,9 @@ function dumpCopy(copy: Copy): string {
   const files: Array<string> = [];
   const links: Array<string> = [];
   for (const [relative, entry] of copy.manifest) {
-    const key = JSON.stringify(relative);
+    const key = jsonText(relative);
     if (Entry.$is("Link")(entry)) {
-      links.push(`${key}:${JSON.stringify(entry.target)}`);
+      links.push(`${key}:${jsonText(entry.target)}`);
       continue;
     }
     const stamp = copy.stamps.get(relative);
@@ -792,10 +793,10 @@ function dumpCopy(copy: Copy): string {
       throw new Error(`${relative} has no stamp`);
     }
     files.push(
-      `${key}:[${JSON.stringify(entry.sha256)},${String(entry.executable)},${stamp.size},${stamp.mtimeNs},${stamp.inode},${stamp.ctimeNs}]`,
+      `${key}:[${jsonText(entry.sha256)},${String(entry.executable)},${stamp.size},${stamp.mtimeNs},${stamp.inode},${stamp.ctimeNs}]`,
     );
   }
-  return `{"version":${JSON.stringify(copy.version)},"tree":${JSON.stringify(copy.tree)},"files":{${files.join(",")}},"links":{${links.join(",")}}}`;
+  return `{"version":${jsonText(copy.version)},"tree":${jsonText(copy.tree)},"files":{${files.join(",")}},"links":{${links.join(",")}}}`;
 }
 
 const TEMPORARY_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789_";
@@ -1391,7 +1392,7 @@ function pythonStr(value: unknown): string {
   if (typeof value === "bigint" || typeof value === "number") {
     return String(value);
   }
-  return JSON.stringify(value);
+  return jsonText(value);
 }
 
 function pythonValueRepr(value: unknown): string {
@@ -1572,7 +1573,7 @@ function inspectExtractedContents(
     found.targetArch !== "x64"
   ) {
     throw new CodexRuntimeError({
-      message: `runtime.json describes ${JSON.stringify(found)}`,
+      message: `runtime.json describes ${jsonText(found)}`,
     });
   }
   const catalog = path.join(tree, CATALOG);

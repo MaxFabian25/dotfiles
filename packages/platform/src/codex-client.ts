@@ -13,6 +13,7 @@ import {
   Stream,
 } from "effect";
 import { ChildProcess } from "effect/process";
+import { jsonText } from "./plain-json.ts";
 import { safeErrorLines, safeText } from "./error-lines.ts";
 
 export { HIDDEN, safeText } from "./error-lines.ts";
@@ -370,7 +371,7 @@ export const codexSession = Effect.fn("codexSession")(function* (
     });
 
   const send = (message: Readonly<Record<string, unknown>>) =>
-    Queue.offer(outbox, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    Queue.offer(outbox, `${jsonText({ jsonrpc: "2.0", ...message })}\n`);
 
   let nextId = 0;
   const ask: Codex["ask"] = Effect.fnUntraced(function* ({

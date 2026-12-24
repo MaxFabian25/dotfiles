@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { AtomicFs, CommandRunner } from "@dotfiles/platform";
 import { DateTime, Duration, Effect, Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   COMMIT_PATTERN,
   GIT_BASE_ARGS,
@@ -331,7 +332,7 @@ function checkUnknownKeys(
 ): void {
   for (const key of Object.keys(record)) {
     if (!allowed.has(key)) {
-      errors.push(`${prefix}: unknown key ${JSON.stringify(key)}`);
+      errors.push(`${prefix}: unknown key ${jsonText(key)}`);
     }
   }
 }
@@ -438,7 +439,7 @@ export function parseFeedToml(
   const kind: FeedKind = isFeedKind(rawKind) ? rawKind : "target";
   if (!isFeedKind(rawKind)) {
     errors.push(
-      `${filePath}: kind must be "target" or "discovery" (got ${JSON.stringify(rawKind)})`,
+      `${filePath}: kind must be "target" or "discovery" (got ${jsonText(rawKind)})`,
     );
   }
 
@@ -1775,7 +1776,7 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
 });
 
 function tomlString(value: string): string {
-  return JSON.stringify(value);
+  return jsonText(value);
 }
 
 function tomlStringArray(values: ReadonlyArray<string>): string {

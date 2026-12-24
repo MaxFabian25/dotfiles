@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect, Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { compareCodeUnits, escapeJsonNonAscii } from "./host-state.ts";
 import {
   errorCodeOf,
@@ -157,7 +158,7 @@ function sortedKeys(value: Known): Known {
 function writeRecord(record: string, known: Known): void {
   writeAtomicFileSync(
     record,
-    `${escapeJsonNonAscii(JSON.stringify({ files: sortedKeys(known) }, null, 2))}\n`,
+    `${escapeJsonNonAscii(jsonText({ files: sortedKeys(known) }, 2))}\n`,
     { mode: 0o600, tempPrefix: ".home-files-" },
   );
 }

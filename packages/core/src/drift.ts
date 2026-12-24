@@ -1,6 +1,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { Data, Effect } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { profileIncludesHarness } from "./host-profile.ts";
 import type { HostProfile } from "./host-profile.ts";
 import {
@@ -980,7 +981,7 @@ export function diffToJsonObject(
 }
 
 export function diffToJson(diff: DiffResult, exit: number): string {
-  return JSON.stringify(diffToJsonObject(diff, exit), null, 1);
+  return jsonText(diffToJsonObject(diff, exit), 1);
 }
 
 function shortHome(p: string | null): string {
