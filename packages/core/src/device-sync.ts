@@ -265,10 +265,12 @@ export const planSync = Effect.fn("planSync")(function* (
   const retiredIds = new Set(
     retired.flatMap(({ key }) => (key === null ? [] : [factKeyId(key)])),
   );
-  // A sync uninstalls a retired plugin without knowing its version, so a read of it alone that failed stops nothing.
+  // A sync uninstalls a retired plugin without knowing its version, so a read of it alone that failed stops nothing. A
+  // read that failed online stops nothing either way and stays in the report. It can name no plugin at all.
   const onlyRetired = ({ host, cause }: Difference) =>
     host !== null &&
     cause !== null &&
+    !cause.online &&
     cause.subjects !== null &&
     [...cause.subjects].every((subject) =>
       retiredIds.has(factKeyId({ host, surface: "plugin", subject })),

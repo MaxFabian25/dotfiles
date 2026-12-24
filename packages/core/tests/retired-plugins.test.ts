@@ -217,6 +217,31 @@ test("a sync uninstalls what is retired, disabled or not, and leaves the rest of
   expect(state()).toEqual(after);
 });
 
+test("a sync uninstalls while ChatGPT rejects Codex's sign-in, and still reports what it could not check", async () => {
+  restore();
+  const config = path.join(f.roots.codexHome, "config.toml");
+  write(
+    config,
+    read(config).replace("remote_plugin = false", "remote_plugin = true"),
+  );
+  const unread = async () => {
+    const plan = await observedPlan(f);
+    expect(plan.blocked).toEqual([]);
+    return plan.unread.map(({ cause }) => cause?.reason ?? "");
+  };
+  const before = await unread();
+  expect(before.join()).toContain("401 Unauthorized");
+  expect(await observedUpdate(f)).toBeNull();
+  expect(await unread()).toEqual(before);
+  const { settings, config: after, kit } = state();
+  expect(kit).toBe(false);
+  expect(after).not.toContain("kit@personal");
+  expect(settings["enabledPlugins"]).toEqual({
+    "stays@codex-aligned": true,
+    "mine@theirs": true,
+  });
+});
+
 test("entries that name a retired item go when the app itself has nothing left to remove", async () => {
   restore();
   save(f, RECORDS, { version: 2, plugins: {} });

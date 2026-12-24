@@ -74,6 +74,17 @@ const STOP = `
 `;
 
 const CODEX_LIST = `
+if (args[0] === "app-server") {
+  // What Codex says while ChatGPT rejects its sign-in. Only a home with remote_plugin on asks.
+  for await (const line of console) {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined) continue;
+    console.log(JSON.stringify(method === "initialize"
+      ? { id, result: { userAgent: "fake" } }
+      : { id, error: { code: -32603, message: "failed with status 401 Unauthorized" } }));
+  }
+  process.exit(0);
+}
 if (args.includes("list")) {
   const codexHome = process.env.CODEX_HOME;
   const home = path.dirname(codexHome);
