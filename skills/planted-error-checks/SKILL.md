@@ -60,20 +60,17 @@ case, report the gap and adjust the generator or add a separate fixed example.
 - Run each plant in its own copy of the project, so one plant cannot leak into another. Copy the
   sources the checks read into the copy, or freeze them for the run, because a symlinked source
   edited during the run changes every copy at once.
-- Before a run of more than a handful of plants, read the estimate that `plant.mjs` prints once the
-  unchanged copy passes, its wall and CPU time for every plant and one last run, and the load
-  warning it prints at start. With another tool, time one plant yourself and multiply. Choose the
-  number of workers and the machine from that total.
+- Before a run of more than a handful of plants, read the load warning and the estimate that
+  `plant.mjs` prints. With another tool, time one plant and multiply. Choose the number of workers and
+  the machine from that total.
 - Run copies in parallel where the tools and the machine's load allow it, and one at a time for a
   tool that holds one instance, such as desktop PowerPoint. On a machine that other sessions or CI
   runners share, cap the workers and run them at low priority (`plant.mjs` lowers its
   own, another tool needs `nice -n 10`), or move a run of many plants to another machine, with the
   `offload-to-omarchy` skill when it is installed.
 - While you iterate, rerun only the plants your edits touch, by name: those whose plant, check,
-  page or planted source lines changed. To run only the tests of each plant's behaviour, give each
-  group of plants that share a behaviour its own `plant.mjs` call with a test filter after `--`
-  ([test-suites.md](references/test-suites.md)), which goes to every plant in that call.
-  Start the full run only when nothing can still change what it reads: the user or a reviewer has seen the output, the last review's fixes
+  page or planted source lines changed. Give plants that share a behaviour their own `plant.mjs` call
+  with a test filter after `--`. Start the full run only when nothing can still change what it reads: the user or a reviewer has seen the output, the last review's fixes
   are in, and no open question, probe or answer you wait for can change the files.
 - Write the results to a folder that survives a restart, such as the project's verification folder.
   If `/tmp` is in memory, a restart empties it. A restart of the agent app also cancels the shell tool's
@@ -89,7 +86,14 @@ case, report the gap and adjust the generator or add a separate fixed example.
 
 ## Test suites
 
-When planting faults into a code repository's test suite (random mutations, sandboxed runs with `bwrap`, diff-derived fault lists, or running `scripts/plant.mjs`), read [test-suites.md](references/test-suites.md).
+For code with tests, get two scores and quote them side by side: one for the plants you chose, and one
+for errors that the tool picks in your diff's lines. In the repository, run:
+
+```bash
+bun --no-env-file --config=/dev/null ~/.agents/skills/planted-error-checks/scripts/plant.mjs --diff origin/main...HEAD
+```
+
+Before either run, read [test-suites.md](references/test-suites.md).
 
 ## Report
 

@@ -5,13 +5,12 @@ separately, and the clean copies' result. The score is caught out of the plants 
 output. Fix or remove each NOT APPLIED and NO CHANGE plant before you quote a score.
 
 A plant that names the check it is aimed at, as step 2 asks, counts as CAUGHT only when that check
-fails. `plant.mjs --help` says what each of its outcomes means. It prints CAUGHT whichever
-test failed, an error inside a test or a test that fails now and then on a busy machine included, and
-counts every such line in its closing "N of M plants caught" line and its exit status, so read the
-test names on each CAUGHT line and count the score yourself. A CAUGHT line names at most three tests, so when the aimed
-test is not among them, rerun that plant with a filter for that test, as
-[test-suites.md](test-suites.md) shows. When `plant.mjs` exits 2 after the last plant, trust no CAUGHT
-line: fix the test that failed on the unchanged copy, and rerun. When another check, a
+fails. `plant.mjs --help` says what each of its outcomes means. Give each plant its test as
+`{"test": "NAME"}` in the fourth field, and `plant.mjs` keeps CAUGHT BY ANOTHER TEST out of its
+count. It does count a line that ends in "but not at an assertion". There the planted code broke with
+the named error, such as a TypeError, and no check judged it, so count it yourself as "aimed check did
+not fire" unless that error is what the test looks for. When `plant.mjs` exits 2 after the last plant,
+trust no CAUGHT line: fix the test that failed on the unchanged copy, and rerun. When another check, a
 build guard or a crash catches the plant instead of the aimed check, or stops the run before the
 aimed check runs, report it as "aimed check did not fire", outside the caught count. Rerun the same
 plant in a copy without the check or guard that caught it. The plant is CAUGHT when the aimed check
@@ -25,6 +24,15 @@ A fault chosen at random names no check, so count it as caught when any test fai
 its score how its tool counted a crash or a time-out, because some, such as the
 `mutation_report.mjs` beside the `mutate_js.mjs` that [test-suites.md](test-suites.md) names, count
 both as caught.
+
+`plant.mjs --diff` counts neither as caught. It lists each error that no test caught by file and line.
+A MISSED one can leave the code's meaning as it was, and the tool can't tell, so read each such line.
+Leave its score as printed, and say beside it which MISSED errors mean the same and why. A NOT REACHED
+one is a line that no test runs, so it needs a test, or is dead code.
+
+Quote the number "not at an assertion" beside the score too. Those errors only stopped the code, for
+example because the sandbox refused a write, so perhaps no test checks for them. The CAUGHT lines name
+them with file, line and error type. Read each one, and add an assertion where none checks the behaviour.
 
 Name who chose the plants beside every score. A score on plants the author chose shows only that
 the tests can fail, so quote it beside the score of a random or reviewer-chosen sample, or label it

@@ -7,16 +7,33 @@ faults go, and each test is a check.
   or a dropped return value, so the sample holds more than the faults you thought of. Record which
   tests fail for each one.
 - Judge a class of tests by the faults only it caught, as well as by its time.
-- Run each code fault in a sandbox with a read-only root and no network, such as
-  `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --bind <copy> <copy> --unshare-all --die-with-parent`,
-  with `HOME` at a folder of its own, because a fault can flip a guard in code that manages real config.
+- Run each code fault in a sandbox, because a fault can flip a guard in code that manages real config.
+  `plant.mjs` does so by default, with `bwrap` on Linux and `sandbox-exec` on macOS, and stops where
+  neither works. Pass `--network` when a test needs the network. On macOS that includes each test that
+  opens a port, on localhost too. Keep `--no-sandbox` for tests that you have read and that can't harm the machine. With another
+  tool, use `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --bind <copy> <copy> --unshare-all --die-with-parent`
+  and a `HOME` of its own. Without the empty `/run`, a run still reaches Docker and systemd through
+  their sockets. This line leaves open what `plant.mjs` closes: sockets and named pipes elsewhere, such as
+  an SSH agent's in the home folder, the kernel's keys, and `AF_VSOCK`, which leads from a virtual machine
+  to its host, as from WSL to Windows. Add `--tmpfs <folder>` for each folder that holds a socket or pipe.
+  The other two need a filter of system calls.
 - Run the clean copy in that sandbox first and leave the tests that fail there out of every score,
-  because the sandbox made them fail. Add one copy with a crash planted, which proves the harness
-  sees a failure.
+  because the sandbox made them fail. With another tool, add one copy with a crash planted, which
+  proves the harness sees a failure.
 - A mutation tester for the language, such as StrykerJS for JavaScript, makes faults of this kind.
   Where the private dotfiles repository is checked out, its `maintenance/ci-census/mutate_js.mjs`
   does it in this sandbox for an app whose tests run on `node --test`; the `README.md` beside it
   lists its follow-up and report scripts.
+- For the changed lines of a diff, `plant.mjs --diff A...B` picks the faults: 30 by default, the same
+  ones in each run. Three dots take what `B` changed since it left `A`. Two dots also take the lines that
+  only `A` changed since, which aren't yours. Commit first, because the files have to be as they are in
+  `B`. It plants in JavaScript and TypeScript only.
+- Check the test files that it names on stderr, and name better or faster ones with `--test=FILE`. A test
+  that compares a file's text or checksum catches every fault without running the code, so name another one.
+- In a large repository, read the estimate that it prints first and pass `--limit=N` when 30 faults take
+  too long. Say the limit beside the score.
+- The score never covers a deleted line, also when the diff adds others. The tool names on stderr the places
+  that only lose code. Where the diff removes a guard, plant a fault of your own.
 - Build the list of faults you choose yourself from the diff, with one plant for each of these:
   each branch the change adds; each failure of each call that leaves the process, such as a
   subprocess, the network or a file another program writes; each point where the code can be
@@ -26,9 +43,14 @@ faults go, and each test is a check.
   sensitive value leaked to output.
 - Map claimed behaviors to faults. Vary spelling and normalization, break set construction, test
   both directions separately, and remove cleanup. Name claims left untested.
-- For the faults you choose yourself, run this skill's `scripts/plant.mjs`, by its absolute path, as
-  `bun --no-env-file --config=/dev/null .../scripts/plant.mjs SOURCE TEST PLANTS_JSON [ROOT] ...`. Run
-  it with `--help` first, which gives the plant file's format, the kinds of test file it takes, how it
+- For the faults you choose yourself, run this skill's `scripts/plant.mjs`, by its absolute path. With
+  ROOT, a relative SOURCE and TEST start there:
+
+  ```bash
+  bun --no-env-file --config=/dev/null ~/.agents/skills/planted-error-checks/scripts/plant.mjs src/price.ts src/price.test.ts plants.json .
+  ```
+
+  Run it with `--help` first, which gives the plant file's format, the kinds of test file it takes, how it
   runs each kind and in which folder, and its outcomes. Start it in the folder you run the tests from,
   as a job of the kind that the "Run" section of [SKILL.md](../SKILL.md) describes. If your own tests
   run with `--no-env-file`, put `BUN_OPTIONS=--no-env-file` before the command.
@@ -47,8 +69,8 @@ faults go, and each test is a check.
 
   When a test starts a command of a Python project that is installed in
   editable mode, set `PYTHONPATH` to the folder that holds its code, or the command runs the original
-  code and each plant is MISSED. The tool doesn't run pytest. It runs each plant without a sandbox of
-  its own.
+  code and each plant is MISSED. The tool runs a Python test with ROOT's `.venv` when there is one, and
+  `--python=PROGRAM` names another. It doesn't run pytest.
 
 ## Prove that the checker saw the file
 
