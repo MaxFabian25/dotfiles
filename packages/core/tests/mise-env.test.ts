@@ -67,8 +67,7 @@ function renderTomlSections(
 }
 
 describe("MiseEnvironmentTests", () => {
-  // Shells that have only mise's shims don't get the PATH entry in [env].
-  test("the selected npm stands before node, so that a shim runs it and not node's own", () => {
+  test("npm comes with node alone, so that no order between two copies can pick the wrong one", () => {
     const parsed = Bun.TOML.parse(
       fs.readFileSync(
         path.join(REPO_ROOT, "config", "mise", "config.toml"),
@@ -79,102 +78,10 @@ describe("MiseEnvironmentTests", () => {
       throw new Error("config/mise/config.toml must contain a [tools] table");
     }
     const names = Object.keys(parsed["tools"]);
-    expect(names).toContain("npm:npm");
-    expect(names.indexOf("npm:npm")).toBeLessThan(names.indexOf("node"));
+    expect(names).toContain("node");
+    expect(names.filter((name) => /^npm(?::npm)?$/u.test(name))).toEqual([]);
+    expect(parsed["env"]).not.toHaveProperty("_");
   });
-
-  test.skipIf(MISE === null)(
-    "shells keep their tools while the selected npm is not installed",
-    () => {
-      if (MISE === null) {
-        return;
-      }
-      const parsed = Bun.TOML.parse(
-        fs.readFileSync(
-          path.join(REPO_ROOT, "config", "mise", "config.toml"),
-          "utf8",
-        ),
-      );
-      expect(isPlainRecord(parsed)).toBe(true);
-      if (!isPlainRecord(parsed) || !isPlainRecord(parsed["env"])) {
-        throw new Error("config/mise/config.toml must contain an [env] table");
-      }
-
-      const folder = makeTempDir("dotfiles-mise-");
-      try {
-        // mise compares MISE_CEILING_PATHS with its resolved working folder, so behind a link it reads past the
-        // ceiling into the real home's config.
-        const home = fs.realpathSync(folder);
-        const configDir = path.join(home, ".config", "mise");
-        fs.mkdirSync(configDir, { recursive: true });
-
-        const lines: Array<string> = [];
-        renderTomlSections(
-          [],
-          {
-            tools: { "npm:npm": "0.0.0" },
-            env: parsed["env"],
-          },
-          lines,
-        );
-        fs.writeFileSync(
-          path.join(configDir, "config.toml"),
-          `${lines.join("\n")}\n`,
-          "utf8",
-        );
-
-        const environment: Record<string, string> = {};
-        for (const [key, value] of Object.entries(process.env)) {
-          if (!key.startsWith("MISE_") && value !== undefined) {
-            environment[key] = value;
-          }
-        }
-        // mise on Windows ignores HOME and USERPROFILE, so MISE_GLOBAL_CONFIG_ROOT moves config_root as well.
-        Object.assign(environment, {
-          HOME: home,
-          USERPROFILE: home,
-          MISE_CONFIG_DIR: configDir,
-          MISE_CEILING_PATHS: home,
-          MISE_OFFLINE: "1",
-          MISE_GLOBAL_CONFIG_ROOT: home,
-          MISE_DATA_DIR: path.join(home, "data"),
-          MISE_STATE_DIR: path.join(home, "state"),
-          MISE_CACHE_DIR: path.join(home, "cache"),
-          MISE_SYSTEM_CONFIG_DIR: path.join(home, "system_config"),
-        });
-
-        const result = Bun.spawnSync([MISE, "env", "--json"], {
-          cwd: home,
-          env: environment,
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        expect(result.exitCode).toBe(0);
-
-        const pathKey =
-          Object.keys(environment).find((k) => k.toUpperCase() === "PATH") ??
-          "PATH";
-        const inherited = new Set(
-          (environment[pathKey] ?? "").split(path.delimiter),
-        );
-        const rawOut: unknown = JSON.parse(result.stdout.toString());
-        if (!isPlainRecord(rawOut)) {
-          throw new Error("mise env --json did not return an object");
-        }
-        const outPathKey =
-          Object.keys(rawOut).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
-        const outPathVal = rawOut[outPathKey];
-        const outPathStr = typeof outPathVal === "string" ? outPathVal : "";
-        const added = outPathStr
-          .split(path.delimiter)
-          .filter((entry) => entry.length > 0 && !inherited.has(entry));
-        expect(added.filter((entry) => fs.existsSync(entry))).toEqual([]);
-      } finally {
-        removeTempDir(folder);
-      }
-    },
-    120_000,
-  );
 
   test.skipIf(MISE === null)(
     "sets BASH_ENV to config_root/.config/agent-env/bash-env when unset and preserves preset BASH_ENV",
@@ -203,7 +110,6 @@ describe("MiseEnvironmentTests", () => {
         renderTomlSections(
           [],
           {
-            tools: { "npm:npm": "0.0.0" },
             env: parsed["env"],
           },
           lines,
