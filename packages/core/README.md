@@ -131,7 +131,8 @@ its receipt and Codex name the same folder and that folder is whole, so an updat
 without a record is one from before these records, or from a killed update. The sync records the processes that began before
 the next folder took over, by the time in that folder's name plus ten minutes for the copying. A start in the future
 counts as before. On WSL it records every process, because the clock there can jump when the PC wakes. It also records
-every process again when a record can't be read.
+every process again when a record can't be read. When the folder that took over has gone, Codex can have loaded the one
+before it again, so the sync records that one's processes anew.
 
 A folder whose content isn't what the receipt recorded stays, and the sync names it once. It goes after the edit is
 undone. An edit made through a link goes into the copy and is deleted with it, without a backup. When the processes can't

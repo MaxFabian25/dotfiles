@@ -6,6 +6,8 @@ import { folderTime, isWslHost } from "../host-state.ts";
 import type { DeviceRoots } from "../host-state.ts";
 import {
   OLD_PLUGINS,
+  codexVersionImage,
+  imageDigest,
   isDirectory,
   isLinked,
   isOldPluginLink,
@@ -134,6 +136,8 @@ const KeptSchema = Schema.Struct({
   path: Schema.String,
   /** The Codex processes that can need it, or null until they were listed. */
   processes: Schema.NullOr(Schema.Array(Schema.String)),
+  /** The name of the folder that took over from it. */
+  next: Schema.optional(Schema.String),
   /** The folder was edited or is unknown. The sync has said so, and leaves it until it holds the recorded content. */
   left: Schema.optional(Schema.Literal(true)),
 });
@@ -153,6 +157,10 @@ export interface LoadedPlugin {
   readonly known: (version: string) => boolean;
 }
 
+// The names that the sync gives in its store: an entry, and what a stopped copy or removal left.
+const ENTRY = /^[0-9a-f]{64}$/u;
+const LEFTOVER = /^\.(?:new|gone|old)-/u;
+
 function isFolder(where: string): boolean {
   return fs.lstatSync(where, { throwIfNoEntry: false })?.isDirectory() === true;
 }
@@ -166,6 +174,14 @@ function subfolders(folder: string): ReadonlyArray<string> {
     : [];
 }
 
+function digestOf(folder: string): string | null {
+  try {
+    return imageDigest(codexVersionImage(folder));
+  } catch {
+    return null;
+  }
+}
+
 function versionsIn(plugin: string): ReadonlyArray<string> {
   return subfolders(plugin)
     .filter((name) => !name.startsWith("."))
@@ -175,17 +191,23 @@ function versionsIn(plugin: string): ReadonlyArray<string> {
 // The sync names a folder before it copies the files, so a session can still have begun on the older one after that.
 const COPY_MS = 10 * 60_000;
 
-/** The processes that began before the next version took over from this one. */
+/** The name of the folder that took over from this one. */
+function successor(version: string): string | undefined {
+  const own = folderTime(path.basename(version)) ?? -Infinity;
+  const [next] = versionsIn(path.dirname(version))
+    .map((other) => path.basename(other))
+    .map((name) => ({ name, time: folderTime(name) ?? -Infinity }))
+    .filter(({ time }) => time > own)
+    .sort((a, b) => a.time - b.time);
+  return next?.name;
+}
+
+/** The processes that began before the next version took over. */
 function users(
-  version: string,
+  next: string | undefined,
   running: ReadonlyMap<string, CodexProcess>,
 ): ReadonlyArray<string> {
-  const own = folderTime(path.basename(version)) ?? -Infinity;
-  const replaced = Math.min(
-    ...versionsIn(path.dirname(version))
-      .map((other) => folderTime(path.basename(other)) ?? -Infinity)
-      .filter((time) => time > own),
-  );
+  const replaced = folderTime(next ?? "") ?? Infinity;
   // A start in the future comes from a clock that was wrong, so it says nothing.
   const now = Date.now();
   return [...running].flatMap(([id, { started }]) =>
@@ -273,7 +295,7 @@ export class OldPlugins {
   sweep(plugins: ReadonlyArray<LoadedPlugin> = []): void {
     if (process.platform === "win32") return;
     for (const name of subfolders(this.store)) {
-      if (name.startsWith(".")) this.remove(path.join(this.store, name));
+      if (LEFTOVER.test(name)) this.remove(path.join(this.store, name));
     }
     this.repairRecords();
     // Codex refuses to install a version whose place such a link holds.
@@ -306,7 +328,7 @@ export class OldPlugins {
    * so the folder or link in the cache tells which one it is. */
   private repairRecords(): void {
     const broken = subfolders(this.store)
-      .filter((name) => !name.startsWith("."))
+      .filter((name) => ENTRY.test(name))
       .map((name) => path.join(this.store, name))
       .filter((entry) => this.readable(entry) === null);
     if (broken.length === 0) return;
@@ -425,7 +447,10 @@ export class OldPlugins {
         {
           schema: 1,
           path: version,
-          processes: recorded && !recorded.left ? recorded.processes : null,
+          processes:
+            recorded && !recorded.left && recorded.next === successor(version)
+              ? recorded.processes
+              : null,
         },
         version,
       );
@@ -442,16 +467,25 @@ export class OldPlugins {
   ): void {
     const entry = this.entryOf(version);
     try {
+      const next = successor(version);
+      const processes = users(next, running);
       // A record with a copy is about an earlier folder of that name.
-      if (fs.existsSync(entry) && !isDirectory(path.join(entry, "tree")))
+      if (!fs.existsSync(entry) || isDirectory(path.join(entry, "tree"))) {
+        this.publish({ schema: 1, path: version, processes, next });
         return;
-      this.publish({
-        schema: 1,
-        path: version,
-        processes: users(version, running),
+      }
+      const kept = this.readable(entry);
+      if (kept === null || kept.next === next) return;
+      // Codex can have loaded this folder again once the one that took over was gone, as after an edit that a sync moved
+      // to the backup.
+      this.write(entry, {
+        ...kept,
+        processes: kept.processes && processes,
+        next,
       });
     } catch (error) {
-      this.options.warn(
+      this.warnOnce(
+        version,
         `Old plugin folder left as it is: ${version}: ${failureText(error)}`,
       );
     }
@@ -464,10 +498,15 @@ export class OldPlugins {
   ): ReadonlyArray<Held> {
     const held: Array<Held> = [];
     for (const name of subfolders(this.store)) {
-      if (name.startsWith(".")) continue;
+      if (LEFTOVER.test(name)) continue;
       const entry = path.join(this.store, name);
       const tree = path.join(entry, "tree");
       try {
+        if (!ENTRY.test(name)) {
+          throw new Error(
+            "no sync put it there. To end this message, move it somewhere else",
+          );
+        }
         const kept = this.readable(entry);
         if (kept === null) {
           throw new Error(
@@ -503,6 +542,8 @@ export class OldPlugins {
         if (kept.processes === null) {
           this.write(entry, { ...kept, processes: left });
         }
+        // A folder left in place doesn't go with them.
+        if (kept.left) continue;
         held.push({
           entry,
           folder: copied ? tree : kept.path,
@@ -523,20 +564,25 @@ export class OldPlugins {
 
   private retire(plugin: LoadedPlugin, kept: Kept, entry: string): void {
     if (!plugin.complete()) return;
-    if (!plugin.known(kept.path)) {
-      if (kept.left) return;
-      this.write(entry, { ...kept, processes: [], left: true });
-      this.options.warn(
-        `Old plugin folder left in place, because it doesn't hold what a sync put there: ${kept.path}`,
-      );
-      return;
+    const before = digestOf(kept.path);
+    if (plugin.known(kept.path)) {
+      // Moved out in one step, so that Codex sees all of the folder or none.
+      const gone = path.join(this.store, `.old-${path.basename(entry)}`);
+      fs.rmSync(gone, { recursive: true, force: true });
+      fs.renameSync(kept.path, gone);
+      if (digestOf(gone) === before) {
+        this.discard(entry);
+        this.remove(gone);
+        return;
+      }
+      // An edit was saved since the check.
+      fs.renameSync(gone, kept.path);
     }
-    // Moved out in one step, so that Codex sees all of the folder or none.
-    const gone = path.join(this.store, `.old-${path.basename(entry)}`);
-    fs.rmSync(gone, { recursive: true, force: true });
-    fs.renameSync(kept.path, gone);
-    this.discard(entry);
-    this.remove(gone);
+    if (kept.left) return;
+    this.write(entry, { ...kept, processes: [], left: true });
+    this.options.warn(
+      `Old plugin folder left in place, because it doesn't hold what a sync put there: ${kept.path}`,
+    );
   }
 
   private running(): ReadonlyMap<string, CodexProcess> | null {

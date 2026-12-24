@@ -467,6 +467,45 @@ describe.skipIf(process.platform === "win32")(
       expect([store(f), f.warnings]).toEqual([[], []]);
     });
 
+    test.each([
+      [
+        "new content",
+        (f: Fixture) => {
+          revise(f, "newest");
+        },
+      ],
+      [
+        "a new version",
+        (f: Fixture) => {
+          release(f, "2.0.0");
+        },
+      ],
+    ])(
+      "stays for a session that began on it a second time, before %s came",
+      async (_name, change) => {
+        const f = await installedKit("1.0.0");
+        const old = installed(f);
+        f.codexProcesses = ["10:1"];
+        revise(f, "newer");
+        expect(await update(f)).toBe(0);
+        fs.rmSync(installed(f) ?? "", { recursive: true });
+        expect(installed(f)).toBe(old);
+        const session = listing(old);
+        f.codexProcesses = ["10:1", "20:2"];
+        change(f);
+        expect(await update(f)).toBe(0);
+        expect(installed(f)).not.toBe(old);
+
+        f.codexProcesses = ["20:2"];
+        expect(await update(f)).toBe(0);
+        expect(lost(session)).toEqual([]);
+        f.codexProcesses = [];
+        expect(await update(f)).toBe(0);
+        expect(folders(f)).toEqual([installed(f) ?? ""]);
+        expect([store(f), f.warnings]).toEqual([[], []]);
+      },
+    );
+
     // The folders and the desktop app's start on the machine where the pile was found.
     const written = [
       "2026-12-18T20:38:27Z",
@@ -644,6 +683,29 @@ describe.skipIf(process.platform === "win32")(
       },
     );
 
+    test.skipIf(process.getuid?.() === 0)(
+      "is named once in a sync that cannot write its record",
+      async () => {
+        const f = await installedKit("1.0.0");
+        const old = installed(f) ?? "";
+        revise(f, "newer");
+        await sync(f);
+        revise(f, "newest");
+        f.codexProcesses = ["10:1"];
+        const kept = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+        fs.mkdirSync(kept, { recursive: true });
+        fs.chmodSync(kept, 0o555);
+        try {
+          expect(await update(f)).toBe(0);
+        } finally {
+          fs.chmodSync(kept, 0o700);
+        }
+        expect(
+          f.warnings.filter((line) => line.includes(`${old}: `)),
+        ).toHaveLength(1);
+      },
+    );
+
     test("is checked without a word while another sync holds the lock and nothing changes", async () => {
       const f = await installedKit("1.0.0");
       const code = await Effect.runPromise(
@@ -817,6 +879,119 @@ describe.skipIf(process.platform === "win32")("OldPlugins", () => {
     expect(f.warnings).toEqual([
       `Old plugin folder left as it is: ${path.join(folder, entry)}: its kept.json is not readable, and no folder or link in a plugin cache belongs to it. To end this message, delete that folder once no Codex runs`,
     ]);
+  });
+
+  test("leaves a folder that no sync put beside the records, and names it", () => {
+    const { f, plugin, old, install, folder } = replaced();
+    old.replacing([plugin], install);
+    const [entry = ""] = store(f);
+    const names = [".notes", "mine", `${entry}-copy`];
+    for (const name of names) {
+      write(path.join(folder, name, "notes.txt"), "mine\n");
+    }
+    fs.copyFileSync(
+      path.join(folder, entry, "kept.json"),
+      path.join(folder, `${entry}-copy`, "kept.json"),
+    );
+    f.codexProcesses = [];
+    old.sweep();
+    old.sweep();
+    for (const name of names) {
+      expect(read(path.join(folder, name, "notes.txt"))).toBe("mine\n");
+    }
+    expect([...f.warnings].sort()).toEqual(
+      names
+        .map(
+          (name) =>
+            `Old plugin folder left as it is: ${path.join(folder, name)}: no sync put it there. To end this message, move it somewhere else`,
+        )
+        .sort(),
+    );
+  });
+
+  test("puts a folder back that was edited between the check and the move", () => {
+    const { f, plugin, file, old, folder } = replaced();
+    write(path.join(plugin, "2", "skills", "SKILL.md"), "two\n");
+    f.codexProcesses = [];
+    old.sweep([
+      {
+        loaded: path.join(plugin, "2"),
+        complete: () => true,
+        known: () => {
+          write(file, "my edit\n");
+          return true;
+        },
+      },
+    ]);
+    expect(read(file)).toBe("my edit\n");
+    expect(f.warnings).toEqual([
+      `Old plugin folder left in place, because it doesn't hold what a sync put there: ${path.join(plugin, "1")}`,
+    ]);
+    expect(fs.readdirSync(folder)).toHaveLength(1);
+  });
+
+  test("keeps every process for a folder whose record was repaired", () => {
+    const { f, plugin, old, folder } = replaced();
+    const next = "1+notes.20260101T000000Z.0123456789ab";
+    write(path.join(plugin, next, "skills", "SKILL.md"), "two\n");
+    const loaded = {
+      loaded: path.join(plugin, next),
+      complete: () => true,
+      known: () => true,
+    };
+    old.sweep([loaded]);
+    const [entry = ""] = store(f);
+    write(path.join(folder, entry, "kept.json"), "{");
+    // By its start, 20 is a later session.
+    const later = new OldPlugins(f.roots, {
+      warn: () => {},
+      processes: () =>
+        new Map([["20:2", { program: "codex", started: Date.now() }]]),
+    });
+    later.sweep([loaded]);
+    later.sweep([loaded]);
+    expect(folders(f)).toContain(path.join(plugin, "1"));
+  });
+
+  test("left in place isn't counted with those that go", () => {
+    const { f, plugin, old, folder } = replaced();
+    const first = path.join(plugin, "1+notes.20260101T000000Z.0123456789ab");
+    write(path.join(first, "skills", "SKILL.md"), "two\n");
+    const known = {
+      loaded: first,
+      complete: () => true,
+      known: () => false,
+    };
+    f.codexProcesses = [];
+    old.sweep([known]);
+    expect(f.warnings).toHaveLength(1);
+    // The folder that took over goes, so the processes are listed again.
+    const second = path.join(plugin, "1+notes.20260102T000000Z.0123456789ab");
+    fs.renameSync(first, second);
+    f.codexProcesses = ["10:1"];
+    old.sweep([{ ...known, loaded: second }]);
+    const at = Date.now() / 1000 - 5 * 86_400;
+    for (const entry of store(f)) {
+      fs.utimesSync(path.join(folder, entry, "kept.json"), at, at);
+    }
+    old.sweep([{ ...known, loaded: second }]);
+    expect(f.warnings).toHaveLength(1);
+  });
+
+  test("copies a folder left in place for every process that runs", () => {
+    const { f, plugin, file, old, install } = replaced();
+    write(path.join(plugin, "2", "skills", "SKILL.md"), "two\n");
+    f.codexProcesses = [];
+    old.sweep([
+      {
+        loaded: path.join(plugin, "2"),
+        complete: () => true,
+        known: () => false,
+      },
+    ]);
+    f.codexProcesses = ["20:2"];
+    old.replacing([plugin], install);
+    expect(read(file)).toBe("one\n");
   });
 
   test("keeps the folder for a session that began during the install", () => {
