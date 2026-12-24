@@ -101,6 +101,59 @@ fn only(d: [u8], list: [str], more: [str]) -> bool {
     true
 }
 
+/// Whether a text holds only spaces, as they are written in XML, also the ones that don't break.
+pub fn is_blank(d: [u8]) -> bool {
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] <= ' ' {
+            i += 1
+            continue
+        }
+        let from = i
+        for space in ["\u{a0}", "&#160;", "&#xA0;", "\u{200b}", "\u{3000}"] { if records.bytes.holds_at(d, i, space) { i += space.len() } }
+        if i == from { return false }
+    }
+    true
+}
+
+/// Whether a whole text is blank or one of the phrases in a list, where `#` stands for a number.
+pub fn is_phrase(d: [u8], list: [str]) -> bool {
+    if is_blank(d) { return true }
+    let whole = records.xmp.trimmed(d)
+    let end = whole.len()
+    while end > 0 && is_digit(whole[end - 1]) { end -= 1 }
+    if end == whole.len() { return has(list, whole) }
+    let numbered: Vec<u8> = []
+    numbered.push_bytes(whole[..end])
+    numbered.push('#')
+    has(list, numbered)
+}
+
+/// Whether a value is a number of up to three digits, as programs write the number of a page or of an entry.
+pub fn is_count(d: [u8]) -> bool {
+    for c in d { if !is_digit(c) { return false } }
+    d.len() <= 3
+}
+
+/// Whether a header's text is only a page's number, such as `Page 2 of 5`, or an empty one.
+pub fn is_page_number(d: [u8]) -> bool {
+    let i: u64 = 0
+    while i < d.len() {
+        let from = i
+        if is_letter(d[i]) {
+            while i < d.len() && is_letter(d[i]) { i += 1 }
+            // Word spaces its own out, as in `P a g e`.
+            if !(i - from == 1 && holds_byte(b"Page", d[from])) && !has(records.phrases.PAGES, d[from..i]) { return false }
+        } else if is_digit(d[i]) {
+            while i < d.len() && is_digit(d[i]) { i += 1 }
+            if !is_count(d[from..i]) { return false }
+        } else { i += 1 }
+    }
+    true
+}
+
+fn holds_byte(d: [u8], c: u8) -> bool { std.bytes.find_byte(d, 0, d.len(), c) < d.len() }
+
 /// The first piece of a program's own data that reads as text and isn't known. With two bytes for each letter, every
 /// second one is a zero.
 pub fn unknown_in(d: [u8]) -> Option<str> {

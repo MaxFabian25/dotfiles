@@ -37,7 +37,7 @@ import {
   wmf,
   zip,
 } from "./hidden-records-files.ts";
-import { clean } from "./hidden-records-module.ts";
+import { clean, fixture, refused } from "./hidden-records-module.ts";
 
 type Bytes = string | Uint8Array;
 
@@ -1018,6 +1018,20 @@ const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
       workbook(`<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`, {
         front: `<bookViews><workbookView${other(on, ' visibility="hidden"')}/></bookViews>`,
       }),
+    "a second sheet in a workbook without tabs": (v, on) =>
+      workbook(
+        `<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`,
+        {
+          front: `<bookViews><workbookView showSheetTabs="${other(on, "0", "1")}"/></bookViews>`,
+          back: '<sheet name="Sheet2" r:id="rId2"/>',
+        },
+        [
+          "xl/worksheets/sheet2.xml",
+          "spreadsheetml.worksheet",
+          "<worksheet/>",
+          "worksheet",
+        ],
+      ),
   },
   "hidden slides": {
     "a hidden slide": (v, on) => show(letters(v), other(on, ' show="0"')),
@@ -1035,7 +1049,37 @@ const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
       workbook(
         `<cols><col min="2" max="2" hidden="1"/></cols><sheetData><row>${other(on, "<c/>")}<c t="inlineStr"><is><t>${v}</t></is></c></row></sheetData>`,
       ),
+    // What Excel writes after somebody hides the columns from D to the end.
+    "a column up to the end of the sheet": (v, on) =>
+      workbook(
+        `<sheetFormatPr defaultColWidth="${other(on, "0", "9")}" defaultRowHeight="15"/><cols><col min="1" max="3" width="9"/><col min="7" max="16384" width="9" hidden="1"/></cols><sheetData><row r="5">${cell("F5", v)}</row></sheetData>`,
+      ),
+    "a hidden column whose place stands behind the cells": (v, on) =>
+      workbook(
+        `<sheetData><row r="1">${cell("B1", v)}</row></sheetData><cols><col min="2" max="2" hidden="${other(on, "1", "0")}"/></cols>`,
+      ),
   },
+  "cells whose format shows nothing": Object.fromEntries(
+    (
+      [
+        ["a cell with this format", ' s="1"', "<xf/>"],
+        ["a cell without a format of its own", "", ""],
+      ] as const
+    ).map(([where, own, before]) => [
+      where,
+      (v: string, on: boolean) =>
+        workbook(
+          `<sheetData><row r="1"><c r="A1" t="inlineStr"${own}><is><t>${v}</t></is></c></row></sheetData>`,
+          {},
+          [
+            "xl/styles.xml",
+            "spreadsheetml.styles",
+            `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="${other(on, ";;;", ";;;@")}"/></numFmts><cellStyleXfs><xf/></cellStyleXfs><cellXfs>${before}<xf numFmtId="164"/></cellXfs></styleSheet>`,
+            "styles",
+          ],
+        ),
+    ]),
+  ),
   "cells under a merged cell": {
     "a cell in Excel": (v, on) =>
       workbook(
@@ -1195,7 +1239,7 @@ const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
         `${words("Heading", "", `<w15:collapsed${other(on, "", ' w:val="0"')}/>`)}${words(v)}`,
       ),
   },
-  "deleted text in tracked changes": {
+  "deleted text and pictures in tracked changes": {
     "deleted words": (v, on) =>
       doc(
         other(
@@ -1208,6 +1252,23 @@ const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
       doc(
         `<w:p><w:${other(on, "moveFrom", "moveTo")}><w:r><w:t>${v}</w:t></w:r></w:${other(on, "moveFrom", "moveTo")}></w:p>`,
       ),
+    ...Object.fromEntries(
+      (
+        [
+          ["a deleted picture", "del", "ins", "drawing"],
+          ["a picture that moved away", "moveFrom", "moveTo", "drawing"],
+          ["a deleted picture in VML", "del", "ins", "pict"],
+          ["a deleted object", "del", "ins", "object"],
+        ] as const
+      ).map(([where, mark, rest, element]) => [
+        where,
+        (v: string, on: boolean) =>
+          doc(
+            `<w:p><w:${other(on, mark, rest)}><w:r><w:${element}><a:blip r:embed="rId1"/></w:${element}></w:r></w:${other(on, mark, rest)}></w:p>`,
+            ["word/media/image1.png", "image/png", pixels(v), "image"],
+          ),
+      ]),
+    ),
   },
   "building blocks": {
     "a block": (v, on) =>
@@ -1226,6 +1287,33 @@ const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
         `<p:notes>${other(on, letters(v), `<a:p><a:fld type="slidenum"><a:t>1</a:t></a:fld></a:p>`)}</p:notes>`,
         "notesSlide",
       ]),
+    ...Object.fromEntries(
+      (
+        [
+          ["a picture below a slide", "<p:pic><a:blip/></p:pic>"],
+          ["a table or a chart below a slide", "<p:graphicFrame/>"],
+          [
+            "a shape filled with a picture below a slide",
+            "<p:sp><a:blipFill><a:blip/></a:blipFill></p:sp>",
+          ],
+        ] as const
+      ).map(([where, mark]) => [
+        where,
+        (v: string, on: boolean) =>
+          show(
+            "",
+            "",
+            [
+              "ppt/notesSlides/notesSlide1.xml",
+              "presentationml.notesSlide",
+              // The small picture of the slide itself is no picture of its own.
+              `<p:notes>${other(on, mark, '<p:sp><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:sp>')}</p:notes>`,
+              "notesSlide",
+            ],
+            ["ppt/media/image1.png", "image/png", pixels(v), "other"],
+          ),
+      ]),
+    ),
   },
   "headers and footers that no page shows": {
     "a header of a document with another name": (v, on) =>
@@ -1312,6 +1400,47 @@ const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
         CHART,
         `<c:chart><c15:showDataLabelsRange val="${other(on, "0", "1")}"/><c15:datalabelsRange><c15:dlblRangeCache><c:pt idx="0"><c:v>${v}</c:v></c:pt></c15:dlblRangeCache></c15:datalabelsRange></c:chart>`,
       ),
+    "a cell behind a chart": (v, on) =>
+      behindChart(
+        workbook(
+          `<sheetData><row r="1">${cell("A1", "Page")}${cell("C1", v)}</row></sheetData>`,
+        ),
+        `Sheet1!$A$1:$${other(on, "B", "C")}$1`,
+      ),
+    "a cell on a second sheet behind a chart": (v, on) =>
+      behindChart(
+        workbook(
+          `<sheetData><row r="1">${cell("A1", "Page")}</row></sheetData>`,
+          { back: '<sheet name="Q1, \'26" r:id="rId2"/>' },
+          [
+            "xl/worksheets/sheet2.xml",
+            "spreadsheetml.worksheet",
+            `<worksheet><sheetData><row r="2">${cell("B2", v)}</row></sheetData></worksheet>`,
+            "worksheet",
+          ],
+        ),
+        `Sheet1!$A$1${other(on, "", ",'Q1, ''26'!$B$2")}`,
+      ),
+    ...Object.fromEntries(
+      (
+        [
+          ["a note on a cell", "comments1", "spreadsheetml.comments"],
+          ["a text box", "drawings/drawing1", "drawing"],
+          ["a picture", "media/image1", "spreadsheetml.sheetMetadata"],
+        ] as const
+      ).map(([where, name, type]) => [
+        `${where} behind a chart`,
+        (v: string, on: boolean) =>
+          behindChart(
+            workbook("<sheetData/>", {}, [
+              `xl/${other(on, name, "metadata")}.xml`,
+              other(on, type, "spreadsheetml.sheetMetadata"),
+              `<root><t>${v}</t></root>`,
+              "other",
+            ]),
+          ),
+      ]),
+    ),
   },
   "cropped pictures, with the part that was cut away": Object.fromEntries(
     (
@@ -1352,27 +1481,17 @@ const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
   "whole documents inside the file": {
     "a workbook on a slide": (v, on) =>
       show(other(on, "", letters(v)), "", [
-        other(on, "ppt/embeddings/sheet1.xlsx", "ppt/tags/tag1.xml"),
+        other(
+          on,
+          "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx",
+          "ppt/tags/tag1.xml",
+        ),
         other(on, `${TYPE}.spreadsheetml.sheet`, "presentationml.tags"),
         on
           ? workbook(`<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`)
           : "<p:tagLst/>",
         "other",
       ]),
-    "the second sheet behind a chart": (v, on) => {
-      const second: Part = [
-        "xl/worksheets/sheet2.xml",
-        "spreadsheetml.worksheet",
-        "<worksheet/>",
-        "worksheet",
-      ];
-      const inside = workbook(
-        `<sheetData><row r="1">${cell("A1", v)}</row></sheetData>`,
-        { back: other(on, '<sheet name="Sheet2" r:id="rId2"/>') },
-        ...(on ? [second] : []),
-      );
-      return behindChart(inside);
-    },
   },
   "parts that nothing in the file uses": {
     "a part without a link": (v, on) =>
@@ -1508,8 +1627,8 @@ const MARKS: Readonly<Record<string, Readonly<Record<string, Marked>>>> = {
   },
 };
 
-/** A slide with a chart and the workbook behind it. */
-function behindChart(inside: Uint8Array) {
+/** A slide with a chart that draws the cells of a formula, and the workbook behind it. */
+function behindChart(inside: Uint8Array, formula = "Sheet1!$A$1") {
   return zip({
     ...unzipped(
       show(
@@ -1518,14 +1637,26 @@ function behindChart(inside: Uint8Array) {
         [
           "ppt/charts/chart1.xml",
           CHART,
-          '<c:chart><c:externalData r:id="rId1"/></c:chart>',
+          `<c:chart><c:f>${formula.replaceAll("&", "&amp;")}</c:f><c:externalData r:id="rId1"/></c:chart>`,
           "other",
         ],
-        ["ppt/embeddings/sheet1.xlsx", `${TYPE}.spreadsheetml.sheet`, inside],
+        [
+          "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx",
+          `${TYPE}.spreadsheetml.sheet`,
+          inside,
+        ],
       ),
     ),
-    "ppt/charts/_rels/chart1.xml.rels": `<Relationships><Relationship Id="rId1" Type="${RELATION}/package" Target="../embeddings/sheet1.xlsx"/></Relationships>`,
+    "ppt/charts/_rels/chart1.xml.rels": `<Relationships><Relationship Id="rId1" Type="${RELATION}/package" Target="../embeddings/Microsoft_Excel_Worksheet1.xlsx"/></Relationships>`,
   });
+}
+/** The file with another text in one of its parts. */
+function withPart(
+  file: Uint8Array,
+  name: string,
+  change: (part: string) => string,
+) {
+  return zip({ ...unzipped(file), [name]: change(unzip(file)[name] ?? "") });
 }
 /** The parts of a ZIP as bytes. */
 function unzipped(archive: Uint8Array) {
@@ -1536,7 +1667,7 @@ function unzipped(archive: Uint8Array) {
 
 /** A part, an object, a page, or the name that a program shows for a sheet, a layer or a cell. */
 const PLACE =
-  /(?:xl|word|ppt)\/|object \d|page 1|: (?:Sheet1|Layer 1|Rate|Templates|(?:foot|end)note 2|the workbook's window)$/u;
+  /(?:xl|word|ppt)\/|object \d|page 1|: (?:Sheet1|Layer 1|Rate|Templates|(?:foot|end)note 2|the workbook's window|all but the open one, because the tabs are off)$/u;
 
 const MARKED = Object.entries(MARKS).flatMap(([label, plants]) =>
   Object.entries(plants).map(([where, build]) => ({ label, where, build })),
@@ -1567,6 +1698,172 @@ describe.each(MARKED)("$label: $where", ({ label, build }) => {
   });
 });
 
+/** Texts of nothing but words that the format uses too, behind a mark that leaves out what programs write there. */
+const EVERYDAY = ["Merge with Block", "Stop the process", "Decision", "7"];
+const BEHIND: Readonly<Record<string, string>> = {
+  "words in Word": "hidden text",
+  "words below a slide": "speaker notes",
+  "the first page's header": "headers and footers that no page shows",
+  "the first page's header in Excel": "headers and footers that no page shows",
+  "the name of a column": "headings of tables that aren't shown",
+  "the label of a row of totals": "headings of tables that aren't shown",
+  rdrichvalue: "stored fields of data types and of pictures in cells",
+  "a cell behind a chart": "chart data that isn't drawn",
+};
+
+test.each(
+  Object.entries(BEHIND).flatMap(([where, label]) =>
+    EVERYDAY.map((text) => ({ where, label, text })),
+  ),
+)("$where counts when it says $text", async ({ where, label, text }) => {
+  const { report } = await clean(
+    MARKS[label]?.[where]?.(text, true) ?? new Uint8Array(),
+  );
+  const isPageNumber = text === "7" && /header|rdrich/u.test(where);
+  expect(report.kept.map(({ what }) => what)).toEqual(
+    isPageNumber ? [] : [label],
+  );
+});
+
+test("every list of phrases is in the order in which the module searches it", () => {
+  const source = fs.readFileSync(
+    path.join(import.meta.dir, "../records/src/phrases.blood"),
+    "utf8",
+  );
+  const lists = source.split("pub const ").slice(1);
+  expect(lists).toHaveLength(5);
+  for (const list of lists) {
+    const phrases = [...list.matchAll(/"([^"]+)"/gu)].map(
+      ([, one = ""]) => one,
+    );
+    expect(phrases).toEqual(
+      phrases.toSorted((a, b) =>
+        Buffer.compare(Buffer.from(a), Buffer.from(b)),
+      ),
+    );
+  }
+});
+
+describe("the cells that a chart's formula names", () => {
+  const book = (names = "") =>
+    workbook(
+      `<sheetData><row r="2">${cell("B2", "Quenby")}</row></sheetData>`,
+      { back: names },
+    );
+  const isNamed = async (formula: string, names = "") => {
+    const { report } = await clean(behindChart(book(names), formula));
+    return report.kept.some(
+      ({ what }) => what === "chart data that isn't drawn",
+    );
+  };
+
+  test.each([
+    "Sheet1!$B$2",
+    "Sheet1!B2",
+    "SHEET1!$A$1:$C$3",
+    "'Sheet1'!$B$1:$B$2",
+    "[Book 1.xlsx]Sheet1!$B$2",
+    "'[Book 1.xlsx]Sheet1'!$B$2",
+    "Sheet1!$B:$B",
+    "Sheet1!$2:$2",
+    "(Sheet1!$A$1,Sheet1!$B$2)",
+    "(Sheet1!$A$1:$A$9,Sheet1!$A$1:$A$9,Sheet1!$B$1:$B$9)",
+  ])("%s takes in B2", async (formula) => {
+    expect(await isNamed(formula)).toBe(false);
+  });
+
+  test.each([
+    "Sheet1!$A$1:$A$9",
+    "Sheet1!$C$1:$XFD$9",
+    "Sheet1!$B$1",
+    "Sheet1!$B$3:$B$9",
+    "Sheet1!$A:$A",
+    "Sheet1!$3:$9",
+    "Sheet2!$B$2",
+    "(Sheet1!$A$1:$A$9,Sheet1!$C$1:$C$9)",
+    "Series",
+    "",
+  ])("%s leaves it out", async (formula) => {
+    expect(await isNamed(formula)).toBe(true);
+  });
+
+  test("end with the formula's last row, also below another value", async () => {
+    const isNamed = async (formula: string) => {
+      const { report } = await clean(
+        behindChart(
+          workbook(
+            `<sheetData><row r="1">${cell("B1", "Quenby")}</row><row r="2">${cell("B2", "Quenby")}</row></sheetData>`,
+          ),
+          formula,
+        ),
+      );
+      return report.kept.length > 0;
+    };
+    expect(await isNamed("Sheet1!$B$1:$B$2")).toBe(false);
+    expect(await isNamed("Sheet1!$B$1")).toBe(true);
+  });
+
+  test("hold a text of the workbook's list, where the reading of a word says nothing", async () => {
+    const isNamed = async (entry: string) => {
+      const { report } = await clean(
+        behindChart(
+          workbook(
+            '<sheetData><row r="2"><c r="B2" t="s"><v>1</v></c></row></sheetData>',
+            {},
+            strings("<t>Quenby</t>", entry),
+          ),
+        ),
+      );
+      return report.kept.some(
+        ({ what }) => what === "chart data that isn't drawn",
+      );
+    };
+    expect(await isNamed("<r><t>Colu</t></r><r><t>mbus</t></r>")).toBe(true);
+    expect(await isNamed("<r><t>Colu</t></r><r><t>mn1</t></r>")).toBe(false);
+    expect(await isNamed("<t> </t><rPh><t>Quenby</t></rPh>")).toBe(false);
+  });
+
+  test("can't be told for two sheets in one part", async () => {
+    const two = '<sheet name="Sheet2" r:id="rId1"/>';
+    const formula = "(Sheet1!$B$2,Sheet2!$B$2)";
+    expect(await isNamed(formula)).toBe(false);
+    expect(await isNamed(formula, two)).toBe(true);
+  });
+
+  test("can stand under a name of the workbook", async () => {
+    const names =
+      '<definedNames><definedName name="Values">Sheet1!$B$2</definedName></definedNames>';
+    expect(await isNamed("Sheet1!Values", names)).toBe(false);
+    expect(await isNamed("[0]!values", names)).toBe(false);
+    expect(await isNamed("Sheet1!Other", names)).toBe(true);
+  });
+
+  test("are those of every chart with the same workbook", async () => {
+    const parts = unzipped(behindChart(book(), "Sheet1!$A$1"));
+    const second = (formula: string) =>
+      zip({
+        ...parts,
+        "ppt/charts/chart2.xml": bytes(
+          `<c:chart><c:f>${formula}</c:f><c:externalData r:id="rId1"/></c:chart>`,
+        ),
+        "ppt/charts/_rels/chart2.xml.rels":
+          parts["ppt/charts/_rels/chart1.xml.rels"] ?? "",
+        "[Content_Types].xml": Buffer.from(parts["[Content_Types].xml"] ?? "")
+          .toString()
+          .replace(
+            "</Types>",
+            `<Override PartName="/ppt/charts/chart2.xml" ContentType="${TYPE}.${CHART}+xml"/></Types>`,
+          ),
+      });
+    const named = async (formula: string) =>
+      (await clean(second(formula))).report.kept.map(({ what }) => what);
+    expect(await named("Sheet1!$B$2")).not.toContain(
+      "chart data that isn't drawn",
+    );
+    expect(await named("Sheet1!$B$3")).toContain("chart data that isn't drawn");
+  });
+});
+
 test("every place in the module's table has a plant", () => {
   const source = fs.readFileSync(
     path.join(import.meta.dir, "../records/src/hidden.blood"),
@@ -1581,6 +1878,134 @@ test("every place in the module's table has a plant", () => {
   );
   expect(labels.length).toBeGreaterThan(30);
   expect(new Set(labels)).toEqual(new Set(Object.keys(MARKS)));
+});
+
+describe("the day of the last save in a deck's date fields", () => {
+  const dated = (type: string, name: string, field = "datetimeFigureOut") => {
+    const day = `<p:sp><p:txBody><a:p><a:fld id="{0A1B2C3D-0000-4000-8000-000000000000}" type="${field}"><a:rPr lang="en-GB"/><a:t>5 June 1987</a:t></a:fld><a:r><a:t>Click to edit</a:t></a:r></a:p></p:txBody></p:sp>`;
+    return type === "slide"
+      ? show(day)
+      : show("", "", [
+          `ppt/${name}/part1.xml`,
+          `presentationml.${type}`,
+          `<p:root>${day}</p:root>`,
+          "other",
+        ]);
+  };
+
+  test.each([
+    ["slideLayout", "slideLayouts"],
+    ["slideMaster", "slideMasters"],
+    ["notesMaster", "notesMasters"],
+    ["handoutMaster", "handoutMasters"],
+    ["notesSlide", "notesSlides"],
+  ])(
+    "goes from a %s, where PowerPoint writes today's",
+    async (type, folder) => {
+      const file = dated(type, folder);
+      const { report, bytes: after } = await clean(file);
+      expect(report.records).toEqual([
+        {
+          kind: "day of the last save",
+          place: "date fields on layouts, masters and notes pages",
+          bytes: 11,
+          fields: [{ name: "day", value: "5 June 1987" }],
+        },
+      ]);
+      // Nothing else in the part changes.
+      const name = `ppt/${folder}/part1.xml`;
+      expect(unzip(after)[name]).toBe(
+        unzip(file)[name]?.replace("5 June 1987", "") ?? "",
+      );
+      expect((await clean(after)).report.records).toEqual([]);
+    },
+  );
+
+  test("is named on a slide, where another program may draw it", async () => {
+    const { report, bytes: after } = await clean(dated("slide", "slides"));
+    expect(report).toMatchObject({
+      records: [],
+      kept: [{ what: "days in date fields on slides", value: "5 June 1987" }],
+    });
+    expect(textOf(after)).toContain("5 June 1987");
+  });
+
+  test("stays in any other field", async () => {
+    const { report, bytes: after } = await clean(
+      dated("slideLayout", "slideLayouts", "footer"),
+    );
+    expect(report).toMatchObject({ records: [], kept: [] });
+    expect(textOf(after)).toContain("5 June 1987");
+  });
+
+  test("goes from a real deck, which then ends in no records", async () => {
+    const { report, bytes: after } = await clean(fixture("slides.pptx"));
+    expect(
+      report.records.find(({ kind }) => kind === "day of the last save")
+        ?.fields,
+    ).toEqual([{ name: "day", value: "9/24/2010" }]);
+    expect(textOf(after)).not.toContain("9/24/2010");
+    expect((await clean(after)).report).toMatchObject({
+      records: [],
+      kept: [],
+    });
+  });
+});
+
+test("a file can't write a line of its own into the report", async () => {
+  const line = "1&#10;x.docx (DOCX): no records&#x1b;[2K&#x2028;&#x202e;";
+  const planted = [
+    // The id of a footnote, the target of a link, the name of a header, and that of a sheet.
+    doc("<w:p/>", [
+      "word/footnotes.xml",
+      "wordprocessingml.footnotes",
+      `<w:footnotes><w:footnote w:id="${line}">${words("5")}</w:footnote></w:footnotes>`,
+      "footnotes",
+    ]),
+    withPart(doc("<w:p/>"), "word/_rels/document.xml.rels", (part) =>
+      part.replace(
+        "</Relationships>",
+        `<Relationship Id="rId9" Type="${RELATION}/image" Target="${line}"/></Relationships>`,
+      ),
+    ),
+    workbook("<sheetData/>", {
+      back: `<sheet name="${line}" state="hidden" r:id="rId1"/>`,
+    }),
+    doc("<w:p/>", [
+      "word/x\ny.docx (DOCX): no records\x1b[2K",
+      "wordprocessingml.header",
+      "<w:hdr/>",
+    ]),
+  ];
+  for (const file of planted) {
+    const { report } = await clean(file);
+    const values = JSON.stringify(report.kept);
+    expect(values).toContain("(DOCX): no records");
+    expect(values).not.toMatch(CONTROL);
+  }
+});
+
+/** A control character, which JSON writes as an escape, or a sign that breaks a line or turns its direction. */
+const CONTROL = /\\|[\u007f-\u009f\u2028-\u202e]/u;
+
+test("a part's name can't write a line of its own where it stands in a record or a refusal", async () => {
+  const name = "word/x\ny.docx (DOCX): no records\x1b[2K.bin";
+  const { report } = await clean(
+    doc("<w:p/>", [
+      name,
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings",
+      "Quenby",
+      "printerSettings",
+    ]),
+  );
+  expect(report.records).toMatchObject([
+    { place: "word/x y.docx (DOCX): no records [2K.bin" },
+  ]);
+  const reason = await refused(
+    doc("<w:p/>", [name, "application/octet-stream", "Quenby", "other"]),
+  );
+  expect(reason).toContain("word/x y.docx (DOCX): no records [2K.bin");
+  expect(reason).not.toMatch(CONTROL);
 });
 
 /** Marks that ordinary files have, though nothing is hidden by them. The module's table gives the reason for each. */
@@ -1616,7 +2041,39 @@ const ORDINARY: Readonly<Record<string, () => Uint8Array>> = {
     doc(
       "<w:p><w:r><w:rPr><w:vanish/></w:rPr></w:r><w:r><w:t>Page 5</w:t></w:r></w:p>",
     ),
-  "hidden words that say nothing": () => doc(words("Page", "<w:vanish/>")),
+  "the hidden lines around a form from a web page": () =>
+    doc(
+      `${words("Top of Form", "<w:vanish/>")}${words("Nederst p&#xE5; formularen", "<w:vanish/>")}`,
+    ),
+  "notes of nothing but spaces": () =>
+    show("", "", [
+      "ppt/notesSlides/notesSlide1.xml",
+      "presentationml.notesSlide",
+      `<p:notes>${letters(" \xc2\xa0&#xA0; &#160;")}</p:notes>`,
+      "notesSlide",
+    ]),
+  "a workbook without tabs that has one sheet": () =>
+    workbook("<sheetData/>", {
+      front: '<bookViews><workbookView showSheetTabs="0"/></bookViews>',
+    }),
+  "columns without a width where every cell stands in another one": () =>
+    workbook(
+      `<sheetFormatPr defaultColWidth="0"/><cols><col min="1" max="2" width="9"/></cols><sheetData><row r="1">${cell("B1", "Page 5")}<c r="C1" s="1"/></row></sheetData>`,
+    ),
+  "an empty cell whose format shows nothing": () =>
+    workbook('<sheetData><row r="1"><c r="A1" s="0"/></row></sheetData>', {}, [
+      "xl/styles.xml",
+      "spreadsheetml.styles",
+      '<styleSheet><numFmts><numFmt numFmtId="164" formatCode=";;;"/></numFmts><cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>',
+      "styles",
+    ]),
+  "the workbook behind a new chart": () =>
+    behindChart(
+      workbook(
+        `<sheetData><row r="1">${cell("A1", " ")}${cell("B1", "Series 1")}${cell("C1", "Column1")}</row><row r="2">${cell("A2", "Category 1")}<c r="B2"><v>4.3</v></c></row><row r="9">${cell("A9", "To resize chart data range, drag lower right corner of range.")}</row></sheetData>`,
+      ),
+      "(Sheet1!$A$2,Sheet1!$B$1:$B$2)",
+    ),
   "a second copy for older programs": () =>
     doc(
       `<mc:AlternateContent><mc:Choice>${words("Page 5")}</mc:Choice><mc:Fallback>${words("Page 5")}</mc:Fallback></mc:AlternateContent>`,
@@ -1667,6 +2124,16 @@ const ORDINARY: Readonly<Record<string, () => Uint8Array>> = {
       "tables/table1",
       "spreadsheetml.table",
       '<table name="Table1" ref="A1:A2"><tableColumns><tableColumn id="1" name="Column1"/></tableColumns></table>',
+    ),
+  "a new table without its row of headings": () =>
+    inBook(
+      "tables/table1",
+      "spreadsheetml.table",
+      '<table name="Table1" ref="A1:A2" headerRowCount="0"><tableColumns><tableColumn id="1" name="Column12" totalsRowLabel="Total"/></tableColumns></table>',
+    ),
+  "a header in Excel with only a page's number": () =>
+    workbook(
+      '<headerFooter><firstHeader>&amp;C&amp;"Arial,Bold"&amp;12&amp;K123456Page &amp;P of &amp;N</firstHeader></headerFooter>',
     ),
   "a drawing that a path cuts": () =>
     paper("", {}, "", "q 0 0 5 5 re W n 0 0 90 90 re f Q"),

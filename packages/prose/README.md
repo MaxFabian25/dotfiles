@@ -52,9 +52,15 @@ Before a picture or document leaves you, `hidden_records.mjs` shows which hidden
 such as its author, program, place, and C2PA content credentials, and writes a copy without them. It
 reads PNG, JPEG, WebP, PDF, DOCX, PPTX, and XLSX, and leaves a file alone when it can't read all of it.
 What it can't remove without a visible change, such as names on comments, and any text that it doesn't
-know, it names as `stays`. Content that the file itself marks as hidden, unused, or cut away, such as
-a hidden sheet or the rest of a cropped picture, also stays, and the script names its place. It says
-`no records` only when none of these is there.
+know, it names as `stays`.
+
+Where a file marks content as hidden, unused, or cut away, such as a hidden sheet or the rest of a
+cropped picture, the script names the place and leaves the content there. It knows the marks that
+[`records/src/hidden.blood`](records/src/hidden.blood) lists, and says `no records` when it finds none
+of them and nothing else to name. It leaves out text on a deck's layouts, masters, and handouts, the
+part of a picture that a shape or a PDF's clipping path hides, and what a click or a menu shows. The
+program's name stays in a workbook from Excel without a line.
+
 The work happens in one WebAssembly module without imports, so nothing reaches the network. The script
 doesn't judge content that only looks hidden, such as white text or a shape under another one, and it
 can't see a mark in the picture or the words themselves, such as SynthID.

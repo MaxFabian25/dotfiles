@@ -10,11 +10,12 @@ enum Rule { Cut, Person, Always, Unless, Font, Language, Number, Seen }
 /// A part of the file while it's read. `code` is a field's code, which can stand in several pieces. A plain part is a list of
 /// parts, links or properties, and `office` reads what such a list is for.
 /// `links` are the ids of links that an element has to use, sorted, and `is_used` says which of them one does.
-pub struct Part { name: str, kind: str, is_plain: bool, is_own: bool, is_people: bool, code: Vec<u8>, watch: records.hidden.Watch, links: Vec<str>, is_used: Vec<bool> }
+/// `days` are the texts of date fields that go, and `is_date` says that the tag that is read stands in such a field.
+pub struct Part { name: str, kind: str, is_plain: bool, is_own: bool, is_people: bool, code: Vec<u8>, watch: records.hidden.Watch, links: Vec<str>, is_used: Vec<bool>, is_date: bool, days: Vec<str> }
 
 pub fn Part.new(name: str, kind: str, is_plain: bool) -> Part {
     Part {
-        name: name.clone(), kind: kind.clone(), is_plain, code: [], watch: records.hidden.Watch.new(name, kind), links: [], is_used: []
+        name: name.clone(), kind: kind.clone(), is_plain, code: [], watch: records.hidden.Watch.new(name, kind), links: [], is_used: [], is_date: false, days: []
         is_own: name.starts_with("customXml/") && !kind.contains("customxmlproperties")
         is_people: kind.contains("comment") || kind.contains("people") || kind.contains("person") || kind.contains("authors")
     }
@@ -89,7 +90,10 @@ pub fn read(mut look: records.report.Look, mut all: records.hidden.Across, mut p
         while passed < given && cuts[passed].to <= before { passed += 1 }
         let is_gone = passed < given && cuts[passed].from <= before
         // The text of a property stands in the report under the property's name.
-        if !is_gone && open.len() > 0 && !(part.is_plain && open.len() > 1) && end > before { text(mut look, mut all, mut part, open, xml[before..end]) }
+        if !is_gone && open.len() > 0 && !(part.is_plain && open.len() > 1) && end > before {
+            let is_day = part.is_date && one_of(open[open.len() - 1], ["t"])
+            if is_day && is_day_gone(mut look, mut part, xml[before..end]) { cuts.push(records.xml.Cut { from: before, to: end }) } else { text(mut look, mut all, mut part, open, xml[before..end]) }
+        }
         let .Some(tag) = tag else { break }
         let is_folder = one_of(tag.name, ["absPath"])
         // With this and no template of its own, a document takes the styles of the reader's.
@@ -100,6 +104,7 @@ pub fn read(mut look: records.report.Look, mut all: records.hidden.Across, mut p
             if is_folder && choice.is_some() { has_folder = true } else { cuts.push(records.xml.Cut { from: tag.from, to: at }) }
             continue
         }
+        if one_of(tag.name, ["fld"]) { part.is_date = tag.shape == .Open && records.bytes.starts(records.xml.attribute(tag.text, b"type") ?? [], b"datetime") }
         match tag.shape {
             .Open => {
                 if choice.is_none() && one_of(tag.name, ["AlternateContent"]) { choice = .Some((tag.from, open.len())) }
@@ -128,6 +133,22 @@ pub fn read(mut look: records.report.Look, mut all: records.hidden.Across, mut p
     if open.len() > 0 { return .None }
     records.hidden.end(mut look, mut part.watch)
     .Some(move cuts)
+}
+
+/// Looks at the text of a date field, which holds the day of the last save. PowerPoint shows today's instead, and writes it
+/// again when it saves. So the text can go from the parts that no slide shows. Another program may draw it on a slide, where
+/// the report names it.
+fn is_day_gone(mut look: records.report.Look, mut part: Part, raw: [u8]) -> bool {
+    let day = records.xml.plain(raw)
+    if day == "" { return false }
+    if part.kind.contains("presentationml.slide+xml") { look.keep("days in date fields on slides", day) }
+    for kind in ["slidelayout+xml", "slidemaster+xml", "notesmaster+xml", "handoutmaster+xml", "notesslide+xml"] {
+        if part.kind.contains(kind) {
+            part.days.push(move day)
+            return true
+        }
+    }
+    false
 }
 
 /// What stands between two tags beside text: comments, which go, and instructions to programs.

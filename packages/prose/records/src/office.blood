@@ -5,11 +5,12 @@ namespace records.office
 struct Link { source: str, id: str, kind: str, target: str, is_outside: bool }
 
 /// The parts' names in small letters with their types, sorted, and the types for each ending.
-struct Types { parts: Vec<(str, str)>, endings: Vec<(str, str)> }
+pub struct Types { parts: Vec<(str, str)>, endings: Vec<(str, str)> }
 
 /// The links in the order of their sources, the parts that go, and those to which more than a chart leads, both sorted.
-/// `main` is the part with the text, the slides or the sheets.
-struct Links { list: Vec<Link>, dropped: Vec<str>, placed: Vec<str>, main: str }
+/// `behind` are the parts to which charts lead, each with its chart. `main` is the part with the text, the slides or the
+/// sheets.
+pub struct Links { list: Vec<Link>, dropped: Vec<str>, placed: Vec<str>, behind: Vec<(str, str)>, main: str }
 
 /// What a Word page shows of the document's properties, in capitals. A property that a page shows has to stay.
 struct Shown { fields: Vec<str>, bindings: str, is_workbook: bool }
@@ -27,7 +28,6 @@ pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.repor
     let format = main_format(raw_types)?
     let look = records.report.Look.new(format, 0)
     let types = types(raw_types)?
-    for t in types.parts { if t.1.ends_with("sheet+xml") { look.sheets += 1 } }
     let links = links(mut look, archive, data, types)?
     let shown = if format == "DOCX" { shown(archive, data, types)? } else { Shown { fields: [], bindings: "", is_workbook: format == "XLSX" } }
     let all = records.hidden.Across.new()
@@ -35,8 +35,11 @@ pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.repor
         let kind = types.of(e.name)
         if kind.ends_with("styles+xml") || kind.ends_with("settings+xml") { all.learn(e.name, kind, e.unpacked(data)?) }
     }
+    let days: Vec<str> = []
+    let behind: Vec<u64> = []
     let writer = records.zip.Writer.new(data.len())
-    for e in archive.entries {
+    for i in 0..archive.entries.len() {
+        let .Some(e) = archive.entries.get_view(i) else { continue }
         if e.name.ends_with("/") {
             if e.size > 0 { fail .Unsupported { what: "a folder with data, ${e.name}" } }
             continue
@@ -67,26 +70,44 @@ pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.repor
                     if i < part.links.len() && !part.is_used[i] { look.keep(records.hidden.label(.Unused), l.target) }
                 }
                 if cuts.len() == 0 { writer.keep(e, data) } else { writer.add(e, records.xml.without(raw, mut cuts)) }
+                for d in part.days { days.push(d.clone()) }
             }
-            .Picture | .Document => inside(mut look, mut writer, data, e, raw, depth, part is .Document && has(links.placed, lower(e.name)))?,
+            .Picture => {
+                let _ = inside(mut look, mut writer, data, e, raw, depth)?
+            }
+            .Document => {
+                let format = inside(mut look, mut writer, data, e, raw, depth)?
+                if format == "XLSX" && !has(links.placed, lower(e.name)) { behind.push(i) } else { look.keep(records.hidden.label(.Embedded), e.name) }
+            }
             .Font => {
                 look.keep("fonts inside the file, with their makers' own words", e.name)
                 writer.keep(e, data)
             }
             .Unread => fail .Unsupported { what: "the part ${e.name}" },
         }
-        if e.name != "[Content_Types].xml" && !records.known.is_known(e.name) { look.keep("names of parts", e.name) }
+        // Office's own name for a document inside another one, such as `Microsoft_Excel_Worksheet1.xlsx`.
+        if e.name != "[Content_Types].xml" && !records.known.is_known(e.name.replace("/embeddings/Microsoft_", "/embeddings/")) { look.keep("names of parts", e.name) }
     }
-    let named = [(l.id.clone(), l.target.clone()) for l in links.of(links.main)]
-    named.sort()
+    all.formulas.sort()
+    let letters: u64 = 0
+    for i in behind { if archive.entries.get_view(i) is .Some(e) { behind_chart(mut look, data, e, links, all, mut letters)? } }
+    let named = links.targets()
     all.finish(mut look, { id => target_of(named, id) })
+    if days.len() > 0 { date_fields(mut look, move days) }
     archive_data(mut look, archive)
     look.clean = writer.finish()
     look
 }
 
-/// The part to which a link leads, from a sorted list.
-fn target_of(links: Vec<(str, str)>, id: str) -> str {
+/// The parts to which the main one leads, by the ids of the links, sorted.
+pub fn Links.targets(l: Links) -> Vec<(str, str)> {
+    let all = [(one.id.clone(), one.target.clone()) for one in l.of(l.main)]
+    all.sort()
+    all
+}
+
+/// The part to which a link leads, from a sorted list, or what stands under any other name in one.
+pub fn target_of(links: Vec<(str, str)>, id: str) -> str {
     let i = place_in(links.len(), { i => links[i].0 < id })
     if i < links.len() && links[i].0 == id { links[i].1.clone() } else { "" }
 }
@@ -104,7 +125,7 @@ fn markup(mut look: records.report.Look, mut all: records.hidden.Across, mut par
     all
 }
 
-fn entry(a: records.zip.Archive, name: str) -> Option<view records.zip.Entry> {
+pub fn entry(a: records.zip.Archive, name: str) -> Option<view records.zip.Entry> {
     for i in 0..a.entries.len() { if a.entries[i].name == name { return a.entries.get_view(i) } }
     .None
 }
@@ -118,7 +139,7 @@ fn main_format(types: [u8]) -> str fails { records.report.Refusal } {
 }
 
 /// Names of parts compare without regard to capitals.
-fn lower(name: str) -> str { std.text.ascii_lower_str(name) }
+pub fn lower(name: str) -> str { std.text.ascii_lower_str(name) }
 
 /// The place in a sorted list where a name stands or would stand.
 pub fn place_in(count: u64, is_before: (u64) -> bool) -> u64 {
@@ -140,7 +161,7 @@ pub fn position(sorted: Vec<str>, name: str) -> u64 {
 }
 
 /// A search through this list for each part would take longer with the square of their number.
-fn types(raw: [u8]) -> Types fails { records.report.Refusal } {
+pub fn types(raw: [u8]) -> Types fails { records.report.Refusal } {
     let all = Types { parts: [], endings: [] }
     let at: u64 = 0
     while records.xml.next(raw, mut at) is .Some(tag) {
@@ -160,7 +181,7 @@ fn types(raw: [u8]) -> Types fails { records.report.Refusal } {
 }
 
 /// The type of a part: its own, or the one for its ending.
-fn Types.of(t: Types, name: str) -> str {
+pub fn Types.of(t: Types, name: str) -> str {
     let path = lower(name)
     let i = place_in(t.parts.len(), { i => t.parts[i].0 < path })
     if i < t.parts.len() && t.parts[i].0 == path { return t.parts[i].1.clone() }
@@ -200,7 +221,7 @@ fn rewrite(mut look: records.report.Look, mut all: records.hidden.Across, mut w:
 // Links
 
 /// Every link in the package. The part that a link file belongs to is its source.
-fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], types: Types) -> Links fails { records.report.Refusal } {
+pub fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], types: Types) -> Links fails { records.report.Refusal } {
     let list: Vec<Link> = []
     for e in a.entries {
         if !e.name.ends_with(".rels") { continue }
@@ -228,6 +249,7 @@ fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], type
     let used: Vec<str> = []
     let shown: Vec<str> = []
     let placed: Vec<str> = []
+    let behind: Vec<(str, str)> = []
     for l in list {
         if l.is_outside {
             outside(mut look, l)
@@ -236,12 +258,13 @@ fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], type
         let target = lower(l.target)
         if target != "" && !has(names, target) { look.keep("links to parts that are missing", "/${records.bytes.text(l.target)}") }
         used.push(target.clone())
-        if !l.source.contains("charts/") { placed.push(target.clone()) }
+        if l.source.contains("charts/") { behind.push((target.clone(), lower(l.source))) } else { placed.push(target.clone()) }
         if !l.kind.ends_with("/thumbnail") { shown.push(move target) }
     }
     used.sort()
     shown.sort()
     placed.sort()
+    behind.sort()
     let dropped: Vec<str> = []
     for e in a.entries {
         let name = lower(e.name)
@@ -256,7 +279,7 @@ fn links(mut look: records.report.Look, a: records.zip.Archive, data: [u8], type
         if !records.known.is_known(l.id) { look.keep("names of links", records.bytes.text(l.id)) }
         if !records.markup.is_namespace(l.kind) { look.keep("names of links", records.bytes.text(l.kind)) }
     }
-    Links { list: move list, dropped: move dropped, placed: move placed, main: move main }
+    Links { list: move list, dropped: move dropped, placed: move placed, behind: move behind, main: move main }
 }
 
 /// A link that leads out of the file. A reader sees a web address by pointing at it, and any other says where a file
@@ -358,8 +381,8 @@ fn properties(mut look: records.report.Look, mut all: records.hidden.Across, mut
         let value = records.xml.words(c.inner)
         let is_needed = stays(name, shown) || (is_2007 && (name == "Application" || name == "AppVersion"))
         if value != "" && is_needed {
-            // Every workbook names Excel, and a title such as `PowerPoint Presentation` is the program's own.
-            let is_usual = (name == "language" && records.known.is_language(value)) || (name == "Application" && value == "Microsoft Excel") || (name == "title" && records.known.is_known(value))
+            // Every workbook names Excel, and the title `PowerPoint Presentation` is the program's own.
+            let is_usual = (name == "language" && records.known.is_language(value)) || (name == "Application" && value == "Microsoft Excel") || (name == "title" && records.known.is_phrase(value, records.phrases.TITLES))
             if !is_usual { look.keep(name, value) }
         } else {
             cuts.push(records.xml.Cut { from: c.from, to: c.to })
@@ -404,8 +427,8 @@ fn embedded(raw: [u8], depth: u64) -> records.report.Look fails { records.report
     }
 }
 
-/// A picture or a document inside the document, which is looked at like a file of its own.
-fn inside(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], depth: u64, is_placed: bool) fails { records.report.Refusal } {
+/// A picture or a document inside the document, which is looked at like a file of its own. Gives its format.
+fn inside(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], depth: u64) -> str fails { records.report.Refusal } {
     if depth == DEEPEST { fail .Unsupported { what: "documents nested too deeply" } }
     let inner = try { embedded(raw, depth + 1)? } catch {
         records.report.Refusal.Unsupported { what } => fail .Unsupported { what: "$what in the part ${e.name}" },
@@ -415,8 +438,39 @@ fn inside(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], 
         other => fail other,
     }
     look.take(inner, e.name)
-    if is_placed || inner.sheets > 1 { look.keep(records.hidden.label(.Embedded), e.name) }
+    let format = inner.format.clone()
     if inner.records.len() == 0 { w.keep(e, data) } else { w.add(e, inner.clean) }
+    format
+}
+
+/// Names the workbook behind a chart when it holds more than the chart draws. Several charts can share one.
+fn behind_chart(mut look: records.report.Look, data: [u8], e: records.zip.Entry, links: Links, all: records.hidden.Across, mut letters: u64) fails { records.report.Refusal } {
+    let name = lower(e.name)
+    let formulas: Vec<str> = []
+    let i = place_in(links.behind.len(), { i => links.behind[i].0 < name })
+    // A part without a link has a line already.
+    if i == links.behind.len() || links.behind[i].0 != name { return }
+    while i < links.behind.len() && links.behind[i].0 == name && letters < records.charts.MOST_LETTERS {
+        let chart = links.behind[i].1.clone()
+        let k = place_in(all.formulas.len(), { k => all.formulas[k].0 < chart })
+        while k < all.formulas.len() && all.formulas[k].0 == chart && letters < records.charts.MOST_LETTERS {
+            formulas.push(all.formulas[k].1.clone())
+            letters += all.formulas[k].1.len() + 1
+            k += 1
+        }
+        i += 1
+    }
+    if letters >= records.charts.MOST_LETTERS || records.charts.holds_more(e.unpacked(data)?, formulas, mut letters)? { look.keep(records.hidden.label(.Series), e.name) }
+}
+
+/// The days that went from the date fields of a deck. Every layout has one, so the report names all of them together.
+fn date_fields(mut look: records.report.Look, move days: Vec<str>) {
+    let size: u64 = 0
+    for d in days { size += d.len() }
+    let fields: Vec<records.report.Field> = []
+    days.sort()
+    for i in 0..days.len() { if fields.len() < 10 && (i == 0 || days[i] != days[i - 1]) { records.report.add(mut fields, "day", days[i]) } }
+    look.found("day of the last save", "date fields on layouts, masters and notes pages", size, move fields)
 }
 
 /// What the container itself says: when each part was written, and bytes that belong to no part.

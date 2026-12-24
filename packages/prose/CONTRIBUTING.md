@@ -140,9 +140,12 @@ Keep these promises when you add a format or a record:
   reader sees, or its value goes, or the report names the value under `stays`. A value that the module
   doesn't know is named, too. A file that it can't read in full is refused with the reason.
 - Content that the file itself marks as hidden, unused, or cut away stays, and the report names its
-  place and never its words. The table in `records/src/hidden.blood` lists each mark, and the marks
-  that ordinary files have without hiding anything, with the reason. Content that only looks hidden,
-  by its colour, its size, its position, or something on top of it, isn't judged.
+  place and never its words. It knows the marks that the table in `records/src/hidden.blood` lists.
+  Below the table stand the marks that it leaves out, with the reason. Behind a mark, any text counts
+  apart from the phrases in `records/src/phrases.blood`, which programs write there by themselves.
+  Content that only looks hidden, by its colour, its size, its position, or something on top of it,
+  isn't judged. When you add a mark, check that the README, the help, and step 4 of the reader skill
+  still say what the report leaves out.
 - `tests/hidden-records-planted.test.ts` plants a name, a path, and a day in every place for free
   text, reads the cleaned file without the module, and fails when one is still there and the report is
   silent. It also plants a text behind every mark of hidden content, and fails when the report leaves

@@ -421,6 +421,44 @@ test("what Office itself writes into a new workbook and a new deck isn't named",
   ]);
 });
 
+describe("a title", () => {
+  const kept = async (title: string) => {
+    const { report } = await clean(
+      workbook(
+        {
+          "xl/worksheets/sheet1.xml": "<worksheet/>",
+          "docProps/core.xml": core(`<dc:title>${title}</dc:title>`),
+        },
+        [relation("rId1", "worksheet", "worksheets/sheet1.xml")],
+        SHEET,
+        CORE,
+      ),
+    );
+    return report.kept.flatMap(({ what, value }) =>
+      what === "title" ? [value] : [],
+    );
+  };
+
+  test.each([
+    "PowerPoint Presentation",
+    "PowerPoint-pr&#xE6;sentation",
+    "Slide 1",
+    "Dias nummer 12",
+  ])("that PowerPoint gave isn't named: %s", async (title) => {
+    expect(await kept(title)).toEqual([]);
+  });
+
+  test.each([
+    "Decision Process",
+    "PowerPoint",
+    "PowerPoint Presentation Merge",
+    "Slide",
+    "2027",
+  ])("that a person could have given is named: %s", async (title) => {
+    expect(await kept(title)).toEqual([title]);
+  });
+});
+
 test("a language without a name of its own isn't named", async () => {
   const kept = async (language: string) =>
     (

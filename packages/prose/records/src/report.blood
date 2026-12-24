@@ -15,8 +15,7 @@ pub struct Kept { what: str, value: str }
 /// Every different value of one kind of thing that stays. `shown` is how many of them the report writes out.
 struct Group { what: str, values: Vec<str>, is_more: bool, shown: u64 }
 
-/// `sheets` counts those of a workbook.
-pub struct Look { format: str, records: Vec<Record>, groups: Vec<Group>, days: Vec<str>, clean: std.bytes.Bytes, sheets: u64 }
+pub struct Look { format: str, records: Vec<Record>, groups: Vec<Group>, days: Vec<str>, clean: std.bytes.Bytes }
 
 /// Why a file is left alone.
 pub enum Refusal {
@@ -41,7 +40,10 @@ pub fn Refusal.code(r: Refusal) -> str {
     }
 }
 
-pub fn Refusal.message(r: Refusal) -> str {
+/// A part's name can stand in it, so it gets as clean as a value.
+pub fn Refusal.message(r: Refusal) -> str { records.bytes.line(r.words()) }
+
+fn Refusal.words(r: Refusal) -> str {
     match r {
         .Unknown => "The file is no PNG, JPEG, WebP, PDF, DOCX, PPTX or XLSX.",
         .Truncated { what } => "The file ends too early: $what.",
@@ -54,21 +56,22 @@ pub fn Refusal.message(r: Refusal) -> str {
 }
 
 pub fn Look.new(format: str, size: u64) -> Look {
-    Look { format: format.clone(), records: [], groups: [], days: [], clean: std.bytes.Bytes.with_capacity(size), sheets: 0 }
+    Look { format: format.clone(), records: [], groups: [], days: [], clean: std.bytes.Bytes.with_capacity(size) }
 }
 
 pub fn Look.found(mut look: Look, kind: str, place: str, bytes: u64, move fields: Vec<Field>) {
-    look.records.push(Record { kind: kind.clone(), place: place.clone(), bytes, fields: move fields })
+    let clean = [Field { name: records.bytes.line(f.name), value: records.bytes.line(f.value) } for f in fields]
+    look.records.push(Record { kind: kind.clone(), place: records.bytes.line(place), bytes, fields: move clean })
 }
 
 /// No file needs a longer list, and a hostile one would make each new value slower to compare.
 const MOST: u64 = 500
 
 /// Something that stays, of which the report shows the first few values.
-pub fn Look.keep(mut look: Look, what: str, value: str) { look.group(what, value, 10) }
+pub fn Look.keep(mut look: Look, what: str, value: str) { look.group(records.bytes.line(what), records.bytes.line(value), 10) }
 
 /// People, whom the report names one by one.
-pub fn Look.name(mut look: Look, what: str, who: str) { look.group(what, who, MOST) }
+pub fn Look.name(mut look: Look, what: str, who: str) { look.group(records.bytes.line(what), records.bytes.line(who), MOST) }
 
 fn Look.group(mut look: Look, what: str, value: str, shown: u64) {
     for i in 0..look.groups.len() {

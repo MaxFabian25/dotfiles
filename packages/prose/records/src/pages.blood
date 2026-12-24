@@ -13,12 +13,13 @@ struct Use { resources: records.syntax.Value, stream: u64 }
 /// `work` counts the items of all lists.
 struct Walk { uses: Vec<Use>, is_placed: Vec<bool>, work: u64 }
 
-/// Pages can share a list, and no real file shares so much. A file that is built to do so would take hours.
+/// Pages, fonts and rules for layers can share a list, and no real file shares so much. A file that is built to do so would
+/// take hours.
 const MOST_WORK: u64 = 5_000_000
 
 fn Walk.spend(mut w: Walk, items: u64) fails { records.report.Refusal } {
     w.work += items
-    if w.work > MOST_WORK { fail .Unsupported { what: "pages that share very long lists" } }
+    if w.work > MOST_WORK { fail .Unsupported { what: "objects that share very long lists" } }
 }
 
 /// A page or a group of pages, and what it takes over.
@@ -27,11 +28,11 @@ struct Node { number: u64, media: Option<records.syntax.Value>, crop: Option<rec
 
 pub fn look(mut f: records.index.File, mut look: records.report.Look, root: u64, is_live: Vec<bool>, mut drawn: Vec<Drawn>) fails { records.report.Refusal } {
     let .Some(document) = f.object(root)? else { return }
-    if entry(mut f, document.body, b"OCProperties")? is .Some(optional) { layers(mut f, mut look, optional)? }
     if entry(mut f, document.body, b"Names")? is .Some(names) {
         for name in ["Templates", "AlternatePresentations"] { if has(f, names, std.bytes.of_str(name)) { look.keep(records.hidden.label(.Pages), name) } }
     }
     let walk = Walk { uses: [], is_placed: std.Vec.filled<bool>(f.slots.len(), false), work: 0 }
+    if entry(mut f, document.body, b"OCProperties")? is .Some(optional) { layers(mut f, mut look, optional, mut walk)? }
     pages(mut f, mut look, document.body, mut walk)?
     for i in 0..f.slots.len() {
         if !is_live[i] { continue }
@@ -41,7 +42,10 @@ pub fn look(mut f: records.index.File, mut look: records.report.Look, root: u64,
         if entry(mut f, o.body, b"Resources")? is .Some(r) && !has(f, o.body, b"Annots") {
             if o.is_stream { walk.uses.push(Use { resources: r, stream: o.number }) }
             // The letters of a font can be small drawings.
-            if entry(mut f, o.body, b"CharProcs")? is .Some(letters) { for p in records.syntax.pairs(f.all.view_of(), letters) { if records.syntax.target(f.all.view_of(), p.value) is .Some(n) { walk.uses.push(Use { resources: r, stream: n }) } } }
+            if entry(mut f, o.body, b"CharProcs")? is .Some(letters) { for p in records.syntax.pairs(f.all.view_of(), letters) {
+                walk.spend(1)?
+                if records.syntax.target(f.all.view_of(), p.value) is .Some(n) { walk.uses.push(Use { resources: r, stream: n }) }
+            } }
         }
         let has_kids = has(f, o.body, b"Kids")
         let is_field = is(mut f, o.body, b"Subtype", b"Widget")? || (has(f, o.body, b"FT") && !has_kids)
@@ -186,7 +190,7 @@ fn is_cut(media: Vec<i64>, crop: Vec<i64>) -> bool {
 
 // Layers
 
-fn layers(mut f: records.index.File, mut look: records.report.Look, all: records.syntax.Value) fails { records.report.Refusal } {
+fn layers(mut f: records.index.File, mut look: records.report.Look, all: records.syntax.Value, mut walk: Walk) fails { records.report.Refusal } {
     let .Some(standard) = entry(mut f, all, b"D")? else { return }
     let off = if is(mut f, standard, b"BaseState", b"OFF")? { members(mut f, all, b"OCGs")? } else { [] }
     let on = members(mut f, standard, b"ON")?
@@ -200,7 +204,9 @@ fn layers(mut f: records.index.File, mut look: records.report.Look, all: records
         for item in records.syntax.items(f.all.view_of(), rules) {
             let rule = resolved(mut f, item)?
             if !is(mut f, rule, b"Event", b"View")? { continue }
-            for n in members(mut f, rule, b"OCGs")? {
+            let list = members(mut f, rule, b"OCGs")?
+            walk.spend(list.len())?
+            for n in list {
                 let .Some(slot) = f.slot(n) else { continue }
                 if is_used[slot] { continue }
                 is_used[slot] = true

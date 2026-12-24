@@ -19,15 +19,18 @@ Shows which hidden records a PNG, JPEG, WebP, PDF, DOCX, PPTX or XLSX carries: w
 
 A line with "stays" names something that is still in the file:
   - what the file needs, such as the names on comments, and what this tool doesn't know
-  - content that the file itself marks as hidden, unused or cut away, such as a hidden sheet or the rest of a cropped
-    picture. The line gives its place and not its words, and --remove leaves it there.
+  - content behind a mark that this tool knows for hidden, unused or cut away, such as a hidden sheet or the rest of a
+    cropped picture. The line gives its place and not its words, and --remove leaves it there.
 "no records" is printed only when there is no such line either.
 
-Four things are never shown:
+Six things are never shown:
   - content that only looks hidden, by its colour, its size, its position or something on top of it
+  - text on layouts, masters and handouts, and what a click or a menu shows, such as a closed note
+  - the part of a picture that a shape or a PDF's clipping path hides. A browser that prints a page to PDF keeps it.
   - a mark in the picture or the words themselves, such as SynthID
   - what the maker of a font wrote into the font
-  - a value that is only a number, an id or a word that the format itself uses, such as "Page"
+  - a value other than a title that is only a number, an id or a word that the format itself uses, such as "Page", and
+    the program's name in a workbook from Excel
 
 Exit status: 0 nothing found, or nothing left after --remove. 1 records found, or something stays, also after --remove,
 so that a command behind && doesn't run. 2 wrong call. 3 a file was left alone, with the reason.`;

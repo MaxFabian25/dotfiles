@@ -30,10 +30,12 @@ description: Draft, edit, or review English or Danish prose, such as reports, ac
    AI-made pictures. A line with `stays` names what is still in the file: something personal or
    unknown, such as a name on a comment or a folder path, or the place of content that the file
    itself marks as hidden, unused, or cut away, such as a hidden sheet or the rest of a cropped
-   picture. Content that only looks hidden, such as white text or a shape under another one, isn't
-   judged. `--remove` ends with status 1 when something stays, so a command chained with `&&` doesn't
-   run. The step is done when the outgoing file shows `no records`, or when the user knows each
-   record and each `stays` line that it carries, and why the script left a file alone.
+   picture. The script doesn't judge content that only looks hidden, such as white text or a shape
+   under another one. It also doesn't name text on a deck's layouts and masters, or the rest of a
+   picture that a PDF only clips, as a browser's PDF does. `--remove` ends with status 1 when
+   something stays, so a command chained with `&&` doesn't run. The step is done when the outgoing
+   file shows `no records`, or when the user knows each record and each `stays` line that it carries,
+   and why the script left a file alone.
 5. **Hand over.** Complete the task under [Hand over](#hand-over).
 
 ## Routes
