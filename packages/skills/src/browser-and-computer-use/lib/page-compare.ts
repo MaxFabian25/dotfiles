@@ -47,13 +47,23 @@ const idKind = (name: string): "none" | "written" | "generated" => {
   return WRITTEN_ID.test(stableName(id)) ? "written" : "generated";
 };
 
-// What two problems have to share to be paired, strongest first.
-const STAGES: ReadonlyArray<(finding: Finding) => string | undefined> = [
+// What two problems have to share to be paired, strongest first. `onBoth` holds the keys that are still open on both
+// pages. An id alone doesn't pair those, since some generated ids look like a word, such as menurb from Fluent UI.
+const STAGES: ReadonlyArray<
+  (finding: Finding, onBoth: ReadonlySet<string>) => string | undefined
+> = [
   ({ key, name, detail }) => JSON.stringify([key, name, detail]),
   ({ key, name }) =>
     idKind(name) === "generated" ? undefined : JSON.stringify([key, name]),
-  ({ kind, name }) =>
-    idKind(name) === "written" ? JSON.stringify([kind, name]) : undefined,
+  // A counter, whose new number another counter may have had before.
+  ({ key, name }) =>
+    idKind(name) === "written"
+      ? JSON.stringify([key.replace(/\d(?:[\d.,]*\d)?/g, "0"), name])
+      : undefined,
+  ({ key, kind, name }, onBoth) =>
+    idKind(name) === "written" && !onBoth.has(key)
+      ? JSON.stringify([kind, name])
+      : undefined,
   ({ key }) => key,
 ];
 
@@ -103,8 +113,15 @@ const pairFindings = (
   ];
   for (const stage of STAGES) {
     const paired = new Set<Candidate>();
+    const openKeys = (before: boolean) =>
+      new Set(
+        open.flatMap((side) =>
+          side.before === before ? [side.finding.key] : [],
+        ),
+      );
+    const onBoth = openKeys(true).intersection(openKeys(false));
     for (const [shared, group] of Map.groupBy(open, ({ finding }) =>
-      stage(finding),
+      stage(finding, onBoth),
     )) {
       if (shared === undefined) {
         continue;

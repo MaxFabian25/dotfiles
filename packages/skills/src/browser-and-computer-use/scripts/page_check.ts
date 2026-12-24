@@ -39,11 +39,16 @@ agent-browser failed, or that the page did not load or answered with an error su
 With --baseline it first measures the page as it was before a change, and marks each problem as new, worse or old.
 Exit status 1 then means a new or worse problem. It pairs each problem with at most one of the baseline's, of the same
 kind and at the same width, and calls one without a partner new. The pairs that share the tag, the first 40 characters
-of text, and the id or classes go first, then those that share a written id, then those that share the tag and text
-alone. An element without text is known by its label, its placeholder, or its id or classes instead, where any two
-parts that hold a digit count as equal, so #chart1 and #map2 can pair, and so do the ids of React's useId.
-An id counts as written when it is made of words of 3 letters or more, such as #row-edit. Any other, such as #item-3
-or #radix-_r_c_, may be generated and pass from one element to another, so it never decides on its own.
+of text, and the id or classes go first, then those that share a written id and a text that differs only in its
+numbers, then those that share a written id alone, then those that share the tag and text alone. A written id alone
+pairs two different texts only when neither is still without a partner on the other page. When two elements trade
+texts that differ in more than numbers, each is therefore compared with the one that had its text before.
+An element without text is known by its label, its placeholder, or its id or classes instead, where any two parts that
+hold a digit count as equal, so #chart1 and #map2 can pair, and so do the ids of React's useId.
+An id counts as written when it is made of words of 3 letters or more, such as #row-edit. The exception is an r with
+one or two letters up to v, such as run, ref or red, because React's numbers look the same. An id with such a word, or
+any other, such as #item-3 or #radix-_r_c_, may be generated and pass from one element to another, so it never decides
+on its own.
 When the two sides of a pair differ or an id may be generated, the line ends with a note on the baseline's version:
 look there whether it is the same element. Worse means a text more than 0.1 px smaller, a page that scrolls more than
 1 px further sideways, or an element that reaches further to the right than before by more than a tenth of the

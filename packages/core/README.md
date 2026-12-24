@@ -52,6 +52,9 @@ These are the known cases in which a session loses its folder:
   hold an earlier commit of the same version. If it is missing, Claude Code copies it from the marketplace again. A
   plugin without an overlay moves to its installed release instead. A plugin of `codex-aligned` comes back whole,
   because its overlay is part of the build that the marketplace names.
+- **On Codex, the newest folder goes away for a while and comes back under the same name,** such as an edited one that a
+  failed sync moved to the backup and someone put back. A session that began on the older folder in between isn't
+  recorded, so a later sync can remove that folder.
 - **On Windows, the session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to
   its backup.
 - **Someone edited the folder that Codex loads.** An apply moves that folder to its backup, as
@@ -131,7 +134,8 @@ its receipt and Codex name the same folder and that folder is whole, so an updat
 without a record is one from before these records, or from a killed update. The sync records the processes that began before
 the next folder took over, by the time in that folder's name plus ten minutes for the copying. A start in the future
 counts as before. On WSL it records every process, because the clock there can jump when the PC wakes. It also records
-every process again when a record can't be read.
+every process again when a record can't be read. When the folder that took over has gone, Codex can have loaded the one
+before it again, so the sync records that one's processes anew.
 
 A folder whose content isn't what the receipt recorded stays, and the sync names it once. It goes after the edit is
 undone. An edit made through a link goes into the copy and is deleted with it, without a backup. When the processes can't

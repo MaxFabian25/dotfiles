@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 import { withTempDir } from "@dotfiles/platform/testing";
+import { Schema } from "effect";
 import { commit, ENV, gitIn, repository } from "./pull-fixtures.ts";
 
 const script = join(import.meta.dir, "../../../scripts/test-scope.ts");
@@ -209,14 +210,23 @@ test("a tracked link or a submodule requires the full suite", () => {
   });
 });
 
-test.each([
-  "packages/platform/testing/default-timeout.ts",
-  "packages/platform/testing/isolated-run.ts",
-])("%s, which every test file preloads, keeps every suite", (preload) => {
-  withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(root, preload);
-    expect(scope(repo, base, head).output).toBe("");
-  });
+test("what every test file preloads keeps every suite", () => {
+  const bunfig: unknown = Bun.TOML.parse(
+    readFileSync(join(import.meta.dir, "../../../bunfig.toml"), "utf8"),
+  );
+  // oxlint-disable-next-line anti-slop/require-excess-property-error -- bunfig.toml holds other settings that this test doesn't read
+  const { preload } = Schema.decodeUnknownSync(
+    Schema.Struct({
+      test: Schema.Struct({ preload: Schema.NonEmptyArray(Schema.String) }),
+    }),
+    { onExcessProperty: "ignore" },
+  )(bunfig).test;
+  for (const file of preload) {
+    withTempDir("scope-", (root) => {
+      const { repo, base, head } = merge(root, normalize(file));
+      expect([file, scope(repo, base, head).output]).toEqual([file, ""]);
+    });
+  }
 });
 
 test("unknown paths and unreadable comparisons keep every suite", () => {

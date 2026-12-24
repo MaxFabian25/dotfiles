@@ -370,8 +370,8 @@ When another copy comes first on purpose, turn mise's copy off on that device. P
 disable_tools = ["docker-compose"]
 ```
 
-Each `mise install` makes the selected Rust rustup's default. To keep a default of your own, name the version in the
-same file as plain text. mise then leaves the default alone, and you move this version yourself:
+Each `mise install` without a tool name makes the selected Rust rustup's default. To keep a default of your own, name
+the version in the same file as plain text. mise then leaves the default alone, and you move this version yourself:
 
 ```toml
 [tools]
@@ -477,7 +477,8 @@ bun run test
 ```
 
 To run one test file, start Bun in the repository root or in a package's folder, for example
-`bun test packages/core/tests/test-scope.test.ts`. On Windows, use `bun run test:paths FILE`. Each test gets 60 seconds.
+`bun test packages/core/tests/test-scope.test.ts`. On Windows, use `bun run test:paths FILE`. Each test gets 60 seconds,
+unless it sets its own limit.
 
 Tests run with an empty home folder and without your session's variables, so they can't change your files or see your
 keys. `packages/platform/testing/isolated-run.ts` starts the run that way, lists the variables that stay, and removes the
