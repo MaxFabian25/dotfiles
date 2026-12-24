@@ -1,5 +1,6 @@
 // Python's ways of writing values as text, so that the ported scripts print the lines their Python versions did.
 import { Option, Predicate } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { decodeJson } from "../../lib/json.ts";
 
 // json.loads that gives none for text it cannot read, and with loose for json.loads(text, strict=False).
@@ -173,7 +174,7 @@ export const pyJsonDumps = (value: unknown): string => {
           : "-Infinity";
   }
   if (Predicate.isString(value)) {
-    return JSON.stringify(value).replace(
+    return jsonText(value).replace(
       /[\u007f-\uffff]/g,
       (char) =>
         `\\u${(char.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`,

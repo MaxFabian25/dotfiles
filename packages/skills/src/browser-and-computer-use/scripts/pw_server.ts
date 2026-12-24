@@ -5,6 +5,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Clock, Duration, Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import { decodeJson } from "../../lib/json.ts";
 
@@ -929,7 +930,7 @@ export const main = (
           },
           host,
         );
-        yield* stdio.out(`${JSON.stringify(resolved)}\n`);
+        yield* stdio.out(`${jsonText(resolved)}\n`);
         return 0;
       }
 
@@ -950,7 +951,7 @@ export const main = (
           host,
         );
         yield* stdio.out(
-          `${JSON.stringify({
+          `${jsonText({
             runId: launched.runId,
             containerName: launched.containerName,
             port: launched.port,
@@ -968,7 +969,7 @@ export const main = (
           return yield* fail("stop takes exactly one CONTAINER name");
         }
         yield* host.containerRuntime.stopContainer(containerName);
-        yield* stdio.out(`${JSON.stringify({ stopped: containerName })}\n`);
+        yield* stdio.out(`${jsonText({ stopped: containerName })}\n`);
         return 0;
       }
 

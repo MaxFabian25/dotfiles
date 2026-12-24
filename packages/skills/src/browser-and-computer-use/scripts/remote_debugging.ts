@@ -2,6 +2,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { CdpClient } from "@dotfiles/platform";
 import { Duration, Effect, Layer, Option } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import { failStart, Processes } from "../../lib/processes.ts";
 import {
@@ -166,7 +167,7 @@ export const main = (
     }
     const seen = yield* look(profile);
     yield* stdio.out(
-      `${JSON.stringify({
+      `${jsonText({
         saved:
           seen.stored === undefined ? "unknown" : seen.stored ? "on" : "off",
         chrome: seen.running ? "running" : "closed",

@@ -29,7 +29,10 @@ export type PlainJson<A> =
     : // A type for all JSON contains itself, so looking at each part never ends.
       [AnyJson] extends [A]
       ? [A] extends [ReadonlyJson]
-        ? A
+        ? // A list of bigints fits when its lists or records hold `any`.
+          [bigint[]] extends [A]
+          ? never
+          : A
         : never
       : A extends string | number | boolean | null
         ? A

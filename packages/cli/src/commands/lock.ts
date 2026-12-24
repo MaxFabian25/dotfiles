@@ -17,6 +17,7 @@ import {
 import type { Visibility } from "@dotfiles/core";
 import { AtomicFs } from "@dotfiles/platform";
 import { Cause, Console, Effect } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { parseStandardOptions } from "../options.ts";
 import type { OptionSpec } from "../options.ts";
 import { BaseRuntimeLayer, resolvePublicOnlyFlag } from "../runtime.ts";
@@ -126,7 +127,7 @@ export const runLock = Effect.fn("runLock")(function* (
       )).filter((item) => selected.size === 0 || selected.has(item.name));
       if (json) {
         const stale = findings.filter((f) => f.stale).map((f) => f.name);
-        yield* Console.log(JSON.stringify({ stale }));
+        yield* Console.log(jsonText({ stale }));
       }
       if (findings.length > 0) {
         for (const finding of findings) {
