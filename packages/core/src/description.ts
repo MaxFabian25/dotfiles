@@ -406,6 +406,8 @@ export interface Setup {
   readonly expectedUnmanaged: Readonly<
     Partial<Record<DeviceList, ReadonlyArray<FactKey>>>
   >;
+  /** Plugins and marketplaces that a sync uninstalls wherever it finds them. */
+  readonly retired?: ReadonlyArray<FactKey> | undefined;
   readonly runtime: RuntimePin | null;
   readonly accountHomes: Readonly<
     Partial<Record<DeviceList, ReadonlyArray<string>>>

@@ -911,6 +911,32 @@ function parseDevice(
   return { expected, accountHomes };
 }
 
+/** retired.toml: per app, the plugins and marketplaces that a sync takes off every device. */
+function parseRetired(
+  filePath: string,
+  data: Record<string, unknown>,
+  errors: Array<string>,
+): ReadonlyArray<FactKey> {
+  const table = new TableReader(filePath, data, errors);
+  table.getString("note", false, null);
+  const retired: Array<FactKey> = [];
+  for (const host of ALL_HOSTS) {
+    const surfaces = table.sub(host);
+    if (surfaces === undefined) continue;
+    for (const surface of ["plugin", "marketplace"] as const) {
+      for (const subject of surfaces.getStrings(surface)) {
+        if (surface === "plugin" && !/^[^@]+@[^@]+$/u.test(subject)) {
+          surfaces.error(surface, `expected NAME@MARKETPLACE, not ${subject}`);
+        }
+        retired.push({ host, surface, subject });
+      }
+    }
+    surfaces.done();
+  }
+  table.done();
+  return retired;
+}
+
 function parseLockFile(
   filePath: string,
   data: Record<string, unknown>,
@@ -979,6 +1005,7 @@ interface ParsedRoot {
   readonly expectedUnmanaged: Partial<
     Record<DeviceList, ReadonlyArray<FactKey>>
   >;
+  retired: ReadonlyArray<FactKey>;
   runtime: RuntimePin | null;
   readonly accountHomes: Partial<Record<DeviceList, ReadonlyArray<string>>>;
   readonly profiles: Record<string, ParsedProfileEntry>;
@@ -996,6 +1023,7 @@ function emptyRoot(): ParsedRoot {
     lock: {},
     lockPath: null,
     expectedUnmanaged: {},
+    retired: [],
     runtime: null,
     accountHomes: {},
     profiles: {},
@@ -1200,6 +1228,16 @@ function readRoot(
     }
   }
 
+  for (const filePath of sortedTomlFiles(rootDir)) {
+    if (path.basename(filePath) !== "retired.toml") {
+      continue;
+    }
+    const data = readTomlFile(filePath, errors);
+    if (data !== undefined) {
+      found.retired = parseRetired(filePath, data, errors);
+    }
+  }
+
   const rulesPath = path.join(rootDir, "rules", "AGENTS.md");
   if (fs.existsSync(rulesPath) && fs.statSync(rulesPath).isFile()) {
     const buf = fs.readFileSync(rulesPath);
@@ -1245,6 +1283,7 @@ function mergeRoots(
       ...pub.expectedUnmanaged,
       ...priv.expectedUnmanaged,
     },
+    retired: [...pub.retired, ...priv.retired],
     runtime: pub.runtime,
     accountHomes: priv.accountHomes,
     profiles,

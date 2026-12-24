@@ -100,6 +100,36 @@ export function planSummary(plan: Plan): string {
   return `Managed changes: ${String(plan.changes.length)}; blocking issues: ${String(plan.blocked.length)}; unmanaged differences left untouched: ${String(plan.unmanaged.length)}${expected}${unread}.`;
 }
 
+/** The retired plugins and marketplaces that a device still has, each with the skill switches that go with it. */
+function retiredDifferences(
+  retired: ReadonlyArray<FactKey>,
+  observations: Readonly<Partial<Record<Host, Observation>>>,
+): ReadonlyArray<Difference> {
+  const ids = new Set(retired.map(factKeyId));
+  return Object.values(observations).flatMap((observation) =>
+    [...observation.facts.values()]
+      .filter(
+        ({ key, follows }) =>
+          !isLeftAlone(observation, key) &&
+          (ids.has(factKeyId(key)) ||
+            (key.surface === "skill" &&
+              follows !== null &&
+              ids.has(factKeyId(follows)))),
+      )
+      .map(({ key, value }): Difference => ({
+        kind: "extra",
+        key,
+        expected: null,
+        observed: value,
+        entry: null,
+        follows: null,
+        host: null,
+        detail: "retired",
+        cause: null,
+      })),
+  );
+}
+
 // The surfaces whose drift rows the accepted installations replace.
 const OWNED_SURFACES: ReadonlySet<Surface> = new Set<Surface>([
   "tree",
@@ -220,9 +250,18 @@ export const planSync = Effect.fn("planSync")(function* (
   const retained = diff.differences.filter(
     (d) => d.key === null || !managed.has(factKeyId(d.key)),
   );
-  const all = [...retained, ...owned];
+  const retired = retiredDifferences(setup.retired ?? [], observations);
+  const retiredIds = new Set(
+    retired.flatMap(({ key }) => (key === null ? [] : [factKeyId(key)])),
+  );
+  const all = [
+    ...[...retained, ...owned].filter(
+      (d) => d.key === null || !retiredIds.has(factKeyId(d.key)),
+    ),
+    ...retired,
+  ];
   const unmanagedAll = all.filter(
-    (d) => d.kind === "extra" && d.entry === null,
+    (d) => d.kind === "extra" && d.entry === null && !retired.includes(d),
   );
   const expectedUnmanagedMap = new Map<string, FactKey>();
   for (const key of [

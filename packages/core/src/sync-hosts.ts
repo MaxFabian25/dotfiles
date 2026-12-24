@@ -441,6 +441,36 @@ class HostSteps {
     return isPlainRecord(table) && identity in table;
   }
 
+  /** Uninstalls what the description retired. A marketplace goes after its plugins. */
+  protected retire(): void {
+    const gone = (surface: "plugin" | "marketplace") =>
+      this.current.changes.flatMap(({ kind, key, entry }) =>
+        kind === "extra" && entry === null && key?.surface === surface
+          ? [key]
+          : [],
+      );
+    for (const { host, subject } of gone("plugin")) {
+      if (host === "codex") {
+        this.command(host, "plugin", "remove", subject, "--json");
+      } else {
+        // Its data folder can hold what a user made with it.
+        this.command(
+          host,
+          "plugin",
+          "uninstall",
+          subject,
+          "--scope",
+          "user",
+          "--keep-data",
+          "--json",
+        );
+      }
+    }
+    for (const { host, subject } of gone("marketplace")) {
+      this.command(host, "plugin", "marketplace", "remove", subject, "--json");
+    }
+  }
+
   protected plugins(): void {
     const wanted = new Map<string, FactValue | null>();
     for (const difference of this.current.changes) {
@@ -655,6 +685,7 @@ export class HostRehearsal extends HostSteps {
   }
 
   run(): void {
+    this.retire();
     this.plugins();
     this.skills();
     this.hooks();
@@ -759,6 +790,10 @@ export class HostApply extends HostSteps {
       yield* step(() => {
         this.writes.preflight(prepared);
         preflightMirrors(this.current.profileMirrors);
+      });
+      // While the catalogs still list the retired plugins, because each app looks a plugin up there.
+      yield* step(() => {
+        this.retire();
       });
       yield* this.marketplaces();
       yield* this.runtime();

@@ -30,6 +30,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
 | `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities and harnesses |
 | `setup/codex-runtime.toml` | The pin for [Codex's workspace runtime](#pin-codexs-workspace-runtime-on-linux) |
+| `setup/retired.toml` | Optional, in the public or the private setup: per app, the plugins (`NAME@MARKETPLACE`) and marketplaces that every sync uninstalls. A sync leaves any other plugin that the setup does not name as it is |
 | [`packages/prose/`](packages/prose/README.md) | The Prose plugin (`prose`, `charts`, `decks`) and its release checks |
 | [`packages/visual/`](packages/visual/README.md) | The Visual plugin (`show-me`, `visual-pr`) and its tests |
 | `skills/` | Owned portable skills |

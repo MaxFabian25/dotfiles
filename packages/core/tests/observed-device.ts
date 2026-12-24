@@ -5,6 +5,8 @@
 //   version folder that is a link is none.
 // - Claude Code lists a plugin while its install record names it, also when the plugin's folder is gone. Installing it
 //   again then copies it from its marketplace, and updating it does nothing.
+// - Both forget an uninstalled plugin's switch, and Codex deletes its cache folder. Claude Code does not find a plugin
+//   that it did not install. Removing a marketplace there takes its settings row with it.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -71,6 +73,14 @@ if (args.includes("list")) {
   process.stdout.write(JSON.stringify({ installed, available }));
   process.exit(0);
 }
+if (args[0] === "plugin" && args[1] === "remove") {
+  const [name, marketplace] = args[2].split("@");
+  const config = path.join(process.env.CODEX_HOME, "config.toml");
+  const header = '[plugins."' + args[2] + '"]';
+  const kept = fs.readFileSync(config, "utf8").split(/^(?=\\[)/mu).filter((table) => !table.startsWith(header));
+  fs.writeFileSync(config, kept.join(""));
+  fs.rmSync(path.join(process.env.CODEX_HOME, "plugins", "cache", marketplace, name), { recursive: true });
+}
 `;
 
 const CLAUDE_STAND_IN = `
@@ -97,6 +107,23 @@ if (args[0] === "--version") {
     ...settings.extraKnownMarketplaces,
     [catalogOf(args[3]).name]: { source: { source: "directory", path: args[3] } },
   };
+  writeJson(settingsFile, settings);
+  say({ outcome: "ok" });
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace remove") {
+  delete settings.extraKnownMarketplaces[args[3]];
+  writeJson(settingsFile, settings);
+  say({ outcome: "ok" });
+} else if (args[1] === "uninstall") {
+  if (records.plugins[args[2]] === undefined) {
+    process.stderr.write("Plugin " + args[2] + " is not installed\\n");
+    process.exit(1);
+  }
+  if (!args.includes("--keep-data")) {
+    fs.rmSync(path.join(home, "plugins", "data", args[2].replace("@", "-")), { recursive: true, force: true });
+  }
+  delete records.plugins[args[2]];
+  delete settings.enabledPlugins[args[2]];
+  writeJson(recordsFile, records);
   writeJson(settingsFile, settings);
   say({ outcome: "ok" });
 } else if (args[1] === "install" || args[1] === "update") {

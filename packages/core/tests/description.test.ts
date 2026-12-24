@@ -156,6 +156,45 @@ describe("description loader, validator, and renderer", () => {
       ),
     ));
 
+  test("reads what is retired, and refuses an item that the description still installs", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-retired-", (pub) =>
+        Effect.gen(function* () {
+          writeMinimalPublicRoot(pub);
+          const load = (...lines: ReadonlyArray<string>) => {
+            fs.writeFileSync(path.join(pub, "retired.toml"), lines.join("\n"));
+            return loadSetup({ publicRoot: pub, privateRoot: null });
+          };
+          const setup = yield* load(
+            'note = "why"',
+            "[claude]",
+            'plugin = ["old@old-mp"]',
+            'marketplace = ["old-mp"]',
+            "[codex]",
+            'plugin = ["old@personal"]',
+          );
+          expect(setup.retired).toHaveLength(3);
+          for (const key of [
+            { host: "claude", surface: "plugin", subject: "old@old-mp" },
+            { host: "claude", surface: "marketplace", subject: "old-mp" },
+            { host: "codex", surface: "plugin", subject: "old@personal" },
+          ] as const) {
+            expect(setup.retired).toContainEqual(key);
+          }
+          for (const [line, problem] of [
+            ['plugin = ["demo-pkg@demo-mp"]', "still installs it"],
+            ['marketplace = ["demo-mp"]', "still installs it"],
+            ['plugin = ["demo-pkg"]', "expected NAME@MARKETPLACE"],
+            ['plugins = ["old@personal"]', "plugins"],
+          ] as const) {
+            const { problems } = yield* load("[codex]", line).pipe(Effect.flip);
+            expect(problems, line).toHaveLength(1);
+            expect(problems[0], line).toContain(problem);
+          }
+        }),
+      ),
+    ));
+
   test("round-trips TOML rendering and preserves comments on unchanged files", () =>
     Effect.runPromise(
       withTempDir("dotfiles-desc-", (dir) =>
