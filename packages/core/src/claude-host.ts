@@ -46,6 +46,7 @@ import { decodeJsonBytes, equalJson, parseJson } from "./json-io.ts";
 import {
   Observer,
   UnreadError,
+  barredStep,
   inspectCheckout,
   isGone,
   observeLoose,
@@ -56,6 +57,7 @@ import {
   skillPaths,
 } from "./host-observation.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
+import { isFile, isLinked } from "./installed-image.ts";
 import { STEPS, withStep } from "./stop-steps.ts";
 
 const HOST = "claude" as const;
@@ -115,7 +117,7 @@ export function resolveLoadedDir(
   if (!isRelativeTo(resolvedRoot, resolvedDir)) {
     throw new Error(`catalog source leaves its marketplace: ${pluginIdStr}`);
   }
-  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+  if (fs.statSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) {
     throw new Error(
       `the folder Claude Code loads ${pluginIdStr} from is not on disk: ${source}`,
     );
@@ -142,11 +144,25 @@ function localSource(
 }
 
 /** The step for a folder that Claude Code loads and that can't be read as the plugin that it holds. Once it is gone, a
- * sync makes it again. */
-function stepForFolder(folder: string, error: unknown): string {
-  return isGone(folder) || ["EACCES", "EPERM"].includes(errorCode(error))
-    ? STEPS.fixNamed()
-    : STEPS.moveBuild(folder);
+ * sync makes it again, unless something above it in root is in the way: a plain file, or a link that leads out of root,
+ * through which the sync would write to the same place. */
+function stepForFolder(folder: string, root: string, error: unknown): string {
+  const barred = barredStep(error, folder);
+  if (barred !== null) return barred;
+  if (isGone(folder)) return STEPS.fixNamed();
+  const isInTheWay = (place: string) =>
+    isLinked(place)
+      ? !isRelativeTo(fs.realpathSync(place), fs.realpathSync(root))
+      : isFile(place);
+  let named = folder;
+  for (
+    let place = path.dirname(folder);
+    isRelativeTo(place, root) && place !== root;
+    place = path.dirname(place)
+  ) {
+    if (isInTheWay(place)) named = place;
+  }
+  return STEPS.moveBuild(named);
 }
 
 export interface NativeMarketplaceInfo {
@@ -640,7 +656,14 @@ function readClaudeSkillsSafe(
     return {
       ok: false,
       missingCache: false,
-      message: `cache unreadable: ${roots.tokens(rootDir)}: ${errorMessage(error)}`,
+      message: withStep(
+        `cache unreadable: ${roots.tokens(rootDir)}: ${errorMessage(error)}`,
+        stepForFolder(
+          rootDir,
+          path.join(roots.claudeHome, "plugins", "cache"),
+          error,
+        ),
+      ),
     };
   }
   if (!stat.isDirectory()) {
@@ -683,7 +706,11 @@ function readClaudeSkillsSafe(
       missingCache: false,
       message: withStep(
         `skills unreadable in ${roots.tokens(folder)}: ${errorMessage(error)}`,
-        stepForFolder(folder, error),
+        stepForFolder(
+          folder,
+          catalogs.get(splitPluginId(pluginIdStr)[1])?.directory ?? folder,
+          error,
+        ),
       ),
     };
   }
@@ -1090,7 +1117,7 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
           isOwn
             ? withStep(
                 errorMessage(entryRes.error),
-                stepForFolder(build, entryRes.error),
+                stepForFolder(build, alignedCat.directory, entryRes.error),
               )
             : entryRes.error,
           ["plugin", "tree", "skill"],

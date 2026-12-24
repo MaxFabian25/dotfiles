@@ -518,12 +518,13 @@ test("projection cutover retires receipted helpers and preserves unowned or edit
 });
 
 test("projection retirement reports a corrupt legacy receipt as incomplete", () => {
-  const { old, legacy, owner, acceptLegacy } = projectionRetirementFixture();
+  const { old, owner, acceptLegacy } = projectionRetirementFixture();
   const [identity, destination] = old[0];
   acceptLegacy(identity, destination);
   const installations = owner();
   const receiptPath = installations.receiptPath(identity);
   write(receiptPath, "{broken");
+  write(destination, "# the user's own\n");
 
   const { differences } = Effect.runSync(
     installations.inspect({}, noValidation),
@@ -532,8 +533,9 @@ test("projection retirement reports a corrupt legacy receipt as incomplete", () 
     row.detail?.startsWith(`${identity}: `),
   );
   expect(difference).toMatchObject({ kind: "incomplete", key: null });
-  expect(difference?.detail).toContain(receiptPath);
-  expect(read(destination)).toBe(legacy);
+  // The release has no file there, so the user's own can stay.
+  expect(difference?.detail).toEndWith(STEPS.moveAside(receiptPath));
+  expect(difference?.detail).not.toContain(destination);
 });
 
 test.each(["active", "retired"] as const)(
@@ -767,7 +769,7 @@ describe("a sync", () => {
     });
     try {
       expect(await stopped(f)).toBe(
-        `Effective output failed verification: ${LOOSE} at ${f.loose} · ${STEPS.moveAside(receiptFile(f, LOOSE), f.loose)}`,
+        `Effective output failed verification: ${LOOSE} at ${f.loose} · ${STEPS.moveAside(f.loose)}`,
       );
     } finally {
       spy.mockRestore();

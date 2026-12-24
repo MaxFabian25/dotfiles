@@ -476,7 +476,7 @@ describe("AcceptedInstallations.inspect", () => {
     ]);
     write(path.join(f.loose, "SKILL.md"), "Neither.\n");
     expect(await inspect(f)).toEqual([
-      `local-edit ${identity}: Unknown partial installation preserved: ${identity} at ${f.loose}, which no longer fits the unfinished replacement in ${o.receiptPath(identity)} · ${STEPS.moveAside(o.receiptPath(identity), f.loose)}`,
+      `local-edit ${identity}: Unknown partial installation preserved: ${identity} at ${f.loose}, which no longer fits the unfinished replacement in ${o.receiptPath(identity)} · ${STEPS.moveAside(f.loose)}`,
     ]);
   });
 

@@ -33,6 +33,7 @@ import {
   noValidation,
   read,
   releaseSetting,
+  reviseLoose,
   running,
   write,
 } from "./apply-fixtures.ts";
@@ -104,7 +105,12 @@ if (args[0] === "--version") {
   const { path: directory } = settings.extraKnownMarketplaces[marketplace].source;
   const entry = catalogOf(directory).plugins.find((plugin) => plugin.name === name);
   const folder = path.join(home, "plugins", "cache", marketplace, name, entry.version);
-  const [record] = records.plugins[id] ?? [];
+  const list = records.plugins[id] ?? [];
+  const record = list.find((item) => item.scope === "user");
+  if (args[1] === "update" && record === undefined) {
+    process.stderr.write("Plugin " + id + " is not installed at scope user\\n");
+    process.exit(1);
+  }
   const isCurrent = args[1] === "update"
     ? record?.version === entry.version
     : record !== undefined && fs.existsSync(record.installPath);
@@ -115,7 +121,10 @@ if (args[0] === "--version") {
       fs.rmSync(taint);
       fs.writeFileSync(path.join(folder, "extra.txt"), "extra\\n");
     }
-    records.plugins[id] = [{ scope: "user", installPath: folder, version: entry.version }];
+    records.plugins[id] = [
+      ...list.filter((item) => item !== record),
+      { scope: "user", installPath: folder, version: entry.version },
+    ];
     writeJson(recordsFile, records);
   }
   settings.enabledPlugins = { ...settings.enabledPlugins, [id]: true };
@@ -184,10 +193,16 @@ function lockPackage(f: Fixture, pkg: Package): Fixture["setup"] {
     lock,
     packages: { ...f.setup.packages, [name]: pkg },
   };
-  const builder = new PackageBuilder(setup, f.roots, f.roots.engine);
+  // The digests depend on where the builds stand, and the device's own builds stay as its updates left them.
+  const { engine } = f.roots;
+  const kept = `${engine}-kept`;
+  if (fs.existsSync(engine)) fs.renameSync(engine, kept);
+  const builder = new PackageBuilder(setup, f.roots, engine);
   const codex = builder.codex(pkg, false);
   const [claude] =
     pkg.claude === null ? [] : Object.values(builder.claude(pkg, codex, false));
+  fs.rmSync(engine, { recursive: true, force: true });
+  if (fs.existsSync(kept)) fs.renameSync(kept, engine);
   return {
     ...setup,
     lock: {
@@ -230,6 +245,33 @@ export function releaseAligned(f: Fixture, text: string): void {
       }),
     ),
   });
+}
+
+let releases = 0;
+/** A newer release of everything that the device installs. */
+export function releaseNewer(f: Fixture): void {
+  const { packages, roots } = f.setup;
+  const kit = packages["kit"];
+  if (kit === undefined || roots.privateRoot === null) {
+    throw new Error("no kit");
+  }
+  releases += 1;
+  const text = `Release ${String(releases)}.\n`;
+  const skill = `${read(path.join(f.kitSource, SKILL))}${text}`;
+  f.setup = lockPackage(f, {
+    ...kit,
+    source: snapshotSource(roots.privateRoot, "one", skill).source,
+  });
+  releaseAligned(f, text);
+  reviseLoose(f, text);
+  f.setup = {
+    ...f.setup,
+    rules: { text: new TextEncoder().encode(text), digest: bytesDigest(text) },
+  };
+  write(
+    path.join(f.dir, "public", "config", "npm", "npmrc.toml"),
+    `min-release-age = ${String(3 + releases)}\n`,
+  );
 }
 
 /** A plugin that the engine builds from a Git repository, with a skill from a snapshot and one that only the user calls. */
