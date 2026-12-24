@@ -77,10 +77,15 @@ export interface Connection {
   readonly name: string;
 }
 
+interface End {
+  readonly host: string;
+  readonly port: number;
+}
+
 interface Socket {
   readonly listening: boolean;
-  readonly localPort: number;
-  readonly remotePort: number;
+  readonly local: End;
+  readonly remote: End;
   readonly pid: number | undefined;
   readonly name: string;
 }
@@ -284,7 +289,17 @@ const run = Effect.fnUntraced(function* (
   return text.decode(stdout);
 });
 
-const portOf = (end: string) => Number(end.slice(end.lastIndexOf(":") + 1));
+// An end as each tool prints it, such as 127.0.0.1:9222, *:9222 or [::ffff:127.0.0.1]:9222.
+const endOf = (text: string): End => {
+  const colon = text.lastIndexOf(":");
+  return {
+    host: text
+      .slice(0, Math.max(colon, 0))
+      .replace(/^\[|%[^\]]*|\]$/g, "")
+      .replace(/^::ffff:/i, ""),
+    port: Number(text.slice(colon + 1)),
+  };
+};
 
 // lsof -F prints one field a line: p and c for a process, then n and TST= for each of its sockets.
 export const parseLsof = (text: string): ReadonlyArray<Socket> => {
@@ -304,8 +319,8 @@ export const parseLsof = (text: string): ReadonlyArray<Socket> => {
       const [local = "", remote = ""] = ends.split("->");
       sockets.push({
         listening: line === "TST=LISTEN",
-        localPort: portOf(local),
-        remotePort: portOf(remote),
+        local: endOf(local),
+        remote: endOf(remote),
         pid,
         name,
       });
@@ -328,8 +343,8 @@ export const parseSs = (text: string): ReadonlyArray<Socket> =>
     return [
       {
         listening: state === "LISTEN",
-        localPort: portOf(local),
-        remotePort: portOf(remote),
+        local: endOf(local),
+        remote: endOf(remote),
         pid: owner === null ? undefined : Number(owner[2]),
         name: owner?.[1] ?? "",
       },
@@ -338,13 +353,15 @@ export const parseSs = (text: string): ReadonlyArray<Socket> =>
 
 export const parsePowerShell = (text: string): ReadonlyArray<Socket> =>
   text.split(/\r?\n/).flatMap((line) => {
-    const [state, local, remote, pid, ...name] = line.trim().split(" ");
+    const [state, local = "", remote = "", pid, ...name] = line
+      .trim()
+      .split(" ");
     return state === "Listen" || state === "Established"
       ? [
           {
             listening: state === "Listen",
-            localPort: Number(local),
-            remotePort: Number(remote),
+            local: endOf(local),
+            remote: endOf(remote),
             pid: Number(pid),
             name: name.join(" "),
           },
@@ -373,7 +390,7 @@ const sockets = Effect.fnUntraced(function* (where: Where, port: number) {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        `foreach ($side in 'LocalPort', 'RemotePort') { $of = @{ $side = ${at} }; Get-NetTCPConnection @of -ErrorAction SilentlyContinue | ForEach-Object { "$($_.State) $($_.LocalPort) $($_.RemotePort) $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)" } }; exit 0`,
+        `foreach ($side in 'LocalPort', 'RemotePort') { $of = @{ $side = ${at} }; Get-NetTCPConnection @of -ErrorAction SilentlyContinue | ForEach-Object { "$($_.State) $($_.LocalAddress):$($_.LocalPort) $($_.RemoteAddress):$($_.RemotePort) $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)" } }; exit 0`,
       ],
       [0],
       "/mnt/c",
@@ -383,24 +400,30 @@ const sockets = Effect.fnUntraced(function* (where: Where, port: number) {
   return [...windows, ...local.filter((socket) => !socket.listening)];
 });
 
-// Every client of the port, from Chrome's end of each connection, named by the client's end where that shows.
+const EVERY_ADDRESS: ReadonlySet<string> = new Set(["*", "0.0.0.0", "::"]);
+
+// Every client of the port that Chrome listens on, from Chrome's end of each connection, named by the client's end where
+// that shows. The tools list each socket with that port number, also one at another address, such as a connection to
+// another computer.
 export const clients = (
   all: ReadonlyArray<Socket>,
-  port: number,
+  { host, port }: End,
 ): ReadonlyArray<Connection> => {
+  const chromes = (end: End) =>
+    end.port === port && (EVERY_ADDRESS.has(host) || end.host === host);
   const found = new Map<number, Connection>();
-  for (const socket of all) {
-    if (!socket.listening && socket.localPort === port) {
-      found.set(socket.remotePort, {
-        clientPort: socket.remotePort,
+  for (const { listening, local, remote } of all) {
+    if (!listening && chromes(local)) {
+      found.set(remote.port, {
+        clientPort: remote.port,
         pid: undefined,
         name: "an unknown program",
       });
     }
   }
-  for (const { listening, localPort, remotePort, pid, name } of all) {
-    if (!listening && remotePort === port && pid !== undefined) {
-      found.set(localPort, { clientPort: localPort, pid, name });
+  for (const { listening, local, remote, pid, name } of all) {
+    if (!listening && chromes(remote) && pid !== undefined) {
+      found.set(local.port, { clientPort: local.port, pid, name });
     }
   }
   return [...found.values()];
@@ -412,19 +435,18 @@ export const look = Effect.fnUntraced(function* (profile: Profile) {
   const at = chrome === undefined ? undefined : yield* address(profile.folder);
   // From the socket table rather than a probe, whose own connection would show among the clients.
   const all = at === undefined ? [] : yield* sockets(profile.where, at.port);
-  const listener = all.find((socket) => socket.listening);
   // Another browser can hold the port that this one's old DevToolsActivePort file names.
-  const serving =
-    listener !== undefined &&
-    (typeof chrome !== "number" ||
-      listener.pid === undefined ||
-      listener.pid === chrome);
+  const listener = all.find(
+    ({ listening, pid }) =>
+      listening &&
+      (typeof chrome !== "number" || pid === undefined || pid === chrome),
+  );
   return {
     stored: on,
     running: chrome !== undefined,
-    serving,
+    serving: listener !== undefined,
     at,
-    connections: at !== undefined && serving ? clients(all, at.port) : [],
+    connections: listener === undefined ? [] : clients(all, listener.local),
   };
 });
 
@@ -509,7 +531,7 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
     if (seen.stored === undefined && !seen.serving) {
       return {
         state: "unknown",
-        reason: "it holds no Local State, so nothing was read",
+        reason: "no Local State was found, so nothing was read",
       } satisfies Outcome;
     }
     if (!seen.stored && !seen.serving) {

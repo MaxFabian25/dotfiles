@@ -53,6 +53,15 @@ test("a count that is no number exits 2 with argparse's lines", async () => {
   );
 });
 
+test("--wayland without a Wayland display stops before it starts Chrome", async () => {
+  expect(await selftest(["--wayland"], { HOME: root })).toEqual({
+    status: 1,
+    out: "",
+    err: "attach_selftest: --wayland needs WAYLAND_DISPLAY, such as wayland-1\n",
+  });
+  expect(fs.readdirSync(root)).toEqual([]);
+});
+
 linux("with no Chrome installed it says so", async () => {
   expect(
     await selftest([], { HOME: root, PATH: path.join(root, "empty") }),
@@ -65,9 +74,22 @@ linux("with no Chrome installed it says so", async () => {
 
 // Stand-ins for systemd-run, systemctl, mise, agent-browser and the session script: the "Chrome" is a sleep that
 // writes the profile's SingletonLock and DevToolsActivePort, and the second attach fails.
-linux(
-  "it attaches and closes each cycle, counts the attaches that worked and cleans up",
-  async () => {
+linux.each([
+  {
+    display: "X11",
+    option: [],
+    started: "-u WAYLAND_DISPLAY DISPLAY=:5",
+    flag: "",
+  },
+  {
+    display: "Wayland",
+    option: ["--wayland"],
+    started: "-u DISPLAY WAYLAND_DISPLAY=wayland-5",
+    flag: "--ozone-platform=wayland ",
+  },
+])(
+  "on $display it attaches and closes each cycle, counts the attaches that worked and cleans up",
+  async ({ option, started, flag }) => {
     const bin = path.join(root, "bin");
     write(
       path.join(bin, "systemd-run"),
@@ -120,12 +142,16 @@ process.exit(closed("-first ") > closed("-second ") ? 3 : 0);
       path.join(runtime, "agent-browser", `${tag}-1.target`),
       "",
     );
-    const done = await selftest(["--cycles", "3", "--scripts", scripts], {
-      HOME: root,
-      PATH: `${bin}:/usr/bin:/bin`,
-      DISPLAY: ":5",
-      XDG_RUNTIME_DIR: runtime,
-    });
+    const done = await selftest(
+      ["--cycles", "3", "--scripts", scripts, ...option],
+      {
+        HOME: root,
+        PATH: `${bin}:/usr/bin:/bin`,
+        DISPLAY: ":5",
+        WAYLAND_DISPLAY: "wayland-5",
+        XDG_RUNTIME_DIR: runtime,
+      },
+    );
     expect(done).toEqual({
       status: 1,
       out:
@@ -167,9 +193,9 @@ process.exit(closed("-first ") > closed("-second ") ? 3 : 0);
     ).toEqual({ devtools: { remote_debugging: { "user-enabled": true } } });
     expect(fs.readFileSync(path.join(root, "chrome-args"), "utf8")).toBe(
       `--user --unit=${tag} --collect --quiet --setenv=HOME=${home} --setenv=XDG_CONFIG_HOME=${home}/.config ` +
-        `--setenv=XDG_CACHE_HOME=${home}/.cache /usr/bin/env -u WAYLAND_DISPLAY DISPLAY=:5 ACCESSIBILITY_ENABLED=1 ` +
+        `--setenv=XDG_CACHE_HOME=${home}/.cache /usr/bin/env ${started} ACCESSIBILITY_ENABLED=1 ` +
         "/opt/chrome/chrome --force-renderer-accessibility --password-store=basic --no-first-run " +
-        "--no-default-browser-check about:blank\n",
+        `--no-default-browser-check ${flag}about:blank\n`,
     );
     expect(fs.readFileSync(path.join(root, "stopped"), "utf8")).toBe(
       `--user stop ${tag}\n`.repeat(7),

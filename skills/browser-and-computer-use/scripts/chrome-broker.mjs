@@ -59,8 +59,8 @@ const USAGE = `usage: bun --no-env-file --config=/dev/null chrome-broker.mjs sta
   start                          start the broker as a systemd user unit, or report the running one
   stop                           close the broker's pages and contexts, switch off "Allow remote debugging" in Chrome,
                                  read it back, and close the connection. The setting stays on while another program
-                                 holds a connection, which the report names. Exits 5 when it is still on otherwise;
-                                 remote_debugging.mjs --windows off then switches it off
+                                 holds a connection, which the report names. Exits 5 when it is or may be still on
+                                 otherwise; remote_debugging.mjs --windows off then switches it off
   status [PAGE]                  the connection and the broker's pages, or one page's URL and visibility
   open URL [--new-context | --context CONTEXT] [--init-script FILE]
                                  a page in a window of its own, in the user's profile, a new cookie-less context
@@ -1088,7 +1088,7 @@ async function main(given) {
 		return 1;
 	}
 	console.log(JSON.stringify(reply.result));
-	return reply.result?.setting === 'on' ? 5 : 0;
+	return ['on', 'unknown'].includes(reply.result?.setting) ? 5 : 0;
 }
 
 if (import.meta.main) {

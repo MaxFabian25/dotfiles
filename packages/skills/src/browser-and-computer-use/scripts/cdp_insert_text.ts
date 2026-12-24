@@ -31,8 +31,9 @@ setting back and says so on stderr. The setting stays on while another connectio
 ab_session.mjs that you hold while you fill several fields.
 
   bun --no-env-file --config=/dev/null cdp_insert_text.mjs --url-prefix https://example.com/ --field '^Email' < value
-Exit status 1 means no single tab or field, 2 that the field does not hold the text afterwards, and 5 that it does and
-remote debugging is or may be still on.
+Exit status 1 means no single tab or field, or a connection that failed or was stopped, 2 that the field does not hold
+the text afterwards, and 5 that it does and remote debugging is or may be still on. On 1 the script says so on stderr
+when the text may be in the field already.
 `;
 
 export const SPEC: ParserSpec = {
@@ -153,6 +154,7 @@ export const main = (
     const [port = "", socketPath = ""] = active.success;
     const chrome = profileAt(path.dirname(portFile));
     let connected = false;
+    let sent = false;
     return yield* stoppable((stopped) =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -203,6 +205,7 @@ export const main = (
             if (state !== "focused") {
               return 1;
             }
+            sent = true;
             yield* session.send("Input.insertText", { text }, sessionId);
             const holds = (yield* evaluate(readScript(wanted))) === text;
             yield* stdio.out(
@@ -215,7 +218,9 @@ export const main = (
             Effect.raceFirst(insert, stopped),
           );
           const setting = yield* finish(holding(chrome, session));
-          yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
+          yield* stdio.err(
+            `cdp_insert_text: ${sentence(setting, chrome.folder)}\n`,
+          );
           const status = yield* Effect.fromResult(inserted);
           return status === 0 &&
             (setting.state === "on" || setting.state === "unknown")
@@ -228,13 +233,20 @@ export const main = (
             yield* stdio.err(
               `cdp_insert_text: ${error.method}: ${error.message}\n`,
             );
+            if (sent) {
+              yield* stdio.err(
+                "cdp_insert_text: the text may be in the field already, so read the field before you put it in again\n",
+              );
+            }
             if (!connected) {
               const setting = yield* finish({
                 profile: chrome,
                 own: mine,
                 end: Effect.void,
               });
-              yield* stdio.err(`cdp_insert_text: ${sentence(setting)}\n`);
+              yield* stdio.err(
+                `cdp_insert_text: ${sentence(setting, chrome.folder)}\n`,
+              );
             }
             return 1;
           }),
@@ -248,6 +260,12 @@ if (import.meta.main) {
     main(
       process.argv.slice(2),
       Effect.promise(() => Bun.stdin.text()),
-    ).pipe(Effect.provide([CdpClient.layer, Processes.layer])),
+    ).pipe(
+      Effect.provide([
+        CdpClient.layer,
+        Processes.layer,
+        Stdio.layerOutlivingReader,
+      ]),
+    ),
   );
 }

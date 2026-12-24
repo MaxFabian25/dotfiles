@@ -151,7 +151,7 @@ describe("switching off", () => {
   test("a folder that holds no settings of Chrome's is never called off", async () => {
     expect((await switching("missing", pressed)).outcome).toEqual({
       state: "unknown",
-      reason: "it holds no Local State, so nothing was read",
+      reason: "no Local State was found, so nothing was read",
     });
   });
 
@@ -308,6 +308,34 @@ describe("switching off", () => {
       );
     },
   );
+
+  unix("settings that are gone during the read-back are not off", async () => {
+    running(1);
+    const outcome = await readingBack(
+      1,
+      Effect.sync(() => {
+        fs.rmSync(path.join(root, "Local State"));
+        return "pressed";
+      }),
+    );
+    expect(outcome.state === "on" && outcome.reason).toStartWith(
+      "its settings show it on",
+    );
+  });
+
+  test("settings that are gone after the edit of a closed Chrome are not off", async () => {
+    save(true);
+    const renaming = spyOn(fs, "renameSync").mockImplementation((from) => {
+      fs.rmSync(from);
+      fs.rmSync(path.join(root, "Local State"));
+    });
+    try {
+      expect((await switching("missing")).outcome.state).toBe("on");
+      expect(renaming).toHaveBeenCalled();
+    } finally {
+      renaming.mockRestore();
+    }
+  });
 
   unix(
     "a port that still accepts connections is not off, whatever the file says",
@@ -495,12 +523,12 @@ describe("the Windows Chrome, from WSL", () => {
       ),
     );
   };
-  const LISTENING = "Listen 9222 0 1 chrome\r\n";
+  const LISTENING = "Listen 127.0.0.1:9222 0.0.0.0:0 1 chrome\r\n";
 
   test("a running one is not edited as if it were closed, and a Windows program keeps it on", async () => {
     expect(
       await windowsChrome(
-        `${LISTENING}Established 9222 50001 1 chrome\r\nEstablished 50001 9222 4711 other task\r\n`,
+        `${LISTENING}Established 127.0.0.1:9222 127.0.0.1:50001 1 chrome\r\nEstablished 127.0.0.1:50001 127.0.0.1:9222 4711 other task\r\n`,
         "",
       ),
     ).toEqual({ state: "in-use", by: ["other task (process 4711)"] });
@@ -667,6 +695,7 @@ describe("one script at a time", () => {
 });
 
 describe("the socket lists of each system", () => {
+  const CHROME = { host: "127.0.0.1", port: PORT };
   const expected = [
     { clientPort: 50001, pid: 4711, name: "other task" },
     { clientPort: 50002, pid: 42, name: "mine" },
@@ -677,27 +706,47 @@ describe("the socket lists of each system", () => {
       "p1\ncGoogle Chrome\nf7\nn127.0.0.1:9222\nTST=LISTEN\nTQR=0\nf8\nn127.0.0.1:9222->127.0.0.1:50001\nTST=ESTABLISHED\nf9\nn127.0.0.1:9222->127.0.0.1:50002\nTST=ESTABLISHED\n" +
       "p4711\ncother task\nf6\nn127.0.0.1:50001->127.0.0.1:9222\nTST=ESTABLISHED\nf7\nn127.0.0.1:50001->127.0.0.1:9222\nTST=ESTABLISHED\n" +
       "p42\ncmine\nf6\nn127.0.0.1:50002->127.0.0.1:9222\nTST=ESTABLISHED\np43\ncgone\nf6\nn127.0.0.1:50009->127.0.0.1:9222\nTST=CLOSE_WAIT\n";
-    expect(clients(parseLsof(text), PORT)).toEqual(expected);
+    expect(clients(parseLsof(text), CHROME)).toEqual(expected);
     expect(parseLsof(text)[0]).toEqual({
       listening: true,
-      localPort: PORT,
-      remotePort: 0,
+      local: CHROME,
+      remote: { host: "", port: 0 },
       pid: 1,
       name: "Google Chrome",
     });
   });
 
   test("ss on Linux", () => {
-    expect(clients(parseSs(listening() + OTHER + MINE), PORT)).toEqual(
+    expect(clients(parseSs(listening() + OTHER + MINE), CHROME)).toEqual(
       expected,
     );
+    const mapped = OTHER.replaceAll("127.0.0.1", "[::ffff:127.0.0.1]");
+    expect(clients(parseSs(mapped + MINE), CHROME)).toEqual(expected);
+  });
+
+  test.each([
+    ["to that port of another computer", "10.0.0.2:50009", "10.0.0.3:9222"],
+    ["from that port at another address", "10.0.0.2:9222", "10.0.0.3:22"],
+  ])("a connection %s is not Chrome's", (_what, from, to) => {
+    const other = `ESTAB 0 0 ${from} ${to} users:(("ssh",pid=7,fd=3))\n`;
+    expect(clients(parseSs(other + MINE), CHROME)).toEqual(expected.slice(1));
+  });
+
+  test("a Chrome that listens at every address counts the clients of each", () => {
+    const remote =
+      'ESTAB 0 0 10.0.0.2:9222 10.0.0.3:50001 users:(("chrome",pid=1,fd=8))\n';
+    for (const host of ["0.0.0.0", "*", "::"]) {
+      expect(clients(parseSs(remote), { host, port: PORT })).toEqual([
+        { clientPort: 50001, pid: undefined, name: "an unknown program" },
+      ]);
+    }
   });
 
   test("PowerShell on Windows, with the WSL end from ss", () => {
     const windows =
-      "Listen 9222 0 1 chrome\r\nEstablished 9222 50001 1 chrome\r\nEstablished 9222 50002 1 chrome\r\nTimeWait 9222 50003 0 Idle\r\nEstablished 50001 9222 4711 other task\r\n";
-    const wsl = parseSs(MINE).filter((socket) => socket.remotePort === PORT);
-    expect(clients([...parsePowerShell(windows), ...wsl], PORT)).toEqual(
+      "Listen 127.0.0.1:9222 0.0.0.0:0 1 chrome\r\nEstablished 127.0.0.1:9222 127.0.0.1:50001 1 chrome\r\nEstablished 127.0.0.1:9222 127.0.0.1:50002 1 chrome\r\nTimeWait 127.0.0.1:9222 127.0.0.1:50003 0 Idle\r\nEstablished 127.0.0.1:50001 127.0.0.1:9222 4711 other task\r\n";
+    const wsl = parseSs(MINE).filter((socket) => socket.remote.port === PORT);
+    expect(clients([...parsePowerShell(windows), ...wsl], CHROME)).toEqual(
       expected,
     );
   });
@@ -869,7 +918,7 @@ describe.skipIf(!LISTS_SOCKETS)("the script, on real sockets", () => {
   test("off never says off for a folder without Chrome's settings, and names it", async () => {
     expect(await script("off")).toEqual({
       status: 1,
-      stdout: `remote debugging may still be on in ${root}: it holds no Local State, so nothing was read`,
+      stdout: `remote debugging may still be on in ${root}: no Local State was found, so nothing was read`,
     });
     const { status, stdout } = await script("status");
     expect(status).toBe(1);
@@ -879,8 +928,10 @@ describe.skipIf(!LISTS_SOCKETS)("the script, on real sockets", () => {
   test.each([
     ["off", "SIGTERM"],
     ["off", "SIGINT"],
+    ["off", "SIGHUP"],
     ["a text", "SIGTERM"],
     ["a text", "SIGINT"],
+    ["a text", "SIGHUP"],
   ] as const)(
     "%s stopped at the prompt by %s says that the setting is still on",
     async (what, signal) => {
@@ -926,9 +977,71 @@ describe.skipIf(!LISTS_SOCKETS)("the script, on real sockets", () => {
     child.kill("SIGTERM");
     const { status, stderr } = await done;
     expect(status).toBe(1);
-    expect(stderr).toContain("remote debugging is off: read back as off");
-    expect(stderr).toContain("stopped by SIGTERM");
+    expect(stderr).toBe(
+      `cdp_insert_text: remote debugging is off in ${root}: read back as off, and the port refuses connections\n` +
+        "cdp_insert_text: signal: stopped by SIGTERM\n",
+    );
     expect(chrome.savedOn()).toBe(false);
+  });
+
+  test("a text that is stopped once it was sent says that it may be in the field", async () => {
+    const chrome = standInChrome(root, ["focused", "pressed"]);
+    chrome.tabs.push({
+      type: "page",
+      url: "https://example.com/",
+      targetId: "tab",
+    });
+    chrome.silent.add("Input.insertText");
+    const { child, done } = start(...INSERT);
+    while (!chrome.called.includes("Input.insertText")) {
+      await Bun.sleep(20);
+    }
+    child.kill("SIGTERM");
+    const { status, stderr } = await done;
+    expect(status).toBe(1);
+    expect(stderr).toContain("remote debugging is off");
+    expect(stderr).toEndWith(
+      "cdp_insert_text: the text may be in the field already, so read the field before you put it in again\n",
+    );
+  });
+
+  test("a text whose reader has gone still ends with the setting off", async () => {
+    const chrome = standInChrome(root);
+    const child = Bun.spawn(
+      [
+        "/bin/sh",
+        "-c",
+        '"$@" | true',
+        "sh",
+        process.execPath,
+        "--no-env-file",
+        path.join(path.dirname(SCRIPT), INSERT[0]),
+        "--profile",
+        root,
+        ...INSERT.slice(1),
+      ],
+      { stdin: new Blob(["text"]), stdout: "ignore", stderr: "pipe" },
+    );
+    expect(await new Response(child.stderr).text()).toBe(
+      `cdp_insert_text: remote debugging is off in ${root}: read back as off, and the port refuses connections\n`,
+    );
+    expect(chrome.savedOn()).toBe(false);
+  });
+
+  test("signals that come while off switches the setting off don't end it", async () => {
+    const chrome = standInChrome(root);
+    const { child, done } = start(...OFF);
+    while (!chrome.called.includes("Runtime.evaluate")) {
+      await Bun.sleep(5);
+    }
+    child.kill("SIGTERM");
+    await Bun.sleep(50);
+    child.kill("SIGTERM");
+    const { status, stdout } = await done;
+    expect([status, stdout]).toEqual([
+      0,
+      `remote debugging is off in ${root}: read back as off, and the port refuses connections`,
+    ]);
   });
 
   test("two of them at once raise one prompt and both end with it off", async () => {
@@ -943,7 +1056,7 @@ describe.skipIf(!LISTS_SOCKETS)("the script, on real sockets", () => {
     const chrome = standInChrome(root);
     const both = await Promise.all([run(...INSERT), run(...INSERT)]);
     expect(both.map(({ stderr }) => stderr).join("")).toContain(
-      "remote debugging is off: read back as off",
+      `remote debugging is off in ${root}: read back as off`,
     );
     expect(chrome.savedOn()).toBe(false);
   });
