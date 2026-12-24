@@ -1,11 +1,11 @@
 import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpawner";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as BunPath from "@effect/platform-bun/BunPath";
-import { codexSession } from "@dotfiles/platform/codex";
-import type { Codex, CodexGone, CodexRefused } from "@dotfiles/platform/codex";
+import { CodexGone, codexSession } from "@dotfiles/platform/codex";
+import type { Codex, CodexRefused } from "@dotfiles/platform/codex";
 import { Effect, Layer } from "effect";
 import type { Duration } from "effect";
-import { nativeCliEnvironment } from "./host-state.ts";
+import { errorMessage, nativeCliEnvironment } from "./host-state.ts";
 import { interruptOnStopSignals } from "./pull/lock-signals.ts";
 
 export interface WithCodexOptions {
@@ -31,9 +31,19 @@ export const withCodex = <A, E>(
   options: WithCodexOptions,
   use: (codex: Codex) => Effect.Effect<A, E>,
 ): Effect.Effect<A, E | CodexGone | CodexRefused> =>
-  Effect.suspend(() => {
+  Effect.gen(function* () {
     const [program = "codex", ...args] = options.cli;
-    return codexSession({
+    const env = yield* Effect.try({
+      try: () => nativeCliEnvironment(options.env),
+      catch: (error) =>
+        new CodexGone({
+          method: "initialize",
+          why: "not-started",
+          reason: `Codex did not start (${errorMessage(error)})`,
+          errorLines: [],
+        }),
+    });
+    return yield* codexSession({
       command: [
         program,
         ...args,
@@ -41,7 +51,7 @@ export const withCodex = <A, E>(
         "--stdio",
         ...(options.settings ?? []).flatMap((setting) => ["-c", setting]),
       ],
-      env: nativeCliEnvironment(options.env),
+      env,
       home: options.codexHome,
       cwd: options.cwd,
       clientName: options.clientName,
