@@ -639,6 +639,11 @@ test("only an id made of plain words counts as written", async () => {
   for (const id of [
     "x",
     "tab-a",
+    "go",
+    "tab-ab",
+    "run",
+    "ref",
+    "badge-red",
     "item-3",
     "menu:content",
     "-main",
@@ -648,14 +653,55 @@ test("only an id made of plain words counts as written", async () => {
   }
 });
 
-test("an unchanged id decides before the text, unless it holds a digit", async () => {
+test("a written id pairs two texts only when neither is open on the other page", async () => {
   const container = await compare(
-    [wide("main#content", 800, "Welcome"), wide("main#aside", 500, "Beta")],
-    [wide("main#other", 500, "Welcome"), wide("main#content", 800, "Beta")],
+    [wide("main#content", 800, "Welcome")],
+    [wide("main#content", 800, "Beta Welcome")],
   );
+  expect(container.code).toBe(0);
   expect(container.out).toContain(
-    "  old: sticks out: main#content reaches 800 px: Beta (baseline: main#content reaches 800 px: Welcome)\n",
+    "  old: sticks out: main#content reaches 800 px: Beta Welcome (baseline: main#content reaches 800 px: Welcome)\n",
   );
+  // Two elements that trade their texts are compared by text.
+  const traded = await compare(
+    [wide("main#content", 500, "Welcome"), wide("main#aside", 500, "Beta")],
+    [wide("main#aside", 500, "Welcome"), wide("main#content", 500, "Beta")],
+  );
+  expect(traded.out).toEndWith(
+    [
+      "  old: sticks out: main#aside reaches 500 px: Welcome (baseline: main#content reaches 500 px: Welcome)",
+      "  old: sticks out: main#content reaches 500 px: Beta (baseline: main#aside reaches 500 px: Beta)\n",
+    ].join("\n"),
+  );
+  // Fluent UI 9 on React 18 writes ids that look like one word. A menu added in front takes over the first one.
+  const menus = [
+    small("Edit", 11, "button#menurb"),
+    small("Share", 11, "button#menurc"),
+    small("More", 11, "button#menurd"),
+  ];
+  const shifted = [
+    small("Filter", 11, "button#menurb"),
+    small("Edit", 11, "button#menurc"),
+    small("Share", 11, "button#menurd"),
+  ];
+  const added = await compare(menus, [
+    ...shifted,
+    small("More", 11, "button#menure"),
+  ]);
+  const repaired = await compare(menus, shifted);
+  for (const [run, old] of [
+    [added, 3],
+    [repaired, 2],
+  ] as const) {
+    expect(run.code).toBe(1);
+    expect(run.out).toContain(`1 new, 0 worse, ${String(old)} old;`);
+    expect(run.out).toContain(
+      "  new: small text: button#menurb 11px: Filter\n",
+    );
+  }
+});
+
+test("a numbered id never pairs two texts", async () => {
   // A row added on top takes over the first row's number.
   const rows = await compare(
     [small("Alpha", 10, "li#item-1"), small("Beta", 10, "li#item-2")],
@@ -768,7 +814,10 @@ test("the measure script reports every problem for a comparison", async () => {
     scroller,
     region,
     label,
-    element("INPUT", { right: 500, labels: [{ textContent: "Address" }] }),
+    element("INPUT", {
+      ...attribute("placeholder"),
+      labels: [{ textContent: "Address" }],
+    }),
     element("INPUT", attribute("placeholder")),
   ];
   const document = {
