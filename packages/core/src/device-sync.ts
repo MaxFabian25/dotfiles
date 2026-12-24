@@ -48,6 +48,7 @@ import type {
   Surface,
 } from "./host-state.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
+import { isDirectory } from "./installed-image.ts";
 import { lockHeldText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
 import { comparisonKey } from "./canonical-intent.ts";
@@ -286,7 +287,7 @@ export const planSync = Effect.fn("planSync")(function* (
       .map((name) =>
         path.join(device.roots.claudeHome, "plugins", "marketplaces", name),
       )
-      .filter((clone) => fs.existsSync(clone));
+      .filter(isDirectory);
     return clones.length === 0
       ? []
       : [

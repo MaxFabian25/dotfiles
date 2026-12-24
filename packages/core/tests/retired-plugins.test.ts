@@ -290,11 +290,10 @@ test("a retired marketplace that Claude Code cloned goes, and changes in its clo
 
   write(path.join(clone, "mine.md"), "What the user added.");
   const { blocked, result } = await observedPlan(f);
-  expect(blocked.map(({ detail }) => detail)).toEqual([
-    expect.stringContaining(
-      `has local changes: old: ${clone} · ${STEPS.moveAside(clone)}`,
-    ),
-  ]);
+  expect(blocked).toHaveLength(1);
+  expect(blocked[0]?.detail).toEndWith(
+    `has local changes: old: ${clone} · ${STEPS.moveAside(clone)}`,
+  );
   expect(renderDiff(result)).toContain(`move ${clone} into a backup folder`);
   expect(await observedUpdate(f)).not.toBeNull();
 
