@@ -4,7 +4,10 @@
   PowerPoint when there is one, so every job shares the user's instance. Count `POWERPNT` processes
   before the job, and call `Quit()` only when the count was 0. After
   `Quit()`, wait until the count is 0 again before the next job, because PowerPoint takes a few
-  seconds to exit.
+  seconds to exit. It stays as long as your script holds one of its objects, so set their variables to
+  `$null` and call `[GC]::Collect(); [GC]::WaitForPendingFinalizers()` right after `Quit()`.
+- **Get the process ID from the object that `New-Object` gave.** `GetWindowThreadProcessId` turns its
+  `HWND` into the ID. An object from `GetActiveObject` gives no `HWND`.
 - **Record your own PowerPoint.** `scripts/own-powerpoint.ps1` holds the functions that `measure.ps1`
   loads for this, so use them as it does: `Measure-PowerPoint`, `New-Record` and `Save-Record` before
   `New-Object`, and `Add-Own` right after it when the count was 0. After a failure, run
