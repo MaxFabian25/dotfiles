@@ -1,13 +1,22 @@
 # Open a deck in desktop PowerPoint without a window and report where PowerPoint put everything.
 # powerpoint.mjs copies the deck beside this script and runs it. It stops when PowerPoint is already
-# running unless -AllowRunning is given, and it quits only a PowerPoint it started.
+# running unless -AllowRunning is given. It never quits PowerPoint: own-powerpoint.ps1 says how that ends.
 param([Parameter(Mandatory = $true)][string]$Name, [switch]$Pdf, [switch]$AllowRunning)
 $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$running = @(Get-Process POWERPNT -ErrorAction SilentlyContinue).Count
-if ($running -ne 0 -and -not $AllowRunning) { "PowerPoint is already running, so the job stops."; exit 3 }
-# New-Object attaches to a running PowerPoint when there is one, so Quit() is only for an instance this script started.
+# An error ends the script, and must not leave the deck open in a PowerPoint that stays.
+trap { if ($deck) { try { $deck.Close() } catch { } }; break }
+. (Join-Path $dir 'own-powerpoint.ps1')
+$before = Measure-PowerPoint
+if ($before -ne 0 -and -not $AllowRunning) {
+  [Console]::Error.WriteLine($(if ($before) { 'PowerPoint is already running, so the job stops.' } else { 'Windows gave no process list twice, so PowerPoint may be running and the job stops.' }))
+  exit 3
+}
+$record = New-Record $before
+Save-Record $dir $record
+# New-Object attaches to a running PowerPoint when there is one, so only a job that found none records what it gives.
 $app = New-Object -ComObject PowerPoint.Application
+if ($before -eq 0) { Add-Own $record $app; Save-Record $dir $record }
 # ReadOnly, not Untitled, no window.
 $deck = $app.Presentations.Open((Join-Path $dir "$Name.pptx"), -1, 0, 0)
 
@@ -75,9 +84,4 @@ $report = @{ width = [double]$deck.PageSetup.SlideWidth; height = [double]$deck.
 # 32 is ppSaveAsPDF.
 if ($Pdf) { $deck.SaveAs((Join-Path $dir "$Name.pdf"), 32) }
 $deck.Close()
-if ($running -eq 0) {
-  $app.Quit()
-  # POWERPNT can take a few seconds to exit after Quit(), so wait for it before the next job starts.
-  for ($i = 0; $i -lt 60 -and @(Get-Process POWERPNT -ErrorAction SilentlyContinue).Count -ne 0; $i++) { Start-Sleep -Milliseconds 500 }
-}
 "measured $($pages.Count) pages"

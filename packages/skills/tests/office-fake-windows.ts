@@ -3,7 +3,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Layer, Option } from "effect";
+import { Duration, Effect, Layer, Option } from "effect";
 import { Processes } from "../src/lib/processes.ts";
 import type { Request } from "../src/lib/processes.ts";
 
@@ -43,6 +43,7 @@ export const fakeWindows = (behaviour: Behaviour = {}) => {
   );
   const calls: Array<Call> = [];
   const kills: Array<ReadonlyArray<string>> = [];
+  const limits: Array<number> = []; // the seconds each started program was given
   const answer = (request: Request): Outcome => {
     const [program, ...rest] = request.cmd;
     if (program === "wslpath") {
@@ -96,12 +97,13 @@ export const fakeWindows = (behaviour: Behaviour = {}) => {
           const outcome = answer(request);
           let alive = outcome.status === "hang";
           return {
-            wait: () =>
-              Effect.succeed(
-                outcome.status === "hang"
+            wait: (limit) =>
+              Effect.sync(() => {
+                limits.push(Duration.toSeconds(limit));
+                return outcome.status === "hang"
                   ? Option.none()
-                  : Option.some(outcome.status),
-              ),
+                  : Option.some(outcome.status);
+              }),
             running: () => alive,
             kill: Effect.sync(() => {
               kills.push(request.cmd);
@@ -115,5 +117,5 @@ export const fakeWindows = (behaviour: Behaviour = {}) => {
   const cleanup = () => {
     fs.rmSync(temp, { recursive: true, force: true });
   };
-  return { temp, calls, kills, layer, cleanup };
+  return { temp, calls, kills, limits, layer, cleanup };
 };

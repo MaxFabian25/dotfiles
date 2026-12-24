@@ -12,7 +12,8 @@ const REPO = path.resolve(import.meta.dir, "../../..");
 const HERE = path.join(REPO, "skills/powerpoint-com-wsl/scripts");
 const BUNDLE = path.join(HERE, "powerpoint.mjs");
 const USAGE =
-  "usage: powerpoint.mjs [-h] [--json JSON] [--pdf PDF] [--allow-running] deck\n";
+  "usage: powerpoint.mjs [-h] [--json JSON] [--pdf PDF] [--allow-running]\n" +
+  "                      [--job-timeout JOB_TIMEOUT]\n                      deck\n";
 
 // What measure.ps1 writes for a deck of two slides: three words broken in a text box and two table cells.
 const DECK =
@@ -62,6 +63,8 @@ const powerpoint = async (
     out: stdio.text("out"),
     err: stdio.text("err"),
     calls: fake.calls,
+    kills: fake.kills,
+    limits: fake.limits,
     temp: fake.temp,
   };
 };
@@ -116,7 +119,7 @@ test("measures a deck with powerpoint.py's command line, writes its JSON and PDF
     ],
   ]);
   expect(done.calls[2]?.cwd).toBe(path.join(done.temp, name));
-  expect(copied).toEqual(["deck.pptx", "measure.ps1"]);
+  expect(copied).toEqual(["deck.pptx", "measure.ps1", "own-powerpoint.ps1"]);
   // As Python's json.dumps wrote it: spaces after separators, ASCII only, and floats in Python's form.
   expect(fs.readFileSync(json, "utf8")).toBe(
     '{"version": "16.0", "pages": [{"shapes": [{"text": {"splits": ["Alexande|r"]}, "left": 1.5}, ' +
@@ -134,6 +137,7 @@ test("without --pdf and --allow-running the job gets neither switch", async () =
   expect(done.status).toBe(0);
   const command = done.calls[2]?.cmd ?? [];
   expect(command.slice(-2)).toEqual(["-Name", "deck"]);
+  expect(done.limits).toEqual([900]);
   expect(command.at(-3)).toEndWith("\\measure.ps1");
 });
 
@@ -144,7 +148,7 @@ test("a PowerPoint already running stops the job with exit 3 and what measure.ps
       {},
       {
         status: 3,
-        stdout: "  PowerPoint is already running; pass -AllowRunning\r\n",
+        stderr: "  PowerPoint is already running; pass -AllowRunning\r\n",
       },
     ),
   });
@@ -157,27 +161,184 @@ test("a PowerPoint already running stops the job with exit 3 and what measure.ps
   expect(fs.readdirSync(done.temp)).toEqual([]);
 });
 
-test("a measure that failed exits 1 with the end of what it printed on both streams", async () => {
-  const out = "out ".repeat(300);
+test("a measure that failed exits 1 with the end of the error it printed", async () => {
   const err = "err é ".repeat(300);
   const done = await powerpoint([deck], {
-    script: measure(
-      { "deck.json": DECK },
-      { status: 1, stdout: out, stderr: err },
-    ),
+    script: measure({ "deck.json": DECK }, { status: 1, stderr: err }),
   });
   expect(done.status).toBe(1);
   expect(done.err).toBe(
-    `powerpoint.mjs: PowerPoint could not measure ${deck}: ${out.trim().slice(-800)} ${err.trim().slice(-800)}\n`,
+    `powerpoint.mjs: PowerPoint could not measure ${deck}: ${err.trim().slice(-800)}\nThe job recorded no PowerPoint, so none was stopped.\n`,
   );
 });
 
-test("a measure that wrote no deck.json exits 1", async () => {
-  const done = await powerpoint([deck], { script: measure({}, { status: 0 }) });
+const SHELL = '"shell":{"pid":999,"started":"639028224040000000"}';
+const OWN = `{"before":0,${SHELL},"powerpoint":{"pid":4242,"started":"639028224050000000"}}`;
+
+// A job that ends as given after it wrote powerpoint.json, and an own-powerpoint.ps1 that prints an answer.
+const failing =
+  (
+    record: string | undefined,
+    outcome: Outcome,
+    answer: Outcome = { status: 0, stdout: "stopped\r\n" },
+  ) =>
+  (script: string, work: string): Outcome =>
+    script.endsWith("\\own-powerpoint.ps1")
+      ? answer
+      : measure(
+          record === undefined ? {} : { "powerpoint.json": record },
+          outcome,
+        )(script, work);
+
+const ends = (calls: ReadonlyArray<{ readonly cmd: ReadonlyArray<string> }>) =>
+  calls.filter((call) => call.cmd.includes("-End")).map((call) => call.cmd);
+
+test("a job past its limit has its own PowerPoint ended", async () => {
+  const done = await powerpoint([deck, "--job-timeout", "7"], {
+    script: failing(OWN, { status: "hang" }),
+  });
+  const folder = `${WIN_TEMP}\\${jobName(done.calls)}`;
   expect(done.status).toBe(1);
   expect(done.err).toBe(
-    `powerpoint.mjs: PowerPoint could not measure ${deck}:  \n`,
+    `powerpoint.mjs: PowerPoint did not finish measuring ${deck} within 7 s. The job's PowerPoint (process 4242) was stopped.\n`,
   );
+  expect(ends(done.calls)[0]?.slice(-4)).toEqual([
+    "-File",
+    `${folder}\\own-powerpoint.ps1`,
+    "-End",
+    folder,
+  ]);
+  expect(done.limits).toEqual([7]);
+  expect(done.kills).toHaveLength(1);
+  expect(fs.readdirSync(done.temp)).toEqual([]);
+});
+
+test("a job without a deck.json has its own PowerPoint ended", async () => {
+  const done = await powerpoint([deck], {
+    script: failing(OWN, { status: 0 }, { status: 0, stdout: "ended\r\n" }),
+  });
+  expect(done.status).toBe(1);
+  expect(done.err).toBe(
+    `powerpoint.mjs: PowerPoint could not measure ${deck}: PowerShell printed no error\nThe job's PowerPoint (process 4242) has ended.\n`,
+  );
+  expect(ends(done.calls)).toHaveLength(1);
+  expect(done.kills).toEqual([]);
+});
+
+test("says when the job's PowerPoint was left, or its stop failed", async () => {
+  for (const [answer, said] of [
+    [{ stdout: "stopped silent" }, "It gave no answer about its decks"],
+    [{ stdout: "running" }, "did not stop and is still running."],
+    [{ stdout: "window" }, "was left running, because it shows a window"],
+    [
+      { stdout: "window deck C:\\Users\\u\\My decks\\deck.pptx" },
+      "the user's. A deck that may be the job's was left open in it: C:\\Users\\u\\My decks\\deck.pptx.",
+    ],
+    [{ stdout: "before" }, "because it was open before the job"],
+    [{ stdout: "second" }, "because a second PowerPoint process"],
+    [{ stdout: "decks" }, "was left running, because it holds another deck"],
+    [{ stdout: "unread" }, "Windows or PowerPoint did not say"],
+    [
+      { stderr: "no record" },
+      "may be left, because its stop failed: no record",
+    ],
+    [{ status: "hang" }, "its stop failed: no answer within 180 s"],
+  ] as const) {
+    const done = await powerpoint([deck], {
+      script: failing(OWN, { status: 1 }, { status: 0, ...answer }),
+    });
+    expect(done.err).toContain(said);
+    fake?.cleanup();
+  }
+});
+
+test("where PowerPoint was or may have been open before the job, nothing is stopped and the deck is named", async () => {
+  for (const [before, said] of [
+    ["2", "PowerPoint was open before the job"],
+    ["null", "Windows gave no count"],
+  ] as const) {
+    for (const status of [1, "hang"] as const) {
+      const done = await powerpoint([deck, "--allow-running"], {
+        script: failing(`{"before":${before},${SHELL}}`, { status }),
+      });
+      expect(done.status).toBe(1);
+      expect(done.err).toContain(said);
+      expect(done.err).toContain(`${jobName(done.calls)}\\deck.pptx`);
+      expect(ends(done.calls)).toEqual([]);
+      fake?.cleanup();
+    }
+  }
+});
+
+test("after a job that finished, only a PowerPoint that did not end by itself is reported", async () => {
+  for (const [answer, said] of [
+    ["ended", ""],
+    [
+      "window",
+      "powerpoint.mjs: The job's PowerPoint (process 4242) was left running, because it shows a window that may be the user's.\n",
+    ],
+  ] as const) {
+    const done = await powerpoint([deck], {
+      script: (script, work) =>
+        script.endsWith("\\own-powerpoint.ps1")
+          ? { status: 0, stdout: answer }
+          : measure({ "deck.json": DECK, "powerpoint.json": OWN })(
+              script,
+              work,
+            ),
+    });
+    expect(done.status).toBe(0);
+    expect(done.out).toContain("2 pages");
+    expect(done.err).toBe(said);
+    expect(ends(done.calls)).toHaveLength(1);
+    fake?.cleanup();
+  }
+});
+
+test("a job that finished in a PowerPoint that was open before ends nothing", async () => {
+  const done = await powerpoint([deck, "--allow-running"], {
+    script: measure({
+      "deck.json": DECK,
+      "powerpoint.json": `{"before":1,${SHELL}}`,
+    }),
+  });
+  expect(done.status).toBe(0);
+  expect(done.err).toBe("");
+  expect(ends(done.calls)).toEqual([]);
+});
+
+test("a negative limit counts as 0", async () => {
+  const done = await powerpoint([deck, "--job-timeout=-5"], {
+    script: measure({ "deck.json": DECK }),
+  });
+  expect(done.limits).toEqual([0]);
+});
+
+test("a PowerPoint whose process ID the job could not read is reported", async () => {
+  const done = await powerpoint([deck], {
+    script: failing(
+      `{"before":0,${SHELL},"reason":"no window"}`,
+      { status: 1 },
+      { status: 0, stdout: "unknown" },
+    ),
+  });
+  expect(done.err).toContain(
+    "A PowerPoint may be left: the job can't tell which process is its own (no window).",
+  );
+});
+
+test("a limit that falls while PowerPoint starts waits for the process ID", async () => {
+  const done = await powerpoint([deck], {
+    script: (script, work) => {
+      if (!script.endsWith("\\own-powerpoint.ps1")) {
+        setTimeout(() => {
+          fs.writeFileSync(path.join(work, "powerpoint.json"), OWN);
+        }, 20);
+      }
+      return failing(`{"before":0,${SHELL}}`, { status: "hang" })(script, work);
+    },
+  });
+  expect(done.err).toContain("(process 4242) was stopped.");
 });
 
 test("Windows that reports no temp folder ends the run with exit 1", async () => {
@@ -212,8 +373,10 @@ test("-h prints argparse's help", async () => {
   expect(done.status).toBe(0);
   expect(done.out).toBe(
     `${USAGE}\nMeasure a deck in desktop PowerPoint on Windows from WSL.\n\npositional arguments:\n  deck\n\noptions:\n` +
-      "  -h, --help       show this help message and exit\n  --json JSON      write the measurements here\n" +
-      "  --pdf PDF        export PowerPoint's own PDF here\n  --allow-running  measure in a PowerPoint that is already open\n",
+      "  -h, --help            show this help message and exit\n  --json JSON           write the measurements here\n" +
+      "  --pdf PDF             export PowerPoint's own PDF here\n" +
+      "  --allow-running       measure in a PowerPoint that is already open\n" +
+      "  --job-timeout JOB_TIMEOUT\n                        seconds before the job is stopped (900)\n",
   );
 });
 
