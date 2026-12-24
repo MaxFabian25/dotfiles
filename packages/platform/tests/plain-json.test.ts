@@ -8,6 +8,9 @@ interface Row {
   readonly at?: Date | undefined;
 }
 
+/** No field is needed, so TypeScript lets almost any record fit. */
+type Options = Partial<Row>;
+
 type Json =
   | string
   | number
@@ -79,13 +82,19 @@ test("jsonText's type refuses a value that may have no JSON text", () => {
   type Any = ReturnType<typeof JSON.parse>;
   type LooseTree =
     string | number | boolean | null | LooseTree[] | { [key: string]: Any };
+  type LooseList =
+    string | number | boolean | null | Any[] | { [key: string]: LooseList };
   type Fits<A> = [A] extends [PlainJson<A>] ? true : false;
   const fits: [
     Fits<Any>,
     Fits<{ rows: Any }>,
     Fits<Any[]>,
     Fits<LooseTree>,
+    Fits<LooseList>,
     Fits<Row>,
-  ] = [false, false, false, false, true];
-  expect(fits).toEqual([false, false, false, false, true]);
+    Fits<Options>,
+    Fits<{ readonly rows: ReadonlyArray<Options> }>,
+    Fits<Readonly<Record<string, Options>>>,
+  ] = [false, false, false, false, false, true, true, true, true];
+  expect(fits.filter(Boolean)).toHaveLength(4);
 });

@@ -26,23 +26,23 @@ export type PlainJson<A> =
   // `any`, `unknown` and `{}` take a bigint too.
   [bigint] extends [A]
     ? never
-    : // So does a record whose values are loose.
-      [{ [key: string]: bigint }] extends [A]
-      ? never
-      : // A type for all JSON contains itself, so looking at each part never ends.
-        [AnyJson] extends [A]
-        ? [A] extends [ReadonlyJson]
-          ? A
-          : never
-        : A extends string | number | boolean | null
-          ? A
-          : A extends NotJson
-            ? never
-            : A extends Date
-              ? A
-              : [keyof A] extends [never]
-                ? never
-                : { [K in keyof A]: PlainProperty<A[K]> };
+    : // A type for all JSON contains itself, so looking at each part never ends.
+      [AnyJson] extends [A]
+      ? [A] extends [ReadonlyJson]
+        ? // A list of bigints fits when its lists or records hold `any`.
+          [bigint[]] extends [A]
+          ? never
+          : A
+        : never
+      : A extends string | number | boolean | null
+        ? A
+        : A extends NotJson
+          ? never
+          : A extends Date
+            ? A
+            : [keyof A] extends [never]
+              ? never
+              : { [K in keyof A]: PlainProperty<A[K]> };
 
 /** `JSON.stringify` leaves a property out when it's `undefined`. */
 type PlainProperty<A> = [bigint] extends [A]
