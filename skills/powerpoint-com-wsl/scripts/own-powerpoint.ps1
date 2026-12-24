@@ -22,8 +22,10 @@ namespace PptCom {
 '@
 }
 
-# How long PowerPoint gets to answer, and to end by itself, in milliseconds.
+# In milliseconds: how long PowerPoint is asked again, how much longer a call may take, and how long PowerPoint gets to
+# end by itself.
 $Patience = 20000
+$Slack = 2000
 $Grace = 5000
 
 # Windows' process list, asked for once more when it is empty. A real list holds this PowerShell.
@@ -65,8 +67,7 @@ function Find-Recorded($recorded, [string]$name) {
 # the call runs beside this script, and no answer in time counts as silent.
 function Close-OwnDeck([string]$dir) {
   $caller = [PowerShell]::Create().AddScript({
-      param($folder, $patience)
-      $until = [DateTime]::UtcNow.AddMilliseconds($patience)
+      param($folder, $until)
       while ($true) {
         try {
           $app = [PptCom.Win]::Attach()
@@ -85,9 +86,9 @@ function Close-OwnDeck([string]$dir) {
           Start-Sleep -Milliseconds 250
         }
       }
-    }).AddArgument((Split-Path -Leaf $dir)).AddArgument($Patience)
+    }).AddArgument((Split-Path -Leaf $dir)).AddArgument([DateTime]::UtcNow.AddMilliseconds($Patience))
   $asked = $caller.BeginInvoke()
-  if (-not $asked.AsyncWaitHandle.WaitOne($Patience + 2000)) { return @{ open = $true; silent = $true } }
+  if (-not $asked.AsyncWaitHandle.WaitOne($Patience + $Slack)) { return @{ open = $true; silent = $true } }
   $caller.EndInvoke($asked) | Select-Object -First 1
   $caller.Dispose()
 }

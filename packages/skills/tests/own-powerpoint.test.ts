@@ -118,10 +118,7 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
   });
 
   test("where something can't be read, nothing is stopped", () => {
-    expect(cases["no-usable-answer"]).toMatchObject({
-      said: "unread deck",
-      stopped: [],
-    });
+    expect(cases["no-usable-answer"]).toEqual(end("unread deck", [], []));
     expect(cases["views-unread"]).toEqual(end("unread deck", []));
     expect(cases["window-unread"]).toEqual(end("unread", []));
     expect(cases["no-process-list"]).toMatchObject({ stopped: [], closed: [] });

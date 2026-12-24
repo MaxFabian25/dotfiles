@@ -19,18 +19,18 @@ namespace PptCom {
   }
   public static class Win {
     public static List<Deck> Decks; public static List<string> Closed; public static object Views;
-    public static int Quits, Refusals, Code, BusyMs, WindowAfterMs; public static bool KeepsDeck; public static long Window;
+    public static int Quits, Refusals, Code, BusyMs; public static bool KeepsDeck, Hangs, OpensWindow; public static long Window;
     public static void Reset(params string[] decks) {
       Decks = new List<Deck>(); foreach (string d in decks) { Decks.Add(new Deck { FullName = d }); }
-      Closed = new List<string>(); Views = 0; Quits = 0; Refusals = 0; BusyMs = 0; WindowAfterMs = 0; KeepsDeck = false; Window = 0;
+      Closed = new List<string>(); Views = 0; Quits = 0; Refusals = 0; BusyMs = 0; KeepsDeck = false; Hangs = false; OpensWindow = false; Window = 0;
     }
     // The window handle of each stand-in is its process ID.
     public static uint GetWindowThreadProcessId(IntPtr h, out uint p) { p = (uint)h.ToInt64(); return 1; }
     public static object Attach() {
       if (Refusals-- > 0) { throw new COMException("refused", Code); }
-      int busy = BusyMs; BusyMs = 0; Thread.Sleep(busy);
-      if (busy > 1000) { throw new COMException("answers after its case is over"); }
-      if (WindowAfterMs > 0) { Window = 77; }
+      if (Hangs) { Thread.Sleep(10000); throw new COMException("answers after its case is over"); }
+      Thread.Sleep(BusyMs);
+      if (OpensWindow) { Window = 77; }
       return new App();
     }
   }
@@ -66,7 +66,8 @@ $results = [ordered]@{}
 
 # Cases of -End for a job in the folder pptcom-1 that recorded the PowerPoint 4242 and the PowerShell 999. $setUp changes
 # the world: by default PowerPoint holds the job's deck, the job's PowerShell has ended, and nothing ends by itself.
-function Test-End($name, $setUp = {}, $jobShell = 999) {
+function Test-End($name, $setUp = {}, $jobShell = 999, $limits = $answers) {
+  $Patience = $limits.Patience; $Slack = $limits.Slack
   $script:world = New-World
   $world.processes = @(New-Own)
   [PptCom.Win]::Reset('T:\pptcom-1\deck.pptx')
@@ -80,7 +81,10 @@ function Test-End($name, $setUp = {}, $jobShell = 999) {
   $results[$name] = [ordered]@{ said = $said; stopped = $world.stopped; closed = [PptCom.Win]::Closed; quits = [PptCom.Win]::Quits }
 }
 . (Join-Path $Scripts 'own-powerpoint.ps1')
-$Patience = 600; $Grace = 1
+$Grace = 1
+# No case depends on how fast this machine is. A case that expects an answer waits up to a minute for it, one that
+# expects refusals gives up after the first, and only a call that hangs is cut off.
+$answers = @{ Patience = 60000; Slack = 0 }; $givesUp = @{ Patience = 0; Slack = 60000 }; $cutOff = @{ Patience = 0; Slack = 200 }
 $user = New-Stand 7 'POWERPNT' 1 77
 $shell = New-Stand 999 'powershell' 4
 if ($Part -eq 'end') {
@@ -96,16 +100,16 @@ if ($Part -eq 'end') {
   Test-End 'own-shell' { } $PID
   Test-End 'unknown' { $recorded = $null }
   Test-End 'window' { [PptCom.Win]::Window = 77; [PptCom.Win]::Decks.Add([PptCom.Deck]@{ FullName = 'T:\user\deck.pptx' }) }
-  Test-End 'window-while-busy' { [PptCom.Win]::BusyMs = 300; [PptCom.Win]::WindowAfterMs = 1 }
-  Test-End 'window-and-deck-stays' { [PptCom.Win]::Window = 77; [PptCom.Win]::KeepsDeck = $true }
+  Test-End 'window-while-busy' { [PptCom.Win]::BusyMs = 300; [PptCom.Win]::OpensWindow = $true }
+  Test-End 'window-and-deck-stays' { [PptCom.Win]::Window = 77; [PptCom.Win]::KeepsDeck = $true } -limits $givesUp
   Test-End 'other-deck' { [PptCom.Win]::Decks.Add([PptCom.Deck]@{ FullName = 'T:\pptcom-2\deck.pptx' }) }
   Test-End 'protected-view' { [PptCom.Win]::Views = 1 }
   Test-End 'second-process' { $world.processes += $user }
-  Test-End 'hangs' { [PptCom.Win]::BusyMs = 6000 }
+  Test-End 'hangs' { [PptCom.Win]::Hangs = $true } -limits $cutOff
   Test-End 'refuses-once' { [PptCom.Win]::Refusals = 1; [PptCom.Win]::Code = 0x80010001 }
-  Test-End 'refuses' { [PptCom.Win]::Refusals = 99; [PptCom.Win]::Code = 0x80010001 }
-  Test-End 'no-usable-answer' { [PptCom.Win]::Refusals = 99; [PptCom.Win]::Code = 0x800401E3 }
-  Test-End 'views-unread' { [PptCom.Win]::Views = $null }
+  Test-End 'refuses' { [PptCom.Win]::Refusals = 99; [PptCom.Win]::Code = 0x80010001 } -limits $givesUp
+  Test-End 'no-usable-answer' { [PptCom.Win]::Refusals = 99; [PptCom.Win]::Code = 0x800401E3 } -limits $givesUp
+  Test-End 'views-unread' { [PptCom.Win]::Views = $null } -limits $givesUp
   Test-End 'window-unread' { $world.processes = @(New-Own | Add-Member -Force -PassThru NoteProperty MainWindowHandle $null) }
   Test-End 'no-process-list' { $world.empty = 99 }
 }
