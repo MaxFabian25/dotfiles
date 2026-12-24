@@ -97,6 +97,69 @@ export const ARTIST = [0x013b, 2, 4, bytes("Ann\0")] as const;
 /** What the module writes for a picture that lies on its side. */
 export const TURNED = tiff(ORIENTATION);
 
+// Pictures that only a document holds
+
+export const emfRecord = (kind: number, ...data: ReadonlyArray<Part>) => {
+  const body = bytes(...data);
+  const rest = new Uint8Array((4 - (body.length % 4)) % 4);
+  return bytes(u32le(kind), u32le(8 + body.length + rest.length), body, rest);
+};
+/** An EMF whose header leads to a description behind it. */
+export const emf = (records: ReadonlyArray<Uint8Array>, description = "") => {
+  const words = new Uint8Array(Buffer.from(description, "utf16le"));
+  return bytes(
+    emfRecord(
+      1,
+      new Uint8Array(32),
+      " EMF",
+      new Uint8Array(16),
+      u32le(description.length),
+      u32le(description === "" ? 0 : 88),
+      new Uint8Array(20),
+      words,
+    ),
+    ...records,
+    emfRecord(14, new Uint8Array(12)),
+  );
+};
+/** A WMF with one note. It counts in pairs of bytes. */
+export const wmf = (note: string | Uint8Array) => {
+  const body = bytes(note, new Uint8Array(note.length % 2));
+  return bytes(
+    [1, 0, 9, 0, 0, 3],
+    new Uint8Array(12),
+    u32le(5 + body.length / 2),
+    [0x26, 6, 15, 0],
+    u16le(body.length),
+    body,
+    u32le(3),
+    [0, 0],
+  );
+};
+/** The end of a page, and a comment. */
+export const jbig2 = (value: string) =>
+  bytes(
+    u32(0),
+    [49, 0, 1],
+    u32(0),
+    u32(1),
+    [62, 0, 1],
+    u32(value.length + 4),
+    u32(0x20000000),
+    value,
+  );
+export const jpeg2000 = (value: string) =>
+  bytes(
+    [0xff, 0x4f, 0xff, 0x64],
+    u16(value.length + 4),
+    [0, 1],
+    value,
+    [0xff, 0x90, 0, 0],
+  );
+export const box = (name: string, ...data: ReadonlyArray<Part>) => {
+  const body = bytes(...data);
+  return bytes(u32(8 + body.length), name, body);
+};
 // Office
 
 /** A ZIP as Office writes it, without times. Each part is packed unless `isStored`. */

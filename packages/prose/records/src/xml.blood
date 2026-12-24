@@ -85,11 +85,72 @@ pub fn attribute(text: [u8], name: [u8]) -> Option<[u8]> {
     .None
 }
 
-/// Text as XML writes it, made readable.
-pub fn plain(raw: [u8]) -> str {
-    let text = records.bytes.text(raw)
-    if !text.contains("&") { return text }
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+/// A value as a program reads it: without comments, and with every `&amp;` and `&#246;` replaced by what it stands for.
+pub fn decoded(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if c == '&' && reference(raw, i) is .Some((letter, next)) {
+            let one = ""
+            one.push_char(std.text.Char(letter))
+            out.push_bytes(one)
+            i = next
+        } else if records.bytes.holds_at(raw, i, b"<![CDATA[") {
+            let end = records.bytes.find(raw, i, b"]]>") ?? raw.len()
+            out.push_bytes(raw[i + 9..end])
+            i = end + 3
+        } else if c == '<' {
+            i = if records.bytes.holds_at(raw, i, b"<!--") { (records.bytes.find(raw, i, b"-->") ?? raw.len()) + 3 } else { std.bytes.find_byte(raw, i, raw.len(), '>') + 1 }
+        } else {
+            out.push(c)
+            i += 1
+        }
+    }
+    out
+}
+
+/// The letter that a `&…;` stands for, and the place behind it.
+fn reference(raw: [u8], at: u64) -> Option<(u32, u64)> {
+    for (name, letter) in [("&lt;", 60u32), ("&gt;", 62u32), ("&quot;", 34u32), ("&apos;", 39u32), ("&amp;", 38u32)] {
+        if records.bytes.holds_at(raw, at, name) { return .Some((letter, at + name.len())) }
+    }
+    if !records.bytes.holds_at(raw, at, b"&#") { return .None }
+    let is_hex = records.bytes.holds_at(raw, at + 2, b"x")
+    let i: u64 = if is_hex { at + 3 } else { at + 2 }
+    let n: u64 = 0
+    while i < raw.len() && raw[i] != ';' {
+        let digit = records.syntax.hex(raw[i])?.to_u64()
+        if n > 0x10ffff || (!is_hex && digit > 9) { return .None }
+        n = if is_hex { n * 16 + digit } else { n * 10 + digit }
+        i += 1
+    }
+    if i >= raw.len() || n == 0 || n > 0x10ffff || (n >= 0xd800 && n < 0xe000) { return .None }
+    .Some((n.to_u32(), i + 1))
+}
+
+/// The same as one line for the report.
+pub fn plain(raw: [u8]) -> str { records.bytes.text(decoded(raw)) }
+
+/// The same in full, for names and paths that get compared.
+pub fn whole(raw: Option<[u8]>) -> str { std.text.from_utf8_lossy(decoded(raw ?? [])) }
+
+/// Where an element ends whose first tag is this one.
+pub fn end_of(xml: [u8], tag: Tag) -> Option<u64> {
+    if tag.shape == .Empty { return .Some(tag.to) }
+    let depth: u64 = 1
+    let at = tag.to
+    while next(xml, mut at) is .Some(t) {
+        match t.shape {
+            .Open => depth += 1,
+            .Close => {
+                depth -= 1
+                if depth == 0 { return .Some(t.to) }
+            }
+            .Empty => {}
+        }
+    }
+    .None
 }
 
 @derive(Copy)
@@ -136,14 +197,4 @@ pub fn children(xml: [u8]) -> Option<Vec<Child>> {
 }
 
 /// The words inside an element, without its tags.
-pub fn words(inner: [u8]) -> str {
-    let out: Vec<u8> = []
-    let at: u64 = 0
-    while at < inner.len() {
-        let start = std.bytes.find_byte(inner, at, inner.len(), '<')
-        out.push_bytes(inner[at..start])
-        at = std.bytes.find_byte(inner, start, inner.len(), '>')
-        if at < inner.len() { at += 1 }
-    }
-    plain(out)
-}
+pub fn words(inner: [u8]) -> str { plain(inner) }

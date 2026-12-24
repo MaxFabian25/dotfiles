@@ -136,12 +136,26 @@ the module again and fails when one byte differs. `bun run blood guide` explains
 Keep these promises when you add a format or a record:
 
 - The file looks the same afterwards. Compare the decoded pixels or the drawn pages of real files.
-- A file that the module can't read in full is refused with the reason. A part that it doesn't know
-  is a reason too, because `no records` would hide it.
+- `no records` is only printed when it is true. A place that can hold free text is content that a
+  reader sees, or its value goes, or the report names the value under `stays`. A value that the module
+  doesn't know is named, too. A file that it can't read in full is refused with the reason.
+- `tests/hidden-records-planted.test.ts` plants a name, a path, and a day in every such place, reads
+  the cleaned file without the module, and fails when one is still there and the report is silent.
 - Another program agrees. `exiftool`, `c2patool`, and `qpdf --check` see the record before, and
   neither a record nor a new fault after.
 - Damaged input does no harm. Run `bun packages/prose/records/scripts/fuzz.ts --seconds 30 FILE` on a
   file of the format, and turn each input that it saves into a test.
+
+The module stays silent about the words that the standards define and that programs write by
+themselves. `records/scripts/words.ts` makes that list, and the list of places for the planted test,
+from the data of the [Open XML SDK](https://github.com/dotnet/Open-XML-SDK) at `431ab05c` and of the
+[Arlington PDF Model](https://github.com/pdf-association/arlington-pdf-model) at `2120429b`. Add a
+program's own words to `records/scripts/words.txt`, but never one that is also a person's name. Then
+run this with a checkout of each:
+
+```sh
+bun packages/prose/records/scripts/words.ts OPEN_XML_SDK ARLINGTON
+```
 
 ## Review a source
 

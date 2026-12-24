@@ -6,12 +6,15 @@ const XMP: [u8; 29] = b"http://ns.adobe.com/xap/1.0/\0"
 const MORE_XMP: [u8; 35] = b"http://ns.adobe.com/xmp/extension/\0"
 
 /// Content credentials can fill several segments, which are read as one.
-struct Boxes { count: u64, bytes: u64, data: std.bytes.Bytes }
+struct Boxes { count: u64, bytes: u64, data: std.bytes.Bytes, has_map: bool }
+
+/// A second picture that says how bright each place is on an HDR screen. Its links would break with the records gone.
+const MAP: str = "a brightness map for HDR screens"
 
 pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
     let look = records.report.Look.new("JPEG", data.len())
     look.clean.push_bytes(data[..2])
-    let boxes = Boxes { count: 0, bytes: 0, data: std.bytes.Bytes.new() }
+    let boxes = Boxes { count: 0, bytes: 0, data: std.bytes.Bytes.new(), has_map: false }
     let at: u64 = 2
     let has_frame = false
     let has_scan = false
@@ -59,15 +62,14 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
     if boxes.count > 0 { records.c2pa.found(mut look, "APP11", boxes.bytes, boxes.data) }
     if at < data.len() {
         let rest = data[at..]
-        if records.bytes.holds(rest, b"hdrgm") || records.bytes.holds(rest, b"HDRGainMap") { fail hdr() }
+        if records.bytes.holds(rest, b"hdrgm") || records.bytes.holds(rest, b"HDRGainMap") { boxes.has_map = true }
         look.found("data after the picture", "after the end", rest.len(), [])
     }
+    if boxes.has_map { fail look.blocked(MAP) }
     look
 }
 
 fn is_xmp(body: [u8]) -> bool { records.bytes.starts(body, XMP) || records.bytes.starts(body, MORE_XMP) }
-
-fn hdr() -> records.report.Refusal { .Unsupported { what: "a brightness map for HDR screens" } }
 
 /// Where the packed picture ends: at the first marker that is neither a stuffed zero nor a restart.
 fn after_scan(data: [u8], from: u64) -> u64 {
@@ -106,11 +108,15 @@ fn application(mut look: records.report.Look, mut boxes: Boxes, marker: u8, whol
             }
         }
         0xe1 if is_xmp(body) => {
-            if records.bytes.holds(body, b"hdrgm") || records.bytes.holds(body, b"HDRGainMap") { fail hdr() }
+            if records.bytes.holds(body, b"hdrgm") || records.bytes.holds(body, b"HDRGainMap") { boxes.has_map = true }
             look.found("XMP", place, size, records.xmp.fields(body))
         }
-        0xe2 if records.bytes.starts(body, b"ICC_PROFILE\0") => look.clean.push_bytes(whole),
-        0xe2 if records.bytes.starts(body, b"urn:iso:std:iso:ts:21496") => fail hdr(),
+        0xe2 if records.bytes.starts(body, b"ICC_PROFILE\0") => {
+            // A large profile fills several segments, and its name stands in the first one.
+            if body.len() > 14 && body[12] == 1 { records.profile.look(mut look, body[14..]) }
+            look.clean.push_bytes(whole)
+        }
+        0xe2 if records.bytes.starts(body, b"urn:iso:std:iso:ts:21496") => boxes.has_map = true,
         0xeb if records.bytes.starts(body, b"JP") => {
             if !records.bytes.holds_at(body, 12, b"jumb") { fail .Unsupported { what: "the extra layers of a JPEG XT" } }
             boxes.count += 1
@@ -123,7 +129,12 @@ fn application(mut look: records.report.Look, mut boxes: Boxes, marker: u8, whol
                 .None => look.found("Photoshop data", place, size, []),
             }
         }
-        0xee if records.bytes.starts(body, b"Adobe") => look.clean.push_bytes(whole),
+        0xee if records.bytes.starts(body, b"Adobe") && body.len() >= 12 => {
+            // It says in 12 bytes how the colours are written.
+            look.clean.push_bytes(b"\xff\xee\x00\x0e")
+            look.clean.push_bytes(body[..12])
+            if body.len() > 12 { look.found("program data", place, body.len() - 12, []) }
+        }
         _ => {
             let list: Vec<records.report.Field> = []
             let end = std.bytes.find_byte(body, 0, body.len(), 0)

@@ -20,7 +20,7 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
     while at < file.len() {
         let (name, body, next) = chunk(file, at)?
         if records.bytes.starts(name, b"VP8X") {
-            if at != 12 || body.len() < 10 { fail .Damaged { what: "its header is in the wrong place" } }
+            if at != 12 || body.len() != 10 { fail .Damaged { what: "its header is in the wrong place" } }
             flags_at = .Some(look.clean.len() + 8)
             flags = body[0] & ~(HAS_EXIF | HAS_XMP)
             look.clean.push_bytes(file[at..next])
@@ -42,7 +42,10 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
         } else if is_picture(name) {
             if records.bytes.starts(name, b"VP8") { has_picture = true }
             look.clean.push_bytes(file[at..next])
-        } else { look.found("program data", records.bytes.text(name), body.len(), []) }
+        } else if records.bytes.starts(name, b"ICCP") {
+            records.profile.look(mut look, body)
+            look.clean.push_bytes(file[at..next])
+        } else if records.bytes.starts(name, b"ANIM") && body.len() == 6 { look.clean.push_bytes(file[at..next]) } else { look.found("program data", records.bytes.text(name), body.len(), []) }
         at = next
     }
     if !has_picture { fail .Damaged { what: "it holds no picture" } }
@@ -53,7 +56,7 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
 }
 
 fn is_picture(name: [u8]) -> bool {
-    for k in ["VP8 ", "VP8L", "ALPH", "ICCP", "ANIM"] { if records.bytes.starts(name, k) { return true } }
+    for k in ["VP8 ", "VP8L", "ALPH"] { if records.bytes.starts(name, k) { return true } }
     false
 }
 

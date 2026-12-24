@@ -3,6 +3,7 @@ import {
   ARTIST,
   bytes,
   chunk,
+  emf,
   IDAT,
   png,
   riff,
@@ -186,7 +187,7 @@ test("a document loses its template's path", async () => {
     "[Content_Types].xml": types(DOCUMENT, settings),
     "word/document.xml": word(""),
     "word/settings.xml":
-      '<w:settings><w:attachedTemplate r:id="rId1"/><w:zoom/></w:settings>',
+      '<w:settings><w:attachedTemplate r:id="rId1"/><w:linkStyles/><w:zoom/></w:settings>',
     "word/_rels/settings.xml.rels": relations(
       relation(
         "rId1",
@@ -204,27 +205,356 @@ test("a document loses its template's path", async () => {
     "word/settings.xml": "<w:settings><w:zoom/></w:settings>",
     "word/_rels/settings.xml.rels": relations(),
   });
+  // Without a template of its own, the setting changes nothing, and stays.
+  const plain = {
+    ...parts,
+    "word/settings.xml": "<w:settings><w:linkStyles/></w:settings>",
+    "word/_rels/settings.xml.rels": relations(),
+  };
+  expect(await after(plain)).toEqual(plain);
 });
 
 test("comments and tracked changes stay, and the report names their authors", async () => {
+  const people = Array.from({ length: 14 }, (_, at) => `Bo ${String(at)}`);
   const parts = {
     "[Content_Types].xml": types(
       DOCUMENT,
       override("word/comments.xml", `${TYPE}.wordprocessingml.comments+xml`),
     ),
-    "word/document.xml": word('<w:ins w:author="Ann"><w:r/></w:ins>'),
-    "word/comments.xml":
-      '<w:comments><w:comment w:author="Bo">Hi</w:comment></w:comments>',
+    "_rels/.rels": relations(
+      relation("rId1", "officeDocument", "word/document.xml"),
+    ),
+    "word/document.xml": word(
+      '<w:ins w:author="Ann" w:date="2026-12-24T10:11:12Z"><w:r><w:t>Hi</w:t></w:r></w:ins>',
+    ),
+    "word/_rels/document.xml.rels": relations(
+      relation("rId1", "comments", "comments.xml"),
+    ),
+    "word/comments.xml": `<w:comments>${people.map((name) => `<w:comment w:author="${name}"><w:p><w:r><w:t>No</w:t></w:r></w:p></w:comment>`).join("")}</w:comments>`,
   };
   const { report, bytes: file } = await clean(zip(parts));
   expect(report).toMatchObject({
     records: [],
     kept: [
       { what: "tracked changes with names", value: "Ann" },
-      { what: "comments with names", value: "Bo" },
+      { what: "comments with names", value: people.join(", ") },
+      { what: "times", value: "2026-12-24" },
     ],
   });
   expect(unzip(file)).toEqual(parts);
+});
+
+/** The records and what stays, for a workbook with these parts beside its list of sheets. */
+const workbook = (
+  more: Readonly<Record<string, string | Uint8Array>>,
+  links: ReadonlyArray<string>,
+  ...overrides: ReadonlyArray<string>
+) =>
+  zip({
+    "[Content_Types].xml": types(WORKBOOK, ...overrides),
+    "_rels/.rels": relations(
+      relation("rId1", "officeDocument", "xl/workbook.xml"),
+    ),
+    "xl/workbook.xml": "<workbook><sheets/></workbook>",
+    "xl/_rels/workbook.xml.rels": relations(...links),
+    ...more,
+  });
+
+test("a shared workbook names everybody who worked on it", async () => {
+  const kind = `${TYPE}.spreadsheetml`;
+  const { report } = await clean(
+    workbook(
+      {
+        "xl/revisions/revisionHeaders.xml":
+          '<headers guid="{6D5B4F4B-9E43-4C22-8C0F-0F5C6E1B2A3D}"><header dateTime="2026-12-24T10:11:12Z" userName="Ann"/></headers>',
+        "xl/revisions/userNames.xml":
+          '<users count="1"><userInfo name="Bo" id="-1" dateTime="2026-12-23T10:11:12"/></users>',
+      },
+      [
+        relation("rId1", "revisionHeaders", "revisions/revisionHeaders.xml"),
+        relation("rId2", "usernames", "revisions/userNames.xml"),
+      ],
+      override(
+        "xl/revisions/revisionHeaders.xml",
+        `${kind}.revisionHeaders+xml`,
+      ),
+      override("xl/revisions/userNames.xml", `${kind}.userNames+xml`),
+    ),
+  );
+  expect(report.kept).toEqual([
+    { what: "people who worked on it", value: "Ann, Bo" },
+    { what: "times", value: "2026-12-23 to 2026-12-24" },
+  ]);
+});
+
+test("a pivot table loses who refreshed it and when, and keeps its data", async () => {
+  const table = (more: string) =>
+    `<pivotCacheDefinition r:id="rId1"${more} refreshedVersion="8"><cacheSource type="external" connectionId="1"/></pivotCacheDefinition>`;
+  const name = "xl/pivotCache/pivotCacheDefinition1.xml";
+  const book = (more: string) => `<workbook>${more}<sheets/></workbook>`;
+  const file = workbook(
+    {
+      "xl/workbook.xml": book(
+        '<fileSharing readOnlyRecommended="1" userName="Bo"/>',
+      ),
+      [name]: table(' refreshedBy="Ann" refreshedDate="46380.5"'),
+      "xl/connections.xml":
+        '<connections><connection id="1" sourceFile="C:\\Users\\ann\\test.mdb" name="test"/></connections>',
+    },
+    [
+      relation(
+        "rId1",
+        "pivotCacheDefinition",
+        "pivotCache/pivotCacheDefinition1.xml",
+      ),
+      relation("rId2", "connections", "connections.xml"),
+    ],
+    override(name, `${TYPE}.spreadsheetml.pivotCacheDefinition+xml`),
+    override("xl/connections.xml", `${TYPE}.spreadsheetml.connections+xml`),
+  );
+  const { report, bytes: after } = await clean(file);
+  expect(await found(file)).toEqual([
+    "person and time userName=Bo",
+    "person and time refreshedBy=Ann refreshedDate=46380.5",
+  ]);
+  expect(report.kept).toContainEqual({
+    what: "a path on a computer",
+    value: "C:\\Users\\ann\\test.mdb",
+  });
+  expect(unzip(after)).toMatchObject({
+    [name]: table(""),
+    "xl/workbook.xml": book('<fileSharing readOnlyRecommended="1"/>'),
+  });
+});
+
+describe("a value that this tool doesn't know", () => {
+  /** What stays of a cell's formula, or of an attribute that no program is known to write. */
+  const stays = async (sheet: string) =>
+    (
+      await clean(
+        workbook(
+          { "xl/worksheets/sheet1.xml": `<worksheet>${sheet}</worksheet>` },
+          [relation("rId1", "worksheet", "worksheets/sheet1.xml")],
+          SHEET,
+        ),
+      )
+    ).report.kept;
+
+  test.each([
+    "ann5",
+    // The standards use these two as well, for a kind of writing and for a right.
+    "Hans",
+    "Grant",
+    "ada1",
+    "Ann",
+    "S-1-5-21-2006190760-3459553193-1651965558-1001",
+  ])("is named, such as %s", async (value) => {
+    expect(await stays(`<row data="${value}"/>`)).toEqual([
+      {
+        what: "text that this tool doesn't know",
+        value: `row data: ${value}`,
+      },
+    ]);
+  });
+
+  test.each([
+    "AB12",
+    "$A$1:$B$20",
+    "FF9900",
+    "04A0",
+    "{6D5B4F4B-9E43-4C22-8C0F-0F5C6E1B2A3D}",
+    "12700",
+    "Page 1",
+  ])("isn't %s, which programs write", async (value) => {
+    expect(await stays(`<row data="${value}"/>`)).toEqual([]);
+  });
+
+  test.each([
+    "\\\\server\\ann\\plan.xlsx",
+    "%USERPROFILE%\\plan.xlsx",
+    "~/plan.xlsx",
+    "/home/ann/plan.xlsx",
+    "Macintosh HD:ann:plan.xlsx",
+    "file:///srv/plan.xlsx",
+    "https://company-my.sharepoint.com/personal/ann/plan.xlsx",
+  ])("is a path in a formula, such as %s", async (path) => {
+    expect(await stays(`<c><f>LEN("${path}")</f></c>`)).toEqual([
+      {
+        what: "a path on a computer",
+        value: path.startsWith("https") ? "/personal/ann/plan.xlsx" : path,
+      },
+    ]);
+    expect(
+      await stays('<c><f>LEN("https://host/?page=/home/a.xlsx")</f></c>'),
+    ).toEqual([]);
+  });
+});
+
+test("what a reader doesn't see at once is named", async () => {
+  const sheet = async (rows: string) =>
+    (
+      await clean(
+        workbook(
+          { "xl/worksheets/sheet1.xml": `<worksheet>${rows}</worksheet>` },
+          [relation("rId1", "worksheet", "worksheets/sheet1.xml")],
+          SHEET,
+        ),
+      )
+    ).report.kept;
+  expect(await sheet('<row r="1" hidden="1"/>')).toEqual([
+    { what: "hidden rows or columns", value: "xl/worksheets/sheet1.xml" },
+  ]);
+  expect(await sheet('<row r="1" hidden="0"/>')).toEqual([]);
+
+  const document = async (properties: string) =>
+    (
+      await clean(
+        zip({
+          "[Content_Types].xml": types(DOCUMENT),
+          "_rels/.rels": relations(
+            relation("rId1", "officeDocument", "word/document.xml"),
+          ),
+          "word/document.xml": word(
+            `<w:p><w:r><w:rPr>${properties}</w:rPr><w:t>Hi</w:t></w:r></w:p>`,
+          ),
+        }),
+      )
+    ).report.kept;
+  expect(await document("<w:vanish/>")).toEqual([
+    { what: "hidden text", value: "word/document.xml" },
+  ]);
+  expect(await document('<w:vanish w:val="0"/>')).toEqual([]);
+
+  const slide = "ppt/slides/slide1.xml";
+  const { report } = await clean(
+    zip({
+      "[Content_Types].xml": types(
+        override(
+          "ppt/presentation.xml",
+          `${TYPE}.presentationml.presentation.main+xml`,
+        ),
+        override(slide, `${TYPE}.presentationml.slide+xml`),
+      ),
+      "_rels/.rels": relations(
+        relation("rId1", "officeDocument", "ppt/presentation.xml"),
+      ),
+      "ppt/presentation.xml": "<p:presentation/>",
+      "ppt/_rels/presentation.xml.rels": relations(
+        relation("rId1", "slide", "slides/slide1.xml"),
+      ),
+      [slide]: '<p:sld show="0"/>',
+    }),
+  );
+  expect(report.kept).toEqual([{ what: "hidden slides", value: slide }]);
+});
+
+test("a part that nothing uses is named", async () => {
+  const file = workbook({ "xl/media/image1.png": png(IDAT) }, []);
+  expect((await clean(file)).report.kept).toEqual([
+    {
+      what: "parts that nothing in the file uses",
+      value: "xl/media/image1.png",
+    },
+  ]);
+});
+
+test("the number of a customer in a program's own data is named", async () => {
+  const item = (data: string) =>
+    workbook({ "customXml/item1.xml": data }, [
+      relation("rId1", "customXml", "../customXml/item1.xml"),
+    ]);
+  const kept = async (data: string) => (await clean(item(data))).report.kept;
+  expect(
+    await kept('<data client="4512345678"><phone>+45 12345678</phone></data>'),
+  ).toEqual([
+    {
+      what: "data that a program stored",
+      value: "data client: 4512345678, phone: +45 12345678",
+    },
+  ]);
+  // An id and a size name nobody.
+  expect(
+    await kept(
+      '<data id="{6D5B4F4B-9E43-4C22-8C0F-112345678901}" size="12700"/>',
+    ),
+  ).toEqual([]);
+});
+
+test("a picture goes when it's only the small preview, and stays when a page shows it", async () => {
+  const picture = "xl/media/image1.png";
+  const parts = (...links: ReadonlyArray<string>) =>
+    workbook({ [picture]: png(IDAT) }, links);
+  const preview = relation("Ann", "metadata/thumbnail", "media/image1.png");
+  const shown = relation("rId2", "image", "media/image1.png");
+  expect(await found(parts(preview))).toEqual(["small preview"]);
+  // The fuzzer found that a link was said to stay when it went with the preview.
+  expect((await clean(parts(preview))).report.kept).toEqual([]);
+  expect(await found(parts(preview, shown))).toEqual([]);
+  expect(await found(parts(shown))).toEqual([]);
+});
+
+test("a link is read in both ways of writing it", async () => {
+  const long = (id: string, kind: string, target: string) =>
+    relation(id, kind, target).replace("/>", "></Relationship>");
+  const PREVIEW = "docProps/thumbnail.png";
+  const parts = {
+    "[Content_Types].xml": types(DOCUMENT),
+    "_rels/.rels": relations(
+      long("rId1", "officeDocument", "word/document.xml"),
+      long("rId2", "metadata/thumbnail", PREVIEW),
+    ),
+    "word/document.xml": word(""),
+    [PREVIEW]: png(IDAT),
+  };
+  expect(await found(zip(parts))).toEqual(["small preview"]);
+  expect(await after(parts)).toEqual({
+    "[Content_Types].xml": parts["[Content_Types].xml"],
+    "_rels/.rels": relations(
+      long("rId1", "officeDocument", "word/document.xml"),
+    ),
+    "word/document.xml": parts["word/document.xml"],
+  });
+});
+
+test("eight times as many parts take no more than about eight times as long", async () => {
+  const milliseconds = async (count: number) => {
+    const sheets = Array.from(
+      { length: count },
+      (_, at) => `xl/worksheets/s${String(at)}.xml`,
+    );
+    const file = workbook(
+      Object.fromEntries(sheets.map((name) => [name, "<worksheet/>"])),
+      sheets.map((name, at) =>
+        relation(`rId${String(at)}`, "worksheet", `/${name}`),
+      ),
+      ...sheets.map((name) =>
+        override(name, `${TYPE}.spreadsheetml.worksheet+xml`),
+      ),
+    );
+    const began = performance.now();
+    const { report } = await clean(file);
+    expect(report).toMatchObject({ records: [], kept: [] });
+    return performance.now() - began;
+  };
+  const few = Math.max(await milliseconds(2000), await milliseconds(2000));
+  // A search through all parts for each part would take 64 times as long.
+  expect(await milliseconds(16_000)).toBeLessThan(25 * few);
+}, 90_000);
+
+test("a part's name can start with any letter, and has to be text", async () => {
+  const named = (name: string) =>
+    workbook(
+      { [name]: "<worksheet/>" },
+      [relation("rId1", "worksheet", `/${name}`)],
+      override(name, `${TYPE}.spreadsheetml.worksheet+xml`),
+    );
+  // The two bytes that write ø in UTF-8, and one that isn't UTF-8.
+  expect((await clean(named("\xc3\xb8ljen.xml"))).report.kept).toEqual([
+    { what: "names of parts", value: "øljen.xml" },
+  ]);
+  expect(await refused(named("\xf8ljen.xml"))).toBe(
+    "DAMAGED: The file is damaged: a part's name is no text.",
+  );
 });
 
 describe("what a document holds", () => {
@@ -259,22 +589,13 @@ describe("what a document holds", () => {
     bytes("GIF89a", new Uint8Array(7), ...blocks, [0x3b]);
   const IMAGE = bytes([0x2c], new Uint8Array(9), [2, 1, 0x44, 0]);
   const LOOP = bytes([0x21, 0xff, 11], "NETSCAPE2.0", [3, 1, 0, 0, 0]);
-  const emf = (words: string) =>
-    bytes(
-      [1, 0, 0, 0],
-      new Uint8Array(36),
-      " EMF",
-      new Uint8Array(16),
-      [3, 0, 0, 0, 68, 0, 0, 0],
-      words,
-    );
   test.each([
     [
       "GIF",
       gif(LOOP, bytes([0x21, 0xfe, 3], "Ann", [0]), IMAGE),
       gif(LOOP, IMAGE),
     ],
-    ["EMF", emf("A\0n\0n\0"), emf("\0\0\0\0\0\0")],
+    ["EMF", emf([], "Ann"), emf([], "\0\0\0")],
     [
       "SVG",
       bytes("<svg><!-- Ann --><metadata><a/></metadata><g/></svg>"),
@@ -388,6 +709,17 @@ describe("the container", () => {
       "UNSUPPORTED: The file holds macros, which this tool can't look into.",
     ],
     [
+      "part of two kinds",
+      zip({
+        ...PARTS,
+        "[Content_Types].xml": types(
+          DOCUMENT,
+          override("word/document.xml", "a/b"),
+        ),
+      }),
+      "DAMAGED: The file is damaged: it names two types for the part word/document.xml.",
+    ],
+    [
       "part that is there twice",
       swapped("two.xml", "one.xml", zip({ "one.xml": "", "two.xml": "" })),
       "DAMAGED: The file is damaged: it holds the part one.xml twice.",
@@ -405,6 +737,12 @@ describe("the container", () => {
     [
       "tag that never closes",
       zip({ ...PARTS, "word/document.xml": "<w:document>" }),
+      "DAMAGED: The file is damaged: the part word/document.xml is no whole XML.",
+    ],
+    [
+      // The fuzzer found that this stopped the module.
+      "tag that stops at the end of its part",
+      zip({ ...PARTS, "word/document.xml": "<w:document/><w:body" }),
       "DAMAGED: The file is damaged: the part word/document.xml is no whole XML.",
     ],
     [
@@ -438,7 +776,10 @@ test.each([
     const left = unzip((await clean(fixture(name))).bytes);
     expect(before["docProps/core.xml"]).toContain("creator>");
     expect(left["docProps/core.xml"]).not.toMatch(/creator|lastModifiedBy/u);
-    expect(Object.keys(left)).toEqual(Object.keys(before));
+    // The small picture of the first page shows the page as it was when somebody saved the file.
+    expect(Object.keys(left)).toEqual(
+      Object.keys(before).filter((part) => part !== "docProps/thumbnail.jpeg"),
+    );
     expect(left[content]).toBe(before[content] ?? "missing");
   },
 );

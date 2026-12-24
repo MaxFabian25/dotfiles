@@ -24,11 +24,13 @@ description: Draft, edit, or review English or Danish prose, such as reports, ac
    `lang = "da"` in `.prose.toml` at the repository root).
 4. **Clear hidden records.** Before a PNG, JPEG, WebP, PDF, DOCX, PPTX, or XLSX file goes public or
    to someone else, run `bun --no-env-file --config=/dev/null scripts/hidden_records.mjs FILE`, with
-   step 3's variants for Windows and Node. It lists who made the file, with what, when, and where.
-   Add `--remove` to write `NAME.clean.EXT`, and send that file. Keep the records when the recipient
-   requires them, as some publishers do for AI-made pictures. The step is done when the outgoing file
-   shows `no records` or the user knows which records it carries, what the report says `stays`, such
-   as names on comments, and why the script left a file alone.
+   step 3's variants for Windows and Node. For a file that you only pass on, this is the only step.
+   It lists who made the file, with what, when, and where. Add `--remove` to write `NAME.clean.EXT`,
+   and send that file. Keep the records when the recipient requires them, as some publishers do for
+   AI-made pictures. A line with `stays` names something personal or unknown that is still in the
+   file, such as a name on a comment, a folder path, or a hidden sheet. The step is done when the
+   outgoing file shows `no records`, or when the user knows each record and each `stays` line that it
+   carries, and why the script left a file alone.
 5. **Hand over.** Complete the task under [Hand over](#hand-over).
 
 ## Routes

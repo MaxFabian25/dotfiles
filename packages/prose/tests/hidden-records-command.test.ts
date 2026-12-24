@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { deflateSync } from "node:zlib";
 import { withTempDir } from "@dotfiles/platform/testing";
 import { chunk, IDAT, png } from "./hidden-records-files.ts";
 import { PROSE_ROOT } from "./runtimes.ts";
@@ -86,6 +87,26 @@ describe("showing", () => {
   });
 });
 
+test("says that something stays, and never that such a file has no records", () => {
+  inFolder((run, folder) => {
+    fs.writeFileSync(
+      path.join(folder, "titled.png"),
+      png(chunk("iCCP", "Ann's screen\0\0", deflateSync("")), IDAT),
+    );
+    const line = "  stays: colour profile (Ann's screen, without a name)\n";
+    expect(run("titled.png")).toEqual({
+      status: 1,
+      out: `titled.png (PNG): nothing to remove, but this stays\n${line}`,
+      err: "",
+    });
+    expect(run("--remove", "titled.png")).toEqual({
+      status: 1,
+      out: `titled.png (PNG): nothing to remove, but this stays, so nothing was written\n${line}`,
+      err: "",
+    });
+  });
+});
+
 describe("removing", () => {
   test("writes a new file beside the old one, or where --output says", () => {
     inFolder((run, folder) => {
@@ -119,14 +140,67 @@ describe("removing", () => {
     "keeps a link and the permissions of the file behind it",
     () => {
       inFolder((run, folder) => {
-        fs.chmodSync(path.join(folder, "ann.png"), 0o640);
+        // No new file gets this mode by itself.
+        fs.chmodSync(path.join(folder, "ann.png"), 0o666);
         fs.symlinkSync("ann.png", path.join(folder, "link.png"));
         expect(run("--remove", "--in-place", "link.png").status).toBe(0);
         expect(fs.readlinkSync(path.join(folder, "link.png"))).toBe("ann.png");
         expect(read(folder, "ann.png")).toEqual(PLAIN);
         expect(fs.statSync(path.join(folder, "ann.png")).mode & 0o777).toBe(
-          0o640,
+          0o666,
         );
+      });
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "leaves no cut-off file when the disk is full",
+    () => {
+      inFolder((_run, folder) => {
+        const before = fs.readdirSync(folder);
+        const big = png(
+          chunk("tEXt", "Author\0Ann"),
+          chunk("IDAT", new Uint8Array(100_000)),
+        );
+        fs.writeFileSync(path.join(folder, "big.png"), big);
+        for (const more of [["--in-place"], ["--output", "new.png"], []]) {
+          // A limit of 20 blocks on what the command can write stands in for the full disk.
+          const { exitCode, stderr } = Bun.spawnSync(
+            [
+              "sh",
+              "-c",
+              'ulimit -f 20 && exec "$@"',
+              "sh",
+              process.execPath,
+              "--no-env-file",
+              COMMAND,
+              "--remove",
+              ...more,
+              "big.png",
+            ],
+            { cwd: folder, stdout: "pipe", stderr: "pipe" },
+          );
+          expect(exitCode).toBe(3);
+          expect(stderr.toString()).toStartWith("big.png: left alone.");
+          expect(fs.readdirSync(folder).sort()).toEqual(
+            [...before, "big.png"].sort(),
+          );
+          expect(read(folder, "big.png")).toEqual(big);
+        }
+      });
+    },
+  );
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "asks for the right to write the file, which a rename doesn't",
+    () => {
+      inFolder((run, folder) => {
+        const file = path.join(folder, "ann.png");
+        fs.chmodSync(file, 0o440);
+        const { status, err } = run("--remove", "--in-place", "ann.png");
+        expect(status).toBe(3);
+        expect(err).toStartWith("ann.png: left alone.");
+        expect(read(file)).toEqual(SIGNED_BY_ANN);
       });
     },
   );

@@ -5,8 +5,8 @@ namespace records.clipart
 pub fn look(data: [u8]) -> Option<records.report.Look> fails { records.report.Refusal } {
     if records.bytes.starts(data, b"GIF87a") || records.bytes.starts(data, b"GIF89a") { return .Some(gif(data)?) }
     if records.bytes.holds_at(data, 40, b" EMF") && records.bytes.starts(data, b"\x01\0\0\0") { return .Some(emf(data)?) }
-    if records.bytes.starts(data, b"\xd7\xcd\xc6\x9a") || records.bytes.starts(data, b"\x01\0\x09\0\0\x03") { return .Some(plain("WMF", data)?) }
-    if records.bytes.starts(data, b"BM") { return .Some(plain("BMP", data)?) }
+    if records.bytes.starts(data, b"\xd7\xcd\xc6\x9a") || records.bytes.starts(data, b"\x01\0\x09\0\0\x03") { return .Some(wmf(data)?) }
+    if records.bytes.starts(data, b"BM") { return .Some(bmp(data)?) }
     if records.bytes.holds(data, b"<svg") { return .Some(svg(data)?) }
     .None
 }
@@ -21,13 +21,107 @@ fn plain(format: str, data: [u8]) -> records.report.Look fails { records.report.
     look
 }
 
+/// A BMP says how long it is, and a newer one can name a colour profile, or a file with one.
+fn bmp(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let whole = plain("BMP", data)?
+    let size = records.bytes.u32_le(data, 2) ?? 0
+    let look = if size >= 26 && size < data.len() {
+        let cut = records.report.Look.new("BMP", size)
+        cut.clean.push_bytes(data[..size])
+        cut.found("data after the picture", "after the end", data.len() - size, [])
+        move cut
+    } else { move whole }
+    if (records.bytes.u32_le(data, 14) ?? 0) < 124 { return look }
+    let profile = records.bytes.part(data, 14 + (records.bytes.u32_le(data, 126) ?? 0), records.bytes.u32_le(data, 130) ?? 0) ?? []
+    if records.bytes.holds_at(data, 70, b"KNIL") { look.keep("a path on a computer", records.bytes.text(records.bytes.words(profile))) }
+    if records.bytes.holds_at(data, 70, b"DEBM") { records.profile.look(mut look, profile) }
+    look
+}
+
+const NOTE: str = "what a program noted in a drawing"
+
+/// The records that draw a WMF. One of them can hold anything, such as the same drawing again as an EMF.
+fn wmf(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let look = plain("WMF", data)?
+    let at: u64 = if data[0] == 0xd7 { 40 } else { 18 }
+    let second: Vec<u8> = []
+    loop {
+        let size = (records.bytes.u32_le(data, at) ?? 0) * 2
+        let .Some(whole) = records.bytes.part(data, at, size) else { fail .Truncated { what: "a WMF stops inside a record" } }
+        if size < 6 { fail .Truncated { what: "a WMF has no last record" } }
+        let kind = records.bytes.u16_le(whole, 4) ?? 0
+        at += size
+        if kind == 0 { break }
+        if kind != 0x0626 || size < 10 { continue }
+        let .Some(body) = records.bytes.part(whole, 10, records.bytes.u16_le(whole, 8) ?? 0) else { fail .Damaged { what: "a WMF has a note without an end" } }
+        if records.bytes.u16_le(whole, 6) != .Some(15) {
+            // The other kinds set how a line ends, in a few bytes.
+            if body.len() > 8 { note(mut look, body) }
+        } else if records.bytes.starts(body, b"WMFC") && body.len() > 34 { second.push_bytes(body[34..]) } else { note(mut look, body) }
+    }
+    if second.len() > 0 {
+        let inner = try { emf(second)? } catch { _ => fail .Damaged { what: "a WMF has a broken EMF inside" } }
+        for r in inner.records { for f in r.fields { look.keep(NOTE, f.value) } }
+        for k in inner.kept() { look.keep(NOTE, k.value) }
+    }
+    if at < data.len() { look.found("data after the picture", "after the end", data.len() - at, []) }
+    if at < data.len() { look.clean = std.bytes.Bytes.with_capacity(at) }
+    if look.clean.len() == 0 { look.clean.push_bytes(data[..at]) }
+    look
+}
+
+/// A note stays, because a program such as one for formulas can need it to change the drawing.
+fn note(mut look: records.report.Look, body: [u8]) {
+    if records.bytes.words(body).len() == 0 { look.keep(NOTE, "${body.len()} bytes") } else if records.known.unknown_in(body) is .Some(words) { look.keep(NOTE, words) }
+}
+
+/// An EMF is a row of records too. Most of its notes draw the picture again in a newer way.
+fn notes(mut look: records.report.Look, data: [u8]) -> u64 fails { records.report.Refusal } {
+    let at: u64 = 0
+    loop {
+        let size = records.bytes.u32_le(data, at + 4) ?? 0
+        let .Some(whole) = records.bytes.part(data, at, size) else { fail .Truncated { what: "an EMF stops inside a record" } }
+        if size < 8 { fail .Truncated { what: "an EMF has no last record" } }
+        let kind = records.bytes.u32_le(whole, 0) ?? 0
+        at += size
+        if kind == 14 { return at }
+        if kind != 70 || size < 16 { continue }
+        let .Some(body) = records.bytes.part(whole, 12, records.bytes.u32_le(whole, 8) ?? 0) else { fail .Damaged { what: "an EMF has a note without an end" } }
+        if records.bytes.starts(body, b"EMF+") { newer(mut look, body[4..]) } else if records.bytes.starts(body, b"GDIC") {
+            // Two bytes that open and close a group, and the group's name.
+            let what = records.bytes.u32_le(body, 4) ?? 0
+            if what == 2 {
+                let name = records.bytes.wide(records.bytes.part(body, 28, (records.bytes.u32_le(body, 24) ?? 0) * 2) ?? [], false)
+                if !records.known.is_known(name) { look.keep(NOTE, records.bytes.text(name)) }
+            } else if what != 3 { note(mut look, body[4..]) }
+        } else if body.len() > 0 { note(mut look, body) }
+    }
+}
+
+/// The records of an EMF+, one kind of which is a comment.
+fn newer(mut look: records.report.Look, d: [u8]) {
+    let at: u64 = 0
+    while records.bytes.u32_le(d, at + 4) is .Some(size) {
+        let .Some(whole) = records.bytes.part(d, at, size) else { return }
+        if size < 12 { return }
+        if records.bytes.u16_le(whole, 0) == .Some(0x4003) { note(mut look, whole[12..]) }
+        at += size
+    }
+}
+
 /// An EMF's header points to a text with the program's name and the picture's title.
 fn emf(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
     let look = plain("EMF", data)?
+    let end = notes(mut look, data)?
+    if end < data.len() {
+        look.found("data after the picture", "after the end", data.len() - end, [])
+        look.clean = std.bytes.Bytes.with_capacity(end)
+        look.clean.push_bytes(data[..end])
+    }
     let size = (records.bytes.u32_le(data, 60) ?? 0) * 2
     let at = records.bytes.u32_le(data, 64) ?? 0
     if size == 0 { return look }
-    let .Some(raw) = records.bytes.part(data, at, size) else { fail .Damaged { what: "its description lies outside the file" } }
+    let .Some(raw) = records.bytes.part(data[..end], at, size) else { fail .Damaged { what: "its description lies outside the file" } }
     let words = records.bytes.text16(raw, false)
     if words == "" { return look }
     look.found("description", "header", size, [records.report.Field { name: "description", value: words }])
@@ -114,6 +208,11 @@ fn svg(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
         }
     }
     if open.is_some() { fail .Damaged { what: "an SVG's tags don't pair up" } }
-    look.clean = records.xml.without(data, mut cuts)
+    let rest = records.xml.without(data, mut cuts)
+    if records.bytes.holds(data, b"<!DOCTYPE") { fail .Unsupported { what: "an SVG with rules of its own" } }
+    let part = records.markup.Part.new("SVG", "svg", false)
+    let .Some(more) = records.markup.read(mut look, mut part, rest.view_of(), [], []) else { fail .Damaged { what: "an SVG's tags don't pair up" } }
+    if more.len() > 0 { fail .Unsupported { what: "a drawing program's own data in an SVG" } }
+    look.clean = move rest
     look
 }

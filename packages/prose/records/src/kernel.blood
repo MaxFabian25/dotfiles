@@ -13,7 +13,7 @@ struct Refused { version: u32, code: str, message: str }
 pub fn records_report(file: [u8], mut reply: [u8]) -> u64 {
     let at: u64 = 0
     match try records.media.look(file, 0) {
-        .Ok(found) => std.Json.to_json(Report { version: 1, format: found.format.clone(), records: found.records.clone(), kept: found.kept.clone() }, mut reply, mut at),
+        .Ok(found) => std.Json.to_json(Report { version: 1, format: found.format.clone(), records: found.records.clone(), kept: found.kept() }, mut reply, mut at),
         .Err(refusal) => std.Json.to_json(Refused { version: 1, code: refusal.code(), message: refusal.message() }, mut reply, mut at),
     }
     at

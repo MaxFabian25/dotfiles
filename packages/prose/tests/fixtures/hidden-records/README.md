@@ -14,4 +14,9 @@ it belong to that project.
 | `slides.pptx` | Open-XML-SDK, `wrapEAvert_bodyPrVert_VerticalTextEAvert.pptx` | MIT |
 | `workbook.xlsx` | Open-XML-SDK, `Revision_NameCommentChange.xlsx` | MIT |
 
+`places.json` lists every attribute, element, part, and key that can hold free text. `words.ts` makes it
+from the [Open XML SDK](https://github.com/dotnet/Open-XML-SDK) (MIT) and the
+[Arlington PDF Model](https://github.com/pdf-association/arlington-pdf-model) (Apache-2.0), as
+[CONTRIBUTING.md](../../../CONTRIBUTING.md#change-the-hidden-records-script) says.
+
 Add only public files whose licence allows a copy here. The tests build every other case themselves.

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { deflateSync } from "node:zlib";
 import {
   ARTIST,
   bytes,
@@ -30,6 +31,20 @@ const xmp = (inside: string) =>
   );
 const TOOL = "<xmp:CreatorTool>Writer</xmp:CreatorTool>";
 
+/** Four bytes as five letters, for a text whose length is a multiple of four once spaces stand behind it. */
+const ascii85 = (value: string) => {
+  const data = Buffer.from(value.padEnd(Math.ceil(value.length / 4) * 4));
+  let out = "";
+  for (let at = 0; at < data.length; at += 4)
+    out += [85 ** 4, 85 ** 3, 85 ** 2, 85, 1]
+      .map((unit) =>
+        String.fromCharCode(
+          33 + (Math.floor(data.readUInt32BE(at) / unit) % 85),
+        ),
+      )
+      .join("");
+  return `${out}~>`;
+};
 const text = (file: Uint8Array) => Buffer.from(file).toString("latin1");
 /** What the new file says, without its index. */
 const after = async (file: Uint8Array) => {
@@ -140,6 +155,16 @@ test("what programs note for themselves goes", async () => {
   expect(await after(file)).toBe(objects(BASE));
 });
 
+test("the small preview of a page goes", async () => {
+  const file = pdf({
+    ...BASE,
+    3: "<</Type/Page/Thumb 5 0 R/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>",
+    5: stream("/Subtype/Image/Width 1/Height 1", [1, 2, 3]),
+  });
+  expect(await found(file)).toEqual(["small preview"]);
+  expect(await after(file)).toBe(objects(BASE));
+});
+
 test("a photo loses its own records and keeps its place in the document", async () => {
   const page = {
     3: "<</Type/Page/Resources<</XObject<</I 5 0 R>>>>/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>",
@@ -236,6 +261,112 @@ test("comments stay, and the report says whose they are", async () => {
   const { bytes: result, report } = await clean(file);
   expect(report.kept).toEqual([{ what: "comments with names", value: "Ann" }]);
   expect(text(result)).toContain("/T(Ann)/Contents(Why?)");
+});
+
+test("words marked for removal say whose mark it is", async () => {
+  const file = pdf({
+    ...BASE,
+    3: "<</Type/Page/Annots[5 0 R]/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>",
+    5: "<</Type/Annot/Subtype/Redact/Rect[0 0 1 1]/T(Ann)/OverlayText(XXX)>>",
+  });
+  expect((await clean(file)).report).toMatchObject({
+    records: [],
+    kept: [{ what: "comments with names", value: "Ann" }],
+  });
+});
+
+test("a name that somebody chose is no record, also when it reads like one", async () => {
+  const chosen = {
+    1: "<</Type/Catalog/Dests<</LastModified[3 0 R/Fit]/Info[3 0 R/Fit]>>/Pages 2 0 R>>",
+    2: PAGES,
+    3: "<</Type/Page/Resources<</ExtGState<</PieceInfo<</CA 1>>>>>>/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>",
+    4: stream("", "/PieceInfo gs 0 0 5 5 re f"),
+  };
+  const file = pdf({ ...chosen, 9: "(unused)" });
+  expect(await found(file)).toEqual(["data that the document doesn't use"]);
+  expect(await after(file)).toBe(objects(chosen));
+});
+
+test("information goes from every object that has some", async () => {
+  const file = pdf({
+    ...BASE,
+    3: "<</Type/Page/Resources<</XObject<</F 5 0 R>>>>/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>",
+    5: stream(
+      "/Subtype/Form/BBox[0 0 1 1]/Info<</Author(Ann)/Creator(Paint)>>",
+      "0 0 1 1 re f",
+    ),
+  });
+  expect(await found(file)).toEqual([
+    "document properties Author=Ann Creator=Paint",
+  ]);
+  expect(text((await clean(file)).bytes)).not.toContain("Ann");
+});
+
+describe("what a page draws", () => {
+  const stays = async (contents: Uint8Array) =>
+    (await clean(pdf({ ...BASE, 4: contents }))).report.kept;
+  const NAMED = "/Span<</Author(Ann)>>BDC EMC";
+  const NAMED_ANN = [
+    { what: "text that this tool doesn't know", value: "Author: Ann" },
+  ];
+  test.each([
+    ["as it is", stream("", NAMED)],
+    [
+      "packed",
+      stream("/Filter/FlateDecode", new Uint8Array(deflateSync(NAMED))),
+    ],
+    [
+      "in hexadecimal",
+      stream(
+        "/Filter/ASCIIHexDecode",
+        `${Buffer.from(NAMED).toString("hex")}>`,
+      ),
+    ],
+    [
+      "packed, and that in hexadecimal",
+      stream(
+        "/Filter[/AHx/Fl]",
+        `${deflateSync(NAMED).toString("hex").toUpperCase()}>`,
+      ),
+    ],
+    ["in ASCII 85", stream("/Filter/ASCII85Decode", ascii85(NAMED))],
+  ])("is read %s", async (_name, contents) => {
+    expect(await stays(contents)).toEqual(NAMED_ANN);
+  });
+
+  test("is named when it can't be unpacked", async () => {
+    expect(await stays(stream("/Filter/LZWDecode", [0x80, 1, 2]))).toEqual([
+      {
+        what: "data that this tool can't unpack",
+        value: "object 4, LZWDecode",
+      },
+    ]);
+  });
+
+  test("can hold words that nobody sees", async () => {
+    expect(await stays(stream("", "BT 3 Tr (Ann) Tj ET"))).toEqual([
+      { what: "words that a page holds but doesn't show", value: "" },
+    ]);
+    expect(await stays(stream("", "BT 13 Tr 3 Tc (Ann) Tj ET"))).toEqual([]);
+  });
+});
+
+test("a path that a program left in a font is named", async () => {
+  const font = (header: string) =>
+    pdf({
+      ...BASE,
+      3: "<</Type/Page/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FontDescriptor<</Type/FontDescriptor/FontName/Helvetica/FontFile 5 0 R>>>>>>>>/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>",
+      5: stream(`/Length1 ${header.length}`, header),
+    });
+  const PATH = "c:\\fonts\\ann.ttf";
+  const kept = async (header: string) =>
+    (await clean(font(header))).report.kept;
+  const named = [{ what: "a path on a computer", value: PATH }];
+  expect(await kept(`%!PS-AdobeFont-1.0\n% ${PATH}\neexec`)).toEqual(named);
+  // Some programs write a few bytes before it.
+  expect(await kept(`\x01*\n\0\0%!PS-AdobeFont-1.0\n% ${PATH}\n`)).toEqual(
+    named,
+  );
 });
 
 test("a real encrypted file is left alone", async () => {

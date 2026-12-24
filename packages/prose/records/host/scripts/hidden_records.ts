@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { Console, Effect, Schema } from "effect";
+import { Console, Effect, Result, Schema } from "effect";
 import { openModule } from "../module.ts";
 import type { Report } from "../module.ts";
 
@@ -13,12 +13,17 @@ Shows which hidden records a PNG, JPEG, WebP, PDF, DOCX, PPTX or XLSX carries: w
 
   --remove      write NAME.clean.EXT beside each file, without the records
   --output NEW  write to NEW instead (for one file)
-  --in-place    replace the file itself
+  --in-place    replace the file itself. A second hard link to it keeps the old content, and the file's extended
+                attributes, such as a download's source, aren't copied.
   --json        print one JSON object for each file
 
-It can't see a mark in the picture or the words themselves, such as SynthID.
+A line with "stays" names something that is still in the file. The file needs it, such as the names on comments, or this
+tool doesn't know it. "no records" is printed only when there is no such line either. Three things are never shown: a
+mark in the picture or the words themselves, such as SynthID, what the maker of a font wrote into the font, and a value
+that is only a number, an id or a word that the format itself uses, such as "Page".
 
-Exit status: 0 no records, or all removed. 1 records found. 2 wrong call. 3 a file was left alone, with the reason.`;
+Exit status: 0 nothing found, or nothing left after --remove. 1 records found, or something stays. 2 wrong call. 3 a file
+was left alone, with the reason.`;
 
 class Problem extends Schema.TaggedError<
   Problem,
@@ -59,47 +64,89 @@ const readArguments = (args: ReadonlyArray<string>) =>
     catch: problem("USAGE"),
   });
 
-/** Never writes over a file, also not over one that appears at the same moment. */
-const writeNew = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
-  yield* Effect.try({
-    try: () => {
-      fs.writeFileSync(file, bytes, { flag: "wx" });
-    },
-    catch: (cause) =>
-      cause instanceof Error && "code" in cause && cause.code === "EEXIST"
-        ? problem("WRITE")(
-            `${file} exists already. Name another file with --output, or move it away.`,
-          )
-        : problem("WRITE")(cause),
-  });
-});
-
 /**
- * A link stays a link, and the file behind it keeps its permissions. The new bytes are whole in a file beside it before
- * they take its place, so a full disk or a stop leaves the old file as it was.
+ * Writes the new bytes to a file beside the target, and gives it the target's name once they are whole. So a full disk or
+ * a stop leaves no cut-off file under a name that looks finished.
  */
-const replace = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
-  const { target, mode } = yield* Effect.try({
-    try: () => {
-      const target = fs.realpathSync(file);
-      return { target, mode: fs.statSync(target).mode & 0o777 };
-    },
-    catch: problem("WRITE"),
-  });
+const write = Effect.fnUntraced(function* (
+  target: string,
+  mode: number,
+  bytes: Uint8Array,
+  finish: (draft: string) => Effect.Effect<void, Problem>,
+) {
   const draft = `${target}.${String(process.pid)}.tmp`;
   yield* Effect.try({
     try: () => {
-      fs.writeFileSync(draft, bytes, { flag: "wx" });
-      fs.chmodSync(draft, mode);
-      fs.renameSync(draft, target);
+      const file = fs.openSync(draft, "wx", mode);
+      try {
+        fs.writeFileSync(file, bytes);
+        // Some disks say that they are full only now.
+        fs.fsyncSync(file);
+      } finally {
+        fs.closeSync(file);
+      }
     },
     catch: problem("WRITE"),
   }).pipe(
-    Effect.tapError(() =>
+    Effect.andThen(finish(draft)),
+    Effect.ensuring(
       Effect.sync(() => {
         fs.rmSync(draft, { force: true });
       }),
     ),
+  );
+});
+
+/** Never writes over a file, also not over one that appears at the same moment, because a link fails when its name is taken. */
+const writeNew = (file: string, bytes: Uint8Array) =>
+  write(
+    file,
+    0o666,
+    bytes,
+    Effect.fnUntraced(function* (draft) {
+      const linked = yield* Effect.result(
+        Effect.try({
+          try: () => {
+            fs.linkSync(draft, file);
+          },
+          catch: problem("WRITE"),
+        }),
+      );
+      if (Result.isSuccess(linked)) return;
+      if (fs.existsSync(file))
+        return yield* new Problem({
+          code: "WRITE",
+          message: `${file} exists already. Name another file with --output, or move it away.`,
+        });
+      // A disk without hard links, such as many USB sticks.
+      yield* Effect.try({
+        try: () => {
+          fs.renameSync(draft, file);
+        },
+        catch: problem("WRITE"),
+      });
+    }),
+  );
+
+/** A link stays a link, and the file behind it keeps its permissions. */
+const replace = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
+  const { target, mode } = yield* Effect.try({
+    try: () => {
+      const target = fs.realpathSync(file);
+      // A rename asks for no permission to write the file itself.
+      fs.accessSync(target, fs.constants.W_OK);
+      return { target, mode: fs.statSync(target).mode & 0o777 };
+    },
+    catch: problem("WRITE"),
+  });
+  yield* write(target, mode, bytes, (draft) =>
+    Effect.try({
+      try: () => {
+        fs.chmodSync(draft, mode);
+        fs.renameSync(draft, target);
+      },
+      catch: problem("WRITE"),
+    }),
   );
 });
 
@@ -109,18 +156,24 @@ function cleanName(file: string) {
 }
 
 const plural = (count: number) =>
-  `${count === 0 ? "no" : String(count)} record${count === 1 ? "" : "s"}`;
+  `${String(count)} record${count === 1 ? "" : "s"}`;
 
 function lines(file: string, found: Report, written: string | undefined) {
   const { format, records, kept } = found;
-  const head =
+  const count =
+    records.length > 0
+      ? plural(records.length)
+      : kept.length > 0
+        ? "nothing to remove, but this stays"
+        : "no records";
+  const end =
     written === undefined
-      ? `${file} (${format}): ${plural(records.length)}`
+      ? ""
       : records.length === 0
-        ? `${file} (${format}): no records, so nothing was written`
-        : `${file} (${format}): ${plural(records.length)} removed, written to ${written}`;
+        ? ", so nothing was written"
+        : ` removed, written to ${written}`;
   return [
-    head,
+    `${file} (${format}): ${count}${end}`,
     ...records.map(({ kind, place, bytes, fields }) => {
       const values = fields.map(({ name, value }) => `${name}: ${value}`);
       return `  ${kind} (${place}, ${String(bytes)} bytes)${values.map((value) => `\n    ${value}`).join("")}`;
@@ -154,7 +207,7 @@ const program = Effect.gen(function* () {
       yield* options.json
         ? Console.log(JSON.stringify({ file, ...found }))
         : Console.log(lines(file, found, undefined));
-      return found.records.length > 0 ? 1 : 0;
+      return found.records.length + found.kept.length > 0 ? 1 : 0;
     }
     const cleaned = yield* module.clean(bytes);
     const written = options.inPlace
@@ -174,7 +227,7 @@ const program = Effect.gen(function* () {
           }),
         )
       : Console.log(lines(file, cleaned.report, written));
-    return 0;
+    return cleaned.report.kept.length > 0 ? 1 : 0;
   });
 
   const statuses = yield* Effect.forEach(

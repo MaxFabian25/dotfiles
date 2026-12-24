@@ -115,14 +115,24 @@ describe("PNG", () => {
     ],
     ["no picture", png(), "DAMAGED: The file is damaged: it holds no picture."],
     [
+      "data in its last chunk",
+      bytes(png(IDAT).subarray(0, -12), chunk("IEND", "Ann")),
+      "DAMAGED: The file is damaged: the chunk IEND is too long.",
+    ],
+    [
+      "data behind a number",
+      png(chunk("gAMA", u32(45455), "Ann"), IDAT),
+      "DAMAGED: The file is damaged: the chunk gAMA is too long.",
+    ],
+    [
       "a chunk it needs that is unknown",
       png(chunk("CgBI", [0]), IDAT),
       "UNSUPPORTED: The file holds a chunk CgBI that the picture needs, which this tool can't look into.",
     ],
     [
       "a brightness map",
-      png(chunk("gdAT", [0]), IDAT),
-      "UNSUPPORTED: The file holds a brightness map for HDR screens, which this tool can't look into.",
+      png(chunk("gdAT", [0]), chunk("eXIf", tiff(ARTIST)), IDAT),
+      "UNSUPPORTED: The file holds a brightness map for HDR screens, which this tool can't look into. So it still holds its records: EXIF (Artist: Ann).",
     ],
   ])("is left alone with %s", async (_name, file, reason) => {
     expect(await refused(file)).toBe(reason);
@@ -247,11 +257,13 @@ describe("JPEG", () => {
     [
       "a brightness map",
       jpeg(
+        segment(0xe1, "Exif\0\0", tiff(ARTIST)),
         segment(0xe1, "http://ns.adobe.com/xap/1.0/\0", "hdrgm:Version"),
+        segment(0xfe, "Hi"),
         FRAME,
         SCAN,
       ),
-      "UNSUPPORTED: The file holds a brightness map for HDR screens, which this tool can't look into.",
+      "UNSUPPORTED: The file holds a brightness map for HDR screens, which this tool can't look into. So it still holds its records: EXIF (Artist: Ann), XMP, comment (comment: Hi).",
     ],
     [
       "no picture",
@@ -297,6 +309,15 @@ describe("WebP", () => {
       ["EXIF Artist=Ann"],
       webp(vp8x(0x08), VP8L, riff("EXIF", TURNED)),
     );
+  });
+
+  test("has no room behind the numbers in its header", async () => {
+    expect(
+      await refused(webp(riff("VP8X", new Uint8Array(10), "Ann!"), VP8L)),
+    ).toBe("DAMAGED: The file is damaged: its header is in the wrong place.");
+    expect(
+      await found(webp(vp8x(2), riff("ANIM", new Uint8Array(6), "Ann!"), VP8L)),
+    ).toEqual(["program data"]);
   });
 
   test("a real file loses its XMP", async () => {

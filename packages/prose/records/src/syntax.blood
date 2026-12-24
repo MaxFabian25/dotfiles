@@ -2,7 +2,7 @@
 namespace records.syntax
 
 /// Values can hold values. No real file nests them this deep, and a hostile one would fill the stack.
-const DEEPEST: u64 = 100
+const DEEPEST: u64 = 32
 
 @derive(Copy, Eq)
 pub enum Kind { Dict, Array, Text, Name, Number, Ref, Word }
@@ -125,7 +125,7 @@ pub fn items(d: [u8], array: Value) -> Vec<Value> {
     list
 }
 
-fn hex(c: u8) -> Option<u8> {
+pub fn hex(c: u8) -> Option<u8> {
     if c >= '0' && c <= '9' { return .Some(c - '0') }
     let low = c | 0x20
     if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10) } else { .None }
@@ -161,19 +161,26 @@ pub fn target(d: [u8], v: Value) -> Option<u64> { if v.kind == .Ref { .Some(inte
 pub fn words(d: [u8], v: Value) -> str {
     if v.kind == .Name { return records.bytes.text(name(d, v)) }
     if v.kind != .Text { return records.bytes.text(d[v.from..v.to]) }
-    let raw = unquoted(d, v)
-    if records.bytes.starts(raw, b"\xfe\xff") { return records.bytes.text16(raw[2..], true) }
-    if records.bytes.starts(raw, b"\xff\xfe") { return records.bytes.text16(raw[2..], false) }
-    if records.bytes.starts(raw, b"\xef\xbb\xbf") { return records.bytes.text(raw[3..]) }
-    let wide: Vec<u8> = []
-    for c in raw {
-        wide.push(c)
-        wide.push(0)
-    }
-    records.bytes.text16(wide, false)
+    records.bytes.text(readable(unquoted(d, v)))
 }
 
-fn unquoted(d: [u8], v: Value) -> Vec<u8> {
+/// A text's bytes as UTF-8. Without a mark at its start it has one byte for each letter.
+pub fn readable(raw: [u8]) -> Vec<u8> {
+    if records.bytes.starts(raw, b"\xfe\xff") { return records.bytes.wide(raw[2..], true) }
+    if records.bytes.starts(raw, b"\xff\xfe") { return records.bytes.wide(raw[2..], false) }
+    if records.bytes.starts(raw, b"\xef\xbb\xbf") { return raw[3..].to_vec() }
+    let out: Vec<u8> = []
+    for c in raw {
+        if c < 0x80 { out.push(c) } else {
+            out.push(0xc0 | (c >> 6))
+            out.push(0x80 | (c & 0x3f))
+        }
+    }
+    out
+}
+
+/// The bytes that a text in brackets or in hex stands for.
+pub fn unquoted(d: [u8], v: Value) -> Vec<u8> {
     let out: Vec<u8> = []
     let i = v.from + 1
     if d[v.from] == '<' {

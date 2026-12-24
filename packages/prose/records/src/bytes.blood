@@ -54,11 +54,26 @@ pub fn text(raw: [u8]) -> str {
     if raw.len() > SHOWN { "$shown …" } else { shown }
 }
 
+/// The first piece of data that reads as text, which can be all of it, or nothing.
+pub fn words(raw: [u8]) -> [u8] {
+    let from: u64 = 0
+    while from < raw.len() {
+        let to = from
+        while to < raw.len() && raw[to] >= ' ' && raw[to] != 0x7f { to += 1 }
+        if to - from >= 4 { return raw[from..to] }
+        from = to + 1
+    }
+    []
+}
+
 /// The same for UTF-16, as Windows and PDF write it.
-pub fn text16(raw: [u8], is_big: bool) -> str {
-    let clean = ""
+pub fn text16(raw: [u8], is_big: bool) -> str { text(wide(raw, is_big)) }
+
+/// UTF-16 as UTF-8.
+pub fn wide(raw: [u8], is_big: bool) -> Vec<u8> {
+    let out = ""
     let at: u64 = 0
-    while at + 1 < raw.len() && clean.len() < SHOWN {
+    while at + 1 < raw.len() {
         let unit = (if is_big { u16_be(raw, at) } else { u16_le(raw, at) }) ?? 0
         at += 2
         if unit >= 0xd800 && unit < 0xdc00 {
@@ -68,9 +83,9 @@ pub fn text16(raw: [u8], is_big: bool) -> str {
                 unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
             } else { unit = 0xfffd }
         } else if unit >= 0xdc00 && unit < 0xe000 { unit = 0xfffd }
-        push_char(mut clean, unit.to_u32())
+        out.push_char(std.text.Char(unit.to_u32()))
     }
-    clean.trim()
+    std.bytes.of_str(out)
 }
 
 fn push_char(mut to: str, c: u32) {

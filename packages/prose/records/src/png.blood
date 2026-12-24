@@ -19,11 +19,32 @@ fn role(name: [u8]) -> Role {
     .Needless
 }
 
+/// The most bytes that a chunk with a fixed form can hold. A longer one has something behind what a viewer reads.
+fn most(name: [u8]) -> u64 {
+    match records.bytes.text(name) {
+        "IHDR" => 13,
+        "PLTE" => 768,
+        "IEND" => 0,
+        "tRNS" => 256,
+        "cHRM" => 32,
+        "gAMA" | "sBIT" | "cICP" => 4,
+        "sRGB" | "sTER" => 1,
+        "mDCV" => 24,
+        "cLLI" | "acTL" => 8,
+        "bKGD" => 6,
+        "hIST" => 512,
+        "pHYs" => 9,
+        "fcTL" => 26,
+        _ => 0x7fffffff,
+    }
+}
+
 pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
     let look = records.report.Look.new("PNG", data.len())
     look.clean.push_bytes(MAGIC)
     let at: u64 = MAGIC.len()
     let has_picture = false
+    let has_map = false
     loop {
         let .Some(length) = records.bytes.u32_be(data, at) else { fail .Truncated { what: "it has no closing chunk" } }
         let .Some(name) = records.bytes.part(data, at + 4, 4) else { fail .Truncated { what: "it stops inside a chunk's name" } }
@@ -33,10 +54,14 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
         if std.hash.crc32(data[at + 4..at + 8 + length]).to_u64() != sum { fail .Damaged { what: "the chunk $shown has a wrong checksum" } }
         if at == MAGIC.len() && !records.bytes.starts(name, b"IHDR") { fail .Damaged { what: "it doesn't start with its header" } }
         let next = at + 12 + length
+        if length > most(name) { fail .Damaged { what: "the chunk $shown is too long" } }
         match role(name) {
-            .Picture => look.clean.push_bytes(data[at..next]),
+            .Picture => {
+                if records.bytes.starts(name, b"iCCP") || records.bytes.starts(name, b"sPLT") { named(mut look, name, body) }
+                look.clean.push_bytes(data[at..next])
+            }
             .Record => record(mut look, name, body),
-            .Hdr => fail .Unsupported { what: "a brightness map for HDR screens" },
+            .Hdr => has_map = true,
             .Needless => {
                 if name[0] & 0x20 == 0 { fail .Unsupported { what: "a chunk $shown that the picture needs" } }
                 look.found("program data", shown, length, [])
@@ -48,7 +73,15 @@ pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } 
     }
     if !has_picture { fail .Damaged { what: "it holds no picture" } }
     if at < data.len() { look.found("data after the picture", "after the end", data.len() - at, []) }
+    if has_map { fail look.blocked("a brightness map for HDR screens") }
     look
+}
+
+/// A colour profile and a list of colours start with a name that a program or a person gave them.
+fn named(mut look: records.report.Look, name: [u8], body: [u8]) {
+    let end = std.bytes.find_byte(body, 0, body.len(), 0)
+    if !records.known.is_profile(body[..end]) { look.keep(if name[0] == 'i' { "colour profile" } else { "name of a list of colours" }, records.bytes.text(body[..end])) }
+    if name[0] == 'i' && end + 2 < body.len() { records.profile.look(mut look, records.bytes.unpacked(body[end + 2..], 1 << 24) ?? []) }
 }
 
 fn record(mut look: records.report.Look, name: [u8], body: [u8]) {

@@ -241,16 +241,76 @@ const LARGEST: u64 = 512 << 20
 /// A stream's data without its packing, or `.None` for a packing that structure never has.
 pub fn unpacked(d: [u8], o: Object) -> Option<Vec<u8>> {
     let raw = d[o.data..o.data + o.size]
+    let data = raw.to_vec()
     let names = filters(d, o.body)
-    if names.len() == 0 { return .Some(raw.to_vec()) }
-    if names.len() > 1 || std.bytes.cmp(names[0], b"FlateDecode") != .Equal { return .None }
-    let data = records.bytes.unpacked(raw, LARGEST)?
+    for i in 0..names.len() {
+        data = match std.text.from_utf8_lossy(names[i]) {
+            "FlateDecode" | "Fl" => flat(d, o, i, data)?,
+            "ASCII85Decode" | "A85" => from_85(data)?,
+            "ASCIIHexDecode" | "AHx" => from_hex(data)?,
+            _ => return .None,
+        }
+    }
+    .Some(move data)
+}
+
+/// Undoes the packing that nearly every program uses, with the `i`th list of its parameters.
+fn flat(d: [u8], o: Object, i: u64, packed: [u8]) -> Option<Vec<u8>> {
+    let data = records.bytes.unpacked(packed, LARGEST)?
     let .Some(first) = records.syntax.get(d, o.body, b"DecodeParms") else { return .Some(move data) }
-    let parameters = if first.kind == .Array { records.syntax.value(d, first.from + 1)? } else { first }
+    let all = records.syntax.items(d, first)
+    let parameters = if first.kind != .Array { first } else if i < all.len() { all[i] } else { return .Some(move data) }
     let predictor = number_of(d, parameters, b"Predictor")
     if predictor < 2 { return .Some(move data) }
     if predictor < 10 { return .None }
     rows(data, if number_of(d, parameters, b"Columns") == 0 { 1 } else { number_of(d, parameters, b"Columns") })
+}
+
+/// Four bytes stand in five letters from `!` to `u`, and `z` is short for four zeros.
+fn from_85(data: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let n: u64 = 0
+    let count: u64 = 0
+    for c in data {
+        if c == '~' { break }
+        if records.syntax.is_space(c) { continue }
+        if c == 'z' && count == 0 {
+            out.push_bytes(b"\0\0\0\0")
+            continue
+        }
+        if c < '!' || c > 'u' { return .None }
+        n = n * 85 + (c - '!').to_u64()
+        count += 1
+        if count == 5 {
+            if n > 0xffffffff { return .None }
+            for k in 0..4 { out.push(((n >> (24 - k * 8)) & 0xff).to_u8()) }
+            n = 0
+            count = 0
+        }
+    }
+    if count == 1 { return .None }
+    if count > 1 {
+        for _ in count..5 { n = n * 85 + 84 }
+        if n > 0xffffffff { return .None }
+        for k in 0..count - 1 { out.push(((n >> (24 - k * 8)) & 0xff).to_u8()) }
+    }
+    .Some(move out)
+}
+
+fn from_hex(data: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let half: Option<u8> = .None
+    for c in data {
+        if c == '>' { break }
+        if records.syntax.is_space(c) { continue }
+        let low = records.syntax.hex(c)?
+        if half is .Some(high) {
+            out.push(high * 16 + low)
+            half = .None
+        } else { half = .Some(low) }
+    }
+    if half is .Some(high) { out.push(high * 16) }
+    .Some(move out)
 }
 
 /// Undoes PNG's filters for rows of single bytes, as indexes use them.

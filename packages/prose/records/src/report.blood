@@ -8,11 +8,14 @@ pub struct Field { name: str, value: str }
 @derive(std.Json)
 pub struct Record { kind: str, place: str, bytes: u64, fields: Vec<Field> }
 
-/// Something that stays because it changes how the file looks or reads.
+/// Something that stays because it changes how the file looks or reads, or because the module doesn't recognise it.
 @derive(std.Json)
 pub struct Kept { what: str, value: str }
 
-pub struct Look { format: str, records: Vec<Record>, kept: Vec<Kept>, clean: std.bytes.Bytes }
+/// Every different value of one kind of thing that stays. `shown` is how many of them the report writes out.
+struct Group { what: str, values: Vec<str>, is_more: bool, shown: u64 }
+
+pub struct Look { format: str, records: Vec<Record>, groups: Vec<Group>, days: Vec<str>, clean: std.bytes.Bytes }
 
 /// Why a file is left alone.
 pub enum Refusal {
@@ -22,6 +25,8 @@ pub enum Refusal {
     Encrypted
     Signed
     Unsupported { what: str }
+    /// The same for a file whose records were found, and stay with it.
+    Blocked { what: str, left: str }
 }
 
 pub fn Refusal.code(r: Refusal) -> str {
@@ -31,7 +36,7 @@ pub fn Refusal.code(r: Refusal) -> str {
         .Damaged { .. } => "DAMAGED",
         .Encrypted => "ENCRYPTED",
         .Signed => "SIGNED",
-        .Unsupported { .. } => "UNSUPPORTED",
+        .Unsupported { .. } | .Blocked { .. } => "UNSUPPORTED",
     }
 }
 
@@ -43,20 +48,68 @@ pub fn Refusal.message(r: Refusal) -> str {
         .Encrypted => "The file is encrypted.",
         .Signed => "The file is signed, and any change breaks the signature.",
         .Unsupported { what } => "The file holds $what, which this tool can't look into.",
+        .Blocked { what, left } => "The file holds $what, which this tool can't look into. So it still holds its records: $left.",
     }
 }
 
 pub fn Look.new(format: str, size: u64) -> Look {
-    Look { format: format.clone(), records: [], kept: [], clean: std.bytes.Bytes.with_capacity(size) }
+    Look { format: format.clone(), records: [], groups: [], days: [], clean: std.bytes.Bytes.with_capacity(size) }
 }
 
 pub fn Look.found(mut look: Look, kind: str, place: str, bytes: u64, move fields: Vec<Field>) {
     look.records.push(Record { kind: kind.clone(), place: place.clone(), bytes, fields: move fields })
 }
 
-pub fn Look.keep(mut look: Look, what: str, value: str) {
-    for k in look.kept { if k.what == what && k.value == value { return } }
-    look.kept.push(Kept { what: what.clone(), value: value.clone() })
+/// No file needs a longer list, and a hostile one would make each new value slower to compare.
+const MOST: u64 = 500
+
+/// Something that stays, of which the report shows the first few values.
+pub fn Look.keep(mut look: Look, what: str, value: str) { look.group(what, value, 10) }
+
+/// People, whom the report names one by one.
+pub fn Look.name(mut look: Look, what: str, who: str) { look.group(what, who, MOST) }
+
+fn Look.group(mut look: Look, what: str, value: str, shown: u64) {
+    for i in 0..look.groups.len() {
+        if look.groups[i].what != what { continue }
+        if value == "" || look.groups[i].values.contains(value) { return }
+        if look.groups[i].values.len() < MOST { look.groups[i].values.push(value.clone()) } else { look.groups[i].is_more = true }
+        return
+    }
+    let values: Vec<str> = if value == "" { [] } else { [value.clone()] }
+    look.groups.push(Group { what: what.clone(), values: move values, is_more: false, shown })
+}
+
+/// A day on which somebody worked on the file. The report shows the first and the last one.
+pub fn Look.time(mut look: Look, day: str) {
+    if look.days.len() == 0 { look.days = [day.clone(), day.clone()] }
+    if day < look.days[0] { look.days[0] = day.clone() }
+    if day > look.days[1] { look.days[1] = day.clone() }
+}
+
+/// What stays, one entry for each kind.
+pub fn Look.kept(look: Look) -> Vec<Kept> {
+    let list: Vec<Kept> = []
+    for g in look.groups {
+        let count = g.values.len()
+        let value = if count > g.shown { "${std.text.join(g.values.slice(0, g.shown), ", ")} and ${if g.is_more { "more than " } else { "" }}${count - g.shown} more" } else { std.text.join(g.values, ", ") }
+        list.push(Kept { what: g.what.clone(), value: move value })
+    }
+    if look.days.len() == 2 { list.push(Kept { what: "times", value: if look.days[0] == look.days[1] { look.days[0].clone() } else { "${look.days[0]} to ${look.days[1]}" } }) }
+    list
+}
+
+/// Leaves the file alone because of `what`, and says which records are still in it.
+pub fn Look.blocked(look: Look, what: str) -> Refusal {
+    let list: Vec<str> = []
+    for r in look.records { list.push(if r.fields.len() == 0 { r.kind.clone() } else { "${r.kind} (${std.text.join(["${f.name}: ${f.value}" for f in r.fields], ", ")})" }) }
+    if list.len() == 0 { .Unsupported { what: what.clone() } } else { .Blocked { what: what.clone(), left: std.text.join(list, ", ") } }
+}
+
+/// Takes over what a file inside the file holds.
+pub fn Look.take(mut look: Look, inner: Look, name: str) {
+    for r in inner.records { look.found(r.kind, "$name, ${r.place}", r.bytes, r.fields.clone()) }
+    for k in inner.kept() { look.keep("${k.what} in $name", k.value) }
 }
 
 pub fn add(mut fields: Vec<Field>, name: str, value: str) {

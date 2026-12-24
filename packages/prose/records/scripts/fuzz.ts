@@ -46,7 +46,7 @@ const outcome = (
     ? `${result.failure.code}: ${result.failure.message.replaceAll(/\d+/gu, "N").replace(/(chunk|part|object) .*/u, "$1 …")}`
     : result.success.report.records.length > 0
       ? "records removed"
-      : "no records";
+      : "nothing to remove";
 
 const program = Effect.gen(function* () {
   const { values, positionals } = yield* readArguments;
