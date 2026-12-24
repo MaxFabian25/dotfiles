@@ -1,3 +1,11 @@
 # Pages behind a bot wall
 
 When WebFetch, curl, or headless agent-browser gets a 403, a Cloudflare check, or another bot wall on a page you only read, outside the user's signed-in accounts, first try the routes that show nothing on the user's desktop: a web search limited to the site's domain to find each page's address, the site's `/llms.txt` or a `.md` version of the page, and an exact-URL Internet Archive copy at `https://web.archive.org/web/<year>/<url>`, which redirects to the nearest copy. Fetch it with curl's `--compressed`, because the archive can send it gzipped. A dated copy you saved, or an archive copy, answers whether a link is alive: `https://archive.org/wayback/available?url=<url>` returns the date and status of an archive copy, also for most pages that refuse curl and WebFetch.
+
+When those give no current copy, read the page itself on macOS, Linux or WSL:
+
+```bash
+bun --no-env-file --config=/dev/null scripts/plain_page.mjs URL... [--out DIR]
+```
+
+It starts Google Chrome the ordinary way, with an empty profile that it deletes afterwards, so no page is told that a program controls it. The user allowed this on 24 December 2026 for reading signed-out pages. Keep to that: a page that needs a sign-in, a click or a form goes through the user's own browser or a session of yours. On exit 4 a page still refused. Leave it at that one try, and go on with the user's own browser (on the work PC, offer that first). On exit 6 a page did not load, showed no text or was still loading. Quote no text that the script calls incomplete; give that page a longer `--wait` first.

@@ -22,6 +22,16 @@ On 9 November 2026 an exact-URL Internet Archive address returned the page. On 1
 
 On 14 November 2026 an agent-browser `--headed` session on `:99` opened a page; that no window showed on the user's desktop follows from the display and was not checked there. Whether it passes the same walls as a visible window was not tested.
 
+## An ordinary Chrome for a bot wall
+
+On 24 December 2026 twelve public pages that refuse agents were loaded twice each on the Mac. Chrome started the ordinary way showed the real page in 39 of 48 loads, headless `agent-browser` with Chrome's user agent in 39 of 96, and `agent-browser --headed` in 8 of 24. The sign that made the difference is `navigator.webdriver`: Chrome sets it when it starts with `--headless`, `--enable-automation` or `--remote-debugging-port=0`. Ardia went from 90 of 96 to 9 of 24 when that sign was switched on. The user then chose "Yes, for signed-out reading only (Recommended)". The same evening `plain_page.mjs` read 10 of the 12 on the Mac and on the Omarchy laptop, and 6 of 6 on WSL. Glassdoor and Reddit refused.
+
+## Ardia in Chrome's place
+
+On 24 December 2026 the user chose to replace Chrome with Ardia in stages: the Mac first, Omarchy and WSL once a low-risk account stays signed in, and Windows once Ardia is signed and has the `ardia` command there. Chrome stays installed. During the setup seven `ssh` calls without a session name left seven helpers running, and the next command failed with "Connection reset by peer". Closing them fixed it.
+
+Installing the command also wrote its makers' skill, `ardia`, into the agents' skill folders. An agent removed it, because its description claims all web reading for the browser where the user is signed in. The user answered "that sounds positive, no?". So the skill is installed on the Mac, and Ardia goes first there, also for ordinary pages.
+
 ## A user agent that says `HeadlessChrome`
 
 On 13 November 2026 personal Outlook answered HTTP 500 to it and loaded with Chrome's ordinary one.
