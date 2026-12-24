@@ -15,8 +15,12 @@ function selection(files: ReadonlyArray<string>) {
   for (const file of files) {
     if (/^(?:AGENTS\.md|README\.md|docs\/.*\.md)$/u.test(file)) continue;
 
-    // bunfig.toml preloads it for every test file.
-    if (file === "packages/platform/testing/default-timeout.ts")
+    // bunfig.toml preloads both for every test file.
+    if (
+      /^packages\/platform\/testing\/(?:default-timeout|isolated-run)\.ts$/u.test(
+        file,
+      )
+    )
       return undefined;
 
     if (
