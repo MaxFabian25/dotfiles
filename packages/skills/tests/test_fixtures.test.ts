@@ -10,10 +10,12 @@ import {
   columnLetter,
   crashedJobs,
   jobExcels,
+  leftExcels,
   MANY,
   main,
   PAIRS,
   parseCrashes,
+  parseExcels,
   SINGLES,
   USAGE,
 } from "../src/excel-com-wsl/scripts/test_fixtures.ts";
@@ -294,6 +296,44 @@ test("the crash check takes each crash the log printed, and no answer from a rea
   expect(parseCrashes(0, "crash 12 combase.dll\n")).toBeNull();
   expect(parseCrashes(1, "crash 12 combase.dll\nread\n")).toBeNull();
   expect(parseCrashes(0, "")).toBeNull();
+});
+
+test("the leftover check takes the Excels that COM started from the process list, and no answer from a read that failed", () => {
+  const row = (
+    ProcessId: number,
+    Name: string,
+    CommandLine: string | null,
+  ) => ({
+    ProcessId,
+    Name,
+    CommandLine,
+  });
+  const excel = '"C:\\Program Files\\Microsoft Office\\EXCEL.EXE"';
+  const listed = JSON.stringify([
+    row(11, "EXCEL.EXE", `${excel} /automation -Embedding`),
+    row(12, "excel.exe", `${excel} /Automation  -embedding`),
+    row(21, "EXCEL.EXE", excel),
+    row(22, "EXCEL.EXE", `${excel} "C:\\Users\\u\\automation -Embedding.xlsx"`),
+    row(23, "EXCEL.EXE", `${excel} /restore`),
+    row(24, "EXCEL.EXE", null),
+    row(25, "WINWORD.EXE", '"WINWORD.EXE" /automation -Embedding'),
+  ]);
+  expect(parseExcels(0, `${listed}\r\n`)).toEqual([11, 12]);
+  expect(parseExcels(0, "[]\r\n")).toEqual([]);
+  expect(parseExcels(1, listed)).toBeNull();
+  expect(parseExcels(0, "")).toBeNull();
+  expect(parseExcels(0, listed.slice(0, -1))).toBeNull();
+});
+
+test("the leftover check fails on an Excel that a job of this run recorded, and on no other", () => {
+  const jobs = new Map([
+    [11, "tiny"],
+    [13, "scan"],
+  ]);
+  expect(leftExcels([11, 12], jobs)).toEqual({ "11": "tiny" });
+  expect(leftExcels([12], jobs)).toBeNull();
+  expect(leftExcels([12], new Map())).toBeNull();
+  expect(leftExcels(null, jobs)).toBe("Windows gave no process list");
 });
 
 test("the crash check takes each job result's Excel, also one only the runner recorded, and nothing else", () => {

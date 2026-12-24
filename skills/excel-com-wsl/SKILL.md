@@ -58,12 +58,12 @@ The script copies the workbook and `scripts/excel-job.ps1` into a Windows temp j
 bun --no-env-file --config=/dev/null scripts/test_fixtures.mjs EVIDENCE_DIR
 ```
 
-Builds its workbooks with the exceljs bundled into it, runs real-Excel regression fixtures, and prints PASS/FAIL per check. Read [references/testing.md](references/testing.md) before running it after any script edit. When a sandboxed agent reaches Excel through a file queue served outside its sandbox, run the same cases through that queue too, so the agent route itself is tested.
+Builds its workbooks with the exceljs bundled into it, runs real-Excel regression fixtures, and prints PASS/FAIL per check. The run takes the `windows-desktop` claim itself and gives it back at the end, so release your own claim first. It exits 3 with the holder's name, before it starts any Excel, when someone else holds the claim. With `--no-excel` it takes no claim, starts no Excel and can run beside another session's Excel job. Read [references/testing.md](references/testing.md) before running it after any script edit. When a sandboxed agent reaches Excel through a file queue served outside its sandbox, run the same cases through that queue too, so the agent route itself is tested.
 
 ## Rules for your own scripts
 
 Before writing or debugging custom PowerShell COM automation (process ownership, COM release order, busy-Excel message filter, `CorruptLoad`, `InvokeMember` typing, `CalculationState`, error codes, or UTF-8 JSON), read [references/own-scripts.md](references/own-scripts.md).
 
-**Done check:** results are saved outside the job folder, the job folder and session Office logs are gone, the `EXCEL` process count matches its pre-job baseline, and any `windows-desktop` claim is released.
+**Done check:** results are saved outside the job folder, the job folder and session Office logs are gone, the job's own Excel has ended (its ID is `excel.pid` in the result; the user's Excel may come and go), and any `windows-desktop` claim is released.
 
 Read [references/incidents.md](references/incidents.md) before changing or dropping a rule here.
