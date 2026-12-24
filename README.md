@@ -370,8 +370,8 @@ When another copy comes first on purpose, turn mise's copy off on that device. P
 disable_tools = ["docker-compose"]
 ```
 
-Each `mise install` makes the selected Rust rustup's default. To keep a default of your own, name the version in the
-same file as plain text. mise then leaves the default alone, and you move this version yourself:
+Each `mise install` without a tool name makes the selected Rust rustup's default. To keep a default of your own, name
+the version in the same file as plain text. mise then leaves the default alone, and you move this version yourself:
 
 ```toml
 [tools]
@@ -477,7 +477,8 @@ bun run test
 ```
 
 To run one test file, start Bun in the repository root, for example `bun test packages/core/tests/test-scope.test.ts`.
-Each test then gets 60 seconds. Inside a package folder Bun doesn't find `bunfig.toml`, and a test gets only 5 seconds.
+Each test then gets 60 seconds, unless it sets its own limit. Inside a package folder Bun doesn't find `bunfig.toml`,
+and a test gets only 5 seconds.
 
 Use `packages/cli/src/index.ts` for setup commands and the standalone scripts shown above for skill
 checks. The `setup/` trees remain the source of configuration; lower-level modules implement it.
