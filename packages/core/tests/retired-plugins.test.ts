@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { EntrySource, Install, renderDiff } from "../src/index.ts";
+import { EntrySource, Install, STEPS, renderDiff } from "../src/index.ts";
 import type { FactKey } from "../src/index.ts";
 import {
   asRecord,
@@ -20,6 +20,7 @@ import {
   observedPlan,
   observedUpdate,
 } from "./observed-device.ts";
+import { gitIn } from "./pull-fixtures.ts";
 
 const RETIRED: ReadonlyArray<FactKey> = [
   { host: "codex", surface: "plugin", subject: "kit@personal" },
@@ -257,6 +258,53 @@ test("entries that name a retired item go when the app itself has nothing left t
     expect(left).not.toContain(`"${subject}"`);
     expect(config).not.toContain(subject);
   }
+});
+
+test("a retired marketplace that Claude Code cloned goes, and changes in its clone are saved first", async () => {
+  restore();
+  const clone = path.join(f.roots.claudeHome, "plugins/marketplaces/old");
+  const url = "https://github.com/example/old.git";
+  const cloned = { source: { source: "git", url }, installLocation: clone };
+  for (const [file, name] of [
+    [SETTINGS, "extraKnownMarketplaces"],
+    [REGISTRY, null],
+  ] as const) {
+    const data = json(f, file);
+    save(
+      f,
+      file,
+      name === null
+        ? { ...data, old: cloned }
+        : { ...data, [name]: { ...asRecord(data[name]), old: cloned } },
+    );
+  }
+  const manifest = path.join(clone, ".claude-plugin/marketplace.json");
+  write(manifest, '{"name":"old","plugins":[]}');
+  gitIn(clone, "init", "-q");
+  gitIn(clone, "add", ".");
+  gitIn(clone, "config", "user.name", "Test");
+  gitIn(clone, "config", "user.email", "test@example.com");
+  gitIn(clone, "commit", "-qm", "old");
+  gitIn(clone, "remote", "add", "origin", url);
+  expect((await observedPlan(f)).blocked).toEqual([]);
+
+  write(path.join(clone, "mine.md"), "What the user added.");
+  const { blocked, result } = await observedPlan(f);
+  expect(blocked.map(({ detail }) => detail)).toEqual([
+    expect.stringContaining(
+      `has local changes: old: ${clone} · ${STEPS.moveAside(clone)}`,
+    ),
+  ]);
+  expect(renderDiff(result)).toContain(`move ${clone} into a backup folder`);
+  expect(await observedUpdate(f)).not.toBeNull();
+
+  const saved = path.join(f.dir, "backup");
+  fs.renameSync(clone, saved);
+  expect(await observedUpdate(f)).toBeNull();
+  const { settings, registry } = state();
+  expect(settings["extraKnownMarketplaces"]).not.toHaveProperty("old");
+  expect(registry).not.toHaveProperty("old");
+  expect(read(path.join(saved, "mine.md"))).toBe("What the user added.");
 });
 
 test("a device that never had the retired items is left as it is", async () => {

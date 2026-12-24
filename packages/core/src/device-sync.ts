@@ -265,20 +265,42 @@ export const planSync = Effect.fn("planSync")(function* (
   const retiredIds = new Set(
     retired.flatMap(({ key }) => (key === null ? [] : [factKeyId(key)])),
   );
-  // A sync uninstalls a retired plugin without knowing its version, so a read of it alone that failed stops nothing. A
-  // read that failed online stops nothing either way and stays in the report. It can name no plugin at all.
-  const onlyRetired = ({ host, cause }: Difference) =>
-    host !== null &&
-    cause !== null &&
-    !cause.online &&
-    cause.subjects !== null &&
-    [...cause.subjects].every((subject) =>
-      retiredIds.has(factKeyId({ host, surface: "plugin", subject })),
-    );
+  // A sync uninstalls retired items without knowing their versions, so a read of them alone that failed stops nothing. A
+  // read that failed online stops nothing either way and stays in the report. It can name no plugin at all. Claude Code
+  // deletes the clone of a marketplace that it removes, so a clone that could not be read has to be saved first.
+  const withoutRetiredReads = (
+    difference: Difference,
+  ): ReadonlyArray<Difference> => {
+    const { host, cause, key, detail } = difference;
+    if (key !== null) return retiredIds.has(factKeyId(key)) ? [] : [difference];
+    if (host === null || cause === null || cause.online) return [difference];
+    const { subjects } = cause;
+    const areRetired = (surface: "plugin" | "marketplace") =>
+      subjects !== null &&
+      [...subjects].every((subject) =>
+        retiredIds.has(factKeyId({ host, surface, subject })),
+      );
+    if (areRetired("plugin")) return [];
+    if (!areRetired("marketplace")) return [difference];
+    const clones = [...(subjects ?? [])]
+      .map((name) =>
+        path.join(device.roots.claudeHome, "plugins", "marketplaces", name),
+      )
+      .filter((clone) => fs.existsSync(clone));
+    return clones.length === 0
+      ? []
+      : [
+          {
+            ...difference,
+            detail: stopText({
+              problem: detail,
+              step: STEPS.moveAside(...clones),
+            }),
+          },
+        ];
+  };
   const all = [
-    ...[...retained, ...owned].filter((d) =>
-      d.key === null ? !onlyRetired(d) : !retiredIds.has(factKeyId(d.key)),
-    ),
+    ...[...retained, ...owned].flatMap(withoutRetiredReads),
     ...retired,
   ];
   const unmanagedAll = all.filter(
