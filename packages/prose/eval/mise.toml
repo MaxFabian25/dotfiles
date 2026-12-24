@@ -1,0 +1,3 @@
+# The Prose evaluation pins uv itself. Move the version by hand.
+[tools]
+uv = "0.14.0"
