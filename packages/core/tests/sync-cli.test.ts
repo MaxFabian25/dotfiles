@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { STEPS } from "../src/index.ts";
 import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
-import { dig } from "./pull-fixtures.ts";
+import { commit, dig, gitIn, repository } from "./pull-fixtures.ts";
 import { expectStopLine } from "./stop-readers.ts";
 
 afterEach(cleanUp);
@@ -232,6 +232,92 @@ echo '{"installed":[],"available":[]}'
     expect(again.stderr).not.toContain("Edited copy moved aside");
     expect(fs.readFileSync(saved, "utf8")).toBe("My skill.\n");
     expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a check, a candidate and an applying sync all refuse an adapted Codex plugin from another marketplace than personal",
+  () => {
+    const d = device();
+    const url = "https://github.com/example/skills.git";
+    // The engine holds the plugin's repository already, so nothing here reaches the network.
+    const upstream = repository(path.join(d.engine, "sources"), "skills");
+    gitIn(upstream, "remote", "add", "origin", url);
+    commit(
+      upstream,
+      ".codex-plugin/plugin.json",
+      '{"name":"narrow","version":"1.0.0"}',
+    );
+    const pinned = commit(
+      upstream,
+      "skills/narrow/SKILL.md",
+      "---\nname: narrow\ndescription: Narrow props.\n---\nNarrow them.\n",
+    );
+    write(
+      path.join(d.publicRoot, "setup.toml"),
+      `schema = 1\npublic = true\npublic_repositories = ["${url}"]\n`,
+    );
+    write(
+      path.join(d.publicRoot, "repos", "skills.toml"),
+      `public = true\nurl = "${url}"\ncommit = "${pinned}"\n[codex]\nmarketplace = "skills"\n`,
+    );
+    const release = (via: string) => {
+      write(
+        path.join(d.publicRoot, "packages", "narrow.toml"),
+        `public = true
+[source]
+repo = "skills"
+[skills]
+explicit = ["narrow"]
+[codex]
+install = [{ via = "${via}", enabled = true }]
+`,
+      );
+      const build = path.join(d.home, `build-${via}`);
+      const lock = d.command("lock", [
+        "--write",
+        "--entry",
+        "narrow",
+        "--seed",
+        upstream,
+        "--output",
+        build,
+      ]);
+      expect([lock.code, lock.stderr]).toEqual([0, ""]);
+    };
+    const fake = write(
+      path.join(d.home, "host"),
+      `#!/bin/sh
+echo '{"installed":[],"available":[]}'
+`,
+    );
+    fs.chmodSync(fake, 0o700);
+    write(
+      path.join(d.home, ".codex", "config.toml"),
+      "[features]\nremote_plugin = false\n",
+    );
+    const hosts = { CODEX_CLI: fake, CLAUDE_CLI: fake };
+    release("skills");
+    const runs = ["--check", "--candidate", "--apply"].map((mode) =>
+      d.run([mode], hosts),
+    );
+    expect(runs.map(({ code }) => code)).toEqual([2, 2, 3]);
+    const [row = "", ...others] = runs.map(({ stdout }) =>
+      stdout
+        .split("\n")
+        .filter((line) => line.includes("  refused  "))
+        .join("\n"),
+    );
+    expect(row).toContain(
+      "narrow@skills: its install overlay changes the plugin, and Codex would replace that adapted build with the skills marketplace's release",
+    );
+    expect(others).toEqual([row, row]);
+    expect(runs[2]?.stderr).toContain("refused plugins");
+    release("personal");
+    const passed = d.run(["--candidate"], hosts);
+    expect([passed.code, passed.stderr]).toEqual([0, ""]);
+    expect(passed.stdout).toContain("blocking issues: 0;");
   },
   CHILD_RUNS,
 );

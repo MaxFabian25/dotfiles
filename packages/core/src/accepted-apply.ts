@@ -785,30 +785,16 @@ export class AcceptedApply {
     if (pkg === undefined || key === null) {
       return;
     }
-    let adapted = false;
     for (const write of builder.overlay(pkg, key.host, key.subject, source)) {
       if (write.before === write.after) {
         continue;
       }
-      adapted = true;
       if (write.after === null) {
         fs.rmSync(write.path, { force: true });
       } else {
         fs.mkdirSync(path.dirname(write.path), { recursive: true });
         fs.writeFileSync(write.path, write.after);
       }
-    }
-    // Codex's plugin/list refresh reinstalls each plugin of a non-curated marketplace whose source gives
-    // a version other than its folder's name, and deletes its other folders. Sync points only the
-    // personal catalog's source at the adapted build, so any other marketplace would lose it.
-    if (adapted && key.host === "codex" && !isCatalogued(artifact)) {
-      const marketplace = key.subject.split("@").slice(1).join("@");
-      throw new BuildError({
-        message:
-          `${key.subject}: its install overlay changes the plugin, and Codex would replace that ` +
-          `adapted build with the ${marketplace} marketplace's release whenever a client lists plugins, ` +
-          'because sync points only the personal marketplace at adapted builds; install it with via = "personal", or drop the overlay',
-      });
     }
   }
 

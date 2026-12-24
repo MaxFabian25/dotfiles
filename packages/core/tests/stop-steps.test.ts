@@ -25,6 +25,7 @@ import {
   fixture,
   installed,
   kitFolder,
+  lockKit,
   noValidation,
   observe,
   owner,
@@ -467,6 +468,24 @@ const follows = {
       f.setup = good;
       expect(await update(f)).toBeNull();
     },
+    "that takes an adapted Codex plugin from the personal marketplace":
+      async () => {
+        const f = fixture();
+        const good = f.setup;
+        const kit = good.packages["kit"];
+        if (!kit?.codex) throw new Error("no kit");
+        const installs = [
+          Install.MarketplaceInstall({ marketplace: "skills", enabled: true }),
+        ];
+        const moved = { ...kit, codex: { ...kit.codex, installs } };
+        lockKit(f, moved);
+        const message = await stop(f);
+        expect(message).toContain("kit@skills: its install overlay changes");
+        expect(stepOf(message)).toBe(STEPS.newerRelease());
+        expect(fs.existsSync(f.rules)).toBe(false);
+        f.setup = good;
+        expect(await update(f)).toBeNull();
+      },
   },
   relock: {
     "whose entry changed without its lock": async () => {
