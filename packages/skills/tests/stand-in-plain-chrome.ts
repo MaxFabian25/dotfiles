@@ -15,7 +15,10 @@ const readCall = Schema.decodeUnknownSync(
     Schema.Struct({
       id: Schema.Finite,
       method: Schema.String,
-      params: Schema.Struct({ url: Schema.optionalKey(Schema.String) }),
+      params: Schema.Struct({
+        url: Schema.optionalKey(Schema.String),
+        behavior: Schema.optionalKey(Schema.String),
+      }),
       sessionId: Schema.optionalKey(Schema.String),
     }),
   ),
@@ -27,14 +30,27 @@ if (process.env["STAND_IN_IGNORES_TERM"] === "1") {
   fs.writeFileSync(path.join(flag("user-data-dir") ?? "", "ignores-term"), "");
 }
 
+if (process.env["STAND_IN_DIES"] === "1") {
+  process.stderr.write("libnss3.so: cannot open shared object file\n");
+  process.exit(127);
+}
+
 let url = "about:blank";
 let reads = 0;
-const CHECK = { title: "Just a moment...", status: 403, text: "Wait" };
+let downloads = "default";
+const CHECK = {
+  title: "Just a moment...",
+  status: 403,
+  loaded: true,
+  text: "Wait",
+};
 const ARTICLE = {
   title: "An article",
   status: 200,
+  loaded: true,
   text: "The text of the article.",
 };
+const HALF = { ...ARTICLE, loaded: false, text: "The text" };
 const shown = () => {
   reads += 1;
   switch (new URL(url).pathname) {
@@ -42,22 +58,51 @@ const shown = () => {
       return CHECK;
     case "/passes":
       return reads < 2 ? CHECK : ARTICLE;
+    case "/slow":
+      return reads < 3 ? HALF : ARTICLE;
+    case "/endless":
+      return HALF;
     case "/empty":
-      return { title: "", status: 200, text: "" };
+      return { title: "", status: 200, loaded: true, text: "" };
     default:
       return ARTICLE;
   }
 };
-const results: Readonly<Record<string, (to?: string) => unknown>> = {
+const saveFile = () => {
+  const folder = path.join(process.env["HOME"] ?? "", "Downloads");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "report.csv"), "a,b\n");
+};
+interface Params {
+  readonly url?: string;
+  readonly behavior?: string;
+}
+// A call without a result here gets no answer.
+const results: Readonly<Record<string, (params: Params) => unknown>> = {
+  "Browser.setDownloadBehavior": ({ behavior = "" }) => {
+    downloads = behavior;
+    return {};
+  },
   "Target.createTarget": () => ({ targetId: "tab" }),
   "Target.attachToTarget": () => ({ sessionId: "session" }),
   "Target.closeTarget": () => ({ success: true }),
-  "Page.navigate": (to = "") => {
+  "Page.navigate": ({ url: to = "" }) => {
     url = to;
     reads = 0;
-    return to.endsWith("/dead")
-      ? { frameId: "frame", errorText: "net::ERR_NAME_NOT_RESOLVED" }
-      : { frameId: "frame" };
+    const frameId = "frame";
+    switch (new URL(to).pathname) {
+      case "/dead":
+        return { frameId, errorText: "net::ERR_NAME_NOT_RESOLVED" };
+      case "/file":
+        if (downloads !== "deny") {
+          saveFile();
+        }
+        return { frameId, errorText: "net::ERR_ABORTED", isDownload: true };
+      case "/hangs":
+        return undefined;
+      default:
+        return { frameId };
+    }
   },
   "Runtime.evaluate": () => ({
     result: { type: "string", value: JSON.stringify({ url, ...shown() }) },
@@ -80,9 +125,10 @@ Bun.serve<undefined>({
   websocket: {
     message: (socket, message) => {
       const { id, method, params } = readCall(String(message));
-      socket.send(
-        JSON.stringify({ id, result: results[method]?.(params.url) }),
-      );
+      const result = results[method]?.(params);
+      if (result !== undefined) {
+        socket.send(JSON.stringify({ id, result }));
+      }
     },
   },
 });

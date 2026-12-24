@@ -52,12 +52,13 @@ describe("how Chrome starts", () => {
 
   test("on Linux it opens on the hidden display", () => {
     const own = { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-1", HOME: "/h" };
-    expect(startEnvironment(own, "linux")).toEqual({
+    expect(startEnvironment(own, "linux", "/tmp/profile")).toEqual({
       DISPLAY: ":99",
       WAYLAND_DISPLAY: undefined,
       HOME: "/h",
+      TMPDIR: "/tmp/profile",
     });
-    expect(startEnvironment(own, "darwin")).toEqual(own);
+    expect(startEnvironment(own, "darwin", "/tmp/profile")).toEqual(own);
   });
 });
 
@@ -72,7 +73,12 @@ test("the hidden display is found by its file or its abstract address", () => {
 });
 
 describe("what a page shows", () => {
-  const page = { title: "News", url: "https://a.example/", status: 200 };
+  const page = {
+    title: "News",
+    url: "https://a.example/",
+    status: 200,
+    loaded: true,
+  };
   const long = "An article about a captcha. ".repeat(100);
 
   test("a short page that asks for a human or refuses is no page", () => {
@@ -81,6 +87,21 @@ describe("what a page shows", () => {
     ).toBe("refused");
     expect(verdict({ ...page, text: "Prove your humanity" })).toBe("refused");
     expect(verdict({ ...page, status: 403, text: "No." })).toBe("refused");
+    expect(verdict({ ...page, status: 403, text: "" })).toBe("refused");
+    expect(verdict({ ...page, text: "Solve this CAPTCHA" })).toBe("refused");
+    expect(verdict({ ...page, text: "reCAPTCHA: tick the box" })).toBe(
+      "refused",
+    );
+  });
+
+  test("the line that names a site's bot protection refuses nothing", () => {
+    for (const text of [
+      "Short. This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.",
+      "Short. This site is protected by hCaptcha and its Privacy Policy and Terms of Service apply.",
+      "Kort. Dette websted er beskyttet af reCAPTCHA.",
+    ]) {
+      expect(verdict({ ...page, text })).toBe("read");
+    }
   });
 
   test("a long page is one, whatever words or status it has", () => {
@@ -108,7 +129,7 @@ test("only web addresses without a sign-in are taken", () => {
 
 test("a saved page is named by its place and address", () => {
   expect(fileName(0, new URL("https://www.a.example/b/c.html?d=e"))).toBe(
-    "01-www-a-example-b-c-html.txt",
+    "01-www-a-example-b-c-html-d-e.txt",
   );
   const long = new URL(`https://a.example/${"b".repeat(400)}`);
   expect(fileName(1, long).length).toBeLessThan(255);
@@ -117,7 +138,8 @@ test("a saved page is named by its place and address", () => {
 describe.skipIf(IS_WINDOWS)("a run", () => {
   let root = "";
   const home = () => path.join(root, "home");
-  const temporary = () => path.join(root, "t");
+  // A plus sign means something else in the pattern that pgrep and pkill take.
+  const temporary = () => path.join(root, "t+");
 
   beforeAll(() => {
     root = makeTempDir("plain-");
@@ -138,7 +160,7 @@ describe.skipIf(IS_WINDOWS)("a run", () => {
       path.join(root, "run.ts"),
       `import { main } from ${JSON.stringify(SOURCE)};
 import { startScript } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/lib/start.ts"))};
-startScript((argv, environment, home) => main(argv, environment, home, "darwin"));
+startScript((argv, environment, home) => main(argv, environment, home, environment["RUN_ON"] ?? "darwin"));
 `,
     );
   });
@@ -179,7 +201,11 @@ startScript((argv, environment, home) => main(argv, environment, home, "darwin")
     return { status, out, err };
   };
   const chromes = () =>
-    Bun.spawnSync(["pgrep", "-f", `user-data-dir=${temporary()}`]).exitCode;
+    Bun.spawnSync([
+      "pgrep",
+      "-f",
+      `user-data-dir=${temporary().replace("+", "[+]")}`,
+    ]).exitCode;
 
   test("it prints what loaded, names what did not, and leaves nothing", async () => {
     const at = (page: string) => `https://a.example/${page}`;
@@ -191,13 +217,39 @@ startScript((argv, environment, home) => main(argv, environment, home, "darwin")
     );
     expect(err).toBe(
       `${at("check")} still shows a bot check or a refusal (status 403): Just a moment...
-${at("empty")} showed no text
+${at("empty")} showed no text (status 200)
 ${at("dead")} did not load: net::ERR_NAME_NOT_RESOLVED
 `,
     );
     expect(status).toBe(4);
     expect(fs.readdirSync(temporary())).toEqual([]);
     expect(chromes()).toBe(1);
+  }, 60_000);
+
+  test("a page that hangs, still loads or is a file is named, and the others are read", async () => {
+    const at = (page: string) => `https://a.example/${page}`;
+    const article = (page: string) =>
+      `An article\n${at(page)}\n\nThe text of the article.\n\n`;
+    const [first, second] = await Promise.all(
+      [
+        ["hangs", "slow", "file"],
+        ["endless", "passes"],
+      ].map((pages) => ended(start([...pages.map(at), "--wait", "8"]))),
+    );
+    expect(first).toEqual({
+      status: 6,
+      out: article("slow"),
+      err: `${at("hangs")} did not load: it gave no text within 8s
+${at("file")} did not load: it is a file to download, and this script refuses downloads
+`,
+    });
+    expect(second).toEqual({
+      status: 6,
+      out: `An article\n${at("endless")}\n\nThe text\n\n${article("passes")}`,
+      err: `${at("endless")} was still loading after 8s, so its text can be incomplete\n`,
+    });
+    expect(fs.existsSync(path.join(home(), "Downloads"))).toBe(false);
+    expect(fs.readdirSync(temporary())).toEqual([]);
   }, 60_000);
 
   test("it saves pages in a folder", async () => {
@@ -236,6 +288,23 @@ ${at("dead")} did not load: net::ERR_NAME_NOT_RESOLVED
     );
     expect(status).toBe(3);
     expect(err).toContain("found no Google Chrome");
+
+    const dead = await ended(
+      start(["https://a.example/"], { STAND_IN_DIES: "1" }),
+    );
+    expect(dead).toEqual({
+      status: 3,
+      out: "",
+      err: "plain_page: Chrome ended before it opened a page: libnss3.so: cannot open shared object file\n",
+    });
+  }, 60_000);
+
+  test("on Windows it refuses before Chrome starts", async () => {
+    const { status, err } = await ended(
+      start(["https://a.example/"], { RUN_ON: "win32" }),
+    );
+    expect(status).toBe(3);
+    expect(err).toContain("it runs on macOS, Linux and WSL");
   });
 
   test("too many addresses and no time to wait are refused before Chrome starts", async () => {

@@ -5,6 +5,7 @@ import {
   Effect,
   FileSystem,
   Option,
+  Ref,
   Schedule,
   Schema,
 } from "effect";
@@ -34,18 +35,19 @@ export const SPEC: ParserSpec = {
 
 It starts Chrome with an empty profile of its own, loads each address in turn, prints the page's text, closes that
 Chrome and deletes the profile. Nobody is signed in there, and it only reads: it has no way to click or type. On
-macOS the window opens behind the others, and on Linux on the hidden display :99. It takes at most ${String(PAGE_LIMIT)} addresses.
+macOS the window opens behind the others, and on Linux and WSL on the hidden display :99. It does not run on Windows.
+It takes at most ${String(PAGE_LIMIT)} addresses, and Chrome refuses every download.
 
-It reads each page every second until its text stops growing or --wait seconds pass. It exits 3 when Chrome did not
-start or stopped, 4 when a page still showed a bot check or a refusal, and 6 when a page did not load or showed no
-text. The other pages are printed all the same.
+It reads each page every second until the page has loaded and its text stops growing, or --wait seconds pass. It exits
+3 when Chrome did not start or stopped, 4 when a page still showed a bot check or a refusal, and 6 when a page did not
+load, showed no text, or was still loading, where the text so far is printed. The other pages are printed all the same.
 `,
   positionals: [{ name: "urls", many: true }],
   options: [
     {
       flag: "--out",
       kind: "string",
-      help: "save each page in this folder instead of printing it",
+      help: "save each page in this folder instead of printing it, over an earlier file of the same address",
     },
     {
       flag: "--wait",
@@ -93,18 +95,26 @@ export const startCommand = (
     : [chrome, ...flags];
 };
 
+// Chrome on Linux leaves files in the temporary folder, so it gets the profile's folder for them.
 export const startEnvironment = (
   environment: Environment,
   platform: NodeJS.Platform,
+  profile: string,
 ): Environment =>
   platform === "linux"
-    ? { ...environment, DISPLAY: HIDDEN_DISPLAY, WAYLAND_DISPLAY: undefined }
+    ? {
+        ...environment,
+        DISPLAY: HIDDEN_DISPLAY,
+        WAYLAND_DISPLAY: undefined,
+        TMPDIR: profile,
+      }
     : environment;
 
 const Page = Schema.Struct({
   title: Schema.String,
   url: Schema.String,
   status: Schema.Finite,
+  loaded: Schema.Boolean,
   text: Schema.String,
 });
 export type Page = typeof Page.Type;
@@ -113,20 +123,22 @@ const READ = `JSON.stringify({
   title: document.title,
   url: location.href,
   status: performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0,
+  loaded: document.readyState === "complete",
   text: document.body?.innerText ?? "",
 })`;
 
+// An ordinary page can end with "protected by reCAPTCHA", in English or Danish.
 const CHECK =
-  /just a moment|attention required|security (?:check|verification)|verify(?:ing)? (?:that )?you are (?:a )?human|prove your humanity|are you a robot|access denied|pardon our interruption|unusual traffic|captcha|datadome/i;
+  /just a moment|attention required|security (?:check|verification)|verify(?:ing)? (?:that )?you are (?:a )?human|prove your humanity|are you a robot|access denied|pardon our interruption|unusual traffic|(?<!(?:protected by|beskyttet af) (?:re|h))captcha|datadome/i;
 const REFUSALS = new Set([401, 403, 429, 503]);
 const SHORT = 1500; // characters: a bot check says little, and an article that mentions one says much
 
 export const verdict = ({ title, text, status }: Page) =>
-  text.trim() === ""
-    ? "empty"
-    : text.length < SHORT &&
-        (REFUSALS.has(status) || CHECK.test(`${title}\n${text}`))
-      ? "refused"
+  text.length < SHORT &&
+  (REFUSALS.has(status) || CHECK.test(`${title}\n${text}`))
+    ? "refused"
+    : text.trim() === ""
+      ? "empty"
       : "read";
 
 export const publicAddress = (text: string) => {
@@ -139,11 +151,14 @@ export const publicAddress = (text: string) => {
     : undefined;
 };
 
-export const fileName = (index: number, { hostname, pathname }: URL) => {
-  const slug = `${hostname}${pathname}`
+export const fileName = (
+  index: number,
+  { hostname, pathname, search }: URL,
+) => {
+  const slug = `${hostname}${pathname}${search}`
     .replaceAll(/[^A-Za-z0-9]+/g, "-")
     .replaceAll(/^-+|-+$/g, "")
-    .slice(0, 80);
+    .slice(0, 200);
   return `${String(index + 1).padStart(2, "0")}-${slug}.txt`;
 };
 
@@ -214,8 +229,9 @@ const run = Effect.fnUntraced(function* (
 });
 
 // The profile's folder has a random name, so its flag names this Chrome and no other. pgrep and pkill leave
-// themselves out.
-const flagOf = (profile: string) => `user-data-dir=${profile}`;
+// themselves out, and read it as a pattern.
+const flagOf = (profile: string) =>
+  `user-data-dir=${profile.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}`;
 
 const stopChrome = Effect.fnUntraced(function* (profile: string) {
   for (const signal of ["-TERM", "-KILL"]) {
@@ -267,6 +283,11 @@ export const openChrome = Effect.fnUntraced(function* (
 ) {
   const files = yield* FileSystem.FileSystem;
   const processes = yield* Processes;
+  if (platform === "win32") {
+    return yield* fail(
+      "it runs on macOS, Linux and WSL, because on Windows its window would open in front of the user",
+    );
+  }
   const chrome = yield* findChrome(home, environment);
   if (platform === "linux" && !showsHiddenDisplay(yield* openSockets)) {
     return yield* fail(
@@ -291,7 +312,8 @@ export const openChrome = Effect.fnUntraced(function* (
     ),
   );
   const cmd = startCommand(chrome, chromeFlags(profile, port), platform);
-  const env = startEnvironment(environment, platform);
+  const env = startEnvironment(environment, platform, profile);
+  let ended: Effect.Effect<never, PlainPageError> = Effect.never;
   if (cmd[0] === "open") {
     const { status, stderr } = yield* run(cmd, env);
     if (status !== 0) {
@@ -300,13 +322,22 @@ export const openChrome = Effect.fnUntraced(function* (
       );
     }
   } else {
-    yield* failStart(processes.start({ cmd, stdin: "", env })).pipe(
+    const child = yield* failStart(
+      processes.start({ cmd, stdin: "", env }),
+    ).pipe(
       Effect.mapError(({ message }) =>
         fail(`Chrome did not start: ${message}`),
       ),
     );
+    ended = Effect.gen(function* () {
+      if (Option.isNone(yield* child.wait(START_LIMIT))) {
+        return yield* Effect.never;
+      }
+      const said = new TextDecoder().decode(yield* child.stderr).trim();
+      return yield* fail(`Chrome ended before it opened a page: ${said}`);
+    });
   }
-  return yield* debuggerAddress(port).pipe(
+  const address = debuggerAddress(port).pipe(
     Effect.retry(Schedule.spaced(Duration.millis(250))),
     Effect.timeoutOrElse({
       duration: START_LIMIT,
@@ -318,6 +349,7 @@ export const openChrome = Effect.fnUntraced(function* (
         ),
     }),
   );
+  return yield* Effect.raceFirst(address, ended);
 });
 
 const unexpected = () => fail("Chrome sent an answer of another shape");
@@ -334,17 +366,22 @@ const Target = Schema.Struct({ targetId: Schema.String });
 const Attached = Schema.Struct({ sessionId: Schema.String });
 const Navigated = Schema.Struct({
   errorText: Schema.optionalKey(Schema.String),
+  isDownload: Schema.optionalKey(Schema.Boolean),
 });
 const Evaluated = Schema.Struct({
   result: Schema.Struct({ value: Schema.fromJsonString(Page) }),
 });
 
 type Outcome =
-  | { readonly kind: "read" | "refused" | "empty"; readonly page: Page }
+  | {
+      readonly kind: "read" | "growing" | "refused" | "empty";
+      readonly page: Page;
+    }
   | { readonly kind: "failed"; readonly reason: string };
 
-// Loads an address in a tab of its own, and reads it until its text stops growing. It turns on none of the DevTools
-// domains, because a page can notice some of them.
+// Loads an address in a tab of its own, and reads it until it has loaded and its text stops growing. The wait covers the
+// whole page, because a site that never answers keeps Page.navigate waiting. It turns on none of the DevTools domains,
+// because a page can notice some of them.
 export const readPage = Effect.fnUntraced(function* (
   browser: CdpSession,
   url: string,
@@ -356,9 +393,6 @@ export const readPage = Effect.fnUntraced(function* (
   const { sessionId } = yield* browser
     .send("Target.attachToTarget", { targetId, flatten: true })
     .pipe(Effect.flatMap(answer(Attached)));
-  const { errorText } = yield* browser
-    .send("Page.navigate", { url }, sessionId)
-    .pipe(Effect.flatMap(answer(Navigated)));
   const read = browser
     .send(
       "Runtime.evaluate",
@@ -369,31 +403,46 @@ export const readPage = Effect.fnUntraced(function* (
       Effect.flatMap(answer(Evaluated)),
       Effect.map(({ result }) => result.value),
     );
-  let outcome: Outcome = {
+  const outcome = yield* Ref.make<Outcome>({
     kind: "failed",
-    reason: errorText ?? "it gave no text in time",
-  };
-  if (errorText === undefined) {
-    const ticks = Math.max(1, Math.ceil(Duration.toSeconds(wait)));
+    reason: `it gave no text within ${Duration.format(wait)}`,
+  });
+  const reading = Effect.gen(function* () {
+    const { errorText, isDownload } = yield* browser
+      .send("Page.navigate", { url }, sessionId)
+      .pipe(Effect.flatMap(answer(Navigated)));
+    if (errorText !== undefined) {
+      const reason =
+        isDownload === true
+          ? "it is a file to download, and this script refuses downloads"
+          : errorText;
+      return yield* Ref.set(outcome, { kind: "failed", reason });
+    }
     let before = -1;
-    for (let tick = 0; tick < ticks; tick += 1) {
+    while (true) {
       yield* Effect.sleep(TICK);
       // A page that is moving on to its next address has nothing to read for a moment.
       const page = yield* Effect.option(read);
       if (Option.isNone(page) || page.value.url === "about:blank") {
         continue;
       }
+      const { loaded, text } = page.value;
       const kind = verdict(page.value);
-      outcome = { kind, page: page.value };
-      const { length } = page.value.text;
-      if (kind === "read" && length === before) {
-        break;
+      const settled = kind === "read" && text.length === before;
+      yield* Ref.set(outcome, {
+        kind: kind === "read" && !settled ? "growing" : kind,
+        page: page.value,
+      });
+      if (settled) {
+        return;
       }
-      before = length;
+      // Text read while the page still loads says nothing about where it ends.
+      before = loaded ? text.length : -1;
     }
-  }
+  });
+  yield* Effect.timeoutOption(reading, wait);
   yield* browser.send("Target.closeTarget", { targetId });
-  return outcome;
+  return yield* Ref.get(outcome);
 });
 
 const readAll = Effect.fnUntraced(function* (
@@ -407,8 +456,10 @@ const readAll = Effect.fnUntraced(function* (
   const cdp = yield* CdpClient;
   const browser = yield* cdp.openSession(socketUrl, {
     openTimeout: CALL_LIMIT,
-    callTimeout: CALL_LIMIT,
+    // A page's own wait ends the calls that load and read it, so this limit has to come later.
+    callTimeout: Duration.sum(wait, CALL_LIMIT),
   });
+  yield* browser.send("Browser.setDownloadBehavior", { behavior: "deny" });
   let refused = false;
   let missing = false;
   for (const [index, address] of urls.entries()) {
@@ -429,8 +480,16 @@ const readAll = Effect.fnUntraced(function* (
     }
     if (outcome.kind === "empty") {
       missing = true;
-      yield* stdio.err(`${url} showed no text\n`);
+      yield* stdio.err(
+        `${url} showed no text (status ${String(page.status)})\n`,
+      );
       continue;
+    }
+    if (outcome.kind === "growing") {
+      missing = true;
+      yield* stdio.err(
+        `${url} was still loading after ${Duration.format(wait)}, so its text can be incomplete\n`,
+      );
     }
     const text = `${page.title}\n${page.url}\n\n${page.text.trim()}\n`;
     if (out === undefined) {
