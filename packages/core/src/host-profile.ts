@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   ALL_HOSTS,
   ALL_SURFACES,
@@ -176,7 +177,7 @@ export function parseProfileToml(
 ): ParsedProfileEntry | undefined {
   if (!PROFILE_ID_PATTERN.test(id)) {
     errors.push(
-      `${filePath}:: invalid profile id ${JSON.stringify(id)}; expected ^[a-z0-9][a-z0-9_-]*$`,
+      `${filePath}:: invalid profile id ${jsonText(id)}; expected ^[a-z0-9][a-z0-9_-]*$`,
     );
     return undefined;
   }
@@ -190,7 +191,7 @@ export function parseProfileToml(
   for (const pattern of accountHomes) {
     if (!validateAccountHomeGlob(pattern)) {
       errors.push(
-        `${filePath}:account_homes: expected a glob under the home folder, not ${JSON.stringify(pattern)}`,
+        `${filePath}:account_homes: expected a glob under the home folder, not ${jsonText(pattern)}`,
       );
       return undefined;
     }
@@ -255,7 +256,7 @@ export function resolveProfileDefinitions(
     if (parentId !== undefined) {
       if (!Object.hasOwn(entries, parentId)) {
         errors.push(
-          `${entry.filePath}:extends: unknown parent profile ${JSON.stringify(parentId)}`,
+          `${entry.filePath}:extends: unknown parent profile ${jsonText(parentId)}`,
         );
         visiting.delete(id);
         return undefined;
@@ -516,12 +517,12 @@ export function resolveHostProfile(
     const available = Object.keys(profiles).sort(compareCodeUnits);
     const list = available.length > 0 ? available.join(", ") : "(none)";
     throw new HostProfileError({
-      message: `Unknown host profile ${JSON.stringify(requestedId)} (from ${source ?? "config"}); available profiles: ${list}`,
+      message: `Unknown host profile ${jsonText(requestedId)} (from ${source ?? "config"}); available profiles: ${list}`,
     });
   }
   if (found.platform !== undefined && found.platform !== options.platform) {
     throw new HostProfileError({
-      message: `Host profile ${JSON.stringify(requestedId)} (from ${source ?? "config"}) requires platform ${found.platform}, but this host is ${options.platform}`,
+      message: `Host profile ${jsonText(requestedId)} (from ${source ?? "config"}) requires platform ${found.platform}, but this host is ${options.platform}`,
     });
   }
   return {

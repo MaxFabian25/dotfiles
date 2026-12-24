@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { decodeJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   ConfigurationItem,
   cuaDefaults,
@@ -115,7 +116,7 @@ export function portableProjectionId(name: string, label: string): string {
     .replace(/^-+|-+$/gu, "");
   if (encoded.length === 0) {
     throw new ProjectionError({
-      message: `${label} skill ID is not portable: ${JSON.stringify(name)}`,
+      message: `${label} skill ID is not portable: ${jsonText(name)}`,
     });
   }
   if (encoded.length <= 64) {
@@ -389,7 +390,7 @@ function validateLauncherPath(pathText: string, platform: Platform): string {
       : POSIX_SHELL_SENSITIVE_RE;
   if (pattern.test(pathText)) {
     throw new ProjectionError({
-      message: `Launcher path contains shell-sensitive characters: ${JSON.stringify(pathText)}`,
+      message: `Launcher path contains shell-sensitive characters: ${jsonText(pathText)}`,
     });
   }
   return pathText;
@@ -808,7 +809,7 @@ function buildOpencodeGuards(
         typeof matcher !== "string"
       ) {
         throw new ProjectionError({
-          message: `OpenCode cannot run this Antigravity PreToolUse hook: ${JSON.stringify(rawCommand)}`,
+          message: `OpenCode cannot run this Antigravity PreToolUse hook: ${jsonText(rawCommand)}`,
         });
       }
       preTool.push({ mode: modeMatch[1], matcher });
@@ -855,7 +856,7 @@ function buildOpencodeGuards(
             typeof matcher !== "string"
           ) {
             throw new ProjectionError({
-              message: `OpenCode cannot run this Antigravity PreToolUse hook: ${JSON.stringify(command)}`,
+              message: `OpenCode cannot run this Antigravity PreToolUse hook: ${jsonText(command)}`,
             });
           }
           preTool.push({ mode: modeMatch[1], matcher });
@@ -892,10 +893,10 @@ function buildOpencodeGuards(
     replaceLiteral(
       pluginTemplate,
       "__DOTFILES_HOOK_ADAPTER__",
-      JSON.stringify(opencodeLauncherCommand(launcher.destination, platform)),
+      jsonText(opencodeLauncherCommand(launcher.destination, platform)),
     ),
     "__DOTFILES_PRE_TOOL_HOOKS__",
-    JSON.stringify(preTool),
+    jsonText(preTool),
   );
   return [
     launcher,
@@ -926,7 +927,7 @@ function buildOpencodeToolFilter(
   const rendered = replaceLiteral(
     pluginTemplate,
     "__DOTFILES_HIDDEN_TOOLS__",
-    JSON.stringify(hidden),
+    jsonText(hidden),
   );
   return ConfigurationItem.FileConfiguration({
     name: "opencode-tool-filter-plugin",
@@ -1222,7 +1223,7 @@ export function planProjection(options: {
         configurations.push(launcher);
         credentialLauncher = launcher.destination;
       }
-      const helper = JSON.stringify([
+      const helper = jsonText([
         ...opencodeLauncherCommand(credentialLauncher, platform),
         "credential",
       ]);
@@ -1247,7 +1248,7 @@ export function planProjection(options: {
           helper,
         ),
         "__DOTFILES_MODEL_ID__",
-        JSON.stringify(slug),
+        jsonText(slug),
       );
       configurations.push(
         ConfigurationItem.FileConfiguration({
@@ -1697,7 +1698,7 @@ export function planProjection(options: {
           const rawCmd = hook.commands?.antigravity ?? hook.command;
           if (!HOOK_TABLE_LAUNCHER_CMD_RE.test(rawCmd)) {
             throw new ProjectionError({
-              message: `Antigravity hook ${JSON.stringify(hook.id)} in config/agent-env/hooks-table.json has unsupported command: ${JSON.stringify(rawCmd)}`,
+              message: `Antigravity hook ${jsonText(hook.id)} in config/agent-env/hooks-table.json has unsupported command: ${jsonText(rawCmd)}`,
             });
           }
         }

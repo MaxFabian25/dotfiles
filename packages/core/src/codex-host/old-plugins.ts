@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeAtomicFileSync } from "@dotfiles/platform";
 import { Option, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { folderTime, isWslHost } from "../host-state.ts";
 import type { DeviceRoots } from "../host-state.ts";
 import {
@@ -655,11 +656,9 @@ export class OldPlugins {
   }
 
   private write(entry: string, kept: Kept): void {
-    writeAtomicFileSync(
-      path.join(entry, "kept.json"),
-      `${JSON.stringify(kept)}\n`,
-      { mode: 0o600 },
-    );
+    writeAtomicFileSync(path.join(entry, "kept.json"), `${jsonText(kept)}\n`, {
+      mode: 0o600,
+    });
   }
 
   // Renamed first, so that a removal stopped part-way leaves a folder that the next sweep removes.

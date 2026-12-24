@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   compareCodeUnits,
   errorMessage,
@@ -119,7 +120,7 @@ export function readRuntimePin(
   const version = getString("version");
   const url = getString("url");
   if (version !== undefined && !RUNTIME_VERSION_PATTERN.test(version)) {
-    problem("version", `not a bundle version: ${JSON.stringify(version)}`);
+    problem("version", `not a bundle version: ${jsonText(version)}`);
   }
   if (url !== undefined && version !== undefined) {
     const msg = runtimeUrlProblem(url, version);
@@ -132,13 +133,13 @@ export function readRuntimePin(
   const archive =
     archiveText !== undefined ? parseDigest(archiveText) : undefined;
   if (archiveText !== undefined && archive === undefined) {
-    problem("archive", `not a sha256 digest: ${JSON.stringify(archiveText)}`);
+    problem("archive", `not a sha256 digest: ${jsonText(archiveText)}`);
   }
 
   const treeText = getString("tree");
   const tree = treeText !== undefined ? parseDigest(treeText) : undefined;
   if (treeText !== undefined && tree === undefined) {
-    problem("tree", `not a sha256 digest: ${JSON.stringify(treeText)}`);
+    problem("tree", `not a sha256 digest: ${jsonText(treeText)}`);
   }
 
   const archiveBytes = getInt("archive_bytes");

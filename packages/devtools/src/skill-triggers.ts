@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
 import { Effect, Option, Result, Schema, Stream } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import type { TriggerQuery } from "./codex-triggers.ts";
 import {
   TriggerQueryListSchema,
@@ -523,7 +524,7 @@ export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
     );
 
     yield* useResultsPlace(options.outPath, () => {
-      writeResults(options.outPath, JSON.stringify(rows, null, 1));
+      writeResults(options.outPath, jsonText(rows, 1));
     });
 
     const summary: Record<

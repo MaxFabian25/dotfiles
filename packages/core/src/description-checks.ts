@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson } from "@dotfiles/platform";
 import { Result, Schema } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import {
   ALL_HOSTS,
   ANTHROPIC_SKILLS,
@@ -114,19 +115,19 @@ function discoverWorktree(targetPath: string): string | null {
   if (proc.exitCode === 0) {
     if (!stdoutText.endsWith("\n")) {
       throw new Error(
-        `git returned an invalid worktree path: ${JSON.stringify(stdoutText)}`,
+        `git returned an invalid worktree path: ${jsonText(stdoutText)}`,
       );
     }
     const top = stdoutText.replace(/\r?\n$/u, "");
     if (top.length === 0 || top.includes("\0") || !path.isAbsolute(top)) {
       throw new Error(
-        `git returned an invalid worktree path: ${JSON.stringify(stdoutText)}`,
+        `git returned an invalid worktree path: ${jsonText(stdoutText)}`,
       );
     }
     const tree = fs.realpathSync.native(top);
     if (!fs.statSync(tree).isDirectory() || !isRelativeTo(existing, tree)) {
       throw new Error(
-        `git returned an invalid worktree path: ${JSON.stringify(stdoutText)}`,
+        `git returned an invalid worktree path: ${jsonText(stdoutText)}`,
       );
     }
     return tree;
@@ -164,7 +165,7 @@ function discoverWorktree(targetPath: string): string | null {
 
   const detail = `git exited ${String(proc.exitCode)}: ${stderrText.trim() || "no diagnostic"}`;
   throw new Error(
-    stdoutText ? `${detail}; stdout=${JSON.stringify(stdoutText)}` : detail,
+    stdoutText ? `${detail}; stdout=${jsonText(stdoutText)}` : detail,
   );
 }
 
@@ -781,7 +782,7 @@ export function replacementIdentityKey(
   const kind = item.windowsOnly ? "windows_replace" : "replace";
   const digest = crypto
     .createHash("sha256")
-    .update(JSON.stringify([item.find, item.replace]))
+    .update(jsonText([item.find, item.replace]))
     .digest("hex")
     .slice(0, 16);
   return `${packageName}:${host}:${kind}:${item.path}#${digest}`;

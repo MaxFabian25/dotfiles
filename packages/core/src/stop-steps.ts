@@ -1,5 +1,6 @@
 /** The steps that clear a stop. A stop message says what was found and in which file or state, then one of these.
  * tests/stop-steps.test.ts follows each of them to an update that goes through. */
+import { jsonText } from "@dotfiles/platform/json";
 
 const MARK = " · ";
 const AGAIN = "then pull again";
@@ -59,7 +60,7 @@ export const STEPS = {
   thatCheckout: () =>
     "run bun packages/cli/src/index.ts sync or bun packages/cli/src/index.ts pull from that checkout",
   repairRecord: (file: string, id: string, folder: string) =>
-    `leave one entry with "scope": "user" for ${id} in ${file}, with "installPath": ${JSON.stringify(folder)}, ${AGAIN}`,
+    `leave one entry with "scope": "user" for ${id} in ${file}, with "installPath": ${jsonText(folder)}, ${AGAIN}`,
   markTested: () =>
     `run \`git fetch origin main && git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main, ${AGAIN}`,
   moveTested: (read: string) =>

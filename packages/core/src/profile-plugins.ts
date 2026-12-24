@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
 import { Effect } from "effect";
+import { jsonText } from "@dotfiles/platform/json";
 import { copyTree, failureText } from "./sync-files.ts";
 import type { AcceptedRecord } from "./accepted-installations.ts";
 import { pluginHookKeys } from "./codex-host.ts";
@@ -205,7 +206,7 @@ function child(root: string, relative: string): string {
     !pathKey(resolved).startsWith(pathKey(resolvedRoot) + path.sep)
   ) {
     throw new BuildError({
-      message: `Path leaves its source: ${JSON.stringify(relative)}`,
+      message: `Path leaves its source: ${jsonText(relative)}`,
     });
   }
   return path.join(root, ...relative.split("/"));
@@ -740,7 +741,7 @@ export function applyMirrors(
         );
         fs.writeFileSync(
           path.join(backup, "moved.json"),
-          textModeLines(`${JSON.stringify(names, null, 2)}\n`),
+          textModeLines(`${jsonText(names, 2)}\n`),
         );
       };
       try {
