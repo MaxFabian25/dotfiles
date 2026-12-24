@@ -29,6 +29,7 @@ import type {
 } from "../src/index.ts";
 import type { RuntimePin } from "../src/runtime-pin.ts";
 import {
+  applyOwned,
   cleanUp,
   fixture,
   installed,
@@ -211,12 +212,41 @@ describe("planSync", () => {
         kit: { ...lock, intent: computeIntent(fetched, repos) },
       },
     };
-    const [[kind, entry, detail] = []] = await blockers(f);
+    const rows = await blockers(f);
+    const [[kind, entry, detail] = []] = rows;
     expect([kind, entry]).toEqual(["incomplete", "kit"]);
-    expect(detail).toStartWith("plugin:codex:kit@skills: git fetch failed in ");
+    expect(detail).toStartWith(
+      "plugin:codex:kit@skills: git fetch failed in [temporary folder]",
+    );
     expect(detail).toContain(
       `does not appear to be a git repository · ${STEPS.fixSaid("Git")}\n`,
     );
+    expect(detail).not.toContain("dotfiles-plan-");
+    // A pull tells a new stop from the last one by these words.
+    expect(await blockers(f)).toEqual(rows);
+  });
+
+  test("builds a Codex plugin from another marketplace only until it is in step", async () => {
+    const f = planned((kit) => kit);
+    const temporary = spyOn(os, "tmpdir").mockReturnValue(
+      path.join(f.dir, "no-such-folder"),
+    );
+    try {
+      const [[kind, , detail] = []] = await blockers(f);
+      expect(kind).toBe("incomplete");
+      expect(detail).toContain("no-such-folder");
+      // As `codex plugin add` leaves it.
+      fs.cpSync(
+        f.kitSource,
+        path.join(f.roots.codexHome, "plugins/cache/skills/kit/1.0.0"),
+        { recursive: true },
+      );
+      applyOwned(f);
+      const current = await plan(f);
+      expect([current.blocked, current.changes]).toEqual([[], []]);
+    } finally {
+      temporary.mockRestore();
+    }
   });
 
   test("covers only the account homes that are listed, and takes no other device's file (test_a_plan_covers_only_the_account_homes_the_device_file_lists)", async () => {

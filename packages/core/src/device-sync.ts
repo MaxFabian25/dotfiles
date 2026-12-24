@@ -268,7 +268,7 @@ const blockedSync = () =>
   new SyncApplyError({
     message: stopText({
       problem:
-        "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals or hosts that are not installed; no host files changed",
+        "Sync is blocked by incomplete reads, stale locks, conflicts, local edits, hook approvals, refused plugins or hosts that are not installed; no host files changed",
       step: STEPS.clearRows(),
     }),
   });

@@ -92,7 +92,8 @@ import type {
   OverlayWrite,
 } from "./overlay-engine.ts";
 import { pluginHookKeys } from "./codex-host.ts";
-import { STEPS, saidText, stopText, withStep } from "./stop-steps.ts";
+import { pythonErrorText } from "./installed-image.ts";
+import { STEPS, saidText, stopOf, stopText, withStep } from "./stop-steps.ts";
 import { dumpSimpleYaml } from "./yaml-emit.ts";
 
 export class BuildError extends Schema.TaggedError<
@@ -297,33 +298,51 @@ function withStagingDir<T>(
 
 /** Whether the install overlay changes the release of a Codex plugin. A check-only sync asks this too, so it builds in a
  * temporary folder and only reads the sources that the engine holds. */
-export function isCodexBuildAdapted(
+export const isCodexBuildAdapted = Effect.fnUntraced(function* (
   setup: Setup,
   device: DeviceRoots,
   pkg: Package,
   identity: string,
-): boolean {
-  const cache = path.join(device.engine, "sources");
-  const seeds = fs.existsSync(cache)
-    ? fs.readdirSync(cache).map((name) => path.join(cache, name))
-    : [];
-  const engine = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-plan-"));
-  try {
-    const { home, codexHome, claudeHome, agentsHome } = device;
-    const builder = new PackageBuilder(
-      setup,
-      new DeviceRoots({ home, codexHome, claudeHome, agentsHome, engine }),
-      engine,
-      new SourceCache(path.join(engine, "sources"), seeds),
-    );
-    const { root } = builder.codex(pkg);
-    return builder
-      .overlay(pkg, "codex", identity, root)
-      .some(({ before, after }) => before !== after);
-  } finally {
-    removeTreeForce(engine);
-  }
-}
+) {
+  const engine = yield* Effect.try({
+    try: () =>
+      fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-plan-"))),
+    catch: (error) =>
+      new BuildError({ message: stopOf(error, pythonErrorText(error)) }),
+  });
+  // The folder has another name on each run and is gone afterwards, and the same failure has to read the same each time.
+  const failed = (error: unknown) =>
+    new BuildError({
+      message: [engine, toPosixPath(engine), path.basename(engine)].reduce(
+        (text, name) => text.replaceAll(name, "[temporary folder]"),
+        stopOf(error, pythonErrorText(error)),
+      ),
+    });
+  return yield* Effect.try({
+    try: () => {
+      const cache = path.join(device.engine, "sources");
+      const seeds = fs.existsSync(cache)
+        ? fs.readdirSync(cache).map((name) => path.join(cache, name))
+        : [];
+      const { home, codexHome, claudeHome, agentsHome } = device;
+      const builder = new PackageBuilder(
+        setup,
+        new DeviceRoots({ home, codexHome, claudeHome, agentsHome, engine }),
+        engine,
+        new SourceCache(path.join(engine, "sources"), seeds),
+      );
+      const { root } = builder.codex(pkg);
+      return builder
+        .overlay(pkg, "codex", identity, root)
+        .some(({ before, after }) => before !== after);
+    },
+    catch: failed,
+  }).pipe(
+    Effect.onExit(() =>
+      Effect.try({ try: () => removeTreeForce(engine), catch: failed }),
+    ),
+  );
+});
 
 export function packageFiles(root: string): Record<string, string> {
   const resolved = path.resolve(root);

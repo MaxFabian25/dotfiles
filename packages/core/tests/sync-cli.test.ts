@@ -313,6 +313,7 @@ echo '{"installed":[],"available":[]}'
       "narrow@skills: its install overlay changes the plugin, and Codex would replace that adapted build with the skills marketplace's release",
     );
     expect(others).toEqual([row, row]);
+    expect(runs[2]?.stderr).toContain("refused plugins");
     release("personal");
     const passed = d.run(["--candidate"], hosts);
     expect([passed.code, passed.stderr]).toEqual([0, ""]);
