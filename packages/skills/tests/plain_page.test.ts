@@ -99,7 +99,8 @@ test("only web addresses without a sign-in are taken", () => {
     "ftp://a.example/",
     "file:///etc/hosts",
     "a.example",
-    "https://me:secret@a.example/",
+    "https://me@a.example/",
+    "https://:secret@a.example/",
   ]) {
     expect(publicAddress(wrong)).toBeUndefined();
   }
