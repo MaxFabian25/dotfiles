@@ -1,0 +1,149 @@
+/// Just enough XML for Office files: where each tag starts and ends, so that a part can lose an element and keep every
+/// other byte.
+namespace records.xml
+
+@derive(Copy, Eq)
+pub enum Shape { Open, Close, Empty }
+
+/// A tag's place, its name without the prefix, and its shape. `text` is the tag from `<` to `>`.
+@derive(Copy)
+pub struct Tag { from: u64, to: u64, name: [u8], text: [u8], shape: Shape }
+
+/// The next tag after `at`, which moves behind it. Comments, CDATA and instructions are passed over.
+pub fn next(xml: [u8], mut at: u64) -> Option<Tag> {
+    loop {
+        let from = std.bytes.find_byte(xml, at, xml.len(), '<')
+        if from == xml.len() { return .None }
+        if records.bytes.holds_at(xml, from, b"<!--") {
+            at = (records.bytes.find(xml, from + 4, b"-->")?) + 3
+            continue
+        }
+        if records.bytes.holds_at(xml, from, b"<![CDATA[") {
+            at = (records.bytes.find(xml, from + 9, b"]]>")?) + 3
+            continue
+        }
+        let to = end_of_tag(xml, from)?
+        at = to
+        if records.bytes.holds_at(xml, from, b"<?") || records.bytes.holds_at(xml, from, b"<!") { continue }
+        let text = xml[from..to]
+        let shape: Shape = if text[1] == '/' { .Close } else if text[text.len() - 2] == '/' { .Empty } else { .Open }
+        return .Some(Tag { from, to, name: local_name(text), text, shape })
+    }
+}
+
+/// A `>` inside quotes doesn't end a tag.
+fn end_of_tag(xml: [u8], from: u64) -> Option<u64> {
+    let at = from + 1
+    loop {
+        at = std.bytes.find_byte3(xml, at, xml.len(), '>', '"', '\'')
+        if at == xml.len() { return .None }
+        if xml[at] == '>' { return if at - from >= 2 { .Some(at + 1) } else { .None } }
+        at = std.bytes.find_byte(xml, at + 1, xml.len(), xml[at])
+        if at == xml.len() { return .None }
+        at += 1
+    }
+}
+
+fn local_name(text: [u8]) -> [u8] {
+    let from: u64 = if text[1] == '/' { 2 } else { 1 }
+    let to = from
+    while to < text.len() && !records.xmp.is_space(text[to]) && text[to] != '>' && text[to] != '/' {
+        to += 1
+        if text[to - 1] == ':' { from = to }
+    }
+    text[from..to]
+}
+
+/// An attribute: where it starts with the space before it, where it ends, and its value as written.
+@derive(Copy)
+pub struct Attribute { from: u64, to: u64, name: [u8], value: [u8] }
+
+/// The next attribute in a tag's text after `at`.
+pub fn next_attribute(text: [u8], mut at: u64) -> Option<Attribute> {
+    let equals = std.bytes.find_byte(text, at, text.len(), '=')
+    if equals == text.len() { return .None }
+    let open = std.bytes.find_byte2(text, equals, text.len(), '"', '\'')
+    if open == text.len() { return .None }
+    let close = std.bytes.find_byte(text, open + 1, text.len(), text[open])
+    if close == text.len() { return .None }
+    let from = equals
+    while from > at && !records.xmp.is_space(text[from - 1]) { from -= 1 }
+    let name = records.xmp.trimmed(text[from..equals])
+    while from > at && records.xmp.is_space(text[from - 1]) { from -= 1 }
+    at = close + 1
+    .Some(Attribute { from, to: close + 1, name, value: text[open + 1..close] })
+}
+
+/// The value of the attribute `name`, whatever its prefix is.
+pub fn attribute(text: [u8], name: [u8]) -> Option<[u8]> {
+    let at: u64 = 0
+    while next_attribute(text, mut at) is .Some(a) {
+        let colon = std.bytes.find_byte(a.name, 0, a.name.len(), ':')
+        let local = if colon < a.name.len() { a.name[colon + 1..] } else { a.name }
+        if std.bytes.cmp(local, name) == .Equal { return .Some(a.value) }
+    }
+    .None
+}
+
+/// Text as XML writes it, made readable.
+pub fn plain(raw: [u8]) -> str {
+    let text = records.bytes.text(raw)
+    if !text.contains("&") { return text }
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+@derive(Copy)
+pub struct Cut { from: u64, to: u64 }
+
+/// The data without the cuts, which may be in any order and may lie inside each other.
+pub fn without(data: [u8], mut cuts: Vec<Cut>) -> std.bytes.Bytes {
+    cuts.sort_by_key { c => c.from }
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let at: u64 = 0
+    for c in cuts {
+        if c.from > at { out.push_bytes(data[at..c.from]) }
+        if c.to > at { at = c.to }
+    }
+    out.push_bytes(data[at..])
+    out
+}
+
+/// One element right inside the root: its place, its opening tag and what it holds.
+@derive(Copy)
+pub struct Child { from: u64, to: u64, tag: Tag, inner: [u8] }
+
+/// The elements right inside the root, or `.None` for XML whose tags don't pair up.
+pub fn children(xml: [u8]) -> Option<Vec<Child>> {
+    let list: Vec<Child> = []
+    let at: u64 = 0
+    let depth: u64 = 0
+    let open: Option<Tag> = .None
+    while next(xml, mut at) is .Some(tag) {
+        match tag.shape {
+            .Open => {
+                if depth == 1 { open = .Some(tag) }
+                depth += 1
+            }
+            .Close => {
+                if depth == 0 { return .None }
+                depth -= 1
+                if depth == 1 && open is .Some(first) { list.push(Child { from: first.from, to: tag.to, tag: first, inner: xml[first.to..tag.from] }) }
+            }
+            .Empty => if depth == 1 { list.push(Child { from: tag.from, to: tag.to, tag, inner: [] }) },
+        }
+    }
+    if depth == 0 { .Some(move list) } else { .None }
+}
+
+/// The words inside an element, without its tags.
+pub fn words(inner: [u8]) -> str {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < inner.len() {
+        let start = std.bytes.find_byte(inner, at, inner.len(), '<')
+        out.push_bytes(inner[at..start])
+        at = std.bytes.find_byte(inner, start, inner.len(), '>')
+        if at < inner.len() { at += 1 }
+    }
+    plain(out)
+}

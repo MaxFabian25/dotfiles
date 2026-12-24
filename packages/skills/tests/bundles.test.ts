@@ -7,7 +7,7 @@ import { licenseOf } from "../../../scripts/build-skills.ts";
 const REPO = path.resolve(import.meta.dir, "../../..");
 
 // Every skill runs the bundle it ships, so a bundle that differs from its source would run code nobody reviewed.
-test("each committed skill bundle matches a fresh build of packages/skills/src", () => {
+test("each committed skill bundle matches a fresh build of its source", () => {
   const done = Bun.spawnSync(
     [
       process.execPath,

@@ -1,0 +1,398 @@
+/// DOCX, PPTX and XLSX: a ZIP of parts, a list of what type each part has, and files that link the parts to each other.
+namespace records.office
+
+struct Link { source: str, id: str, kind: str, target: str, is_outside: bool }
+
+/// What a Word page shows of the document's properties, in capitals. A property that a page shows has to stay.
+struct Shown { fields: Vec<str>, bindings: str, is_workbook: bool }
+
+/// A document can hold a workbook that holds a document. Nobody nests them deeper than this on purpose.
+const DEEPEST: u64 = 3
+
+enum Part { Types, Links, Core, App, Custom, Drop(str), Xml, Picture, Font, Document, Unread }
+
+pub fn look(data: [u8], depth: u64) -> records.report.Look fails { records.report.Refusal } {
+    let archive = records.zip.read(data)?
+    for e in archive.entries { if e.name.starts_with("_xmlsignatures/") { fail .Signed } }
+    let .Some(list) = entry(archive, "[Content_Types].xml") else { fail .Unknown }
+    let types = list.unpacked(data)?
+    let format = main_format(types)?
+    let look = records.report.Look.new(format, 0)
+    let links = links(archive, data)?
+    let shown = if format == "DOCX" { shown(archive, data, types)? } else { Shown { fields: [], bindings: "", is_workbook: format == "XLSX" } }
+    let dropped: Vec<str> = []
+    for e in archive.entries { if part_of(e.name, type_of(types, e.name)) is .Drop(_) { dropped.push(e.name.clone()) } }
+    let writer = records.zip.Writer.new(data.len())
+    for e in archive.entries {
+        if e.name.ends_with("/") {
+            if e.size > 0 { fail .Unsupported { what: "a folder with data, ${e.name}" } }
+            continue
+        }
+        let raw = e.unpacked(data)?
+        let kind = type_of(types, e.name)
+        match part_of(e.name, kind) {
+            .Types => rewrite(mut writer, data, e, raw, types_without(raw, dropped)),
+            .Links => rewrite(mut writer, data, e, raw, links_without(raw, e.name, links, dropped)),
+            .Core | .App | .Custom => properties(mut look, mut writer, data, e, raw, shown)?,
+            .Drop(what) => dropped_part(mut look, what, e, raw),
+            .Xml => {
+                let .Some(cuts) = xml_part(mut look, e.name, kind, raw, links, dropped) else { fail .Damaged { what: "the part ${e.name} is no whole XML" } }
+                rewrite(mut writer, data, e, raw, cuts)
+            }
+            .Picture | .Document => inside(mut look, mut writer, data, e, raw, depth)?,
+            .Font => writer.keep(e, data),
+            .Unread => fail .Unsupported { what: "the part ${e.name}" },
+        }
+    }
+    archive_data(mut look, archive)
+    look.clean = writer.finish()
+    look
+}
+
+fn entry(a: records.zip.Archive, name: str) -> Option<view records.zip.Entry> {
+    for i in 0..a.entries.len() { if a.entries[i].name == name { return a.entries.get_view(i) } }
+    .None
+}
+
+fn main_format(types: [u8]) -> str fails { records.report.Refusal } {
+    if records.bytes.holds(types, b"macroEnabled") { fail .Unsupported { what: "macros" } }
+    if records.bytes.holds(types, b"wordprocessingml.document.main+xml") { return "DOCX" }
+    if records.bytes.holds(types, b"presentationml.presentation.main+xml") { return "PPTX" }
+    if records.bytes.holds(types, b"spreadsheetml.sheet.main+xml") { return "XLSX" }
+    fail .Unknown
+}
+
+/// The type of a part: its own, or the one for its ending. Names compare without regard to capitals.
+fn type_of(types: [u8], name: str) -> str {
+    let at: u64 = 0
+    let by_ending = ""
+    let path = std.text.ascii_lower_str("/$name")
+    while records.xml.next(types, mut at) is .Some(tag) {
+        let kind = text(records.xml.attribute(tag.text, b"ContentType"))
+        if std.bytes.cmp(tag.name, b"Override") == .Equal {
+            if std.text.ascii_lower_str(text(records.xml.attribute(tag.text, b"PartName"))) == path { return std.text.ascii_lower_str(kind) }
+        } else if std.bytes.cmp(tag.name, b"Default") == .Equal {
+            let ending = std.text.ascii_lower_str(text(records.xml.attribute(tag.text, b"Extension")))
+            if path.ends_with(".$ending") { by_ending = std.text.ascii_lower_str(kind) }
+        }
+    }
+    by_ending
+}
+
+/// An attribute's value in full, for names and paths that get compared.
+fn text(raw: Option<[u8]>) -> str {
+    let .Some(value) = raw else { return "" }
+    std.text.from_utf8_lossy(value).replace("&amp;", "&")
+}
+
+fn part_of(name: str, kind: str) -> Part {
+    if name == "[Content_Types].xml" { return .Types }
+    if name.ends_with(".rels") { return .Links }
+    if kind.contains("core-properties+xml") { return .Core }
+    if kind.contains("extended-properties+xml") { return .App }
+    if kind.contains("custom-properties+xml") { return .Custom }
+    if kind.contains("printersettings") { return .Drop("printer settings") }
+    if kind.contains("changesinfo+xml") || kind.contains("revisioninfo+xml") { return .Drop("editing history") }
+    if kind.contains("classificationlabels+xml") { return .Drop("sensitivity label") }
+    if kind.contains("obfuscatedfont") || kind.contains("x-fontdata") || kind.contains("x-font-ttf") { return .Font }
+    if kind.starts_with("image/") { return .Picture }
+    if kind.ends_with("+xml") || kind.ends_with("/xml") || kind.contains("vmldrawing") { return .Xml }
+    if kind.contains("openxmlformats-officedocument") && (kind.ends_with(".sheet") || kind.ends_with(".document") || kind.ends_with(".presentation")) { return .Document }
+    .Unread
+}
+
+fn rewrite(mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], move cuts: Vec<records.xml.Cut>) {
+    if cuts.len() == 0 { w.keep(e, data) } else { w.add(e, records.xml.without(raw, mut cuts)) }
+}
+
+// Links
+
+/// Every link in the package. The part that a link file belongs to is its source.
+fn links(a: records.zip.Archive, data: [u8]) -> Vec<Link> fails { records.report.Refusal } {
+    let list: Vec<Link> = []
+    for e in a.entries {
+        if !e.name.ends_with(".rels") { continue }
+        let raw = e.unpacked(data)?
+        let source = source_of(e.name)
+        let at: u64 = 0
+        while records.xml.next(raw, mut at) is .Some(tag) {
+            if std.bytes.cmp(tag.name, b"Relationship") != .Equal { continue }
+            let written = text(records.xml.attribute(tag.text, b"Target"))
+            let is_outside = text(records.xml.attribute(tag.text, b"TargetMode")) == "External"
+            let target = if is_outside { written.clone() } else { resolved(source, written) }
+            let id = text(records.xml.attribute(tag.text, b"Id"))
+            let kind = text(records.xml.attribute(tag.text, b"Type"))
+            list.push(Link { source: source.clone(), id: move id, kind: move kind, target: move target, is_outside })
+        }
+    }
+    list
+}
+
+/// `xl/worksheets/_rels/sheet1.xml.rels` belongs to `xl/worksheets/sheet1.xml`.
+fn source_of(name: str) -> str { name.replace("_rels/", "").replace(".rels", "") }
+
+fn resolved(source: str, target: str) -> str {
+    if target.starts_with("/") { return target[1..].clone() }
+    let parts = source.split("/")
+    parts.truncate(parts.len() - 1)
+    for step in target.split("/") {
+        if step == ".." { if parts.len() > 0 { parts.truncate(parts.len() - 1) } } else if step != "." { parts.push(step.clone()) }
+    }
+    std.text.join(parts, "/")
+}
+
+/// A template's path says whose computer the document was made on, and Word needs it for nothing that a reader sees.
+fn is_cut(l: Link, dropped: Vec<str>) -> bool { l.kind.ends_with("/attachedTemplate") || (!l.is_outside && dropped.contains(l.target)) }
+
+fn links_without(raw: [u8], name: str, links: Vec<Link>, dropped: Vec<str>) -> Vec<records.xml.Cut> {
+    let source = source_of(name)
+    let ids = [l.id.clone() for l in links if l.source == source && is_cut(l, dropped)]
+    if ids.len() == 0 { return [] }
+    let cuts: Vec<records.xml.Cut> = []
+    let at: u64 = 0
+    while records.xml.next(raw, mut at) is .Some(tag) {
+        if tag.shape == .Empty && ids.contains(text(records.xml.attribute(tag.text, b"Id"))) { cuts.push(records.xml.Cut { from: tag.from, to: tag.to }) }
+    }
+    cuts
+}
+
+fn types_without(raw: [u8], dropped: Vec<str>) -> Vec<records.xml.Cut> {
+    let cuts: Vec<records.xml.Cut> = []
+    let at: u64 = 0
+    while records.xml.next(raw, mut at) is .Some(tag) {
+        let name = text(records.xml.attribute(tag.text, b"PartName"))
+        if tag.shape == .Empty && name.len() > 1 && dropped.contains(name[1..]) { cuts.push(records.xml.Cut { from: tag.from, to: tag.to }) }
+    }
+    cuts
+}
+
+// Properties
+
+fn stays(name: str, shown: Shown) -> bool {
+    if name == "title" || name == "language" || name == "HyperlinkBase" { return true }
+    // LibreOffice calculates a workbook afresh, with other results, unless it names Excel or LibreOffice itself.
+    if name == "Application" && shown.is_workbook { return true }
+    let field = match name {
+        "creator" => "AUTHOR",
+        "lastModifiedBy" => "LASTSAVEDBY",
+        "description" => "COMMENTS",
+        "created" => "CREATEDATE",
+        "modified" => "SAVEDATE",
+        "lastPrinted" => "PRINTDATE",
+        "revision" => "REVNUM",
+        "TotalTime" => "EDITTIME",
+        _ => name,
+    }
+    let wanted = std.text.ascii_upper_str(field)
+    for f in shown.fields { if f == wanted || f == std.text.ascii_upper_str(name) { return true } }
+    shown.bindings.contains(":${std.text.ascii_upper_str(name)}[") || shown.bindings.contains("/${std.text.ascii_upper_str(name)}[")
+}
+
+/// What Office counts and notes about the text, which says little about who wrote it.
+fn is_count(name: str) -> bool {
+    for n in ["Pages", "Words", "Characters", "CharactersWithSpaces", "Lines", "Paragraphs", "Slides", "Notes", "HiddenSlides", "MMClips", "ScaleCrop", "LinksUpToDate", "SharedDoc", "HyperlinksChanged", "DocSecurity", "HeadingPairs", "TitlesOfParts", "PresentationFormat"] {
+        if name == n { return true }
+    }
+    false
+}
+
+fn properties(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], shown: Shown) fails { records.report.Refusal } {
+    let .Some(children) = records.xml.children(raw) else { fail .Damaged { what: "the part ${e.name} is no whole XML" } }
+    let fields: Vec<records.report.Field> = []
+    let counts: u64 = 0
+    let cuts: Vec<records.xml.Cut> = []
+    // LibreOffice draws charts by the defaults of Office 2007 for a file that names that version.
+    let is_2007 = false
+    for c in children { if std.bytes.cmp(c.tag.name, b"AppVersion") == .Equal && records.bytes.starts(c.inner, b"12.") { is_2007 = true } }
+    for c in children {
+        let own = std.text.from_utf8_lossy(c.tag.name)
+        let name = if own == "property" { text(records.xml.attribute(c.tag.text, b"name")) } else { own }
+        let value = records.xml.words(c.inner)
+        let is_needed = stays(name, shown) || (is_2007 && (name == "Application" || name == "AppVersion"))
+        if value != "" && is_needed {
+            look.keep(name, value)
+        } else {
+            cuts.push(records.xml.Cut { from: c.from, to: c.to })
+            if own != "property" && is_count(name) { if value != "" { counts += 1 } } else { records.report.add(mut fields, name, value) }
+        }
+    }
+    if counts > 0 { records.report.add(mut fields, "other fields", "$counts") }
+    if fields.len() == 0 { w.keep(e, data) } else {
+        look.found("document properties", e.name, raw.len(), move fields)
+        rewrite(mut w, data, e, raw, move cuts)
+    }
+}
+
+fn dropped_part(mut look: records.report.Look, what: str, e: records.zip.Entry, raw: [u8]) {
+    let fields: Vec<records.report.Field> = []
+    if what == "editing history" { for name in distinct(raw, b"name") { records.report.add(mut fields, "name", name) } }
+    if what == "printer settings" { records.report.add(mut fields, "printer", printer(raw)) }
+    look.found(what, e.name, raw.len(), move fields)
+}
+
+/// Windows writes the printer's name first, in 32 characters of two bytes.
+fn printer(raw: [u8]) -> str {
+    let end: u64 = 0
+    while end + 1 < raw.len() && end < 64 && (raw[end] != 0 || raw[end + 1] != 0) { end += 2 }
+    records.bytes.text16(raw[..end], false)
+}
+
+/// The first few different values of an attribute.
+fn distinct(xml: [u8], attribute: [u8]) -> Vec<str> {
+    let list: Vec<str> = []
+    let at: u64 = 0
+    while records.xml.next(xml, mut at) is .Some(tag) {
+        if records.xml.attribute(tag.text, attribute) is .Some(raw) {
+            let value = records.xml.plain(raw)
+            if value != "" && !list.contains(value) { list.push(value) }
+            if list.len() == 5 { return list }
+        }
+    }
+    list
+}
+
+// Other parts
+
+/// Reports what an XML part says about its maker, and gives what has to go. `.None` means that its tags don't pair up.
+fn xml_part(mut look: records.report.Look, name: str, kind: str, raw: [u8], links: Vec<Link>, dropped: Vec<str>) -> Option<Vec<records.xml.Cut>> {
+    let cuts: Vec<records.xml.Cut> = []
+    let ids = [l.id.clone() for l in links if l.source == name && is_cut(l, dropped)]
+    for l in links {
+        if l.source != name { continue }
+        if l.kind.ends_with("/attachedTemplate") {
+            look.found("template path", name, l.target.len(), [records.report.Field { name: "path", value: records.bytes.text(l.target) }])
+        } else if l.is_outside && (l.target.starts_with("file:") || l.target.contains(":\\")) {
+            look.keep("a link to a file on a computer", records.bytes.text(l.target))
+        }
+    }
+    let is_people = kind.contains("comment") || kind.contains("people+xml") || kind.contains("person+xml")
+    let depth: u64 = 0
+    let choice: Option<(u64, u64)> = .None
+    let has_folder = false
+    let at: u64 = 0
+    while records.xml.next(raw, mut at) is .Some(tag) {
+        match tag.shape {
+            .Open => {
+                if choice.is_none() && std.bytes.cmp(tag.name, b"AlternateContent") == .Equal { choice = .Some((tag.from, depth)) }
+                depth += 1
+            }
+            .Close => {
+                if depth == 0 { return .None }
+                depth -= 1
+                if choice is .Some(c) && c.1 == depth {
+                    if has_folder { cuts.push(records.xml.Cut { from: c.0, to: tag.to }) }
+                    choice = .None
+                    has_folder = false
+                }
+            }
+            .Empty => {}
+        }
+        if std.bytes.cmp(tag.name, b"absPath") == .Equal {
+            look.found("folder that it was saved in", name, tag.text.len(), [records.report.Field { name: "path", value: records.xml.plain(records.xml.attribute(tag.text, b"url") ?? []) }])
+            if choice.is_some() { has_folder = true } else { cuts.push(records.xml.Cut { from: tag.from, to: tag.to }) }
+        }
+        if ids.len() > 0 { reference(tag, ids, mut cuts) }
+    }
+    if depth != 0 { return .None }
+    let authors = distinct(raw, b"author")
+    if authors.len() > 0 { look.keep(if is_people { "comments with names" } else { "tracked changes with names" }, std.text.join(authors, ", ")) }
+    else if is_people { look.keep("comments with names", std.text.join(distinct(raw, b"name"), ", ")) }
+    if name.starts_with("customXml/") && !kind.contains("customxmlproperties") { look.keep("data that a program stored", name) }
+    .Some(move cuts)
+}
+
+/// Cuts what points to a dropped part: the whole element when it does nothing else, or the attribute alone.
+fn reference(tag: records.xml.Tag, ids: Vec<str>, mut cuts: Vec<records.xml.Cut>) {
+    let at: u64 = 0
+    while records.xml.next_attribute(tag.text, mut at) is .Some(a) {
+        if !std.text.from_utf8_lossy(a.name).ends_with(":id") || !ids.contains(text(.Some(a.value))) { continue }
+        if std.bytes.cmp(tag.name, b"pageSetup") == .Equal {
+            cuts.push(records.xml.Cut { from: tag.from + a.from, to: tag.from + a.to })
+        } else { cuts.push(records.xml.Cut { from: tag.from, to: tag.to }) }
+    }
+}
+
+fn embedded(raw: [u8], depth: u64) -> records.report.Look fails { records.report.Refusal } {
+    match move records.clipart.look(raw)? {
+        .Some(picture) => move picture,
+        .None => records.media.look(raw, depth)?,
+    }
+}
+
+/// A picture or a document inside the document, which is looked at like a file of its own.
+fn inside(mut look: records.report.Look, mut w: records.zip.Writer, data: [u8], e: records.zip.Entry, raw: [u8], depth: u64) fails { records.report.Refusal } {
+    if depth == DEEPEST { fail .Unsupported { what: "documents nested too deeply" } }
+    let inner = try { embedded(raw, depth + 1)? } catch {
+        records.report.Refusal.Unsupported { what } => fail .Unsupported { what: "$what in the part ${e.name}" },
+        records.report.Refusal.Damaged { what } | records.report.Refusal.Truncated { what } => fail .Damaged { what: "the part ${e.name} can't be read, because $what" },
+        records.report.Refusal.Unknown => fail .Unsupported { what: "the part ${e.name}" },
+        other => fail other,
+    }
+    for r in inner.records { look.found(r.kind, "${e.name}, ${r.place}", r.bytes, r.fields.clone()) }
+    for k in inner.kept { look.keep("${k.what} in ${e.name}", k.value) }
+    if inner.records.len() == 0 { w.keep(e, data) } else { w.add(e, inner.clean) }
+}
+
+/// What the container itself says: when each part was written, and bytes that belong to no part.
+fn archive_data(mut look: records.report.Look, a: records.zip.Archive) {
+    let last: u64 = 0
+    let day = ""
+    let has_time = false
+    for e in a.entries {
+        if !e.has_time() { continue }
+        has_time = true
+        if e.date > last {
+            last = e.date
+            day = e.day()
+        }
+    }
+    if has_time {
+        let fields: Vec<records.report.Field> = []
+        records.report.add(mut fields, "last", day)
+        look.found("times of the parts", "container", 0, move fields)
+    }
+    if a.outside > 0 { look.found("data outside the parts", "container", a.outside, []) }
+}
+
+// What a Word page shows
+
+fn shown(a: records.zip.Archive, data: [u8], types: [u8]) -> Shown fails { records.report.Refusal } {
+    let result = Shown { fields: [], bindings: "", is_workbook: false }
+    for e in a.entries {
+        if !type_of(types, e.name).contains("wordprocessingml") { continue }
+        let raw = e.unpacked(data)?
+        let code = ""
+        let at: u64 = 0
+        while records.xml.next(raw, mut at) is .Some(tag) {
+            if std.bytes.cmp(tag.name, b"dataBinding") == .Equal {
+                result.bindings.push(std.text.ascii_upper_str(text(records.xml.attribute(tag.text, b"xpath"))))
+            } else if std.bytes.cmp(tag.name, b"fldSimple") == .Equal {
+                field(mut result, text(records.xml.attribute(tag.text, b"instr")))
+            } else if std.bytes.cmp(tag.name, b"instrText") == .Equal && tag.shape == .Open {
+                // Word can spread one field over several runs.
+                code.push(text(.Some(raw[tag.to..std.bytes.find_byte(raw, tag.to, raw.len(), '<')])))
+            } else if std.bytes.cmp(tag.name, b"fldChar") == .Equal {
+                field(mut result, code)
+                code = ""
+            }
+        }
+        field(mut result, code)
+    }
+    result
+}
+
+/// The property that a field's code names: `AUTHOR`, or the word after `DOCPROPERTY` and `INFO`.
+fn field(mut result: Shown, code: str) {
+    let words = std.text.ascii_upper_str(code).replace("&QUOT;", "\"").trim()
+    for prefix in ["DOCPROPERTY ", "INFO "] {
+        if words.starts_with(prefix) { words = words[prefix.len()..].trim() }
+    }
+    if words.starts_with("\"") {
+        let rest: str = words[1..]
+        let quoted = rest[..std.bytes.find_byte(rest, 0, rest.len(), '"')].clone()
+        result.fields.push(move quoted)
+    } else if words != "" {
+        let first = words[..std.bytes.find_byte2(words, 0, words.len(), ' ', '\\')].clone()
+        result.fields.push(move first)
+    }
+}

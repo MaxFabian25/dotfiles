@@ -1,0 +1,186 @@
+/// ZIP, the container of Office files. It reads the list at the end, and holds every entry against it.
+namespace records.zip
+
+/// No part of a sensible document is larger once unpacked, and a small file that claims more is a trap.
+const LARGEST: u64 = 512 << 20
+/// 1 January 1980, which Office writes for every part.
+const NO_TIME: u64 = 0x0021
+
+/// `at` and `packed` say where in the file the part's packed data is.
+pub struct Entry { name: str, method: u64, flags: u64, sum: u64, size: u64, at: u64, packed: u64, time: u64, date: u64, has_owner: bool }
+
+pub struct Archive { entries: Vec<Entry>, outside: u64 }
+
+fn damaged(what: str) -> records.report.Refusal { .Damaged { what: what.clone() } }
+
+pub fn is_zip(data: [u8]) -> bool { records.bytes.starts(data, b"PK\x03\x04") }
+
+/// The list's end stands last in the file, with a comment of the length that it names.
+fn end_of(data: [u8]) -> Option<u64> {
+    if data.len() < 22 { return .None }
+    let at = data.len() - 22
+    let last = if at > 0xffff { at - 0xffff } else { 0 }
+    loop {
+        if records.bytes.holds_at(data, at, b"PK\x05\x06") && records.bytes.u16_le(data, at + 20) == .Some(data.len() - at - 22) { return .Some(at) }
+        if at == last { return .None }
+        at -= 1
+    }
+}
+
+pub fn read(data: [u8]) -> Archive fails { records.report.Refusal } {
+    let .Some(end) = end_of(data) else { fail .Truncated { what: "it has no list of its parts" } }
+    let count = records.bytes.u16_le(data, end + 10) ?? 0
+    let size = records.bytes.u32_le(data, end + 12) ?? 0
+    let from = records.bytes.u32_le(data, end + 16) ?? 0
+    if count == 0xffff || from == 0xffffffff { fail .Unsupported { what: "a list of parts for very large files (ZIP64)" } }
+    if from + size > end || records.bytes.u16_le(data, end + 8) != .Some(count) { fail damaged("its list of parts doesn't add up") }
+    let entries: Vec<Entry> = []
+    let spans: Vec<(u64, u64)> = [(from, from + size), (end, end + 22)]
+    let at = from
+    for _ in 0..count {
+        let (entry, span, next) = entry_at(data, at)?
+        spans.push(span)
+        at = next
+        entries.push(move entry)
+    }
+    // Sorted, so that names chosen to collide in a hash table cost nothing extra.
+    let names = [e.name.clone() for e in entries]
+    names.sort()
+    for i in 1..names.len() { if names[i] == names[i - 1] { fail damaged("it holds the part ${names[i]} twice") } }
+    if at != from + size { fail damaged("its list of parts doesn't add up") }
+    spans.sort_by_key { s => s.0 }
+    let covered: u64 = 0
+    let outside: u64 = 0
+    for s in spans {
+        if s.0 < covered { fail damaged("its parts overlap") }
+        outside += s.0 - covered
+        covered = s.1
+    }
+    Archive { entries: move entries, outside: outside + data.len() - covered }
+}
+
+/// An entry of the list, where the part stands in the file from its header to its data's end, and the next entry's place.
+fn entry_at(data: [u8], at: u64) -> (Entry, (u64, u64), u64) fails { records.report.Refusal } {
+    let .Some(head) = records.bytes.part(data, at, 46) else { fail damaged("its list of parts is cut off") }
+    if !records.bytes.starts(head, b"PK\x01\x02") { fail damaged("its list of parts is cut off") }
+    let flags = records.bytes.u16_le(head, 8) ?? 0
+    let method = records.bytes.u16_le(head, 10) ?? 0
+    let packed_size = records.bytes.u32_le(head, 20) ?? 0
+    let name_size = records.bytes.u16_le(head, 28) ?? 0
+    let extra_size = records.bytes.u16_le(head, 30) ?? 0
+    let comment_size = records.bytes.u16_le(head, 32) ?? 0
+    let start = records.bytes.u32_le(head, 42) ?? 0
+    let .Some(raw_name) = records.bytes.part(data, at + 46, name_size) else { fail damaged("a part has no name") }
+    let .Some(extra) = records.bytes.part(data, at + 46 + name_size, extra_size) else { fail damaged("its list of parts is cut off") }
+    let name = try { std.bytes.to_str(raw_name)? } catch { std.Malformed { .. } => fail damaged("a part's name is no text") }
+    if flags & 1 == 1 { fail .Encrypted }
+    if method != 0 && method != 8 { fail .Unsupported { what: "the part $name, packed in an unusual way" } }
+    // The part's own header repeats its name, and can have extra data of another length.
+    if !records.bytes.holds_at(data, start, b"PK\x03\x04") || !records.bytes.holds_at(data, start + 30, raw_name) || records.bytes.u16_le(data, start + 26) != .Some(name_size) {
+        fail damaged("the part $name isn't where the list says")
+    }
+    let body = start + 30 + name_size + (records.bytes.u16_le(data, start + 28) ?? 0)
+    if records.bytes.part(data, body, packed_size).is_none() { fail .Truncated { what: "it stops inside the part $name" } }
+    let to = body + packed_size
+    if flags & 8 != 0 { to += if records.bytes.holds_at(data, body + packed_size, b"PK\x07\x08") { 16 } else { 12 } }
+    let entry = Entry {
+        name: name.clone(), method, flags, at: body, packed: packed_size
+        sum: records.bytes.u32_le(head, 16) ?? 0
+        size: records.bytes.u32_le(head, 24) ?? 0
+        time: records.bytes.u16_le(head, 12) ?? 0
+        date: records.bytes.u16_le(head, 14) ?? 0
+        has_owner: has_owner(extra) || has_owner(records.bytes.part(data, start + 30 + name_size, body - start - 30 - name_size) ?? [])
+    }
+    (move entry, (start, to), at + 46 + name_size + extra_size + comment_size)
+}
+
+/// Whether the extra data names the user's number (Info-ZIP) or exact times (Unix and Windows).
+fn has_owner(extra: [u8]) -> bool {
+    let at: u64 = 0
+    while records.bytes.u16_le(extra, at) is .Some(id) {
+        if id == 0x7875 || id == 0x5855 || id == 0x5455 || id == 0x000a { return true }
+        at += 4 + (records.bytes.u16_le(extra, at + 2) ?? 0)
+    }
+    false
+}
+
+/// A part's data, held against the size and the checksum that the list gives.
+pub fn Entry.unpacked(e: Entry, file: [u8]) -> Vec<u8> fails { records.report.Refusal } {
+    if e.size > LARGEST { fail .Unsupported { what: "the part ${e.name}, larger than 512 MB" } }
+    let packed = file[e.at..e.at + e.packed]
+    let data: Vec<u8> = []
+    let used = if e.method == 0 {
+        data.push_bytes(packed)
+        packed.len()
+    } else {
+        let options = std.compress.deflate.Options { max_out: e.size, size_hint: e.size }
+        try { std.compress.deflate.inflate_consumed_into(packed, options, std.compress.deflate.WINDOW, mut data)?.consumed } catch { _ => fail damaged("the part ${e.name} can't be unpacked") }
+    }
+    if used != packed.len() { fail damaged("the part ${e.name} has bytes behind its data") }
+    if data.len() != e.size || std.hash.crc32(data).to_u64() != e.sum { fail damaged("the part ${e.name} has a wrong checksum") }
+    data
+}
+
+pub fn Entry.has_time(e: Entry) -> bool { e.has_owner || !(e.time == 0 && (e.date == NO_TIME || e.date == 0)) }
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The date as people write it: 2026-12-24.
+pub fn Entry.day(e: Entry) -> str {
+    "${1980 + (e.date >> 9)}-${two((e.date >> 5) & 15)}-${two(e.date & 31)}"
+}
+
+struct Written { name: str, flags: u64, method: u64, sum: u64, packed: u64, size: u64, at: u64 }
+
+pub struct Writer { out: std.bytes.Bytes, parts: Vec<Written> }
+
+pub fn Writer.new(size: u64) -> Writer { Writer { out: std.bytes.Bytes.with_capacity(size), parts: [] } }
+
+/// Copies a part as it is packed, without its times and its owner.
+pub fn Writer.keep(mut w: Writer, e: Entry, file: [u8]) { w.put(e.name, e.flags & 0x800, e.method, e.sum, e.size, file[e.at..e.at + e.packed]) }
+
+pub fn Writer.add(mut w: Writer, e: Entry, data: [u8]) {
+    let packed = std.compress.deflate.deflate(data)
+    let sum = std.hash.crc32(data).to_u64()
+    if packed.len() < data.len() { w.put(e.name, e.flags & 0x800, 8, sum, data.len(), packed) } else { w.put(e.name, e.flags & 0x800, 0, sum, data.len(), data) }
+}
+
+fn Writer.put(mut w: Writer, name: str, flags: u64, method: u64, sum: u64, size: u64, packed: [u8]) {
+    let part = Written { name: name.clone(), flags, method, sum, packed: packed.len(), size, at: w.out.len() }
+    w.out.push_bytes(b"PK\x03\x04")
+    common(mut w.out, part)
+    w.out.push_str(name)
+    w.out.push_bytes(packed)
+    w.parts.push(move part)
+}
+
+/// What a part's own header and the list say in the same order.
+fn common(mut out: std.bytes.Bytes, p: Written) {
+    for n in [20u64, p.flags, p.method, 0, NO_TIME] { out.push_u16_le(n.to_u16()) }
+    for n in [p.sum, p.packed, p.size] { out.push_u32_le(n.to_u32()) }
+    out.push_u16_le(p.name.len().to_u16())
+    out.push_u16_le(0)
+}
+
+pub fn Writer.finish(move w: Writer) -> std.bytes.Bytes {
+    let Writer { out, parts } = move w
+    let from = out.len()
+    for p in parts {
+        out.push_bytes(b"PK\x01\x02")
+        out.push_u16_le(20)
+        common(mut out, p)
+        for _ in 0..3 { out.push_u16_le(0) }
+        out.push_u32_le(0)
+        out.push_u32_le(p.at.to_u32())
+        out.push_str(p.name)
+    }
+    let size = out.len() - from
+    out.push_bytes(b"PK\x05\x06")
+    out.push_u32_le(0)
+    out.push_u16_le(parts.len().to_u16())
+    out.push_u16_le(parts.len().to_u16())
+    out.push_u32_le(size.to_u32())
+    out.push_u32_le(from.to_u32())
+    out.push_u16_le(0)
+    out
+}

@@ -1,0 +1,89 @@
+/// WebP, a RIFF file: a header with the size of the rest, and then chunks of even length.
+namespace records.webp
+
+/// The bits of the first chunk that say whether EXIF and XMP follow.
+const HAS_EXIF: u8 = 0x08
+const HAS_XMP: u8 = 0x04
+
+pub fn is_webp(data: [u8]) -> bool { records.bytes.starts(data, b"RIFF") && records.bytes.holds_at(data, 8, b"WEBP") }
+
+pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let look = records.report.Look.new("WebP", data.len())
+    let size = records.bytes.u32_le(data, 4) ?? 0
+    let .Some(file) = records.bytes.part(data, 0, size + 8) else { fail .Truncated { what: "its header names more bytes than it has" } }
+    if size < 4 || size % 2 == 1 { fail .Damaged { what: "its header names a size that no WebP has" } }
+    look.clean.push_bytes(file[..12])
+    let flags_at: Option<u64> = .None
+    let flags: u8 = 0
+    let has_picture = false
+    let at: u64 = 12
+    while at < file.len() {
+        let (name, body, next) = chunk(file, at)?
+        if records.bytes.starts(name, b"VP8X") {
+            if at != 12 || body.len() < 10 { fail .Damaged { what: "its header is in the wrong place" } }
+            flags_at = .Some(look.clean.len() + 8)
+            flags = body[0] & ~(HAS_EXIF | HAS_XMP)
+            look.clean.push_bytes(file[at..next])
+        } else if records.bytes.starts(name, b"EXIF") {
+            // Some programs put JPEG's marker before the EXIF.
+            let from: u64 = if records.bytes.starts(body, b"Exif\0\0") { 6 } else { 0 }
+            let kept = records.exif.swap(mut look, "EXIF", body[from..])
+            if kept.len() > 0 {
+                flags |= HAS_EXIF
+                push(mut look.clean, b"EXIF", kept)
+            }
+        } else if records.bytes.starts(name, b"XMP ") {
+            look.found("XMP", "XMP", body.len(), records.xmp.fields(body))
+        } else if records.bytes.starts(name, b"C2PA") {
+            records.c2pa.found(mut look, "C2PA", body.len(), body)
+        } else if records.bytes.starts(name, b"ANMF") {
+            has_picture = true
+            frame(mut look, body)?
+        } else if is_picture(name) {
+            if records.bytes.starts(name, b"VP8") { has_picture = true }
+            look.clean.push_bytes(file[at..next])
+        } else { look.found("program data", records.bytes.text(name), body.len(), []) }
+        at = next
+    }
+    if !has_picture { fail .Damaged { what: "it holds no picture" } }
+    if file.len() < data.len() { look.found("data after the picture", "after the end", data.len() - file.len(), []) }
+    if flags_at is .Some(place) { look.clean.set(place, flags) }
+    look.clean.put_u32_le(4, (look.clean.len() - 8).to_u32())
+    look
+}
+
+fn is_picture(name: [u8]) -> bool {
+    for k in ["VP8 ", "VP8L", "ALPH", "ICCP", "ANIM"] { if records.bytes.starts(name, k) { return true } }
+    false
+}
+
+/// The chunk at `at`: its name, its data and where the next one starts.
+fn chunk(file: [u8], at: u64) -> ([u8], [u8], u64) fails { records.report.Refusal } {
+    let .Some(name) = records.bytes.part(file, at, 4) else { fail .Truncated { what: "it stops inside a chunk's name" } }
+    let length = records.bytes.u32_le(file, at + 4) ?? file.len()
+    let .Some(body) = records.bytes.part(file, at + 8, length) else { fail .Truncated { what: "it stops inside the chunk ${records.bytes.text(name)}" } }
+    let next = at + 8 + length + length % 2
+    if next > file.len() { fail .Truncated { what: "it stops before the end of the chunk ${records.bytes.text(name)}" } }
+    (name, body, next)
+}
+
+fn push(mut out: std.bytes.Bytes, name: [u8], body: [u8]) {
+    out.push_bytes(name)
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+    if body.len() % 2 == 1 { out.push_byte(0) }
+}
+
+/// One picture of a moving WebP: 16 bytes of place and time, and then chunks of its own.
+fn frame(mut look: records.report.Look, body: [u8]) fails { records.report.Refusal } {
+    if body.len() < 16 { fail .Damaged { what: "a frame has no header" } }
+    let kept = std.bytes.Bytes.with_capacity(body.len())
+    kept.push_bytes(body[..16])
+    let at: u64 = 16
+    while at < body.len() {
+        let (name, inner, next) = chunk(body, at)?
+        if is_picture(name) { kept.push_bytes(body[at..next]) } else { look.found("program data", "${records.bytes.text(name)} in a frame", inner.len(), []) }
+        at = next
+    }
+    push(mut look.clean, b"ANMF", kept)
+}

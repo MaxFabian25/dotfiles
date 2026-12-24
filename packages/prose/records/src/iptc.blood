@@ -1,0 +1,54 @@
+/// Photoshop's blocks of picture data, one of which holds the news agencies' IPTC fields.
+namespace records.iptc
+
+fn name(record: u8, set: u8) -> str {
+    if record != 2 { return "" }
+    match set {
+        5 => "ObjectName",
+        55 => "DateCreated",
+        65 => "OriginatingProgram",
+        80 => "By-line",
+        85 => "By-lineTitle",
+        90 => "City",
+        92 => "Sub-location",
+        95 => "Province-State",
+        101 => "Country",
+        110 => "Credit",
+        115 => "Source",
+        116 => "CopyrightNotice",
+        120 => "Caption",
+        122 => "Writer-Editor",
+        _ => "",
+    }
+}
+
+/// The IPTC fields among Photoshop's blocks, or `.None` when there are none.
+pub fn fields(blocks: [u8]) -> Option<Vec<records.report.Field>> {
+    let at: u64 = 0
+    while records.bytes.holds_at(blocks, at, b"8BIM") {
+        let id = records.bytes.u16_be(blocks, at + 4)?
+        let named = (records.bytes.part(blocks, at + 6, 1)?)[0].to_u64()
+        let size_at = at + 6 + even(named + 1)
+        let size = records.bytes.u32_be(blocks, size_at)?
+        let data = records.bytes.part(blocks, size_at + 4, size)?
+        if id == 0x0404 && size > 0 { return .Some(sets(data)) }
+        at = size_at + 4 + even(size)
+    }
+    .None
+}
+
+fn even(n: u64) -> u64 { n + n % 2 }
+
+fn sets(data: [u8]) -> Vec<records.report.Field> {
+    let list: Vec<records.report.Field> = []
+    let at: u64 = 0
+    while records.bytes.part(data, at, 5) is .Some(head) {
+        if head[0] != 0x1c { break }
+        let size = (head[3].to_u64() << 8) | head[4].to_u64()
+        let .Some(raw) = records.bytes.part(data, at + 5, size) else { break }
+        let named = name(head[1], head[2])
+        if named != "" { records.report.add(mut list, named, records.bytes.text(raw)) }
+        at += 5 + size
+    }
+    list
+}

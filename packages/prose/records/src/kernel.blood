@@ -1,0 +1,33 @@
+/// The WebAssembly boundary. Each operation takes a file's bytes and needs nothing from its host.
+namespace records.kernel
+
+@derive(std.Json)
+struct Report { version: u32, format: str, records: Vec<records.report.Record>, kept: Vec<records.report.Kept> }
+
+@derive(std.Json)
+struct Refused { version: u32, code: str, message: str }
+
+/// Writes what the file carries as JSON, or why it was left alone, and returns the length. When that is more than the
+/// buffer holds, the buffer has only the reply's start, and the host calls again with a larger one.
+@export("records_report")
+pub fn records_report(file: [u8], mut reply: [u8]) -> u64 {
+    let at: u64 = 0
+    match try records.media.look(file, 0) {
+        .Ok(found) => std.Json.to_json(Report { version: 1, format: found.format.clone(), records: found.records.clone(), kept: found.kept.clone() }, mut reply, mut at),
+        .Err(refusal) => std.Json.to_json(Refused { version: 1, code: refusal.code(), message: refusal.message() }, mut reply, mut at),
+    }
+    at
+}
+
+/// Writes the file without its records and returns the length, by the same rule. A refused file gives 0.
+@export("records_clean")
+pub fn records_clean(file: [u8], mut reply: [u8]) -> u64 {
+    match try records.media.look(file, 0) {
+        .Ok(found) => {
+            let size = found.clean.len()
+            if size <= reply.len() { std.slice.copy_bytes(mut reply, found.clean.view_of()) }
+            size
+        }
+        .Err(_) => 0,
+    }
+}

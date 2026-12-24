@@ -1,0 +1,134 @@
+/// JPEG, a row of marked segments around the packed picture.
+namespace records.jpeg
+
+pub const MAGIC: [u8; 3] = b"\xff\xd8\xff"
+const XMP: [u8; 29] = b"http://ns.adobe.com/xap/1.0/\0"
+const MORE_XMP: [u8; 35] = b"http://ns.adobe.com/xmp/extension/\0"
+
+/// Content credentials can fill several segments, which are read as one.
+struct Boxes { count: u64, bytes: u64, data: std.bytes.Bytes }
+
+pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let look = records.report.Look.new("JPEG", data.len())
+    look.clean.push_bytes(data[..2])
+    let boxes = Boxes { count: 0, bytes: 0, data: std.bytes.Bytes.new() }
+    let at: u64 = 2
+    let has_frame = false
+    let has_scan = false
+    loop {
+        let .Some(start) = records.bytes.part(data, at, 2) else { fail .Truncated { what: "it has no closing marker" } }
+        if start[0] != 0xff { fail .Damaged { what: "a segment is missing at byte $at" } }
+        let marker = start[1]
+        if marker == 0xff {
+            at += 1
+            continue
+        }
+        if marker == 0xd9 {
+            look.clean.push_bytes(b"\xff\xd9")
+            at += 2
+            break
+        }
+        if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) {
+            look.clean.push_bytes(start)
+            at += 2
+            continue
+        }
+        if marker == 0x00 || marker == 0xd8 { fail .Damaged { what: "a marker at byte $at has no meaning there" } }
+        let .Some(length) = records.bytes.u16_be(data, at + 2) else { fail .Truncated { what: "it stops inside a segment's length" } }
+        if length < 2 { fail .Damaged { what: "the segment at byte $at has no length" } }
+        let .Some(whole) = records.bytes.part(data, at, length + 2) else { fail .Truncated { what: "it stops inside a segment" } }
+        at += length + 2
+        if marker >= 0xe0 && marker <= 0xef {
+            application(mut look, mut boxes, marker, whole)?
+        } else if marker == 0xfe {
+            let list: Vec<records.report.Field> = []
+            records.report.add(mut list, "comment", records.bytes.text(whole[4..]))
+            look.found("comment", "COM", whole.len(), move list)
+        } else {
+            look.clean.push_bytes(whole)
+            if marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc { has_frame = true }
+        }
+        if marker == 0xda {
+            has_scan = true
+            let end = after_scan(data, at)
+            look.clean.push_bytes(data[at..end])
+            at = end
+        }
+    }
+    if !has_frame || !has_scan { fail .Damaged { what: "it holds no picture" } }
+    if boxes.count > 0 { records.c2pa.found(mut look, "APP11", boxes.bytes, boxes.data) }
+    if at < data.len() {
+        let rest = data[at..]
+        if records.bytes.holds(rest, b"hdrgm") || records.bytes.holds(rest, b"HDRGainMap") { fail hdr() }
+        look.found("data after the picture", "after the end", rest.len(), [])
+    }
+    look
+}
+
+fn is_xmp(body: [u8]) -> bool { records.bytes.starts(body, XMP) || records.bytes.starts(body, MORE_XMP) }
+
+fn hdr() -> records.report.Refusal { .Unsupported { what: "a brightness map for HDR screens" } }
+
+/// Where the packed picture ends: at the first marker that is neither a stuffed zero nor a restart.
+fn after_scan(data: [u8], from: u64) -> u64 {
+    let at = from
+    loop {
+        at = std.bytes.find_byte(data, at, data.len(), 0xff)
+        if at + 1 >= data.len() { return data.len() }
+        let next = data[at + 1]
+        if next != 0 && !(next >= 0xd0 && next <= 0xd7) { return at }
+        at += 2
+    }
+}
+
+/// The segments that programs may use as they like. A picture needs the size and the colours that some of them give.
+fn application(mut look: records.report.Look, mut boxes: Boxes, marker: u8, whole: [u8]) fails { records.report.Refusal } {
+    let body = whole[4..]
+    let place = "APP${marker - 0xe0}"
+    let size = whole.len()
+    match marker {
+        0xe0 if records.bytes.starts(body, b"JFIF\0") => {
+            // The small picture that may follow the size shows what the file held when it was made.
+            if body.len() > 14 {
+                look.clean.push_bytes(b"\xff\xe0\x00\x10")
+                look.clean.push_bytes(body[..12])
+                look.clean.push_bytes(b"\0\0")
+                look.found("small preview", place, size - 18, [])
+            } else { look.clean.push_bytes(whole) }
+        }
+        0xe1 if records.bytes.starts(body, b"Exif\0") && body.len() >= 6 => {
+            let kept = records.exif.swap(mut look, place, body[6..])
+            if kept.len() > 0 {
+                look.clean.push_bytes(b"\xff\xe1")
+                look.clean.push_u16_be((kept.len() + 8).to_u16())
+                look.clean.push_bytes(b"Exif\0\0")
+                look.clean.push_bytes(kept)
+            }
+        }
+        0xe1 if is_xmp(body) => {
+            if records.bytes.holds(body, b"hdrgm") || records.bytes.holds(body, b"HDRGainMap") { fail hdr() }
+            look.found("XMP", place, size, records.xmp.fields(body))
+        }
+        0xe2 if records.bytes.starts(body, b"ICC_PROFILE\0") => look.clean.push_bytes(whole),
+        0xe2 if records.bytes.starts(body, b"urn:iso:std:iso:ts:21496") => fail hdr(),
+        0xeb if records.bytes.starts(body, b"JP") => {
+            if !records.bytes.holds_at(body, 12, b"jumb") { fail .Unsupported { what: "the extra layers of a JPEG XT" } }
+            boxes.count += 1
+            boxes.bytes += size
+            if body.len() > 16 { boxes.data.push_bytes(body[16..]) }
+        }
+        0xed if records.bytes.starts(body, b"Photoshop 3.0\0") => {
+            match records.iptc.fields(body[14..]) {
+                .Some(list) => look.found("IPTC", place, size, list.clone()),
+                .None => look.found("Photoshop data", place, size, []),
+            }
+        }
+        0xee if records.bytes.starts(body, b"Adobe") => look.clean.push_bytes(whole),
+        _ => {
+            let list: Vec<records.report.Field> = []
+            let end = std.bytes.find_byte(body, 0, body.len(), 0)
+            records.report.add(mut list, "name", records.bytes.text(body[..if end > 40 { 40 } else { end }]))
+            look.found("program data", place, size, move list)
+        }
+    }
+}

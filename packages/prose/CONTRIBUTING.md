@@ -119,6 +119,30 @@ Use `bun run format` for TypeScript formatting. Commit `bun.lock` when dependenc
 Development scripts, tests, and the evaluation tools stay outside `plugin/`. The scripts under
 `plugin/` stay dependency-free `.mjs` modules.
 
+## Change the hidden-records script
+
+Two files beside `scan_prose.mjs` are generated. `hidden_records.wasm` finds and removes the records,
+and [`records`](records) holds its source in [Blood](https://github.com/anomalyco/blood).
+`hidden_records.mjs` reads and writes the files, and comes from `records/host`. After a change to
+either source, build both and run the tests:
+
+```sh
+bun run records:build && bun run refresh && bun run test:paths packages/prose/tests
+```
+
+The first build downloads the compiler that `records/scripts/blood.ts` pins, about 180 MB. CI builds
+the module again and fails when one byte differs. `bun run blood guide` explains the language.
+
+Keep these promises when you add a format or a record:
+
+- The file looks the same afterwards. Compare the decoded pixels or the drawn pages of real files.
+- A file that the module can't read in full is refused with the reason. A part that it doesn't know
+  is a reason too, because `no records` would hide it.
+- Another program agrees. `exiftool`, `c2patool`, and `qpdf --check` see the record before, and
+  neither a record nor a new fault after.
+- Damaged input does no harm. Run `bun packages/prose/records/scripts/fuzz.ts --seconds 30 FILE` on a
+  file of the format, and turn each input that it saves into a test.
+
 ## Review a source
 
 Before proposing rules from a style or design source, compare it with Prose's rules on each point

@@ -66,6 +66,9 @@ jobs:
           bun run test:paths "${paths[@]}"
       - if: steps.scope.outputs.faults != 'skip'
         run: bun run verify:faults
+      - name: Check that the hidden-records module is what its source builds
+        if: runner.os == 'Linux' && steps.scope.outputs.records != 'skip'
+        run: bun run records:check
       - name: Public-only headless-linux smoke check
         if: runner.os == 'Linux'
         run: |

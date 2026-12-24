@@ -1,0 +1,68 @@
+/// XMP, a packet of XML that Adobe defined and that most file formats can hold.
+namespace records.xmp
+
+const NAMES: [str; 22] = [
+    "dc:creator", "xmp:CreatorTool", "stEvt:softwareAgent", "pdf:Producer", "photoshop:Credit", "photoshop:Source"
+    "photoshop:AuthorsPosition", "dc:rights", "dc:title", "dc:description", "tiff:Make", "tiff:Model", "aux:SerialNumber"
+    "aux:OwnerName", "exif:GPSLatitude", "exif:GPSLongitude", "photoshop:City", "photoshop:Country", "xmp:CreateDate"
+    "xmp:ModifyDate", "Iptc4xmpExt:DigitalSourceType", "dcterms:provenance"
+]
+
+/// The values in a packet that say who, with what, when or where.
+pub fn fields(xml: [u8]) -> Vec<records.report.Field> {
+    let list: Vec<records.report.Field> = []
+    for name in NAMES {
+        if value(xml, std.bytes.of_str(name)) is .Some(raw) { records.report.add(mut list, name, records.bytes.text(raw)) }
+    }
+    list
+}
+
+/// A property's text, from an attribute or an element.
+pub fn value(xml: [u8], name: [u8]) -> Option<Vec<u8>> {
+    let from: u64 = 0
+    while records.bytes.find(xml, from, name) is .Some(at) {
+        let end = at + name.len()
+        from = end
+        let before = if at == 0 { ' ' } else { xml[at - 1] }
+        let after = if end < xml.len() { xml[end] } else { ' ' }
+        if before == '<' && (after == '>' || is_space(after)) { return .Some(element(xml, end, name)) }
+        if is_space(before) && (after == '=' || is_space(after)) {
+            let open = std.bytes.find_byte2(xml, end, xml.len(), '"', '\'')
+            if open == xml.len() { return .None }
+            let close = std.bytes.find_byte(xml, open + 1, xml.len(), xml[open])
+            return .Some(xml[open + 1..close].to_vec())
+        }
+    }
+    .None
+}
+
+pub fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' }
+
+/// The text inside an element, with the text of its parts joined by a comma.
+fn element(xml: [u8], from: u64, name: [u8]) -> Vec<u8> {
+    let close: Vec<u8> = b"</"
+    close.push_bytes(name)
+    let end = records.bytes.find(xml, from, close) ?? from
+    let out: Vec<u8> = []
+    let at = from
+    while at < end {
+        let start = std.bytes.find_byte(xml, at, end, '>') + 1
+        if start >= end { break }
+        let stop = std.bytes.find_byte(xml, start, end, '<')
+        let words = trimmed(xml[start..stop])
+        if words.len() > 0 {
+            if out.len() > 0 { out.push_bytes(b", ") }
+            out.push_bytes(words)
+        }
+        at = stop
+    }
+    out
+}
+
+pub fn trimmed(data: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = data.len()
+    while from < to && is_space(data[from]) { from += 1 }
+    while to > from && is_space(data[to - 1]) { to -= 1 }
+    data[from..to]
+}

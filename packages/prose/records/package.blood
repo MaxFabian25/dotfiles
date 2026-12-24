@@ -1,0 +1,6 @@
+/// Finds and removes the hidden records of pictures and documents, as one import-free WebAssembly module.
+Package {
+    name: "records"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["records_*"] }
+}

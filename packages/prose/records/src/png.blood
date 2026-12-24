@@ -1,0 +1,103 @@
+/// PNG, a row of chunks. Each has a length, a name of four letters, its data and a checksum.
+namespace records.png
+
+pub const MAGIC: [u8; 8] = b"\x89PNG\r\n\x1a\n"
+
+@derive(Copy)
+enum Role { Picture, Record, Needless, Hdr }
+
+/// What each chunk is for. The second letter's case says whether a chunk is public, and the first one's whether a
+/// picture can be shown without it.
+fn role(name: [u8]) -> Role {
+    let kept: [str; 21] = [
+        "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "cHRM", "gAMA", "iCCP", "sBIT", "sRGB", "cICP", "mDCV", "cLLI", "bKGD", "hIST"
+        "pHYs", "sPLT", "sTER", "acTL", "fcTL", "fdAT"
+    ]
+    for k in kept { if records.bytes.starts(name, k) { return .Picture } }
+    for r in ["tEXt", "zTXt", "iTXt", "eXIf", "tIME", "caBX"] { if records.bytes.starts(name, r) { return .Record } }
+    for h in ["gmAP", "gdAT"] { if records.bytes.starts(name, h) { return .Hdr } }
+    .Needless
+}
+
+pub fn look(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let look = records.report.Look.new("PNG", data.len())
+    look.clean.push_bytes(MAGIC)
+    let at: u64 = MAGIC.len()
+    let has_picture = false
+    loop {
+        let .Some(length) = records.bytes.u32_be(data, at) else { fail .Truncated { what: "it has no closing chunk" } }
+        let .Some(name) = records.bytes.part(data, at + 4, 4) else { fail .Truncated { what: "it stops inside a chunk's name" } }
+        let shown = records.bytes.text(name)
+        let .Some(body) = records.bytes.part(data, at + 8, length) else { fail .Truncated { what: "it stops inside the chunk $shown" } }
+        let .Some(sum) = records.bytes.u32_be(data, at + 8 + length) else { fail .Truncated { what: "it stops before the checksum of the chunk $shown" } }
+        if std.hash.crc32(data[at + 4..at + 8 + length]).to_u64() != sum { fail .Damaged { what: "the chunk $shown has a wrong checksum" } }
+        if at == MAGIC.len() && !records.bytes.starts(name, b"IHDR") { fail .Damaged { what: "it doesn't start with its header" } }
+        let next = at + 12 + length
+        match role(name) {
+            .Picture => look.clean.push_bytes(data[at..next]),
+            .Record => record(mut look, name, body),
+            .Hdr => fail .Unsupported { what: "a brightness map for HDR screens" },
+            .Needless => {
+                if name[0] & 0x20 == 0 { fail .Unsupported { what: "a chunk $shown that the picture needs" } }
+                look.found("program data", shown, length, [])
+            }
+        }
+        if records.bytes.starts(name, b"IDAT") { has_picture = true }
+        at = next
+        if records.bytes.starts(name, b"IEND") { break }
+    }
+    if !has_picture { fail .Damaged { what: "it holds no picture" } }
+    if at < data.len() { look.found("data after the picture", "after the end", data.len() - at, []) }
+    look
+}
+
+fn record(mut look: records.report.Look, name: [u8], body: [u8]) {
+    let size = body.len()
+    if records.bytes.starts(name, b"caBX") {
+        records.c2pa.found(mut look, "caBX", size, body)
+    } else if records.bytes.starts(name, b"eXIf") {
+        let kept = records.exif.swap(mut look, "eXIf", body)
+        if kept.len() > 0 { chunk(mut look.clean, b"eXIf", kept) }
+    } else if records.bytes.starts(name, b"tIME") {
+        let list: Vec<records.report.Field> = []
+        if size == 7 {
+            let year = records.bytes.u16_be(body, 0) ?? 0
+            records.report.add(mut list, "modified", "$year-${two(body[2])}-${two(body[3])} ${two(body[4])}:${two(body[5])}:${two(body[6])}")
+        }
+        look.found("time", "tIME", size, move list)
+    } else { words(mut look, records.bytes.text(name), body) }
+}
+
+fn two(n: u8) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `tEXt` holds plain text, `zTXt` packed text, and `iTXt` UTF-8 in either form with a language.
+fn words(mut look: records.report.Look, place: str, body: [u8]) {
+    let end = std.bytes.find_byte(body, 0, body.len(), 0)
+    let keyword = records.bytes.text(body[..end])
+    let rest = if end < body.len() { body[end + 1..] } else { body[end..] }
+    let is_packed = place == "zTXt"
+    if place == "iTXt" && rest.len() >= 2 {
+        is_packed = rest[0] == 1
+        let language = std.bytes.find_byte(rest, 2, rest.len(), 0)
+        let translated = if language < rest.len() { std.bytes.find_byte(rest, language + 1, rest.len(), 0) } else { language }
+        rest = if translated < rest.len() { rest[translated + 1..] } else { rest[translated..] }
+    } else if is_packed && rest.len() > 0 { rest = rest[1..] }
+    // For the report alone, so a text that can't be unpacked still goes.
+    let plain: Vec<u8> = if is_packed { records.bytes.unpacked(rest, 1 << 20) ?? [] } else { rest.to_vec() }
+    if keyword == "XML:com.adobe.xmp" {
+        look.found("XMP", place, body.len(), records.xmp.fields(plain))
+    } else {
+        let list: Vec<records.report.Field> = []
+        list.push(records.report.Field { name: keyword.clone(), value: if is_packed && plain.len() == 0 { "(packed)" } else { records.bytes.text(plain) } })
+        look.found("text", place, body.len(), move list)
+    }
+}
+
+fn chunk(mut out: std.bytes.Bytes, name: [u8], body: [u8]) {
+    out.push_u32_be(body.len().to_u32())
+    let from = out.len()
+    out.push_bytes(name)
+    out.push_bytes(body)
+    let sum = std.hash.crc32(out.view_range(from, out.len()))
+    out.push_u32_be(sum)
+}

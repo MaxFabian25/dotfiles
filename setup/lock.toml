@@ -45,9 +45,9 @@ intent = "sha256:245656e9f2101059918334ee2d390c9cd0d03892c323fc825062703828fd338
 placements = { agents = "sha256:e17beb54ba3c6dbab49cfbbdd2fb908eaf3bd398824ab8782beced71bc6235ca", claude = "sha256:e17beb54ba3c6dbab49cfbbdd2fb908eaf3bd398824ab8782beced71bc6235ca" }
 
 [prose]
-intent = "sha256:5af9c73c9bc7b097f39011c1327171de2311352a8caa76ac9785c718caeeb7e7"
-codex = { version = "0.4.11+dotfiles.20261223.explicit.09d3dffc8f87d6b9", tree = "sha256:275abdca688aa305e13bb0ce3af8364e800f12785e382f12862e20643a1d96e6" }
-claude = { version = "0.4.11+codex-aligned.b1c7589e0494", tree = "sha256:14b06630e5f9142cf6e4d2ecd3164abd83cb44a2b2006828f3fe72cf61b178a8" }
+intent = "sha256:2fd28294970006dc1eab62032160ad2ff453aab6661d723a618e703f808c581b"
+codex = { version = "0.4.12+dotfiles.20261224.explicit.c7c1a1bfe841e280", tree = "sha256:130b140265651a3b9c26ed90f61c4da8a813f33af0be18e603173cf9fdfe2c31" }
+claude = { version = "0.4.12+codex-aligned.cbf8d17f2974", tree = "sha256:7bbcb385a9ec84c05807c3244012c7632cfd4912cdb5e6d8e8c474aa8b6db2b1" }
 
 [pstack]
 intent = "sha256:6154726733ea0ca9bb3e84bf77ffcab15cec046d3d1443c100eaa62f198bf11f"

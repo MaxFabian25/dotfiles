@@ -1,0 +1,214 @@
+/// PDF's syntax: where each value starts and ends, so that an object can lose an entry and keep every other byte.
+namespace records.syntax
+
+/// Values can hold values. No real file nests them this deep, and a hostile one would fill the stack.
+const DEEPEST: u64 = 100
+
+@derive(Copy, Eq)
+pub enum Kind { Dict, Array, Text, Name, Number, Ref, Word }
+
+@derive(Copy, Eq)
+pub struct Value { kind: Kind, from: u64, to: u64 }
+
+@derive(Copy)
+pub struct Pair { key: Value, value: Value }
+
+pub fn is_space(c: u8) -> bool { c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32 }
+
+fn is_mark(c: u8) -> bool { c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%' }
+
+/// The next byte that is neither space nor inside a comment.
+pub fn skip(d: [u8], at: u64) -> u64 {
+    let i = at
+    while i < d.len() {
+        if is_space(d[i]) { i += 1 } else if d[i] == '%' { i = std.bytes.find_byte2(d, i, d.len(), '\n', '\r') } else { return i }
+    }
+    d.len()
+}
+
+fn end_of_word(d: [u8], at: u64) -> u64 {
+    let i = at
+    while i < d.len() && !is_space(d[i]) && !is_mark(d[i]) { i += 1 }
+    i
+}
+
+/// A whole number of at most 15 digits, and the place behind it.
+pub fn integer(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let from = skip(d, at)
+    let i = from
+    let n: u64 = 0
+    while i < d.len() && d[i] >= '0' && d[i] <= '9' {
+        if i - from == 15 { return .None }
+        n = n * 10 + (d[i] - '0').to_u64()
+        i += 1
+    }
+    if i == from { .None } else { .Some((n, i)) }
+}
+
+pub fn value(d: [u8], at: u64) -> Option<Value> { deep(d, at, 0) }
+
+fn deep(d: [u8], at: u64, depth: u64) -> Option<Value> {
+    let from = skip(d, at)
+    if from >= d.len() || depth > DEEPEST { return .None }
+    let c = d[from]
+    if c == '/' { return .Some(Value { kind: .Name, from, to: end_of_word(d, from + 1) }) }
+    if c == '(' { return .Some(Value { kind: .Text, from, to: end_of_text(d, from)? }) }
+    if c == '[' {
+        let i = from + 1
+        loop {
+            i = skip(d, i)
+            if i >= d.len() { return .None }
+            if d[i] == ']' { return .Some(Value { kind: .Array, from, to: i + 1 }) }
+            i = deep(d, i, depth + 1)?.to
+        }
+    }
+    if c == '<' && !records.bytes.holds_at(d, from, b"<<") {
+        let end = std.bytes.find_byte(d, from, d.len(), '>')
+        return if end == d.len() { .None } else { .Some(Value { kind: .Text, from, to: end + 1 }) }
+    }
+    if c == '<' {
+        let i = from + 2
+        loop {
+            i = skip(d, i)
+            if records.bytes.holds_at(d, i, b">>") { return .Some(Value { kind: .Dict, from, to: i + 2 }) }
+            let key = deep(d, i, depth + 1)?
+            if key.kind != .Name { return .None }
+            i = deep(d, key.to, depth + 1)?.to
+        }
+    }
+    let to = end_of_word(d, from)
+    if to == from { return .None }
+    if !((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.') { return .Some(Value { kind: .Word, from, to }) }
+    // Two whole numbers and an R point to an object.
+    if integer(d, from) is .Some(first) && first.1 == to && integer(d, to) is .Some(second) {
+        let r = skip(d, second.1)
+        if r < d.len() && d[r] == 'R' && end_of_word(d, r) == r + 1 { return .Some(Value { kind: .Ref, from, to: r + 1 }) }
+    }
+    .Some(Value { kind: .Number, from, to })
+}
+
+/// Text can hold brackets in pairs, and a backslash takes the meaning from the byte behind it.
+fn end_of_text(d: [u8], from: u64) -> Option<u64> {
+    let i = from
+    let open: u64 = 0
+    while i < d.len() {
+        if d[i] == '\\' { i += 1 } else if d[i] == '(' { open += 1 } else if d[i] == ')' {
+            open -= 1
+            if open == 0 { return .Some(i + 1) }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The entries of a dictionary that `value` has read before.
+pub fn pairs(d: [u8], dict: Value) -> Vec<Pair> {
+    let list: Vec<Pair> = []
+    if dict.kind != .Dict { return list }
+    let i = dict.from + 2
+    while value(d, i) is .Some(key) && key.kind == .Name {
+        let .Some(v) = value(d, key.to) else { return list }
+        list.push(Pair { key, value: v })
+        i = v.to
+    }
+    list
+}
+
+pub fn items(d: [u8], array: Value) -> Vec<Value> {
+    let list: Vec<Value> = []
+    if array.kind != .Array { return list }
+    let i = array.from + 1
+    while skip(d, i) < array.to - 1 && value(d, i) is .Some(v) {
+        list.push(v)
+        i = v.to
+    }
+    list
+}
+
+fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    let low = c | 0x20
+    if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10) } else { .None }
+}
+
+/// A name without its slash. `#61` in it stands for the letter a, which could hide a name from a plain search.
+pub fn name(d: [u8], v: Value) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = v.from + 1
+    while i < v.to {
+        if d[i] == '#' && i + 2 < v.to && hex(d[i + 1]) is .Some(high) && hex(d[i + 2]) is .Some(low) {
+            out.push(high * 16 + low)
+            i += 3
+        } else {
+            out.push(d[i])
+            i += 1
+        }
+    }
+    out
+}
+
+pub fn is_name(d: [u8], v: Value, wanted: [u8]) -> bool { v.kind == .Name && std.bytes.cmp(name(d, v), wanted) == .Equal }
+
+pub fn get(d: [u8], dict: Value, wanted: [u8]) -> Option<Value> {
+    for p in pairs(d, dict) { if is_name(d, p.key, wanted) { return .Some(p.value) } }
+    .None
+}
+
+/// The number of the object that a value points to.
+pub fn target(d: [u8], v: Value) -> Option<u64> { if v.kind == .Ref { .Some(integer(d, v.from)?.0) } else { .None } }
+
+/// A text, a name or a number as people read it.
+pub fn words(d: [u8], v: Value) -> str {
+    if v.kind == .Name { return records.bytes.text(name(d, v)) }
+    if v.kind != .Text { return records.bytes.text(d[v.from..v.to]) }
+    let raw = unquoted(d, v)
+    if records.bytes.starts(raw, b"\xfe\xff") { return records.bytes.text16(raw[2..], true) }
+    if records.bytes.starts(raw, b"\xff\xfe") { return records.bytes.text16(raw[2..], false) }
+    if records.bytes.starts(raw, b"\xef\xbb\xbf") { return records.bytes.text(raw[3..]) }
+    let wide: Vec<u8> = []
+    for c in raw {
+        wide.push(c)
+        wide.push(0)
+    }
+    records.bytes.text16(wide, false)
+}
+
+fn unquoted(d: [u8], v: Value) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = v.from + 1
+    if d[v.from] == '<' {
+        let half: Option<u8> = .None
+        while i < v.to - 1 {
+            if hex(d[i]) is .Some(low) {
+                if half is .Some(high) {
+                    out.push(high * 16 + low)
+                    half = .None
+                } else { half = .Some(low) }
+            }
+            i += 1
+        }
+        if half is .Some(high) { out.push(high * 16) }
+        return out
+    }
+    while i < v.to - 1 {
+        let c = d[i]
+        i += 1
+        if c != '\\' {
+            out.push(c)
+            continue
+        }
+        let e = d[i]
+        i += 1
+        if e >= '0' && e <= '7' {
+            let code = (e - '0').to_u64()
+            let digits: u64 = 1
+            while digits < 3 && d[i] >= '0' && d[i] <= '7' {
+                code = code * 8 + (d[i] - '0').to_u64()
+                digits += 1
+                i += 1
+            }
+            out.push((code & 0xff).to_u8())
+        } else if e == 'n' { out.push(10) } else if e == 'r' { out.push(13) } else if e == 't' { out.push(9) } else if e != 10 && e != 13 { out.push(e) }
+    }
+    out
+}

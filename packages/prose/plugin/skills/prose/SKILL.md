@@ -1,6 +1,6 @@
 ---
 name: prose
-description: Draft, edit, or review English or Danish prose, such as reports, academic papers, theses, documentation, READMEs, interface copy, commit messages, messages sent in the user's name, and the text in HTML pages, charts, slides, and images. Use for British English or Danish house style, a proofread or language check (sprogtjek), APA or Chicago citations and references, terminology, numbers, and tables and figures. Excludes Prose maintenance.
+description: Draft, edit, or review English or Danish prose, such as reports, academic papers, theses, documentation, READMEs, interface copy, commit messages, messages sent in the user's name, and the text in HTML pages, charts, slides, and images. Use for British English or Danish house style, a proofread or language check (sprogtjek), APA or Chicago citations and references, terminology, numbers, and tables and figures. Use also before a picture, PDF, or Office file goes public or to someone else, to find and remove its hidden records. Excludes Prose maintenance.
 ---
 
 # Prose
@@ -22,7 +22,14 @@ description: Draft, edit, or review English or Danish prose, such as reports, ac
    `--no-serial-comma` when a style omits the serial comma, or `--us-english` when supplied or
    target prose keeps US English (or set `serial_comma = false`, `us_english = true`, or
    `lang = "da"` in `.prose.toml` at the repository root).
-4. **Hand over.** Complete the task under [Hand over](#hand-over).
+4. **Clear hidden records.** Before a PNG, JPEG, WebP, PDF, DOCX, PPTX, or XLSX file goes public or
+   to someone else, run `bun --no-env-file --config=/dev/null scripts/hidden_records.mjs FILE`, with
+   step 3's variants for Windows and Node. It lists who made the file, with what, when, and where.
+   Add `--remove` to write `NAME.clean.EXT`, and send that file. Keep the records when the recipient
+   requires them, as some publishers do for AI-made pictures. The step is done when the outgoing file
+   shows `no records` or the user knows which records it carries, what the report says `stays`, such
+   as names on comments, and why the script left a file alone.
+5. **Hand over.** Complete the task under [Hand over](#hand-over).
 
 ## Routes
 

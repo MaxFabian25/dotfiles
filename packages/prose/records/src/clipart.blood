@@ -1,0 +1,119 @@
+/// Kinds of picture that Office files hold beside PNG and JPEG: GIF, SVG, BMP and Windows' own EMF and WMF.
+namespace records.clipart
+
+/// `.None` for a picture of another kind.
+pub fn look(data: [u8]) -> Option<records.report.Look> fails { records.report.Refusal } {
+    if records.bytes.starts(data, b"GIF87a") || records.bytes.starts(data, b"GIF89a") { return .Some(gif(data)?) }
+    if records.bytes.holds_at(data, 40, b" EMF") && records.bytes.starts(data, b"\x01\0\0\0") { return .Some(emf(data)?) }
+    if records.bytes.starts(data, b"\xd7\xcd\xc6\x9a") || records.bytes.starts(data, b"\x01\0\x09\0\0\x03") { return .Some(plain("WMF", data)?) }
+    if records.bytes.starts(data, b"BM") { return .Some(plain("BMP", data)?) }
+    if records.bytes.holds(data, b"<svg") { return .Some(svg(data)?) }
+    .None
+}
+
+/// These formats have no place for records of their own, but a picture inside them can bring its own along.
+fn plain(format: str, data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let look = records.report.Look.new(format, data.len())
+    for mark in ["Exif\0\0", "ns.adobe.com", "Photoshop 3.0", "jumbc2pa", "W5M0MpCehiHzreSzNTczkc9d"] {
+        if records.bytes.holds(data, std.bytes.of_str(mark)) { fail .Unsupported { what: "records deep inside a $format picture" } }
+    }
+    look.clean.push_bytes(data)
+    look
+}
+
+/// An EMF's header points to a text with the program's name and the picture's title.
+fn emf(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let look = plain("EMF", data)?
+    let size = (records.bytes.u32_le(data, 60) ?? 0) * 2
+    let at = records.bytes.u32_le(data, 64) ?? 0
+    if size == 0 { return look }
+    let .Some(raw) = records.bytes.part(data, at, size) else { fail .Damaged { what: "its description lies outside the file" } }
+    let words = records.bytes.text16(raw, false)
+    if words == "" { return look }
+    look.found("description", "header", size, [records.report.Field { name: "description", value: words }])
+    for i in at..at + size { look.clean.set(i, 0) }
+    look
+}
+
+fn cut_off() -> records.report.Refusal { .Truncated { what: "a GIF stops inside a block" } }
+
+fn colours(flags: u8) -> u64 { if flags & 0x80 == 0 { 0 } else { 3 << ((flags & 7).to_u64() + 1) } }
+
+/// Where a row of small blocks ends, behind the empty one that closes it.
+fn after_blocks(data: [u8], from: u64) -> u64 fails { records.report.Refusal } {
+    let at = from
+    loop {
+        if at >= data.len() { fail cut_off() }
+        let size = data[at].to_u64()
+        at += 1 + size
+        if size == 0 { return at }
+    }
+}
+
+fn gif(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    let look = records.report.Look.new("GIF", data.len())
+    let .Some(head) = records.bytes.part(data, 0, 13) else { fail cut_off() }
+    let at = 13 + colours(head[10])
+    if at > data.len() { fail cut_off() }
+    look.clean.push_bytes(data[..at])
+    loop {
+        let .Some(start) = records.bytes.part(data, at, 2) else {
+            if at < data.len() && data[at] == 0x3b { break }
+            fail cut_off()
+        }
+        if start[0] == 0x3b { break }
+        if start[0] == 0x2c {
+            let .Some(place) = records.bytes.part(data, at, 10) else { fail cut_off() }
+            let next = after_blocks(data, at + 11 + colours(place[9]))?
+            look.clean.push_bytes(data[at..next])
+            at = next
+            continue
+        }
+        if start[0] != 0x21 { fail .Damaged { what: "a GIF has a block of an unknown kind" } }
+        let next = after_blocks(data, at + 2)?
+        let whole = data[at..next]
+        // A moving GIF counts its rounds in a block with Netscape's name.
+        let is_look = start[1] == 0xf9 || start[1] == 0x01 || (start[1] == 0xff && (records.bytes.holds_at(whole, 3, b"NETSCAPE2.0") || records.bytes.holds_at(whole, 3, b"ANIMEXTS1.0") || records.bytes.holds_at(whole, 3, b"ICCRGBG1012")))
+        if is_look { look.clean.push_bytes(whole) } else if start[1] == 0xfe {
+            look.found("comment", "GIF", whole.len(), [records.report.Field { name: "comment", value: records.bytes.text(whole[3..whole.len() - 1]) }])
+        } else if records.bytes.holds_at(whole, 3, b"XMP Data") { look.found("XMP", "GIF", whole.len(), records.xmp.fields(whole)) } else { look.found("program data", "GIF", whole.len(), []) }
+        at = next
+    }
+    look.clean.push_byte(0x3b)
+    if at + 1 < data.len() { look.found("data after the picture", "after the end", data.len() - at - 1, []) }
+    look
+}
+
+/// Loses its comments and its `metadata` element. A drawing program's own marks are too many to take out safely.
+fn svg(data: [u8]) -> records.report.Look fails { records.report.Refusal } {
+    for mark in ["inkscape:", "sodipodi:", "data:image", "<i:pgf", "CDATA"] {
+        if records.bytes.holds(data, std.bytes.of_str(mark)) { fail .Unsupported { what: "a drawing program's own data in an SVG" } }
+    }
+    let look = records.report.Look.new("SVG", data.len())
+    let cuts: Vec<records.xml.Cut> = []
+    let from: u64 = 0
+    while records.bytes.find(data, from, b"<!--") is .Some(at) {
+        let .Some(end) = records.bytes.find(data, at + 4, b"-->") else { fail .Damaged { what: "an SVG has a comment without an end" } }
+        look.found("comment", "SVG", end + 3 - at, [records.report.Field { name: "comment", value: records.bytes.text(data[at + 4..end]) }])
+        cuts.push(records.xml.Cut { from: at, to: end + 3 })
+        from = end + 3
+    }
+    let at: u64 = 0
+    let open: Option<u64> = .None
+    while records.xml.next(data, mut at) is .Some(tag) {
+        if std.bytes.cmp(tag.name, b"metadata") != .Equal { continue }
+        match tag.shape {
+            .Open => if open.is_none() { open = .Some(tag.from) },
+            .Close => {
+                let .Some(start) = open else { fail .Damaged { what: "an SVG's tags don't pair up" } }
+                look.found("metadata", "SVG", tag.to - start, records.xmp.fields(data[start..tag.to]))
+                cuts.push(records.xml.Cut { from: start, to: tag.to })
+                open = .None
+            }
+            .Empty => {}
+        }
+    }
+    if open.is_some() { fail .Damaged { what: "an SVG's tags don't pair up" } }
+    look.clean = records.xml.without(data, mut cuts)
+    look
+}

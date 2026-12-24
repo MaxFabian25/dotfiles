@@ -1,0 +1,16 @@
+/// Chooses the reader for a file by its first bytes, whatever its name says.
+namespace records.media
+
+pub fn look(file: [u8], depth: u64) -> records.report.Look fails { records.report.Refusal } {
+    if records.bytes.starts(file, records.png.MAGIC) { return records.png.look(file)? }
+    if records.bytes.starts(file, records.jpeg.MAGIC) { return records.jpeg.look(file)? }
+    if records.webp.is_webp(file) { return records.webp.look(file)? }
+    if records.zip.is_zip(file) { return records.office.look(file, depth)? }
+    if records.bytes.starts(file, records.pdf.MAGIC) { return records.pdf.look(file)? }
+    // An Office file with a password, or one from before 2007, is a different container.
+    if records.bytes.starts(file, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        if records.bytes.holds(file, b"E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e\0") { fail .Encrypted }
+        fail .Unsupported { what: "the binary form of Office from before 2007" }
+    }
+    fail .Unknown
+}

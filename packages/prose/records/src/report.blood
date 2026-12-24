@@ -1,0 +1,64 @@
+/// What a look at a file gives: the records it carries, what stays, and the file without the records.
+namespace records.report
+
+@derive(std.Json)
+pub struct Field { name: str, value: str }
+
+/// One record that says who made the file, with what, when or where. `place` is where in the file it stands.
+@derive(std.Json)
+pub struct Record { kind: str, place: str, bytes: u64, fields: Vec<Field> }
+
+/// Something that stays because it changes how the file looks or reads.
+@derive(std.Json)
+pub struct Kept { what: str, value: str }
+
+pub struct Look { format: str, records: Vec<Record>, kept: Vec<Kept>, clean: std.bytes.Bytes }
+
+/// Why a file is left alone.
+pub enum Refusal {
+    Unknown
+    Truncated { what: str }
+    Damaged { what: str }
+    Encrypted
+    Signed
+    Unsupported { what: str }
+}
+
+pub fn Refusal.code(r: Refusal) -> str {
+    match r {
+        .Unknown => "UNKNOWN",
+        .Truncated { .. } => "TRUNCATED",
+        .Damaged { .. } => "DAMAGED",
+        .Encrypted => "ENCRYPTED",
+        .Signed => "SIGNED",
+        .Unsupported { .. } => "UNSUPPORTED",
+    }
+}
+
+pub fn Refusal.message(r: Refusal) -> str {
+    match r {
+        .Unknown => "The file is no PNG, JPEG, WebP, PDF, DOCX, PPTX or XLSX.",
+        .Truncated { what } => "The file ends too early: $what.",
+        .Damaged { what } => "The file is damaged: $what.",
+        .Encrypted => "The file is encrypted.",
+        .Signed => "The file is signed, and any change breaks the signature.",
+        .Unsupported { what } => "The file holds $what, which this tool can't look into.",
+    }
+}
+
+pub fn Look.new(format: str, size: u64) -> Look {
+    Look { format: format.clone(), records: [], kept: [], clean: std.bytes.Bytes.with_capacity(size) }
+}
+
+pub fn Look.found(mut look: Look, kind: str, place: str, bytes: u64, move fields: Vec<Field>) {
+    look.records.push(Record { kind: kind.clone(), place: place.clone(), bytes, fields: move fields })
+}
+
+pub fn Look.keep(mut look: Look, what: str, value: str) {
+    for k in look.kept { if k.what == what && k.value == value { return } }
+    look.kept.push(Kept { what: what.clone(), value: value.clone() })
+}
+
+pub fn add(mut fields: Vec<Field>, name: str, value: str) {
+    if value.len() > 0 { fields.push(Field { name: name.clone(), value: value.clone() }) }
+}
