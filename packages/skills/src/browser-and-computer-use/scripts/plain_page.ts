@@ -38,13 +38,14 @@ export const SPEC: ParserSpec = {
 It starts Chrome with an empty profile of its own, loads each address in turn, prints the page's text, closes that
 Chrome and deletes the profile. Nobody is signed in there, and it only reads: it has no way to click or type. On
 macOS the window opens behind the others, and on Linux and WSL on the hidden display :99. It does not run on Windows.
-It takes at most ${String(PAGE_LIMIT)} addresses, and Chrome refuses every download.
+It takes at most ${String(PAGE_LIMIT)} addresses. Chrome refuses every download, and no page can start the mail program.
 
 It reads each page every second until the page has loaded and its text stands still, or --wait seconds pass. A text under
 ${String(BRIEF)} characters has to stand still for ${String(LONG_STILL)} seconds, because it can be a word such as "Loading". It exits
 3 when Chrome did not start or stopped, 4 when a page still showed a bot check or a refusal, and 6 when a page did not
 load, showed no text, or was still loading or changing, where the text so far is printed. The other pages are printed all
-the same.
+the same, and a line on stderr names each one whose site answered with an error status, such as 404. Text inside web
+components (shadow DOM) is left out.
 `,
   positionals: [{ name: "urls", many: true }],
   options: [
@@ -89,8 +90,17 @@ export const chromeFlags = (
   // The profile is empty and deleted afterwards, so the user's keychain or keyring has nothing to keep for it.
   "--use-mock-keychain",
   "--password-store=basic",
+  // Chrome holds a page back while other windows cover it, such as those of other agents on the hidden display. Text that
+  // waits for a drawn frame would then never come.
+  "--disable-backgrounding-occluded-windows",
   platform === "darwin" ? "--no-startup-window" : "about:blank",
 ];
+
+// A page can jump to a mailto: address by itself, and Chrome then opens a draft in the user's mail program. This rule of
+// the profile blocks the jump.
+const PREFERENCES = JSON.stringify({
+  policy: { url_blocklist: ["mailto:*"] },
+});
 
 // How to start Chrome without a window in front of the user.
 export const startCommand = (
@@ -317,6 +327,13 @@ export const openChrome = Effect.fnUntraced(function* (
         .remove(folder, { recursive: true, force: true })
         .pipe(Effect.catch((error) => report({ message: systemWords(error) }))),
   ).pipe(Effect.mapError((error) => fail(systemWords(error))));
+  const settings = path.join(profile, "Default");
+  yield* files.makeDirectory(settings).pipe(
+    Effect.andThen(
+      files.writeFileString(path.join(settings, "Preferences"), PREFERENCES),
+    ),
+    Effect.mapError((error) => fail(systemWords(error))),
+  );
   const port = yield* freePort;
   yield* Effect.addFinalizer(() =>
     stopChrome(profile).pipe(
@@ -526,6 +543,11 @@ const readAll = Effect.fnUntraced(function* (
       missing = true;
       yield* stdio.err(
         `${url} was still loading or changing after ${Duration.format(wait)}, so its text can be incomplete\n`,
+      );
+    }
+    if (page.status >= 400) {
+      yield* stdio.err(
+        `${url} answered with status ${String(page.status)}, so its text can be an error page\n`,
       );
     }
     const text = `${page.title}\n${page.url}\n\n${page.text.trim()}\n`;
