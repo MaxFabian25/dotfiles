@@ -34,7 +34,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | [`packages/visual/`](packages/visual/README.md) | The Visual plugin (`show-me`, `visual-pr`) and its tests |
 | `skills/` | Owned portable skills |
 | `packages/skills/` | The TypeScript source and tests of the skills' scripts. `bun run refresh` builds the `.mjs` files in `skills/` from it |
-| `config/mise/config.toml` | Reviewed tool versions, the PATH entry that keeps the selected npm ahead of Node's own, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
+| `config/mise/config.toml` | Reviewed tool versions, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
 | `config/npm/npmrc.toml` | Reviewed top-level keys for each device's `~/.npmrc`. Other lines, such as registry credentials, stay local |
 | `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
 | `config/agent-browser/chrome.toml` | Google Chrome's install paths, from which each device sets `executablePath`, and no other key, in `~/.agent-browser/config.json`. A device without Google Chrome blocks its pull |
@@ -52,10 +52,10 @@ Runtime caches, acceptance receipts, and backups stay on each device.
 You can use this repository without a private checkout. Choose one of two profiles:
 
 - **`headless-linux`** is for a Linux server, VM or container. It writes settings for mise, npm and Bun,
-  and has mise install every tool in `config/mise/config.toml`, about 7 GB in all. The tools include the Codex
+  and has mise install every tool in `config/mise/config.toml`, about 5.5 GB in all. The tools include the Codex
   and OpenCode programs, but this profile gives no agent app any skills, plugins, rules, hooks or agents.
 - **`public-default`** is for a desktop. It installs the same tools, adds plugins and skills to Claude Code and
-  Codex, and points agent-browser at Google Chrome, about 8 GB in all. It needs all three apps and changes
+  Codex, and points agent-browser at Google Chrome, about 6.5 GB in all. It needs all three apps and changes
   nothing until they are installed.
 
 Run the steps in order, in one terminal. They are written for Debian and Ubuntu, and were tested on an empty

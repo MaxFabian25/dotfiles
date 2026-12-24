@@ -303,10 +303,13 @@ function misePins() {
   };
   f.setup = { ...f.setup, loose: {}, rules: null };
   const file = path.join(f.roots.home, ".config", "mise", "config.toml");
-  const release = (tools: ReadonlyArray<string>) => {
+  const release = (
+    tools: ReadonlyArray<string>,
+    rest: ReadonlyArray<string> = [],
+  ) => {
     write(
       path.join(f.dir, "public", "config", "mise", "config.toml"),
-      ["[tools]", ...tools, ""].join("\n"),
+      ["[tools]", ...tools, "", ...rest].join("\n"),
     );
   };
   const apply = () => {
@@ -383,6 +386,116 @@ test("a tool pin that a release drops leaves the mise file, written as a line or
   expect(read(file)).toBe(own.replace("1.27.4", "1.27.5"));
   expect(await check(f)).toEqual([]);
 });
+
+// mise reads no file with an empty [env._.path], so a header that stayed would leave the machine without its tools.
+test.each([
+  {
+    order: "after [env]",
+    // The comments are the machine's own copy of the release's, and the one above [settings] is not the block's.
+    before: [
+      "[env]",
+      'BASH_ENV = "x"',
+      "",
+      "# Keep the selected npm first.",
+      "# A second line about it.",
+      "[env._.path]",
+      'path = ["npm"]',
+      "tools = true",
+      "# Only here.",
+      "[settings]",
+      "lockfile = true",
+      "",
+    ],
+    after: [
+      "[env]",
+      'BASH_ENV = "x"',
+      "",
+      "# Only here.",
+      "[settings]",
+      "lockfile = true",
+      "",
+    ],
+  },
+  {
+    order: "before [env]",
+    before: [
+      "[env._.path]",
+      'path = ["npm"]',
+      "tools = true",
+      "",
+      "[env]",
+      'BASH_ENV = "x"',
+      "",
+    ],
+    after: ["[env]", 'BASH_ENV = "x"', ""],
+  },
+  {
+    order: "with a key of the machine's own",
+    before: [
+      "[env._.path]",
+      'path = ["npm"]',
+      "tools = true",
+      "mine = 1",
+      "",
+      "[env]",
+      'BASH_ENV = "x"',
+      "",
+    ],
+    after: ["[env._.path]", "mine = 1", "", "[env]", 'BASH_ENV = "x"', ""],
+  },
+  {
+    order: "at the end, with a comment under it",
+    before: [
+      "[env]",
+      'BASH_ENV = "x"',
+      "",
+      "[env._.path]",
+      'path = ["npm"]',
+      "tools = true",
+      "# About the block.",
+      "",
+    ],
+    after: ["[env]", 'BASH_ENV = "x"', "", ""],
+  },
+  {
+    order: "beside a block of the machine's own",
+    before: [
+      "[env._.path]",
+      'path = ["npm"]',
+      "tools = true",
+      "",
+      "[env._.mine]",
+      "kept = 1",
+      "",
+      "[env]",
+      'BASH_ENV = "x"',
+      "",
+    ],
+    after: ["[env._.mine]", "kept = 1", "", "[env]", 'BASH_ENV = "x"', ""],
+  },
+])(
+  "a settings block that a release drops leaves the mise file with its header, $order",
+  async ({ before, after }) => {
+    const { f, file, release, apply } = misePins();
+    const pins = ['node = "26.15.1"'];
+    const env = ["[env]", 'BASH_ENV = "x"', ""];
+    release(pins, [
+      ...env,
+      "[env._.path]",
+      'path = ["npm"]',
+      "tools = true",
+      "",
+    ]);
+    apply();
+    write(file, ["[tools]", ...pins, "", ...before].join("\n"));
+    expect(await check(f)).toEqual([]);
+    release(pins, env);
+    apply();
+    expect(read(file)).toBe(["[tools]", ...pins, "", ...after].join("\n"));
+    expect(await check(f)).toEqual([]);
+    expect(apply().changed).toEqual([]);
+  },
+);
 
 test("a dropped tool pin that this machine changed stops the sync and stays", async () => {
   const { f, file, release, apply } = misePins();

@@ -32,7 +32,7 @@ function digestOf(file: string): string {
 }
 
 /** Install the tool versions the home mise config pins, once per config contents and again after a failed install.
- * A release writes tool versions and the npm PATH entry into the mise config, and Codex runs through launchers that
+ * A release writes tool versions into the mise config, and Codex runs through launchers that
  * ask mise for the pinned Node, so each pin has to be installed before the next Codex command. */
 export const installTools = Effect.fn("installTools")(function* (
   home: string,
