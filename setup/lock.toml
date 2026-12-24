@@ -26,15 +26,15 @@ intent = "sha256:87b8991053d02ef207042c6a15a3e03fcffc5cc45e411419a0fb7f536ecc4f6
 placements = { claude = "sha256:03ff2b991a0c9b25a26ef19942cb0b4563c2b47187095b5c94fd9f5897c6258f" }
 
 [impeccable]
-intent = "sha256:c27a2a173200d4ad73c8bbd51d4e8f1e9c9667634b6cc9b9ae522e4cc211984b"
-codex = { version = "4.13.16", tree = "sha256:ed831dbf07ed58e9b316c979e78249e3e2d972d9a9e23436198600d77ab4943f" }
-claude = { version = "4.13.16+codex-aligned.3af9d06ac02d", tree = "sha256:ce064ec150bd564d6ce341d44508aebec1e0ba134f63fce3c97580867cae2b4b" }
+intent = "sha256:54495f72297a674161039284d2fb51006ed4267c26acd9914b95e4d5c43b79f2"
+codex = { version = "4.13.20", tree = "sha256:9135ad357c090893d73a14f8a5c1c00bcf0041080ced0592c564ef08d0c12bf5" }
+claude = { version = "4.13.20+codex-aligned.37dea4917e5e", tree = "sha256:51f0675af2ef30898b1d745834ecbc783000cb3610aa72b3f804ba6b8c4545f1" }
 hooks = 3
 
 [mattpocock-skills]
-intent = "sha256:66ca2af36a74f5c71e32e17af0ba2ea22a4efb58df3d02a5d7983c780c241f72"
-codex = { version = "1.3.2+upstream.6634aff3416b.codex7.explicit.574b5e579d315313", tree = "sha256:5bf3d1c17f68eb9bc104b472fc01a5bd9b147645703d602a1e2189f779d1dc8e" }
-claude = { version = "1.3.2+codex-aligned.1941928c65ff", tree = "sha256:6a0440a686208e1910f5d693f8ca7639d48d28c74e56a72ba5cf0617593c0438" }
+intent = "sha256:24700bb25fba3d196fce5843aad2add8b4dd76bc16023f7bfa6049123fdce7ea"
+codex = { version = "1.3.2+upstream.688f28b1fffc.codex7.explicit.47186084242ce99b", tree = "sha256:a6252c75f8bb33fb3edc8d5ad744cf075d3d3fdf6fd47b8f3f2a02bb30d7b585" }
+claude = { version = "1.3.2+codex-aligned.42538c62e8b6", tree = "sha256:55c54bdadff771146d24f50d0773f71ea6d8fd72b348fb263d119ed352a11b70" }
 
 [planted-error-checks]
 intent = "sha256:6a8c23863826e77ff4a088b4d36e9ffb98b902576565a6cdd6ba175a24d991e9"
