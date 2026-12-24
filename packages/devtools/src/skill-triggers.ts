@@ -2,13 +2,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isPlainRecord } from "@dotfiles/core";
-import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
+import { decodeJson } from "@dotfiles/platform";
 import { Effect, Option, Result, Schema, Stream } from "effect";
 import type { TriggerQuery } from "./codex-triggers.ts";
 import {
   TriggerQueryListSchema,
   TriggerQuerySchema,
 } from "./codex-triggers.ts";
+import { checkResultsPlace, writeResults } from "./results-file.ts";
 import type { CliIo } from "./stream-lines.ts";
 import {
   childLines,
@@ -464,22 +465,23 @@ const planRuns = Effect.fnUntraced(function* (
   return { model, plan };
 });
 
-/** Replace a file only once the new one is complete. A link stays a link, and a device such as /dev/null a device. */
-function writeResults(file: string, text: string): void {
-  if (!fs.existsSync(file)) {
-    writeAtomicFileSync(file, text);
-  } else if (fs.statSync(file).isFile()) {
-    writeAtomicFileSync(fs.realpathSync(file), text);
-  } else {
-    fs.writeFileSync(file, text, "utf-8");
-  }
-}
+const useResultsPlace = (file: string, use: () => void) =>
+  Effect.try({
+    try: use,
+    catch: (error) =>
+      new SessionFailedError({
+        message: `Cannot write output ${file}: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+  });
 
 export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
   function* (options: MeasureSkillTriggersOptions) {
     const workers = options.workers ?? 6;
     const permissionMode = options.permissionMode ?? "bypassPermissions";
     const { model, plan } = yield* planRuns(options);
+    yield* useResultsPlace(options.outPath, () => {
+      checkResultsPlace(options.outPath);
+    });
 
     const runner = options.runOne ?? runSkillTriggerOnce;
     const rows: ReadonlyArray<SkillTriggerRow> = yield* tempFolder(
@@ -516,14 +518,8 @@ export const measureSkillTriggers = Effect.fn("measureSkillTriggers")(
       ),
     );
 
-    yield* Effect.try({
-      try: () => {
-        writeResults(options.outPath, JSON.stringify(rows, null, 1));
-      },
-      catch: (error) =>
-        new SessionFailedError({
-          message: `Cannot write output ${options.outPath}: ${error instanceof Error ? error.message : String(error)}`,
-        }),
+    yield* useResultsPlace(options.outPath, () => {
+      writeResults(options.outPath, JSON.stringify(rows, null, 1));
     });
 
     const summary: Record<

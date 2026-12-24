@@ -46,12 +46,16 @@ export function stringifyUnknown(value: unknown): string {
   }
 }
 
-/** Whether two names lead to one existing file, also through a link or another spelling. */
-export function sameFile(a: string, b: string): boolean {
+/** Whether two names or open descriptors lead to one existing file, also through a link or another spelling. */
+export function sameFile(a: string | number, b: string | number): boolean {
+  // Windows file numbers are too long for a double, which would make two neighbouring files look like one.
+  const statOf = (file: string | number) =>
+    typeof file === "number"
+      ? fs.fstatSync(file, { bigint: true })
+      : fs.statSync(file, { bigint: true });
   try {
-    // Windows file numbers are too long for a double, which would make two neighbouring files look like one.
-    const statA = fs.statSync(a, { bigint: true });
-    const statB = fs.statSync(b, { bigint: true });
+    const statA = statOf(a);
+    const statB = statOf(b);
     return statA.dev === statB.dev && statA.ino === statB.ino;
   } catch {
     return false;
