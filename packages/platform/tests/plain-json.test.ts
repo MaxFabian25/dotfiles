@@ -57,6 +57,8 @@ test("jsonText's type refuses a value that may have no JSON text", () => {
     () => jsonText(settings),
     // @ts-expect-error -- a function is an `object` too
     () => jsonText(anything),
+    // @ts-expect-error -- `map` passes the index as the indentation
+    () => ["a"].map(jsonText),
     // @ts-expect-error -- a bigint throws
     () => jsonText(1n),
     // @ts-expect-error -- a bigint throws at any depth
@@ -72,9 +74,15 @@ test("jsonText's type refuses a value that may have no JSON text", () => {
     // @ts-expect-error -- a class has no JSON text
     () => jsonText(Point),
   ];
-  expect(texts).toHaveLength(15);
+  expect(texts).toHaveLength(16);
   // `any` can be all of these.
-  type OfAny = PlainJson<ReturnType<typeof JSON.parse>>;
-  const refused: [OfAny] extends [never] ? true : false = true;
-  expect(refused).toBe(true);
+  type Any = ReturnType<typeof JSON.parse>;
+  type Fits<A> = [A] extends [PlainJson<A>] ? true : false;
+  const fits: [Fits<Any>, Fits<{ rows: Any }>, Fits<Any[]>, Fits<Row>] = [
+    false,
+    false,
+    false,
+    true,
+  ];
+  expect(fits).toEqual([false, false, false, true]);
 });

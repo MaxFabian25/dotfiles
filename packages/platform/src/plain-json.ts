@@ -35,20 +35,23 @@ export type PlainJson<A> =
         ? A
         : A extends NotJson
           ? never
-          : A extends { toJSON: (...args: never) => string }
+          : A extends Date
             ? A
             : [keyof A] extends [never]
               ? never
               : { [K in keyof A]: PlainProperty<A[K]> };
 
 /** `JSON.stringify` leaves a property out when it's `undefined`. */
-type PlainProperty<A> =
-  PlainJson<Exclude<A, undefined>> | Extract<A, undefined>;
+type PlainProperty<A> = [bigint] extends [A]
+  ? never
+  : PlainJson<Exclude<A, undefined>> | Extract<A, undefined>;
 
 /**
  * The JSON text of plain data. Its type refuses what `JSON.stringify` answers
- * with `undefined` or an error, so a caller needs no Effect for it. Only a value
- * that contains itself can still throw.
+ * with `undefined` or an error, so a caller needs no Effect for it. A type can't
+ * show everything: a value that contains itself still throws, and so does a
+ * bigint in a private field or in a `Record<string, unknown>` that was spread
+ * into the value.
  */
-export const jsonText = <A>(value: A & PlainJson<A>, space?: number): string =>
+export const jsonText = <A>(value: A & PlainJson<A>, space?: 1 | 2): string =>
   JSON.stringify(value, null, space);

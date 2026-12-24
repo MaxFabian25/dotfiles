@@ -634,7 +634,7 @@ export function mergeHookSettings(options: {
       } else if (filteredHooks.length > 0) {
         const nextGroup = { ...rawGroup, hooks: filteredHooks };
         keptGroups.push(nextGroup);
-        keptJson.add(jsonText(nextGroup));
+        keptJson.add(JSON.stringify(nextGroup));
       }
     }
     if (keptGroups.length > 0) {
