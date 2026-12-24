@@ -76,6 +76,10 @@ export function isPublicOnlyEnv(
   return value === "1" || value === "true";
 }
 
+export function isFolder(folder: string): boolean {
+  return fs.existsSync(folder) && fs.statSync(folder).isDirectory();
+}
+
 export function resolveRoots(options?: {
   readonly publicRoot?: string | undefined;
   readonly privateRoot?: string | undefined;
@@ -103,17 +107,14 @@ export function resolveRoots(options?: {
   }
   let privateRoot: string | null =
     explicitPrivate ?? nonEmpty(env["AGENT_SETUP_PRIVATE"]) ?? null;
-  const sibling = path.join(
-    path.dirname(engineDir),
-    "dotfiles-private",
-    "setup",
-  );
-  if (
-    privateRoot === null &&
-    (options?.create === true ||
-      (fs.existsSync(sibling) && fs.statSync(sibling).isDirectory()))
-  ) {
-    privateRoot = sibling;
+  if (privateRoot === null) {
+    const beside = (name: string) =>
+      path.join(path.dirname(engineDir), name, "setup");
+    const usual = beside("dotfiles-private");
+    // A release worktree is NAME/public beside NAME/private.
+    privateRoot =
+      [usual, beside("private")].find(isFolder) ??
+      (options?.create === true ? usual : null);
   }
   return { publicRoot, privateRoot };
 }

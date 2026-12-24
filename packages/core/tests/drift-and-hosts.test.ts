@@ -368,7 +368,7 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
                 n.subject === "expected unmanaged items",
             ),
           ).toBe(true);
-          const jsonObj = diffToJsonObject(filteredDiff);
+          const jsonObj = diffToJsonObject(filteredDiff, 0);
           expect(jsonObj["platform"]).toBe("linux");
           expect(jsonObj["trees"]).toBe(1);
           expect(renderDiff(filteredDiff)).toContain(

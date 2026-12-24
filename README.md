@@ -158,6 +158,9 @@ bun packages/cli/src/index.ts schedule --public-only --install
 | 2 | Something needs you, such as a hook approval or a missing Codex or Claude Code, or an option is wrong |
 | 3 | The command stopped, or couldn't read something it needs, such as Google Chrome's path. An `--apply` that is blocked before it changes anything also exits 3 |
 
+The `exit` field that `sync --json` and `drift --json` print holds the same code. `drift` also counts what no entry
+names and what wasn't checked, so its code can be higher than that of `sync --check`.
+
 Each row under `attention` in the output says what to do. `not checked` counts what
 depends on the account that Codex is signed in to, and doesn't change the code:
 
@@ -176,7 +179,7 @@ depends on the account that Codex is signed in to, and doesn't change the code:
 ### Profiles and the private checkout
 
 `--public-only` (or `DOTFILES_PUBLIC_ONLY=1`) stops the commands from looking for a private checkout at
-`../dotfiles-private`. Profile selection follows `--profile <id>` > `DOTFILES_PROFILE` >
+`../dotfiles-private` or `../private`. Profile selection follows `--profile <id>` > `DOTFILES_PROFILE` >
 `~/.config/dotfiles/host.toml` > OS-inferred defaults. When no explicit profile is set, existing macOS, WSL, Linux, and Windows
 setups keep their backward-compatible defaults.
 
@@ -282,7 +285,8 @@ from `.git`. A dirty checkout, another branch, a local unpushed commit or a miss
 stops the update.
 
 `pull` uses the private checkout you name with `--private`. If you omit that flag, it looks for the
-setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`.
+setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`, and last for a
+sibling `private/setup`, which is how a release worktree is laid out.
 `--public-only` skips both. Once a pull has verified the commits, it checks out temporary copies of
 those `origin/tested` revisions for the preview or installation. If you edit a file or run `git pull` in the meantime, the installer
 keeps reading the files named by the receipt. Each copy uses the original checkout's `node_modules`
