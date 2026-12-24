@@ -1,18 +1,21 @@
 // Measure a deck in desktop PowerPoint on Windows from WSL, and optionally export PowerPoint's own PDF.
 //
 //     bun --no-env-file --config=/dev/null powerpoint.mjs DECK.pptx [--json OUT.json] [--pdf OUT.pdf] [--allow-running]
+//                                      [--job-timeout 900]
 //
-// Copies the deck and measure.ps1 to a job folder in the Windows user's temp folder, runs it there,
-// copies the results out, and deletes the job folder. Stops with exit 3 when PowerPoint is already
-// running, unless --allow-running is given, and never quits a PowerPoint it did not start. Exits 2
-// for wrong arguments and 1 when PowerPoint could not measure the deck.
+// Copies the deck and its PowerShell scripts to a job folder in the Windows user's temp folder, runs measure.ps1
+// there, copies the results out, and deletes the job folder. Stops with exit 3 when PowerPoint is already running,
+// unless --allow-running is given. Exits 2 for wrong arguments and 1 when PowerPoint could not measure the deck: it
+// then ends the PowerPoint that this job started, by its process ID, and says on stderr what became of it. It never
+// ends one that was open before the job, or one that shows a window by then.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Duration, Effect, Option, Schema } from "effect";
+import { Clock, Duration, Effect, Option, Schema } from "effect";
 import * as argparse from "../../lib/argparse.ts";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import { Processes } from "../../lib/processes.ts";
+import type { Running } from "../../lib/processes.ts";
 import {
   decodeReplace,
   decodeUtf8Sig,
@@ -29,11 +32,14 @@ import {
   tail,
 } from "../../lib/py.ts";
 import type { PyValue } from "../../lib/py.ts";
+import { stop } from "../../excel-com-wsl/excel-cli.ts";
 
 export const PROG = "powerpoint.mjs";
 const POWERSHELL = ["powershell.exe", "-NoProfile", "-NonInteractive"];
-const LIMIT = Duration.seconds(900);
-const USAGE = `usage: ${PROG} [-h] [--json JSON] [--pdf PDF] [--allow-running] deck\n`;
+const USAGE = `usage: ${PROG} [-h] [--json JSON] [--pdf PDF] [--allow-running]
+                      [--job-timeout JOB_TIMEOUT]
+                      deck
+`;
 
 export const PARSER: argparse.Parser = {
   prog: PROG,
@@ -42,6 +48,7 @@ export const PARSER: argparse.Parser = {
     { flag: "--json", kind: "store" },
     { flag: "--pdf", kind: "store" },
     { flag: "--allow-running", kind: "flag" },
+    { flag: "--job-timeout", kind: "int" },
   ],
   usage: USAGE,
   help: `${USAGE}
@@ -51,10 +58,12 @@ positional arguments:
   deck
 
 options:
-  -h, --help       show this help message and exit
-  --json JSON      write the measurements here
-  --pdf PDF        export PowerPoint's own PDF here
-  --allow-running  measure in a PowerPoint that is already open
+  -h, --help            show this help message and exit
+  --json JSON           write the measurements here
+  --pdf PDF             export PowerPoint's own PDF here
+  --allow-running       measure in a PowerPoint that is already open
+  --job-timeout JOB_TIMEOUT
+                        seconds before the job is stopped (900)
 `,
 };
 
@@ -99,11 +108,109 @@ const windowsTemp = Effect.gen(function* () {
   return { wsl: strip(text(converted.stdout)), win };
 });
 
+// What measure.ps1 recorded in powerpoint.json: how many PowerPoints it found running, null where Windows gave no
+// count, and the process ID of the one it started, or the reason why it has none.
+const PowerPointRecord = Schema.fromJsonString(
+  Schema.Struct({
+    before: Schema.NullOr(Schema.Int),
+    pid: Schema.optional(Schema.Int),
+    started: Schema.optional(Schema.String),
+    reason: Schema.optional(Schema.String),
+  }),
+);
+
+const recorded = (work: string) =>
+  Option.liftThrowable(() =>
+    fs.readFileSync(path.join(work, "powerpoint.json"), "utf8"),
+  )().pipe(
+    Option.flatMap(
+      Schema.decodeOption(PowerPointRecord, { onExcessProperty: "error" }),
+    ),
+  );
+
+// Waits for the process ID of a PowerPoint that is still starting: with PowerShell gone, nothing could find it.
+const waitForRecord = Effect.fn("waitForRecord")(function* (
+  work: string,
+  driver: Running,
+) {
+  const starting = () => {
+    const record = Option.getOrUndefined(recorded(work));
+    return (
+      record === undefined ||
+      (record.before === 0 &&
+        record.pid === undefined &&
+        record.reason === undefined)
+    );
+  };
+  const deadline = (yield* Clock.currentTimeMillis) + 60_000;
+  while (
+    starting() &&
+    driver.running() &&
+    (yield* Clock.currentTimeMillis) < deadline
+  ) {
+    yield* Effect.sleep(Duration.millis(200));
+  }
+});
+
+const ENDED: Readonly<Record<string, string>> = {
+  gone: "had already ended",
+  quit: "has quit",
+  stopped: "was stopped",
+  running: "did not stop and is still running",
+  window: "was left running, because it shows a window that may be the user's",
+  decks: "was left running, because it holds another deck",
+};
+
+// Ends the PowerPoint that a job without a result started, and says what became of it or what may be left.
+const endPowerPoint = Effect.fn("endPowerPoint")(function* (
+  work: string,
+  workWin: string,
+) {
+  const record = Option.getOrUndefined(recorded(work));
+  if (record === undefined) {
+    return "The job recorded no PowerPoint, so none was stopped.";
+  }
+  if (record.before !== 0) {
+    const open =
+      record.before === null
+        ? "Windows gave no count of the PowerPoints running before the job, so one may have been open"
+        : "PowerPoint was open before the job";
+    return `${open}, and none was stopped. It may still hold the job's deck ${workWin}\\deck.pptx, without a window.`;
+  }
+  if (record.pid === undefined) {
+    return `A hidden PowerPoint may be left: the job started one and got no process ID${record.reason === undefined ? "" : ` (${record.reason})`}.`;
+  }
+  const processes = yield* Processes;
+  const done = yield* processes.run(
+    {
+      cmd: [
+        ...POWERSHELL,
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        `${workWin}\\own-powerpoint.ps1`,
+        "-End",
+        workWin,
+      ],
+      cwd: work,
+    },
+    Duration.seconds(180),
+  );
+  const answer = Option.match(done, {
+    onNone: () => "no answer within 180 s",
+    onSome: (ended) =>
+      strip(decodeReplace(ended.stdout)) ||
+      tail(strip(decodeReplace(ended.stderr)), 300),
+  });
+  return `The job's PowerPoint (process ${String(record.pid)}) ${ENDED[answer] ?? `may be left, because its stop failed: ${answer}`}.`;
+});
+
 export const measure = Effect.fn("measure")(function* (
   here: string,
   deck: string,
   pdf: string | undefined,
   allowRunning: boolean,
+  jobTimeout: number,
 ) {
   const processes = yield* Processes;
   const stdio = yield* Stdio;
@@ -115,10 +222,9 @@ export const measure = Effect.fn("measure")(function* (
     fs.mkdirSync(work);
   });
   const body = Effect.gen(function* () {
-    fs.copyFileSync(
-      path.join(here, "measure.ps1"),
-      path.join(work, "measure.ps1"),
-    );
+    for (const script of ["measure.ps1", "own-powerpoint.ps1"]) {
+      fs.copyFileSync(path.join(here, script), path.join(work, script));
+    }
     fs.copyFileSync(deck, path.join(work, "deck.pptx"));
     const command = [
       ...POWERSHELL,
@@ -131,23 +237,29 @@ export const measure = Effect.fn("measure")(function* (
       ...(pdf === undefined ? [] : ["-Pdf"]),
       ...(allowRunning ? ["-AllowRunning"] : []),
     ];
-    const finished = yield* processes.run({ cmd: command, cwd: work }, LIMIT);
+    const driver = yield* processes.start({ cmd: command, cwd: work });
+    const finished = yield* driver.wait(Duration.seconds(jobTimeout));
     if (Option.isNone(finished)) {
+      yield* waitForRecord(work, driver);
+      // Killing powershell.exe here ends only its WSL side, and its Windows process would go on with the deck.
+      if (driver.running()) {
+        yield* stop(path.join(work, "ps.pid"), "powershell");
+        yield* driver.kill;
+      }
       return yield* new ScriptExit({
-        message: `${PROG}: PowerPoint did not finish measuring ${deck} within ${String(Duration.toSeconds(LIMIT))} s`,
+        message: `${PROG}: PowerPoint did not finish measuring ${deck} within ${String(jobTimeout)} s. ${yield* endPowerPoint(work, workWin)}`,
         status: 1,
       });
     }
-    const done = finished.value;
-    const out = strip(decodeReplace(done.stdout));
-    if (done.status === 3) {
-      return yield* new ScriptExit({ message: `${PROG}: ${out}`, status: 3 });
+    const err = strip(decodeReplace(yield* driver.stderr));
+    if (finished.value === 3) {
+      return yield* new ScriptExit({ message: `${PROG}: ${err}`, status: 3 });
     }
     const report = path.join(work, "deck.json");
-    if (done.status !== 0 || !fs.existsSync(report)) {
-      const err = strip(decodeReplace(done.stderr));
+    if (finished.value !== 0 || !fs.existsSync(report)) {
+      const why = err === "" ? "PowerShell printed no error" : tail(err, 800);
       return yield* new ScriptExit({
-        message: `${PROG}: PowerPoint could not measure ${deck}: ${tail(out, 800)} ${tail(err, 800)}`,
+        message: `${PROG}: PowerPoint could not measure ${deck}: ${why}\n${yield* endPowerPoint(work, workWin)}`,
         status: 1,
       });
     }
@@ -224,11 +336,13 @@ export const main = (argv: ReadonlyArray<string>, here: string) =>
     }
     const json = parsed.values.get("--json");
     const pdf = parsed.values.get("--pdf");
+    const limit = parsed.values.get("--job-timeout");
     const result = yield* measure(
       here,
       resolvePath(parsed.positional),
       typeof pdf === "string" ? resolvePath(pdf) : undefined,
       parsed.values.get("--allow-running") === true,
+      typeof limit === "bigint" ? Math.max(0, Number(limit)) : 900,
     ).pipe(
       Effect.catchTag("ScriptExit", (stopped) =>
         stdio.err(`${stopped.message}\n`).pipe(Effect.as(stopped.status)),

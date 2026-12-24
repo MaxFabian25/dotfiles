@@ -5,6 +5,10 @@
   before the job, and call `Quit()` only when the count was 0. After
   `Quit()`, wait until the count is 0 again before the next job, because PowerPoint takes a few
   seconds to exit.
+- **Record your own PowerPoint.** `scripts/own-powerpoint.ps1` holds the functions that `measure.ps1`
+  loads for this: `Measure-PowerPoint` before the job, then `Save-Record $dir (Get-Record $app)` right
+  after `New-Object` when the count was 0, and `own-powerpoint.ps1 -End $dir` after a failure, with
+  the deck saved as `deck.pptx` in `$dir`.
 - **End a job's leftover PowerPoint.** A job that timed out or was killed can leave PowerPoint
   running after `Quit()`, hidden or in a slide show, with the job's temporary deck open. Find it by
   a process ID the job recorded, or by the job's own deck: attach with

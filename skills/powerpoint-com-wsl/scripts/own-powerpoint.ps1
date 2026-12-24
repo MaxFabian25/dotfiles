@@ -1,0 +1,81 @@
+# Tells the PowerPoint that a job started from every other one. measure.ps1 loads these functions to count and to
+# record it, and powerpoint.mjs runs this script with -End after a job without a result.
+param([string]$End)
+
+if (-not ('PptCom.Win' -as [type])) {
+  Add-Type -Namespace PptCom -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'
+}
+
+# How many POWERPNT processes run, or $null when Windows gave no process list twice. A real list holds this PowerShell.
+function Measure-PowerPoint {
+  foreach ($ask in 1, 2) {
+    $all = @(Get-Process -ErrorAction SilentlyContinue)
+    if (@($all | ForEach-Object { $_.Id }) -contains $PID) { return @($all | Where-Object { $_.ProcessName -eq 'POWERPNT' }).Count }
+  }
+  return $null
+}
+
+function Get-WindowProcess($window) { $id = [uint32]0; [void][PptCom.Win]::GetWindowThreadProcessId([IntPtr]$window, [ref]$id); [int]$id }
+
+# Whether a process shows a window. The window of a hidden PowerPoint doesn't count.
+function Test-Window([int]$id) { [int64](Get-Process -Id $id -ErrorAction SilentlyContinue).MainWindowHandle -ne 0 }
+
+function Save-Record([string]$dir, $record) { [IO.File]::WriteAllText((Join-Path $dir 'powerpoint.json'), ($record | ConvertTo-Json -Compress)) }
+
+function Get-StartTicks($process) { $process.StartTime.ToUniversalTime().Ticks.ToString() }
+
+# The record of the PowerPoint behind $app, for a job that found none running.
+function Get-Record($app) {
+  try {
+    $process = Get-Process -Id (Get-WindowProcess $app.HWND) -ErrorAction Stop
+    if ($process.ProcessName -ne 'POWERPNT') { throw "its window belongs to $($process.ProcessName)" }
+    @{ before = 0; pid = $process.Id; started = (Get-StartTicks $process) }
+  } catch { @{ before = 0; reason = $_.Exception.Message } }
+}
+
+# The recorded process, or nothing once it has ended, also when its ID belongs to another process by now.
+function Find-Own($record) {
+  $process = Get-Process -Id $record.pid -ErrorAction SilentlyContinue
+  if ($process -and $process.ProcessName -eq 'POWERPNT' -and (Get-StartTicks $process) -eq $record.started) { $process }
+}
+
+# Closes the job's deck and quits a PowerPoint left without decks. Gives how many decks are left, or $null when
+# PowerPoint did not answer within 20 s, because a call to a PowerPoint that hangs never returns.
+function Close-OwnDeck([string]$dir, [int]$id) {
+  $shell = [PowerShell]::Create().AddScript({
+      param($folder, $id)
+      $app = [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+      $owner = [uint32]0; [void][PptCom.Win]::GetWindowThreadProcessId([IntPtr]$app.HWND, [ref]$owner)
+      if ($owner -ne $id) { return }
+      foreach ($deck in @($app.Presentations)) { if ($deck.FullName -like "*\$folder\deck.pptx") { $deck.Close() } }
+      $left = $app.Presentations.Count
+      if ($left -eq 0) { $app.Quit() }
+      $left
+    }).AddArgument((Split-Path -Leaf $dir)).AddArgument($id)
+  $asked = $shell.BeginInvoke()
+  if (-not $asked.AsyncWaitHandle.WaitOne(20000)) { return $null }
+  try { $shell.EndInvoke($asked) | Select-Object -First 1 } catch { $null }
+}
+
+# Ends the recorded PowerPoint. Someone who opens PowerPoint while the job runs gets a window in this same process, so
+# a PowerPoint with a window stays, and so does one that holds another deck.
+function Stop-Own([string]$dir) {
+  $record = Get-Content -Raw -LiteralPath (Join-Path $dir 'powerpoint.json') | ConvertFrom-Json
+  $process = Find-Own $record
+  if (-not $process) { return 'gone' }
+  if (Test-Window $process.Id) { return 'window' }
+  $decks = Close-OwnDeck $dir $record.pid
+  if ($decks -gt 0) { return 'decks' }
+  if ($null -ne $decks -and $process.WaitForExit(15000)) { return 'quit' }
+  $process = Find-Own $record
+  if (-not $process) { return 'quit' }
+  if (Test-Window $process.Id) { return 'window' }
+  Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+  if ($process.WaitForExit(60000)) { 'stopped' } else { 'running' }
+}
+
+if ($End) {
+  [Console]::Out.WriteLine((Stop-Own $End))
+  # A call that still waits for PowerPoint must not go on after this answer.
+  [Environment]::Exit(0)
+}
