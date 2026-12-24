@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { withTempDirEffect } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
+import { withCodex } from "../src/codex-session.ts";
 
 const SRC = path.resolve(import.meta.dir, "../src");
 const PATH = process.env["PATH"];
@@ -103,5 +104,23 @@ describe.skipIf(process.platform === "win32")("a signal to the caller", () => {
         ),
       ).toEqual({ code: status, left: 0, on: false });
     },
+  );
+});
+
+test("Git settings that Codex can't be given are a failure that the caller can handle", async () => {
+  const failure = await Effect.runPromise(
+    withCodex(
+      {
+        cli: ["codex"],
+        codexHome: undefined,
+        env: { GIT_CONFIG_COUNT: "-1" },
+        clientName: "test",
+        limit: "1 minute",
+      },
+      () => Effect.void,
+    ).pipe(Effect.flip),
+  );
+  expect(failure.message).toBe(
+    "Codex did not start (GIT_CONFIG_COUNT cannot be negative)",
   );
 });
