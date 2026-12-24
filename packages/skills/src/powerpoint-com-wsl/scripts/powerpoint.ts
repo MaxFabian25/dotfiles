@@ -162,6 +162,7 @@ const ANSWERS: Readonly<Record<string, string>> = {
   ended: "has ended",
   stopped: "was stopped",
   running: "did not stop and is still running",
+  before: "was left running, because it was open before the job",
   window: "was left running, because it shows a window that may be the user's",
   second:
     "was left running, because a second PowerPoint process may be the user's",
@@ -182,13 +183,15 @@ const endPowerPoint = Effect.fn("endPowerPoint")(function* (
       said: "The job recorded no PowerPoint, so none was stopped.",
     };
   }
-  const deck = `It may still hold the job's deck ${workWin}\\deck.pptx, without a window.`;
   if (record.before !== 0) {
     const open =
       record.before === null
         ? "Windows gave no count of the PowerPoints running before the job, so one may have been open"
         : "PowerPoint was open before the job";
-    return { ended: false, said: `${open}, so nothing was stopped. ${deck}` };
+    return {
+      ended: false,
+      said: `${open}, so nothing was stopped. It may still hold the job's deck ${workWin}\\deck.pptx, without a window.`,
+    };
   }
   const processes = yield* Processes;
   const done = yield* processes.run(
@@ -212,20 +215,23 @@ const endPowerPoint = Effect.fn("endPowerPoint")(function* (
       strip(decodeReplace(ended.stdout)) ||
       tail(strip(decodeReplace(ended.stderr)), 300),
   });
-  const [state = "", ...more] = answer.split(" ");
+  const [, state = "", decks, silent] =
+    /^(\w+)(?: deck (.+)| (silent))?$/.exec(answer) ?? [];
   const became = ANSWERS[state];
   const subject =
     record.powerpoint === undefined
-      ? `A hidden PowerPoint may be left: the job started one and got no process ID${record.reason === undefined ? "" : ` (${record.reason})`}.`
+      ? `A PowerPoint may be left: the job can't tell which process is its own${record.reason === undefined ? "" : ` (${record.reason})`}.`
       : `The job's PowerPoint (process ${String(record.powerpoint.pid)}) ${became ?? `may be left, because its stop failed: ${answer}`}.`;
   const said = [
     subject,
-    ...(more.includes("deck") ? [deck] : []),
-    ...(more.includes("silent")
-      ? [
+    ...(decks === undefined
+      ? []
+      : [`A deck that may be the job's was left open in it: ${decks}.`]),
+    ...(silent === undefined
+      ? []
+      : [
           "It gave no answer about its decks, so one of another job would have been closed with it.",
-        ]
-      : []),
+        ]),
   ].join(" ");
   return { ended: state === "ended", said };
 });

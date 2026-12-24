@@ -43,4 +43,5 @@ the screen'`.
 Before writing or debugging your own PowerShell COM script for PowerPoint, opening a deck for the user, checking a repair, testing slide-show links, checking installed fonts, or closing a leftover or user PowerPoint instance, read [references/own-scripts.md](references/own-scripts.md).
 
 The job is done when the results are saved outside the job folder, the job folder is gone, and stderr
-names no PowerPoint that was left.
+names no PowerPoint that was left. When it names one that stayed because of a window, another deck or
+a second process, tell the user, and the job is done too.

@@ -8,42 +8,47 @@
   PowerPoint ends by itself once its last deck is closed and each script that held it has ended
   normally. It stays while a window is open, and after a script that was stopped.
 - **Record your own PowerPoint, and let `scripts/own-powerpoint.ps1` end it.** That script decides
-  whether a PowerPoint may be stopped. Copy it and the deck, as `deck.pptx`, into a new folder in the
-  Windows user's temp folder whose name no other job uses, and put your script beside them:
+  whether a PowerPoint may be stopped and which deck is the job's. Copy it beside your own script, and
+  start from this, which works on a copy of the deck in a new folder with a random name:
 
   ```powershell
-  $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-  . "$dir\own-powerpoint.ps1"
+  param([Parameter(Mandatory = $true)][string]$Source) # the Windows path of the deck
+  . "$PSScriptRoot\own-powerpoint.ps1"
   $before = Measure-PowerPoint
   if ($before -ne 0) { exit 3 } # PowerPoint is open, or $null: Windows gave no count
+  $dir = Join-Path ([IO.Path]::GetTempPath()) "pptcom-$([guid]::NewGuid().ToString('N'))"
+  [void](New-Item -ItemType Directory $dir)
+  $copy = Join-Path $dir 'deck.pptx'
+  Copy-Item -LiteralPath $Source $copy
   $record = New-Record $before
   Save-Record $dir $record
   $app = New-Object -ComObject PowerPoint.Application
   Add-Own $record $app
   Save-Record $dir $record
   try {
-    $deck = $app.Presentations.Open("$dir\deck.pptx", -1, 0, 0)
+    $deck = $app.Presentations.Open($copy, -1, 0, 0)
     # your work
   } finally {
     $deck = $app = $null # and each other variable that holds a PowerPoint object
-    & "$dir\own-powerpoint.ps1" -End $dir
+    & "$PSScriptRoot\own-powerpoint.ps1" -End $dir
   }
   ```
 
   `-End` closes the deck. It prints one line and exits 0 whatever that says: `ended` and `stopped`
-  mean that the job's PowerPoint is gone, and the script's header explains the other words. After a
-  time limit that stopped your script, run `-End` from another PowerShell.
+  mean that the job's PowerPoint is gone, so delete `$dir` then. The script's header explains the
+  other words. After a time limit that stopped your script, run `-End` from another PowerShell.
 - **The process ID comes from the object that `New-Object` gave.** `Add-Own` reads it from that
   object's `HWND`. An object from `GetActiveObject` gives no `HWND`.
 - **End a job's leftover PowerPoint.** A job that was killed can leave PowerPoint running, hidden or in
   a slide show, with the job's temporary deck open. When the job's folder holds a `powerpoint.json`,
   run `own-powerpoint.ps1 -End <folder>`. Otherwise attach with
   `[Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')` and `Close()` the
-  presentation whose `FullName` lies in the job's folder. A window title that names the deck and a
-  start time close to the job's help you find it, but neither proves it, because the user may have
-  opened PowerPoint since. If the process then stays, `Stop-Process -Id` it alone, and only when it
-  passes each check of `Get-Hold` in `own-powerpoint.ps1`. When `powershell.exe` returns nothing for
-  a process count, count once more before you act on it.
+  presentation whose `FullName` is the whole path of the job's deck, and only when its
+  `Windows.Count` is 0. The same folder and file name elsewhere can be the user's. A window title that
+  names the deck and a start time close to the job's help you find it, but neither proves it, because
+  the user may have opened PowerPoint since. If the process then stays, `Stop-Process -Id` it alone,
+  and only when it passes each check of `Get-Hold` in `own-powerpoint.ps1`. When `powershell.exe`
+  returns nothing for a process count, count once more before you act on it.
 - **The user's PowerPoint.** Every job runs in the user's one PowerPoint, so while a job runs, give
   a user who asks to see the deck its PDF. Once the job is done, copy the deck to a folder of its
   own in the Windows user's temp folder and open the copy with `Start-Process`, which keeps the

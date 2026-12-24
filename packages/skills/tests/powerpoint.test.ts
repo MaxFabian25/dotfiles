@@ -230,7 +230,11 @@ test("says when the job's PowerPoint was left, or its stop failed", async () => 
     [{ stdout: "stopped silent" }, "It gave no answer about its decks"],
     [{ stdout: "running" }, "did not stop and is still running."],
     [{ stdout: "window" }, "was left running, because it shows a window"],
-    [{ stdout: "window deck" }, "\\deck.pptx, without a window."],
+    [
+      { stdout: "window deck C:\\Users\\u\\My decks\\deck.pptx" },
+      "the user's. A deck that may be the job's was left open in it: C:\\Users\\u\\My decks\\deck.pptx.",
+    ],
+    [{ stdout: "before" }, "because it was open before the job"],
     [{ stdout: "second" }, "because a second PowerPoint process"],
     [{ stdout: "decks" }, "was left running, because it holds another deck"],
     [{ stdout: "unread" }, "Windows or PowerPoint did not say"],
@@ -319,7 +323,7 @@ test("a PowerPoint whose process ID the job could not read is reported", async (
     ),
   });
   expect(done.err).toContain(
-    "A hidden PowerPoint may be left: the job started one and got no process ID (no window).",
+    "A PowerPoint may be left: the job can't tell which process is its own (no window).",
   );
 });
 
