@@ -98,9 +98,7 @@ export const chromeFlags = (
 
 // A page can jump to a mailto: address by itself, and Chrome then opens a draft in the user's mail program. This rule of
 // the profile blocks the jump.
-const PREFERENCES = JSON.stringify({
-  policy: { url_blocklist: ["mailto:*"] },
-});
+const PREFERENCES = '{"policy":{"url_blocklist":["mailto:*"]}}';
 
 // How to start Chrome without a window in front of the user.
 export const startCommand = (
