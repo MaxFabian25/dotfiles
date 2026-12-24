@@ -267,7 +267,7 @@ describe("a session", () => {
 
   // What a script says of a system on which Google Chrome never ran.
   const nothingRead = () =>
-    `ab_session: remote debugging may still be on in ${defaultProfile(root, {}, process.platform).folder}: it holds no Local State, so nothing was read\n`;
+    `ab_session: remote debugging may still be on in ${defaultProfile(root, {}, process.platform).folder}: no Local State was found, so nothing was read\n`;
 
   unix(
     "a failed attach says agent-browser's error, closes the session and exits 3",

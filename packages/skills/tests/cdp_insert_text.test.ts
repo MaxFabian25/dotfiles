@@ -140,7 +140,7 @@ test("puts the text in the one field and says only that it holds it", async () =
   expect(run).toMatchObject({
     code: 0,
     out: "field: focused\nfield holds the text: True\n",
-    err: "cdp_insert_text: remote debugging is off: it was off already\n",
+    err: `cdp_insert_text: remote debugging is off in ${profile}: it was off already\n`,
   });
   expect(run.out).not.toContain("s3cret");
   const methods = run.received.map((message) => [
@@ -233,7 +233,7 @@ test.skipIf(!LISTS_SOCKETS)(
       "tabs matching the prefix: 0\n",
     ]);
     expect(stdio.text("err")).toBe(
-      "cdp_insert_text: remote debugging is off: read back as off, and the port refuses connections\n",
+      `cdp_insert_text: remote debugging is off in ${folder}: read back as off, and the port refuses connections\n`,
     );
     expect(standIn.savedOn()).toBe(false);
   },
@@ -247,14 +247,16 @@ test("exits 5 when the text is in and the setting could not be read back as off"
   );
   expect(run.code).toBe(5);
   expect(run.out).toEndWith("field holds the text: True\n");
-  expect(run.err).toContain("remote debugging is STILL ON: ");
+  expect(run.err).toContain(`remote debugging is STILL ON in ${profile}: `);
   fs.rmSync(path.join(profile, "Local State"));
   const nothingRead = await insert(
     { targets: [TAB], focus: "focused", keeps: true },
     "x",
   );
   expect(nothingRead.code).toBe(5);
-  expect(nothingRead.err).toContain("remote debugging may still be on: ");
+  expect(nothingRead.err).toContain(
+    `remote debugging may still be on in ${profile}: `,
+  );
 });
 
 test("needs text on standard input", async () => {

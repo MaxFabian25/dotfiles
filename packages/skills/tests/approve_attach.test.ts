@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Exit } from "effect";
+import { TestClock } from "effect/testing";
 import {
   ABSENT,
   allowButtons,
@@ -61,6 +62,37 @@ describe("approve", () => {
       allowButtons(["app"], info(TREE), children(TREE)),
     );
     expect([...found]).toEqual(["allow"]);
+  });
+
+  test("a wide window takes no longer than its depth, and a node that went away hides no other", async () => {
+    // Chrome's window held 265 nodes. Asked one by one, each slow answer on a busy laptop added to the wait.
+    const wide: typeof TREE = {
+      ...TREE,
+      app: ["application", "Google Chrome", ["gone", "bar", "frame"]],
+      bar: ["tool bar", "", Array.from({ length: 20 }, (_, n) => `b${n}`)],
+      ...Object.fromEntries(
+        Array.from(
+          { length: 20 },
+          (_, n) => [`b${n}`, ["push button", "Allow", []]] as const,
+        ),
+      ),
+    };
+    const slow = <A, E>(answer: Effect.Effect<A, E>) =>
+      Effect.delay(answer, "100 millis");
+    const found = await Effect.runPromise(
+      Effect.gen(function* () {
+        const search = yield* Effect.forkChild(
+          allowButtons(
+            ["app"],
+            (node) => slow(info(wide)(node)),
+            (node) => slow(children(wide)(node)),
+          ),
+        );
+        yield* TestClock.adjust("1 second"); // 5 levels of 2 answers each
+        return search.pollUnsafe();
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(found).toEqual(Exit.succeed(new Set(["allow"])));
   });
 
   test("the Allow button is found where AT-SPI names its role button", async () => {

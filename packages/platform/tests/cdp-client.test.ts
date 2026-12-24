@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Effect, Predicate, Result } from "effect";
+import { Effect, Fiber, Predicate, Result } from "effect";
 import { CdpClient } from "../src/index.ts";
 
 describe("CdpClient", () => {
@@ -144,6 +144,42 @@ describe("CdpClient", () => {
         expect(outcome.failure.method).toBe("connect");
         expect(outcome.failure.message).toContain("did not open within 100ms");
       }
+    } finally {
+      silent.stop(true);
+    }
+  });
+
+  test("an interrupt ends the wait for a session to open, and its socket", async () => {
+    const asked = Promise.withResolvers<undefined>();
+    const closed = Promise.withResolvers<undefined>();
+    const silent = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data: () => {
+          asked.resolve(undefined);
+        },
+        close: () => {
+          closed.resolve(undefined);
+        },
+      },
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const cdp = yield* CdpClient;
+          const opening = yield* Effect.forkChild(
+            Effect.scoped(
+              cdp.openSession(
+                `ws://127.0.0.1:${String(silent.port)}/devtools/browser/1`,
+              ),
+            ),
+          );
+          yield* Effect.promise(() => asked.promise);
+          yield* Fiber.interrupt(opening);
+          yield* Effect.promise(() => closed.promise);
+        }).pipe(Effect.provide(CdpClient.layer)),
+      );
     } finally {
       silent.stop(true);
     }

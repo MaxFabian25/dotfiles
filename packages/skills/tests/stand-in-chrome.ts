@@ -25,6 +25,7 @@ export const standInChrome = (
   const route = "/devtools/browser/stand-in";
   const called: Array<string> = [];
   const silent = new Set<string>();
+  const tabs: Array<Record<string, string>> = [];
   let prompts = 0;
   const save = (on: boolean) => {
     fs.writeFileSync(
@@ -36,7 +37,7 @@ export const standInChrome = (
   };
   const left = [...answers];
   const results: Readonly<Record<string, () => unknown>> = {
-    "Target.getTargets": () => ({ targetInfos: [] }),
+    "Target.getTargets": () => ({ targetInfos: tabs }),
     "Target.createTarget": () => ({ targetId: "inspect" }),
     "Target.attachToTarget": () => ({ sessionId: "session" }),
     "Runtime.evaluate": () => ({
@@ -94,6 +95,7 @@ export const standInChrome = (
     port: server.port ?? 0,
     called,
     silent, // the calls that get no answer
+    tabs, // the open tabs, none at first
     // How many connections asked to get in. Chrome shows the user a prompt for each.
     prompts: () => prompts,
     savedOn: () =>

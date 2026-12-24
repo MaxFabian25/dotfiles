@@ -12,7 +12,7 @@ export const DESCRIPTION = `Attach to a throwaway Chrome several times and print
 Run it after an agent-browser or Chrome version change, and after a change to ab_session.mjs, approve_attach.mjs or
 remote_debugging.mjs:
 
-  bun --no-env-file --config=/dev/null attach_selftest.mjs [--cycles N] [--new-tab]
+  bun --no-env-file --config=/dev/null attach_selftest.mjs [--cycles N] [--new-tab] [--wayland]
 
 The unit tests of those scripts run against stand-ins, so they cannot show that a new Chrome or agent-browser
 still behaves as the scripts expect. On 10 November 2026 Chrome ignored an Allow press that landed as its prompt
@@ -24,17 +24,18 @@ times runs \`ab_session.mjs attach --approve\` and \`close\` and reads the setti
 and checks that the first close leaves the setting on and the second switches it off, that two closes at once switch
 it off, and that an attach whose prompt gets a Cancel exits 6. The user's own Chrome and profile are never touched,
 but a Chrome window opens on their desktop for the run. --new-tab starts Chrome on its New Tab page, which
-agent-browser's tab list leaves out. It stops that Chrome and removes the folder, and exits 0 when every step went
-as expected.`;
+agent-browser's tab list leaves out. --wayland starts Chrome as a native Wayland window instead of through X11. It
+stops that Chrome and removes the folder, and exits 0 when every step went as expected.`;
 
 const USAGE = `usage: attach_selftest.mjs [-h] [--cycles CYCLES] [--new-tab]
-                           [--scripts SCRIPTS]
+                           [--wayland] [--scripts SCRIPTS]
 `;
 
 const OPTIONS = `options:
   -h, --help         show this help message and exit
   --cycles CYCLES    attach and close this many times
   --new-tab          start Chrome on its New Tab page instead of about:blank
+  --wayland          start Chrome as a native Wayland window, on WAYLAND_DISPLAY
   --scripts SCRIPTS  folder with ab_session.mjs and approve_attach.mjs
 `;
 
@@ -45,6 +46,7 @@ const PARSER: Parser = {
   options: [
     { flag: "--cycles", convert: integer },
     { flag: "--new-tab" },
+    { flag: "--wayland" },
     { flag: "--scripts", convert: text },
   ],
 };
@@ -168,6 +170,7 @@ export const main = (
     }
     const cycles = pick.number(parsed.values, "--cycles", 5);
     const newTab = pick.flag(parsed.values, "--new-tab");
+    const wayland = pick.flag(parsed.values, "--wayland");
     const scripts = pick.text(parsed.values, "--scripts") ?? HERE;
     const stop = (message: string) =>
       Effect.as(stdio.err(`attach_selftest: ${message}\n`), 1);
@@ -175,6 +178,10 @@ export const main = (
       return yield* stop(
         "Linux only, because the approval goes through AT-SPI",
       );
+    }
+    const compositor = environment["WAYLAND_DISPLAY"] ?? "";
+    if (wayland && compositor === "") {
+      return yield* stop("--wayland needs WAYLAND_DISPLAY, such as wayland-1");
     }
     const realHome = environment["HOME"] ?? os.homedir();
     const browser = findBrowser(realHome, environment);
@@ -215,15 +222,21 @@ export const main = (
         (key) => `--setenv=${key}=${children[key] ?? ""}`,
       ),
       "/usr/bin/env",
-      "-u",
-      "WAYLAND_DISPLAY",
-      `DISPLAY=${environment["DISPLAY"] ?? ":0"}`,
+      // Only one of the two is left, so Chrome can't fall back to the other.
+      ...(wayland
+        ? ["-u", "DISPLAY", `WAYLAND_DISPLAY=${compositor}`]
+        : [
+            "-u",
+            "WAYLAND_DISPLAY",
+            `DISPLAY=${environment["DISPLAY"] ?? ":0"}`,
+          ]),
       "ACCESSIBILITY_ENABLED=1",
       browser,
       "--force-renderer-accessibility",
       "--password-store=basic",
       "--no-first-run",
       "--no-default-browser-check",
+      ...(wayland ? ["--ozone-platform=wayland"] : []),
       ...(newTab ? [] : ["about:blank"]),
     ];
     const session = bunScript(path.join(scripts, `ab_session${EXTENSION}`));

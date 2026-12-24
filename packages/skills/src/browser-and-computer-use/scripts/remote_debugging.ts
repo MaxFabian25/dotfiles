@@ -189,7 +189,11 @@ export const main = (
     ),
   );
 
-const live = Layer.mergeAll(CdpClient.layer, Processes.layer);
+const live = Layer.mergeAll(
+  CdpClient.layer,
+  Processes.layer,
+  Stdio.layerOutlivingReader,
+);
 
 // For chrome-broker.mjs, over the DevTools connection it holds to the Chrome that wrote portFile. Without a call, the
 // connection was never approved. end ends it.
