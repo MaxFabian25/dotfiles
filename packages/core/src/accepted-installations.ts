@@ -84,7 +84,7 @@ import {
   canonicalNoteRules,
   canonicalPackage,
 } from "./canonical-intent.ts";
-import { PackageBuilder } from "./recipe-builder.ts";
+import { PackageBuilder, isCodexBuildAdapted } from "./recipe-builder.ts";
 import type {
   ModelNotOffered,
   RuntimeValidationError,
@@ -1768,6 +1768,49 @@ export class AcceptedInstallations {
     return outcome;
   }
 
+  // Codex's plugin/list refresh reinstalls each plugin of a non-curated marketplace whose source gives
+  // a version other than its folder's name, and deletes its other folders. Sync points only the
+  // personal catalog's source at the adapted build, so any other marketplace would lose it.
+  private readonly refusal = Effect.fnUntraced(function* (
+    this: AcceptedInstallations,
+    artifact: Artifact,
+  ): Effect.fn.Return<Assessment | null> {
+    const { kind, key, entry } = artifact;
+    const pkg = this.setup.packages[entry?.name ?? ""];
+    if (
+      kind !== "plugin" ||
+      key?.host !== "codex" ||
+      isCatalogued(artifact) ||
+      pkg === undefined
+    ) {
+      return null;
+    }
+    const marketplace = key.subject.split("@").slice(1).join("@");
+    return yield* isCodexBuildAdapted(
+      this.setup,
+      this.roots,
+      pkg,
+      key.subject,
+    ).pipe(
+      Effect.match({
+        onFailure: ({ message }) => assessed("incomplete", message),
+        onSuccess: (isAdapted) =>
+          isAdapted
+            ? assessed(
+                "refused",
+                stopText({
+                  problem:
+                    "its install overlay changes the plugin, and Codex would replace that " +
+                    `adapted build with the ${marketplace} marketplace's release whenever a client lists plugins, ` +
+                    'because sync points only the personal marketplace at adapted builds; install it with via = "personal", or drop the overlay',
+                  step: STEPS.newerRelease(),
+                }),
+              )
+            : null,
+      }),
+    );
+  });
+
   // Files and Claude Code's plugin folders have their own verified copy step. Move only folders
   // previously installed at this path, never a link, an unfinished swap or a run folder.
   editedFolders(
@@ -1863,20 +1906,21 @@ export class AcceptedInstallations {
 
   // The plan's rows for everything this device accepted: one per artifact that is not in step, one per
   // configuration this device cannot satisfy, and one when the runtime configuration does not validate.
-  inspect(
+  readonly inspect = Effect.fnUntraced(function* (
+    this: AcceptedInstallations,
     observations: Readonly<Partial<Record<Host, Observation>>>,
     validate: RuntimeValidator,
-  ): Effect.Effect<InspectResult> {
-    const { artifacts, differences } = this.assessAll(observations);
+  ): Effect.fn.Return<InspectResult> {
+    const { artifacts, differences } = yield* this.assessAll(observations);
     const configurations = this.configurations;
     const roots = this.roots;
     if (
       configurations.length === 0 ||
       differences.some((difference) => difference.key === null)
     ) {
-      return Effect.succeed({ artifacts, differences });
+      return { artifacts, differences };
     }
-    return validate(configurations, roots).pipe(
+    return yield* validate(configurations, roots).pipe(
       Effect.as({ artifacts, differences }),
       Effect.catch((error) =>
         Effect.succeed({
@@ -1904,11 +1948,25 @@ export class AcceptedInstallations {
         }),
       ),
     );
+  });
+
+  /** What the plan reports for one artifact, a check that can't be made included. */
+  private assessOrSay(artifact: Artifact): Assessment {
+    try {
+      return this.assess(artifact);
+    } catch (error) {
+      const step = barredStep(error);
+      const text = pythonErrorText(error);
+      return error instanceof ConcurrentEditError
+        ? edited(error.problem, error.step)
+        : assessed("incomplete", step === null ? text : withStep(text, step));
+    }
   }
 
-  private assessAll(
+  private readonly assessAll = Effect.fnUntraced(function* (
+    this: AcceptedInstallations,
     observations: Readonly<Partial<Record<Host, Observation>>>,
-  ): InspectResult {
+  ): Effect.fn.Return<InspectResult> {
     const artifacts = this.artifacts(observations);
     const differences: Array<Difference> = [];
     for (const artifact of artifacts) {
@@ -1942,19 +2000,9 @@ export class AcceptedInstallations {
           continue;
         }
       }
-      let outcome: Assessment;
-      try {
-        outcome = this.assess(artifact);
-      } catch (error) {
-        const step = barredStep(error);
-        const text = pythonErrorText(error);
-        outcome =
-          error instanceof ConcurrentEditError
-            ? edited(error.problem, error.step)
-            : assessed(
-                "incomplete",
-                step === null ? text : withStep(text, step),
-              );
+      let outcome = this.assessOrSay(artifact);
+      if (outcome.kind !== null && outcome.kind !== "incomplete") {
+        outcome = (yield* this.refusal(artifact)) ?? outcome;
       }
       if (outcome.kind !== null) {
         differences.push(
@@ -1982,7 +2030,7 @@ export class AcceptedInstallations {
       }
     }
     return { artifacts, differences };
-  }
+  });
 }
 
 export type RuntimeValidator = (

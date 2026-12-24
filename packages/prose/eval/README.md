@@ -7,7 +7,7 @@ how to judge it.
 
 Run the tools from this directory with `bun`. They need `claude`, `codex` and `uv`: the writers
 draw charts in Python, so their environment is still a Python one, which `run-writers.ts` creates
-with `uv`.
+with `uv`. `mise.toml` in this directory pins `uv`.
 Rendering and measuring pages also need `agent-browser` with Google Chrome, and Office files need
 LibreOffice (`soffice`) and Poppler (`pdftoppm`).
 
