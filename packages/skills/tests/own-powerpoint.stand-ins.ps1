@@ -65,7 +65,7 @@ function Get-Process {
   if ($world.asked -le $world.empty) { return }
   @($self) + $world.processes
 }
-function Get-CimInstance { param($ClassName, $Filter) if ($Filter -eq 'ProcessId=4242') { @{ CommandLine = $world.command } } }
+function Get-CimInstance { param($ClassName, $Filter, $OperationTimeoutSec) if ($Filter -eq 'ProcessId=4242') { @{ CommandLine = $world.command } } }
 function Stop-Process { param($Id, [switch]$Force, $ErrorAction) $world.stopped += $Id; if (-not $world.stuck) { Remove-Stand $Id } }
 function Remove-Stand($id) { $world.processes = @($world.processes | Where-Object Id -NE $id) }
 
@@ -121,6 +121,8 @@ if ($Part -eq 'end') {
   Test-End 'short-folder-name' { [void](Open-Deck 'T:\PPTCOM~1\deck.pptx' 0) }
   Test-End 'own-deck-in-a-window' { [PptCom.Win]::Decks[0].Windows.Count = 1 }
   Test-End 'own-deck-in-a-slide-show' { [PptCom.Win]::Shows.Add([PptCom.Show]@{ Presentation = [PptCom.Win]::Decks[0] }) }
+  Test-End 'users-slide-show' { [PptCom.Win]::Shows.Add([PptCom.Show]@{ Presentation = (Open-Deck 'T:\user\talk.pptx' 0) }) }
+  Test-End 'unknown-and-ended' { $recorded = $null; $world.processes = @() } -limits $givesUp
   Test-End 'deck-windows-unread' { [PptCom.Win]::Decks[0].Windows.Count = $null } -limits $givesUp
   Test-End 'recorded-as-open-before' { $before = 1; $world.processes += $shell }
   Test-End 'no-answer-at-all' { function Close-OwnDeck { } }
@@ -134,6 +136,8 @@ if ($Part -eq 'end') {
   Test-End 'views-unread' { [PptCom.Win]::Views = $null } -limits $givesUp
   Test-End 'window-unread' { $world.processes = @(New-Own | Add-Member -Force -PassThru NoteProperty MainWindowHandle $null) }
   Test-End 'no-process-list' { $world.empty = 99 }
+  # Windows PowerShell goes on after an error by itself, unlike this script.
+  $results['without-a-record'] = [ordered]@{ said = & { $ErrorActionPreference = 'Continue'; try { Stop-Own $Work } catch { 'threw' } } }
   Test-End 'process-list-lost' { $world.processes = @(New-Own | Add-Member -Force -PassThru ScriptMethod WaitForExit { $world.empty = 99; $false }) }
 }
 
@@ -177,11 +181,9 @@ if ($Part -eq 'measure') {
   Test-Measure 'empty-counts-and-allowed' @() -AllowRunning -empty 2
 }
 
-# The script in own-scripts.md, word by word, for a deck of the user's. During its work the user opens a deck whose folder
-# and file have the job's names.
+# The script in own-scripts.md, word by word, for a deck of the user's. In "recipe" the user opens a deck during its work
+# whose folder and file have the job's names. In "recipe-show" its work starts a slide show and then fails.
 if ($Part -eq 'recipe') {
-  $script:world = New-World
-  [PptCom.Win]::Reset()
   $notes = [IO.File]::ReadAllText((Join-Path $Scripts '../references/own-scripts.md'))
   $recipe = [regex]::Match($notes, '(?s)```powershell\r?\n(.*?)```').Groups[1].Value
   Copy-Item (Join-Path $Scripts 'own-powerpoint.ps1') $Work
@@ -192,24 +194,34 @@ if ($Part -eq 'recipe') {
     if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
     $world.processes = @(New-Own); [PptCom.App]::new()
   }
-  $yourWork = {
+  function Hide-Paths($text) { $text.Replace($world.users, 'the user''s').Replace((Join-Path $world.dir 'deck.pptx'), 'own').Replace($world.dir, 'its own') }
+  function Get-Said($call) {
+    $said = [IO.StringWriter]::new(); $out = [Console]::Out; [Console]::SetOut($said)
+    try { & $call } catch { $world.problem = $_.Exception.Message } finally { [Console]::SetOut($out) }
+    @((Hide-Paths $said.ToString().Trim()) -split '\r?\n')
+  }
+  function Test-Recipe($name, $yourWork) {
+    $script:world = New-World
+    $world.users = 'none'; $world.problem = ''
+    [PptCom.Win]::Reset()
+    $said = Get-Said { & (Join-Path $Work 'recipe.ps1') -Source $source }
+    $results[$name] = [ordered]@{
+      said = $said; problem = $world.problem; folder = Split-Path -Leaf $world.dir; stopped = $world.stopped
+      closed = @([PptCom.Win]::Closed | ForEach-Object { Hide-Paths $_ }); left = @([PptCom.Win]::Decks | ForEach-Object { Hide-Paths $_.FullName })
+    }
+    # The same end again, while Windows gives no process list.
+    $world.empty = 99
+    $results[$name].fails = Get-Said { & (Join-Path $Work 'own-powerpoint.ps1') -End $world.dir }
+    Remove-Item -Recurse -LiteralPath $world.dir
+  }
+  Test-Recipe 'recipe' {
     $world.dir = $dir
     [PptCom.Win]::Window = 77; $world.users = "T:\user\$(Split-Path -Leaf $dir)\deck.pptx"; [void](Open-Deck $world.users)
   }
-  function Get-Said($call) {
-    $said = [IO.StringWriter]::new(); $out = [Console]::Out; [Console]::SetOut($said)
-    try { & $call } finally { [Console]::SetOut($out) }
-    $said.ToString().Trim().Replace($world.users, 'the user''s').Replace((Join-Path $world.dir 'deck.pptx'), 'own')
+  Test-Recipe 'recipe-show' {
+    $world.dir = $dir
+    [PptCom.Win]::Shows.Add([PptCom.Show]@{ Presentation = $deck }); throw 'the link test failed'
   }
-  $said = Get-Said { & (Join-Path $Work 'recipe.ps1') -Source $source }
-  $results.recipe = [ordered]@{
-    said = $said; folder = Split-Path -Leaf $world.dir; stopped = $world.stopped
-    closed = @([PptCom.Win]::Closed | ForEach-Object { $_.Replace((Join-Path $world.dir 'deck.pptx'), 'own') }); left = @([PptCom.Win]::Decks | ForEach-Object { $_.FullName.Replace($world.users, 'the user''s') })
-  }
-  # The same end again, while Windows gives no process list.
-  $world.empty = 99
-  $results.recipe.fails = Get-Said { & (Join-Path $Work 'own-powerpoint.ps1') -End $world.dir }
-  Remove-Item -Recurse -LiteralPath $world.dir
 }
 
 $results | ConvertTo-Json -Depth 5 -Compress

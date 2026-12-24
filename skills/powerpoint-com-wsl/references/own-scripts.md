@@ -18,6 +18,7 @@
   if ($before -ne 0) { exit 3 } # PowerPoint is open, or $null: Windows gave no count
   $dir = Join-Path ([IO.Path]::GetTempPath()) "pptcom-$([guid]::NewGuid().ToString('N'))"
   [void](New-Item -ItemType Directory $dir)
+  [Console]::Out.WriteLine("job folder $dir")
   $copy = Join-Path $dir 'deck.pptx'
   Copy-Item -LiteralPath $Source $copy
   $record = New-Record $before
@@ -29,14 +30,16 @@
     $deck = $app.Presentations.Open($copy, -1, 0, 0)
     # your work
   } finally {
+    if ($deck) { try { $deck.Close() } catch { } } # -End closes it when this can't
     $deck = $app = $null # and each other variable that holds a PowerPoint object
     & "$PSScriptRoot\own-powerpoint.ps1" -End $dir
   }
   ```
 
-  `-End` closes the deck. It prints one line and exits 0 whatever that says: `ended` and `stopped`
-  mean that the job's PowerPoint is gone, so delete `$dir` then. The script's header explains the
-  other words. After a time limit that stopped your script, run `-End` from another PowerShell.
+  `-End` closes the deck if it is still open. It prints one line and exits 0 whatever that says:
+  `ended` and `stopped` mean that the job's PowerPoint is gone, so delete `$dir` then. The script's
+  header explains the other words. After a time limit that stopped your script, run `-End` from
+  another PowerShell, with the job folder that the script printed.
 - **The process ID comes from the object that `New-Object` gave.** `Add-Own` reads it from that
   object's `HWND`. An object from `GetActiveObject` gives no `HWND`.
 - **End a job's leftover PowerPoint.** A job that was killed can leave PowerPoint running, hidden or in

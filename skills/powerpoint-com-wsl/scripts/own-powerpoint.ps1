@@ -55,7 +55,7 @@ function Add-Own($record, $app) {
     $id = [uint32]0; [void][PptCom.Win]::GetWindowThreadProcessId([IntPtr]$app.HWND, [ref]$id)
     $process = Get-Process -Id ([int]$id) -ErrorAction Stop
     if ($process.ProcessName -ne 'POWERPNT') { throw "its window belongs to $($process.ProcessName)" }
-    if ((Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)").CommandLine -notlike '* /AUTOMATION *') { throw 'nothing shows that a script started it' }
+    if ((Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)" -OperationTimeoutSec 10).CommandLine -notlike '* /AUTOMATION *') { throw 'nothing shows that a script started it' }
     $record.powerpoint = @{ pid = $process.Id; started = (Get-StartTicks $process) }
   } catch { $record.reason = $_.Exception.Message }
 }
@@ -67,8 +67,9 @@ function Find-Recorded($recorded, [string]$name) {
 
 # Closes the job's deck. Gives how many other decks are left, with those in Protected View, which PowerPoint keeps apart,
 # and the paths of the decks left that may be the job's. A deck is the job's when its whole path is, and when it has no
-# window and no slide show, because the job opens its own without. One that only ends like the job's path, or in a short
-# folder name such as PPTCOM~1, stays open, because it may be the user's, or the job's under another spelling.
+# window, because the job opens its own without. A slide show of it is the job's too. One that only ends like the job's
+# path, or in a short folder name such as PPTCOM~1, stays open, because it may be the user's, or the job's under another
+# spelling.
 # It asks again while PowerPoint refuses. A call to a PowerPoint that is busy or hangs doesn't return, so the call runs
 # beside this script, and no answer in time counts as silent.
 function Close-OwnDeck([string]$dir) {
@@ -78,19 +79,17 @@ function Close-OwnDeck([string]$dir) {
       function Test-Own($deck) {
         $name = $deck.FullName; $windows = $deck.Windows.Count
         if ($null -eq $name -or $null -eq $windows) { throw 'PowerPoint did not say which deck this is' }
-        $name -eq $path -and $windows -eq 0 -and $shown -notcontains $name
+        $name -eq $path -and $windows -eq 0
       }
       while ($true) {
         try {
           $app = [PptCom.Win]::Attach()
-          $shows = $app.SlideShowWindows.Count
-          $shown = @($app.SlideShowWindows | ForEach-Object { $_.Presentation.FullName })
           foreach ($deck in @($app.Presentations)) { if (Test-Own $deck) { $deck.Close() } }
           $deck = $null
           $count = $app.Presentations.Count
           $rest = @($app.Presentations | ForEach-Object { @{ name = $_.FullName; own = (Test-Own $_) } })
           $views = $app.ProtectedViewWindows.Count
-          if ($null -in $shows, $count, $views -or $shown.Count -ne $shows -or $shown -contains $null -or $rest.Count -ne $count) { throw 'PowerPoint gave no list of its decks' }
+          if ($null -in $count, $views -or $rest.Count -ne $count) { throw 'PowerPoint gave no list of its decks' }
           return @{ others = @($rest | Where-Object { -not $_.own }).Count + $views; left = @($rest | ForEach-Object { $_.name } | Where-Object { $_ -match $alike }) }
         } catch {
           $cause = $_.Exception.GetBaseException()
@@ -124,7 +123,7 @@ function Get-Hold($record, $decks) {
 }
 
 function Stop-Own([string]$dir) {
-  $record = Get-Content -Raw -LiteralPath (Join-Path $dir 'powerpoint.json') | ConvertFrom-Json
+  $record = Get-Content -Raw -LiteralPath (Join-Path $dir 'powerpoint.json') -ErrorAction Stop | ConvertFrom-Json
   $shell = Find-Recorded $record.shell 'powershell'
   if ($shell) {
     # Without its deck the job's script fails and ends normally. A PowerShell that is stopped keeps PowerPoint alive.
@@ -134,6 +133,7 @@ function Stop-Own([string]$dir) {
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
   $process = if ($record.before -eq 0 -and $record.powerpoint) { Find-Recorded $record.powerpoint 'POWERPNT' }
   if ($process -and $process.WaitForExit($Grace)) { return 'ended' }
+  if ((Measure-PowerPoint) -eq 0) { return 'ended' }
   $decks = if ($process -or $record.before -ne 0 -or -not $record.powerpoint) { Close-OwnDeck $dir }
   $state = Get-Hold $record $decks
   if ($state -eq 'free') {

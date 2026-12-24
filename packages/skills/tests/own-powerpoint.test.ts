@@ -114,7 +114,7 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
     expect(cases["second-process"]).toEqual(end("second", []));
   });
 
-  test("a deck is the job's only by its whole path, and only without a window or a slide show", () => {
+  test("a deck is the job's only by its whole path, and only without a window", () => {
     expect(cases["same-names"]).toEqual(
       end("window deck T:\\user\\pptcom-1\\deck.pptx", []),
     );
@@ -127,9 +127,11 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
     expect(cases["own-deck-in-a-window"]).toEqual(
       end("decks deck own", [], []),
     );
-    expect(cases["own-deck-in-a-slide-show"]).toEqual(
-      end("decks deck own", [], []),
-    );
+  });
+
+  test("the job's own slide show ends with its deck, and the user's stays", () => {
+    expect(cases["own-deck-in-a-slide-show"]).toEqual(end("stopped", [4242]));
+    expect(cases["users-slide-show"]).toEqual(end("decks", []));
   });
 
   test("one that was open before the job stays, whatever else the record says", () => {
@@ -139,11 +141,19 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
   test("the script in own-scripts.md closes its own deck and leaves the user's of the same names", async () => {
     const { cases: found } = await run("recipe");
     expect(found["recipe"]).toMatchObject({
-      said: "window deck the user's",
+      said: ["job folder its own", "window deck the user's"],
+      problem: "",
       fails: "unread deck own",
       stopped: [],
       closed: ["own"],
       left: ["the user's"],
+    });
+    expect(found["recipe-show"]).toMatchObject({
+      said: ["job folder its own", "stopped"],
+      problem: "the link test failed",
+      stopped: [4242],
+      closed: ["own"],
+      left: [],
     });
     expect(found["recipe"]?.["folder"]).toMatch(/^pptcom-[0-9a-f]{32}$/);
   }, 120_000);
@@ -168,6 +178,8 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
     expect(cases["no-process-list"]).toMatchObject({ stopped: [], closed: [] });
     expect(cases["process-list-lost"]).toEqual(end("unread", []));
     expect(cases["unknown"]).toEqual(end("unknown", []));
+    expect(cases["without-a-record"]).toEqual({ said: "threw" });
+    expect(cases["unknown-and-ended"]).toEqual(end("ended", [], []));
   });
 
   test("a job that finds no PowerPoint records the one it starts, and never quits it", () => {
