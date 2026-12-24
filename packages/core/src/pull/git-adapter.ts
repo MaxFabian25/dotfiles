@@ -1,11 +1,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { runTree } from "@dotfiles/platform";
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import { GIT_BASE_ARGS, nativeCliEnvironment } from "../host-state.ts";
 import { osErrorText, utf8 } from "../portable.ts";
 import { isFile } from "../sync-files.ts";
-import { PullError, decodeTrimmedText, quoteCommandArg } from "./ending.ts";
+import { STEPS, saidText, stopText } from "../stop-steps.ts";
+import { PullError, decodeTrimmedText } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
 
 const GIT_TIMEOUT_SECONDS = 180;
@@ -25,15 +26,29 @@ export interface GitOptions {
   readonly timeoutSeconds?: number | undefined;
 }
 
-/** git -C root args, as the engine runs it, with its stdout as text. A failure names the checkout and git's words. */
+const stop = (problem: string, step: string) =>
+  new PullError({ message: stopText({ problem, step }) });
+
+/** git -C root args, as the engine runs it, with its stdout as text. A failure names the checkout, git's reason and
+ * what to do. */
 export const git = Effect.fn("git")(function* (
   root: string,
   args: ReadonlyArray<string>,
   options: GitOptions,
 ) {
-  const name = path.basename(root);
   const verb = args[0] ?? "";
   const limit = options.timeoutSeconds ?? GIT_TIMEOUT_SECONDS;
+  const remote = verb === "fetch" || verb === "ls-remote";
+  const failed = (how: string, said?: string) => {
+    const problem = remote
+      ? `${root}: could not read the newest release from origin: git ${verb} ${how}`
+      : `${root}: git ${verb} ${how}`;
+    if (said === undefined) {
+      return stop(problem, STEPS.pullAgain());
+    }
+    const step = remote ? STEPS.reachOrigin(root) : STEPS.fixSaid("Git");
+    return new PullError({ message: saidText({ problem, said, step }) });
+  };
   const result = yield* runTree({
     cmd: [...(options.git ?? GIT_BASE_ARGS), "-C", root, ...args],
     env: nativeCliEnvironment(options.env),
@@ -41,19 +56,15 @@ export const git = Effect.fn("git")(function* (
   }).pipe(
     Effect.catchTags({
       TreeTimeoutError: () =>
-        new PullError({
-          message: `${name}: git ${verb} did not finish within ${String(limit)} seconds`,
-        }),
-      TreeSpawnError: (error) =>
-        new PullError({
-          message: `${name}: git ${verb} failed: ${error.message}`,
-        }),
+        failed(
+          `did not finish within ${String(limit)} seconds`,
+          remote ? "Git had said nothing when its time was up" : undefined,
+        ),
+      TreeSpawnError: (error) => failed("did not start", error.message),
     }),
   );
   if (result.exitCode !== 0) {
-    return yield* new PullError({
-      message: `${name}: git ${verb} failed: ${decodeTrimmedText(result.stderr)}`,
-    });
+    return yield* failed("failed", decodeTrimmedText(result.stderr));
   }
   return yield* Effect.try({
     try: () => {
@@ -63,16 +74,55 @@ export const git = Effect.fn("git")(function* (
         : output.replaceAll("\r\n", "\n").replaceAll("\r", "\n").trim();
     },
     catch: () =>
-      new PullError({
-        message: `${name}: git ${verb} output is not valid UTF-8`,
-      }),
+      stop(`${root}: git ${verb} output is not valid UTF-8`, STEPS.fixNamed()),
   });
 });
 
-const missingTested = (tree: string, detail = "") =>
-  new PullError({
-    message: `${tree}: origin has no tested branch, which marks the release to install; run \`git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main; pull left all checkouts untouched${detail}`,
-  });
+const missingTested = (tree: string) =>
+  stop(
+    `${tree}: origin has no tested branch, which marks the release to install; pull left all checkouts untouched`,
+    STEPS.markTested(),
+  );
+
+/** Stop on a checkout with uncommitted or untracked work, naming up to five of its files. */
+const requireClean = Effect.fnUntraced(function* (
+  tree: string,
+  consequence: string,
+  options: GitOptions,
+) {
+  const status = yield* git(
+    tree,
+    ["status", "--porcelain", "--untracked-files=normal"],
+    options,
+  );
+  if (status === "") return;
+  const lines = status.split("\n").map((line) => line.trim());
+  const files = lines.map((line) => line.replace(/^\S+\s+/u, ""));
+  const more = files.length > 5 ? ` and ${String(files.length - 5)} more` : "";
+  const untracked = lines.filter((line) => line.startsWith("??")).length;
+  return yield* stop(
+    `${tree}: local changes in ${files.slice(0, 5).join(", ")}${more}; ${consequence}`,
+    STEPS.clearCheckout(
+      untracked === 0
+        ? "tracked"
+        : untracked === lines.length
+          ? "untracked"
+          : "both",
+    ),
+  );
+});
+
+const localCommits = Effect.fnUntraced(function* (tree: string) {
+  // One word, so that last-stop.ts takes it for a time and not for another stop.
+  const now = DateTime.formatIso(yield* DateTime.now).replace(
+    /[-:]|\..*$/gu,
+    "",
+  );
+  return yield* stop(
+    `${tree}: selected release would discard local commits, which main lacks; no checkout was advanced`,
+    STEPS.keepCommits(`local-work-${now}`),
+  );
+});
 
 /** Fetch origin, a second time when the first try fails. Fetches in two worktrees of one repository that both find
  * origin/main moved collide on that ref, and the loser exits 1 with "cannot lock ref"; the ref then stands where the
@@ -98,7 +148,7 @@ export const fetchOrigin = (root: string, options: GitOptions) => {
     ),
     Effect.mapError((error) =>
       error.message.includes("couldn't find remote ref refs/heads/tested")
-        ? missingTested(root, `. ${error.message}`)
+        ? missingTested(root)
         : error,
     ),
   );
@@ -112,8 +162,7 @@ function checkouts(
 }
 
 /** Whether descendant holds ancestor. Any exit but 0 says it does not; a run that ran out of time or did not start says
- * nothing of the commits, so it stops with its own words, as subprocess.run's TimeoutExpired and OSError do in
- * pull.py. */
+ * nothing of the commits, so it stops with its own words. */
 const isAncestor = Effect.fn("isAncestor")(function* (
   tree: string,
   ancestor: string,
@@ -137,13 +186,15 @@ const isAncestor = Effect.fn("isAncestor")(function* (
   }).pipe(
     Effect.catchTags({
       TreeTimeoutError: () =>
-        new PullError({
-          message: `Command '[${command.map(quoteCommandArg).join(", ")}]' timed out after ${String(limit)} seconds`,
-        }),
+        stop(
+          `${tree}: git merge-base did not finish within ${String(limit)} seconds`,
+          STEPS.pullAgain(),
+        ),
       TreeSpawnError: (error) =>
-        new PullError({
-          message: `${path.basename(tree)}: git merge-base failed: ${error.message}`,
-        }),
+        stop(
+          `${tree}: git merge-base did not start: ${error.message}`,
+          STEPS.fixNamed(),
+        ),
     }),
   );
   return ancestry.exitCode === 0;
@@ -163,9 +214,10 @@ const testedCommit = Effect.fnUntraced(function* (
   }
   const tested = ref.slice(TESTED.length + 1);
   if (!(yield* isAncestor(tree, tested, MAIN, options))) {
-    return yield* new PullError({
-      message: `${tree}: origin/tested is not a commit on origin/main; no checkout was advanced`,
-    });
+    return yield* stop(
+      `${tree}: origin/tested is not a commit on origin/main; no checkout was advanced`,
+      STEPS.moveTested(tested),
+    );
   }
   return tested;
 });
@@ -176,9 +228,10 @@ const requireMain = Effect.fnUntraced(function* (
 ) {
   const branch = yield* git(tree, ["branch", "--show-current"], options);
   if (branch !== "main") {
-    return yield* new PullError({
-      message: `${tree}: is on ${branch === "" ? "no branch" : branch}, and a pull installs main; run \`git switch main\` there before retrying`,
-    });
+    return yield* stop(
+      `${tree}: is on ${branch === "" ? "no branch" : branch}, and a pull installs main`,
+      STEPS.switchToMain(),
+    );
   }
 });
 
@@ -202,9 +255,10 @@ const confirmTested = Effect.fnUntraced(function* (
     options,
   );
   if (live !== `${commit}\t${ref}`) {
-    return yield* new PullError({
-      message: `${tree}: origin/tested changed or is missing. Run pull with --update to get both releases together.`,
-    });
+    return yield* stop(
+      `${tree}: origin/tested changed or is missing, and both releases go in together`,
+      STEPS.update(),
+    );
   }
 });
 
@@ -255,9 +309,10 @@ const occupiedPaths = (tree: string, names: string) =>
   Effect.try({
     try: () => names.split("\0").flatMap((name) => occupiedPath(tree, name)),
     catch: (cause) =>
-      new PullError({
-        message: `${tree}: could not check release paths: ${osErrorText(cause)}`,
-      }),
+      stop(
+        `${tree}: could not check release paths: ${osErrorText(cause)}`,
+        STEPS.fixNamed(),
+      ),
   });
 
 const checkNewPaths = Effect.fnUntraced(function* (
@@ -296,9 +351,10 @@ const checkNewPaths = Effect.fnUntraced(function* (
       containsLocal.has(file.last) ||
       file.ids.some((id) => untracked.has(id))
     ) {
-      return yield* new PullError({
-        message: `${tree}: the release would overwrite local work at ${file.name}; move it aside and retry. No checkout was advanced`,
-      });
+      return yield* stop(
+        `${tree}: the release would overwrite local work at ${file.name}; no checkout was advanced`,
+        STEPS.moveAside(path.join(tree, file.name)),
+      );
     }
   }
 });
@@ -336,17 +392,7 @@ export const update = Effect.fn("update")(function* (
   const roots = checkouts(root, privateRoot);
   const heads = new Map<string, string>();
   for (const tree of roots) {
-    if (
-      (yield* git(
-        tree,
-        ["status", "--porcelain", "--untracked-files=normal"],
-        options,
-      )) !== ""
-    ) {
-      return yield* new PullError({
-        message: `${tree}: local changes; pull left all checkouts untouched`,
-      });
-    }
+    yield* requireClean(tree, "pull left all checkouts untouched", options);
     heads.set(tree, yield* mainHead(tree, options));
   }
   const newest = yield* releases(
@@ -375,9 +421,7 @@ export const update = Effect.fn("update")(function* (
       !(yield* isAncestor(tree, head, release, options)) &&
       !(yield* isAheadOnMain(tree, head, release, options))
     ) {
-      return yield* new PullError({
-        message: `${tree}: selected release would discard local commits; no checkout was advanced`,
-      });
+      return yield* localCommits(tree);
     }
     if (waiting !== null) continue;
     const held = Number(
@@ -395,27 +439,22 @@ export const update = Effect.fn("update")(function* (
   ) {
     const initial = heads.get(tree) ?? "";
     const head = yield* mainHead(tree, options);
-    const dirty = yield* git(
+    yield* requireClean(
       tree,
-      ["status", "--porcelain", "--untracked-files=normal"],
+      "they appeared during pull, and no device files changed",
       options,
     );
-    if (dirty !== "") {
-      return yield* new PullError({
-        message: `${tree}: changed during pull; no device files changed`,
-      });
-    }
-    if (
-      head !== initial &&
-      !(
-        (yield* isAncestor(tree, initial, head, options)) &&
-        ((yield* isAncestor(tree, head, release, options)) ||
-          (yield* isAheadOnMain(tree, head, release, options)))
-      )
-    ) {
-      return yield* new PullError({
-        message: `${tree}: changed during pull; no device files changed`,
-      });
+    if (head !== initial) {
+      const onMain =
+        (yield* isAncestor(tree, head, release, options)) ||
+        (yield* isAheadOnMain(tree, head, release, options));
+      if (!onMain) return yield* localCommits(tree);
+      if (!(yield* isAncestor(tree, initial, head, options))) {
+        return yield* stop(
+          `${tree}: its HEAD moved from ${initial.slice(0, 7)} to ${head.slice(0, 7)} during pull; no device files changed`,
+          STEPS.pullAgain(),
+        );
+      }
     }
     heads.set(tree, head);
     return head;
@@ -445,17 +484,11 @@ export const clean = Effect.fn("clean")(function* (
   options: GitOptions,
 ) {
   for (const tree of checkouts(root, privateRoot)) {
-    if (
-      (yield* git(
-        tree,
-        ["status", "--porcelain", "--untracked-files=normal"],
-        options,
-      )) !== ""
-    ) {
-      return yield* new PullError({
-        message: `${tree}: local changes; a release pull requires clean checkouts`,
-      });
-    }
+    yield* requireClean(
+      tree,
+      "a release pull requires clean checkouts",
+      options,
+    );
   }
 });
 
@@ -564,9 +597,10 @@ export const releaseCommits = Effect.fnUntraced(function* (
     const head = yield* mainHead(tree, gitOptions);
     if (head === commit) return;
     if (yield* isAheadOnMain(tree, head, commit, gitOptions)) return;
-    return yield* new PullError({
-      message: `${tree}: HEAD must match origin/tested to install. Run pull with --update after the full run on main passes.`,
-    });
+    return yield* stop(
+      `${tree}: HEAD must match origin/tested to install, and HEAD is ${head.slice(0, 7)} while origin/tested is ${commit.slice(0, 7)}`,
+      STEPS.update(),
+    );
   });
   yield* requireHead(options.root, release.public);
   if (options.privateRoot !== null)

@@ -17,6 +17,7 @@ import {
   Install,
   PackageBuilder,
   Pin,
+  STEPS,
   applySync,
   bytesDigest,
   computeIntent,
@@ -24,6 +25,7 @@ import {
   planExitCode,
   projectClaude,
   setupForPlatform,
+  stopText,
   versionFolder,
 } from "../src/index.ts";
 import type {
@@ -391,7 +393,7 @@ test("a dropped tool pin that this machine changed stops the sync and stays", as
   write(file, edited);
   release(MISE_BEFORE.slice(0, 1));
   expect(await check(f)).toEqual([
-    "local-edit configuration:mise-tools: Unverified existing content preserved: configuration:mise-tools; an independently pinned baseline is required",
+    `local-edit configuration:mise-tools: Unverified existing content preserved: configuration:mise-tools at ${file}, which holds something that neither a receipt nor the release accounts for · ${STEPS.setBack(file, [["tools.stripe", '"1.57.0"']])}`,
   ]);
   expect(apply).toThrow(/Unverified existing content/);
   expect(read(file)).toBe(edited);
@@ -625,7 +627,7 @@ describe("a sync", () => {
     const f = fixture();
     write(path.join(f.bin, "fail"), "plugin add");
     expect(await stopped(f)).toContain(
-      "codex plugin add kit@personal failed: the stand-in was told to fail",
+      `codex plugin add kit@personal failed: the stand-in was told to fail · ${STEPS.fixSaid("Codex")}`,
     );
     expect(stagedImages(f)).toEqual([]);
   });
@@ -706,7 +708,9 @@ describe("a sync", () => {
       await stopped(f, current, () => {
         write(edited, "Written by hand during the sync.\n");
       }),
-    ).toBe(`Changed after preparation: ${LOOSE}`);
+    ).toBe(
+      `Changed after preparation: ${LOOSE} at ${f.loose} · ${STEPS.pullAgain()}`,
+    );
     expect(codexCalls(f).slice(calls)).toEqual([]);
     expect(read(edited)).toBe("Written by hand during the sync.\n");
   });
@@ -733,7 +737,7 @@ describe("a sync", () => {
       );
       try {
         expect(await stopped(f)).toBe(
-          `Path binding changed after preparation: ${LOOSE}`,
+          `Path binding changed after preparation: ${LOOSE} at ${f.loose} · ${STEPS.pullAgain()}`,
         );
       } finally {
         spy.mockRestore();
@@ -763,7 +767,7 @@ describe("a sync", () => {
     });
     try {
       expect(await stopped(f)).toBe(
-        `Effective output failed verification: ${LOOSE}`,
+        `Effective output failed verification: ${LOOSE} at ${f.loose} · ${STEPS.moveAside(receiptFile(f, LOOSE), f.loose)}`,
       );
     } finally {
       spy.mockRestore();
@@ -1101,7 +1105,9 @@ describe("a stage", () => {
   test("file that does not begin as the release's file stops its release and stays (test_a_stage_file_that_does_not_begin_as_the_release_s_file_stops_its_release_and_stays)", async () => {
     const f = fixture();
     const stage = await copyStoppedInsideAFile(f, "A second edit");
-    expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
+    expect(await stopped(f)).toBe(
+      `Prepared stage was edited: ${stage} · ${STEPS.moveAside(stage)}`,
+    );
     expect(read(path.join(stage, "SKILL.md"))).toBe("A second edit");
   });
 
@@ -1109,7 +1115,9 @@ describe("a stage", () => {
     const f = fixture();
     const stage = await copyStoppedInsideAFile(f, "");
     write(path.join(stage, "mine.txt"), "mine");
-    expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
+    expect(await stopped(f)).toBe(
+      `Prepared stage was edited: ${stage} · ${STEPS.moveAside(stage)}`,
+    );
     expect(read(path.join(stage, "mine.txt"))).toBe("mine");
   });
 
@@ -1118,7 +1126,9 @@ describe("a stage", () => {
     const stage = await copyStoppedInsideAFile(f, "");
     fs.rmSync(path.join(stage, "SKILL.md"));
     fs.mkdirSync(path.join(stage, "SKILL.md"));
-    expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
+    expect(await stopped(f)).toBe(
+      `Prepared stage was edited: ${stage} · ${STEPS.moveAside(stage)}`,
+    );
     expect(fs.statSync(path.join(stage, "SKILL.md")).isDirectory()).toBe(true);
   });
 
@@ -1145,9 +1155,9 @@ describe("a stage", () => {
     } finally {
       spy.mockRestore();
     }
-    const [work] = workFolders(f);
+    const stage = path.join(workFolders(f)[0] ?? "", "staged");
     expect(message).toBe(
-      `Prepared stage failed verification: ${path.join(work ?? "", "staged")}`,
+      `Prepared stage failed verification: ${stage} · ${STEPS.moveAside(stage)}`,
     );
     expect(skillText(f)).toBe("A loose skill.\n");
   });
@@ -1169,6 +1179,9 @@ function refusalText(error: Error | undefined): string {
   const to = error !== undefined && "dest" in error ? String(error.dest) : "";
   return deniedText(from, to);
 }
+
+const refusalStop = (error: Error | undefined): string =>
+  stopText({ problem: refusalText(error), step: STEPS.fixNamed() });
 
 function moveRefused(tree: string, refusal: string): string {
   return (
@@ -1283,7 +1296,7 @@ describe("a move Windows refuses", () => {
       const refused = refusing(f, refusedMove(loose), edit);
       try {
         // The stage changed, so the replacement cannot wait: the sync stops on the refusal itself.
-        expect(await stopped(f)).toBe(refusalText(refused.refusals.at(-1)));
+        expect(await stopped(f)).toBe(refusalStop(refused.refusals.at(-1)));
       } finally {
         refused.restore();
       }
@@ -1293,7 +1306,9 @@ describe("a move Windows refuses", () => {
       expect(read(path.join(stage, "SKILL.md"))).toBe(
         "edited during the last attempt\n",
       );
-      expect(await stopped(f)).toBe(`Prepared stage was edited: ${stage}`);
+      expect(await stopped(f)).toBe(
+        `Prepared stage was edited: ${stage} · ${STEPS.moveAside(stage)}`,
+      );
       expect(read(path.join(stage, "SKILL.md"))).toBe(
         "edited during the last attempt\n",
       );
@@ -1317,7 +1332,7 @@ describe("a move Windows refuses", () => {
     expect(f.warnings).toEqual([
       `Old tree left aside: ${displaced}, from ${loose}: ${putBack}`,
     ]);
-    expect(message).toBe(refusalText(refused.refusals[0]));
+    expect(message).toBe(refusalStop(refused.refusals[0]));
     expect(fs.existsSync(loose)).toBe(false);
     expect(fs.existsSync(npmrc)).toBe(false);
   });
@@ -1435,7 +1450,7 @@ describe("a move Windows refuses", () => {
       } finally {
         refused.restore();
       }
-      expect(message).toBe(refusalText(refused.refusals.at(-1)));
+      expect(message).toBe(refusalStop(refused.refusals.at(-1)));
       expect(refused.refusals.length).toBe(ATTEMPTS);
       expect(fs.existsSync(npmrc)).toBe(false);
       expect(skillText(f)).toBe("A loose skill.\n");
@@ -1455,7 +1470,7 @@ describe("a move Windows refuses", () => {
     } finally {
       refused.restore();
     }
-    expect(message).toBe(refusalText(refused.refusals.at(-1)));
+    expect(message).toBe(refusalStop(refused.refusals.at(-1)));
     expect(fs.existsSync(npmrc)).toBe(false);
   });
 
@@ -1493,7 +1508,7 @@ describe("a move Windows refuses", () => {
         refused.restore();
       }
       const last = refused.refusals.at(-1);
-      expect(message).toBe(refusalText(last));
+      expect(message).toBe(refusalStop(last));
       expect(fs.existsSync(npmrc)).toBe(false);
       expect(skillText(f)).toBe("A loose skill.\n");
     }
@@ -1728,7 +1743,7 @@ describe("the personal catalog", () => {
     );
     const current = await plan(f);
     expect(current.blocked.map((d) => d.detail)).toEqual([
-      `plugin:codex:kit@personal: The adapted build the personal catalog names was edited: ${catalogSource(f)}`,
+      `plugin:codex:kit@personal: The adapted build the personal catalog names was edited: ${catalogSource(f)} · ${STEPS.moveAside(catalogSource(f))}`,
     ]);
     expect(read(edited)).toBe("edited in the catalog source\n");
   });
@@ -1883,7 +1898,7 @@ describe("a plugin", () => {
     const current = await plan(f);
     expect(planExitCode(current)).toBe(2);
     expect(current.blocked.map((d) => d.detail)).toEqual([
-      "plugin:codex:kit@personal: Installed bytes differ from the accepted image",
+      `plugin:codex:kit@personal: Installed bytes differ from the accepted image: ${installed(f)} · ${STEPS.backedUp()}`,
     ]);
     const outcome = await Effect.runPromise(
       Effect.result(applySync(f.setup, f.device, current)).pipe(
@@ -2343,6 +2358,19 @@ function claudeKit(
   return { apply, loaded, record, moved };
 }
 
+/** Do what the stop of a sync says: move the one entry that it names. */
+function moveNamedAside(f: Fixture, apply: () => void): void {
+  let said = "";
+  try {
+    apply();
+  } catch (error) {
+    said = String(error);
+  }
+  const [, entry = ""] =
+    / · .*?\bmove (.+) into a backup folder/u.exec(said) ?? [];
+  realRename(entry, path.join(f.dir, "aside"));
+}
+
 describe("a Claude Code plugin", () => {
   test("gets a folder of its own, which its install record then names, written as Claude Code writes it", () => {
     const f = fixture({ plugin: false });
@@ -2448,7 +2476,7 @@ describe("a Claude Code plugin", () => {
 
   test("is refused when its record holds two user entries", () => {
     const f = fixture({ plugin: false });
-    const { apply, record } = claudeKit(f);
+    const { apply, loaded, record } = claudeKit(f);
     const entry = field(
       JSON.parse(read(record)),
       "plugins",
@@ -2460,8 +2488,24 @@ describe("a Claude Code plugin", () => {
       plugins: { "kit@personal-collections": [entry, entry] },
     });
     fs.writeFileSync(record, before);
-    expect(apply).toThrow("install record does not name");
+    const step = STEPS.repairRecord(record, "kit@personal-collections", loaded);
+    expect(apply).toThrow(`install record does not name`);
+    expect(apply).toThrow(` · ${step}`);
     expect(read(record)).toBe(before);
+    // The step, followed: one user entry, with the folder that it names.
+    write(
+      record,
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          "kit@personal-collections": [
+            { ...asRecord(entry), scope: "user", installPath: loaded },
+          ],
+        },
+      }),
+    );
+    apply();
+    expect(path.basename(installPath(record))).toStartWith("1.0.0-notes.");
   });
 
   // The one copy a sync made of a plugin folder, which its warning names.
@@ -2742,6 +2786,9 @@ describe("a Claude Code plugin", () => {
       expect(kit.apply).toThrow(why);
       expect(read(path.join(edited, "hand.txt"))).toBe("Mine.\n");
       expect(f.warnings).toEqual([]);
+      moveNamedAside(f, kit.apply);
+      kit.apply();
+      expect(f.warnings).toHaveLength(1);
     },
   );
 
@@ -2773,6 +2820,9 @@ describe("a Claude Code plugin", () => {
     expect(apply).toThrow("Unverified existing content preserved");
     expect(read(record)).toBe(before);
     expect(f.warnings).toEqual([]);
+    moveNamedAside(f, apply);
+    apply();
+    expect(read(record)).not.toBe(before);
   });
 });
 
@@ -3177,7 +3227,9 @@ describe("applySync", () => {
     write(path.join(active, "ordinary.txt"), "Active edit.\n");
     const before = snapshot(cache);
     const result = await applied(f, await plan(f));
-    expect(Result.isFailure(result) && result.failure.message).toEndWith(first);
+    expect(Result.isFailure(result) && result.failure.message).toEndWith(
+      `${first}, from which a running Codex session can still read its skills · ${STEPS.moveAside(first)}`,
+    );
     expect(snapshot(cache)).toEqual(before);
   });
 
@@ -3206,7 +3258,7 @@ describe("applySync", () => {
       const before = snapshot(outside);
       const result = await applied(f, await plan(f));
       expect(Result.isFailure(result) && result.failure.message).toEndWith(
-        middle,
+        `${middle} · ${STEPS.moveAside(middle)}`,
       );
       expect(fs.readlinkSync(middle)).toBe(outside);
       expect(snapshot(outside)).toEqual(before);
@@ -3224,7 +3276,7 @@ describe("applySync", () => {
       fs.symlinkSync(outside, cache, "dir");
       const result = await applied(f, await plan(f));
       expect(Result.isFailure(result) && result.failure.message).toEndWith(
-        cache,
+        `${cache} · ${STEPS.moveAside(cache)}`,
       );
       expect(fs.readlinkSync(cache)).toBe(outside);
       expect(fs.readdirSync(outside)).toEqual([]);
@@ -3264,7 +3316,7 @@ describe("applySync", () => {
           fs.renameSync(folder, path.join(f.dir, "elsewhere"));
         else write(file, "Independent.\n");
       });
-      expect(message).toEndWith(folder);
+      expect(message).toEndWith(`${folder} · ${STEPS.pullAgain()}`);
       if (change !== "disappeared") expect(read(file)).toBe("Independent.\n");
       expect(
         codexCalls(f)
@@ -3698,7 +3750,7 @@ describe("applySync", () => {
     );
     const outcome = await applied(f, current);
     expect(Result.isFailure(outcome) && outcome.failure.message).toBe(
-      "The device changed after planning; run sync again to review its current state",
+      `The device changed after planning: codex loose_skill {codex_home}/skills/loose · ${STEPS.pullAgain()}`,
     );
     expect([installed(f), receiptPaths(f)]).toEqual([null, []]);
   });

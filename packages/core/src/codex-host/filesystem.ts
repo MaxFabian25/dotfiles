@@ -15,6 +15,7 @@ import {
   parseCommit,
 } from "../host-state.ts";
 import type { Commit, DeviceRoots } from "../host-state.ts";
+import { STEPS, withStep } from "../stop-steps.ts";
 import { pluginHookKeys } from "./hooks.ts";
 
 export function isLooseDir(childPath: string, name: string): boolean {
@@ -79,11 +80,12 @@ export function readCodexExplicitSkills(
       }
     }
   } catch (error) {
-    if (error instanceof UnreadError) {
-      throw error;
-    }
+    const message =
+      error instanceof UnreadError
+        ? error.message
+        : `skills unreadable in ${roots.tokens(rootDir)}: ${errorMessage(error)}`;
     throw new UnreadError({
-      message: `skills unreadable in ${roots.tokens(rootDir)}: ${errorMessage(error)}`,
+      message: withStep(message, STEPS.moveAside(rootDir)),
     });
   }
   return explicit;

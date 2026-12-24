@@ -89,6 +89,7 @@ import type {
   OverlayWrite,
 } from "./overlay-engine.ts";
 import { pluginHookKeys } from "./codex-host.ts";
+import { STEPS, saidText, stopText, withStep } from "./stop-steps.ts";
 import { dumpSimpleYaml } from "./yaml-emit.ts";
 
 export class BuildError extends Schema.TaggedError<
@@ -408,13 +409,19 @@ export function runGit(
   });
   if (proc.signalCode !== null && proc.signalCode !== undefined) {
     throw new BuildError({
-      message: `git ${args[0] ?? ""} terminated by signal ${proc.signalCode}`,
+      message: stopText({
+        problem: `git ${args[0] ?? ""} terminated by signal ${proc.signalCode}`,
+        step: STEPS.pullAgain(),
+      }),
     });
   }
   if (proc.exitCode !== 0) {
-    const stderr = new TextDecoder("utf-8").decode(proc.stderr).trim();
     throw new BuildError({
-      message: `git ${args[0] ?? ""} failed: ${stderr}`,
+      message: saidText({
+        problem: `git ${args[0] ?? ""} failed${repository === null ? "" : ` in ${repository}`}`,
+        said: new TextDecoder("utf-8").decode(proc.stderr),
+        step: STEPS.fixSaid("Git"),
+      }),
     });
   }
   return proc.stdout;
@@ -435,7 +442,7 @@ function requireCleanRepo(repository: string): void {
   }
   if (runGitText(repository, ["status", "--porcelain"]).length > 0) {
     throw new BuildError({
-      message: `Upstream checkout has local changes: ${repository}`,
+      message: withStep(`Upstream checkout has local changes: ${repository}`),
     });
   }
 }
@@ -444,7 +451,10 @@ function commitImmutableRelease(stage: string, release: string): void {
   if (fs.existsSync(release)) {
     if (!recordsEqual(packageFiles(release), packageFiles(stage))) {
       throw new BuildError({
-        message: `Existing immutable release differs: ${release}`,
+        message: withStep(
+          `Existing immutable release differs: ${release}`,
+          STEPS.moveAside(release),
+        ),
       });
     }
     return;
@@ -527,7 +537,10 @@ export class SourceCache {
     const actual = runGitText(target, ["remote", "get-url", "origin"]);
     if (cloneUrl(actual) !== identity) {
       throw new BuildError({
-        message: `Source cache has a different origin: ${target}`,
+        message: withStep(
+          `Source cache has a different origin: ${target}`,
+          STEPS.moveAside(target),
+        ),
       });
     }
     if (!SourceCache.isAvailable(target, commit, history)) {
@@ -583,12 +596,12 @@ export class SourceCache {
       const origin = runGitText(destination, ["remote", "get-url", "origin"]);
       if (cloneUrl(origin) !== cloneUrl(url)) {
         throw new BuildError({
-          message: `Checkout has a different origin: ${destination}`,
+          message: withStep(`Checkout has a different origin: ${destination}`),
         });
       }
       if (runGitText(destination, ["status", "--porcelain"]).length > 0) {
         throw new BuildError({
-          message: `Checkout has local changes: ${destination}`,
+          message: withStep(`Checkout has local changes: ${destination}`),
         });
       }
     }
@@ -1448,7 +1461,10 @@ export function composePackage(options: {
     if (fs.existsSync(destination)) {
       if (treeDigestSync(roots, destination) !== expected) {
         throw new BuildError({
-          message: `${pkg.name}: immutable composed export was edited: ${destination}`,
+          message: withStep(
+            `${pkg.name}: immutable composed export was edited: ${destination}`,
+            STEPS.moveAside(destination),
+          ),
         });
       }
     } else {
@@ -1599,7 +1615,10 @@ export function exportCodexPolicy(options: {
     if (fs.existsSync(destination)) {
       if (treeDigestSync(roots, destination) !== expected) {
         throw new BuildError({
-          message: `${pkg.name}: immutable policy export was edited: ${destination}`,
+          message: withStep(
+            `${pkg.name}: immutable policy export was edited: ${destination}`,
+            STEPS.moveAside(destination),
+          ),
         });
       }
     } else {
@@ -2477,7 +2496,10 @@ export class PackageBuilder {
       }
       if (treeDigestSync(this.roots, tree) !== source.digest) {
         throw new BuildError({
-          message: `${pkg.name}: the cached owned source was edited`,
+          message: withStep(
+            `${pkg.name}: the cached owned source was edited: ${tree}`,
+            STEPS.moveAside(tree),
+          ),
         });
       }
     } else if (EntrySource.$is("BuildSource")(source)) {

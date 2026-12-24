@@ -5,10 +5,14 @@ import type { TreeOutput } from "@dotfiles/platform";
 import { Clock, Context, Effect, Layer, Schema } from "effect";
 import { osErrorText, utf8 } from "../portable.ts";
 import { PullAttention, RunCount } from "../pull-runs.ts";
-import { Status, quoteCommandArg } from "./ending.ts";
+import { STEPS, stopText } from "../stop-steps.ts";
+import { Status } from "./ending.ts";
 
 const LEFTOVER_AGE_MS = 86_400_000;
-const LOOK = "its own output above, if any, says why";
+const lookAbove = (problem: string) =>
+  new SyncStepError({
+    message: stopText({ problem, step: STEPS.lookAbove("dotfiles sync") }),
+  });
 
 /** How long a sync may run. Windows gets an hour because there the first open of each of the sync's 15,400 files waits
  * on Defender's scan, and macOS because a Mac busy with other work took over 20 minutes for a sync that was still
@@ -105,7 +109,6 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
   request: SyncRequest,
   label: string,
   prefix: ReadonlyArray<string>,
-  displayExecutable: string,
   entry: ReadonlyArray<string>,
 ) {
   // The record folder sits under the state folder, not in the temp folder, which programs other than this one clean.
@@ -147,10 +150,12 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
       stopWithCaller: true,
     }).pipe(
       Effect.catchTags({
-        // str(subprocess.TimeoutExpired), with the command pull.py runs: the release's executable, not uv's prefix.
         TreeTimeoutError: () =>
           new SyncStepError({
-            message: `Command '[${[displayExecutable, ...command.slice(prefix.length)].map(quoteCommandArg).join(", ")}]' timed out after ${String(request.timeoutSeconds)} seconds`,
+            message: stopText({
+              problem: `${label} from ${request.root} did not finish within ${String(request.timeoutSeconds)} seconds`,
+              step: STEPS.pullAgain(),
+            }),
           }),
         TreeSpawnError: (error) =>
           new SyncStepError({
@@ -167,20 +172,20 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
         return readSyncEnding(utf8(new Uint8Array(fs.readFileSync(ending))));
       },
       catch: (error) =>
-        new SyncStepError({
-          message: `${label} exited ${String(code)}, and its record of how it ended cannot be read: ${osErrorText(error)}; ${LOOK}`,
-        }),
+        lookAbove(
+          `${label} exited ${String(code)}, and its record of how it ended cannot be read: ${osErrorText(error)}`,
+        ),
     });
     if (recorded === null) {
       const crash = code === 0 ? "" : ", as after a crash or a kill";
-      return yield* new SyncStepError({
-        message: `${label} exited ${String(code)} without recording how it ended${crash}; ${LOOK}`,
-      });
+      return yield* lookAbove(
+        `${label} exited ${String(code)} without recording how it ended${crash}`,
+      );
     }
     if (code !== 0) {
-      return yield* new SyncStepError({
-        message: `${label} recorded status ${String(recorded.status)} and then exited ${String(code)}; ${LOOK}`,
-      });
+      return yield* lookAbove(
+        `${label} recorded status ${String(recorded.status)} and then exited ${String(code)}`,
+      );
     }
     return recorded;
   }).pipe(
@@ -201,12 +206,10 @@ const runBunSync = Effect.fn("runBunSync")(function* (
   request: SyncRequest,
   runtime: ReadonlyArray<string> | null,
 ) {
-  const bun = runtime ?? [process.execPath];
   return yield* runSyncSubprocess(
     request,
     "dotfiles sync",
-    bun,
-    bun[0] ?? process.execPath,
+    runtime ?? [process.execPath],
     [path.join(request.root, "packages", "cli", "src", "index.ts"), "sync"],
   );
 });

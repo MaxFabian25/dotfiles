@@ -5,6 +5,7 @@ import type { TreeOutput } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { bytesDigest } from "./host-state.ts";
 import { osErrorText } from "./portable.ts";
+import { STEPS, stopText } from "./stop-steps.ts";
 import { which } from "./which.ts";
 
 export class MiseInstallError extends Schema.TaggedError<
@@ -69,7 +70,10 @@ export const installTools = Effect.fn("installTools")(function* (
         })();
   if (mise === null) {
     return yield* new MiseInstallError({
-      message: `${config} pins tools, but mise is not on PATH to install them`,
+      message: stopText({
+        problem: `${config} pins tools, but mise is not on PATH to install them`,
+        step: STEPS.installMise(),
+      }),
     });
   }
   // mise also reads version files in the folder it runs in, so it runs in the home folder, not the pull's checkout.
@@ -82,7 +86,10 @@ export const installTools = Effect.fn("installTools")(function* (
     Effect.catchTags({
       TreeTimeoutError: () =>
         new MiseInstallError({
-          message: `mise install did not finish within ${String(INSTALL_TIMEOUT_SECONDS)} seconds; the next pull retries it`,
+          message: stopText({
+            problem: `mise install, for the tools that ${config} pins, did not finish within ${String(INSTALL_TIMEOUT_SECONDS)} seconds`,
+            step: STEPS.pullAgain(),
+          }),
         }),
       TreeSpawnError: (error) =>
         new MiseInstallError({
@@ -92,7 +99,10 @@ export const installTools = Effect.fn("installTools")(function* (
   );
   if (result.exitCode !== 0) {
     return yield* new MiseInstallError({
-      message: `mise install exited ${String(result.exitCode)}; the next pull retries it`,
+      message: stopText({
+        problem: `mise install, for the tools that ${config} pins, exited ${String(result.exitCode)}`,
+        step: STEPS.lookAbove("mise"),
+      }),
     });
   }
   yield* Effect.try({

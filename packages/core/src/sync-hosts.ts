@@ -61,8 +61,9 @@ import {
   equalJson,
   parseJson,
 } from "./json-io.ts";
-import { resolveChildPath } from "./recipe-builder.ts";
+import { BuildError, resolveChildPath } from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
+import { STEPS, saidText, stopOf, stopText } from "./stop-steps.ts";
 import type { HostPlan } from "./host-plan.ts";
 import {
   Files,
@@ -305,7 +306,10 @@ class HostSteps {
     });
     if (result.exitedDueToTimeout === true) {
       throw new HostCommandError({
-        message: `Command '${pythonList(argv)}' timed out after ${String(TIMEOUT_SECONDS)} seconds`,
+        message: stopText({
+          problem: `Command '${pythonList(argv)}' timed out after ${String(TIMEOUT_SECONDS)} seconds`,
+          step: STEPS.pullAgain(),
+        }),
       });
     }
     const decode = (bytes: Uint8Array) =>
@@ -317,7 +321,11 @@ class HostSteps {
       const stderr = result.stderr;
       const said = decode(stderr.byteLength > 0 ? stderr : result.stdout);
       throw new HostCommandError({
-        message: `${host} ${args.slice(0, 3).join(" ")} failed: ${Array.from(said).slice(-2000).join("")}`,
+        message: saidText({
+          problem: `${host} ${args.slice(0, 3).join(" ")} failed`,
+          said: Array.from(said).slice(-2000).join(""),
+          step: STEPS.fixSaid(host === "codex" ? "Codex" : "Claude Code"),
+        }),
       });
     }
     try {
@@ -638,7 +646,7 @@ function step<A>(
     catch: (error) =>
       error instanceof HeldMoveError
         ? error
-        : new HostStepError({ message: failureText(error) }),
+        : new HostStepError({ message: stopOf(error, failureText(error)) }),
   });
 }
 
@@ -933,7 +941,7 @@ export class HostApply extends HostSteps {
         );
       if (native !== null && native.url !== cloneUrl(repo.url)) {
         return yield* new HostStepError({
-          message: `Native marketplace has a different source: ${spec.name}`,
+          message: `Native marketplace has a different source: ${spec.name}: ${registryPath} does not name ${cloneUrl(repo.url)}, as the setup does`,
         });
       }
       return { configured, registered: registeredValue, native };
@@ -941,6 +949,13 @@ export class HostApply extends HostSteps {
   }
 
   private claudeGitMarketplace(repo: Repo, spec: HostMarketplace): Steps {
+    const { claudeHome } = this.roots;
+    const settingsPath = path.join(claudeHome, "settings.json");
+    const registryPath = path.join(
+      claudeHome,
+      "plugins",
+      "known_marketplaces.json",
+    );
     return Effect.gen({ self: this }, function* () {
       let found = yield* this.registration(spec, repo);
       if (
@@ -963,7 +978,7 @@ export class HostApply extends HostSteps {
           isLinked(destination)
         ) {
           return yield* new HostStepError({
-            message: `Unregistered native marketplace state preserved: ${spec.name}`,
+            message: `Unregistered native marketplace state preserved: ${spec.name}: known_marketplaces.json lacks it, but ${destination} or extraKnownMarketplaces in ${settingsPath} holds it`,
           });
         }
         const sparse =
@@ -984,7 +999,7 @@ export class HostApply extends HostSteps {
         found = yield* this.registration(spec, repo);
         if (found.native === null) {
           return yield* new HostStepError({
-            message: `Native marketplace registration is missing: ${spec.name}`,
+            message: `Native marketplace registration is missing: ${spec.name} in ${registryPath}`,
           });
         }
       }
@@ -1000,39 +1015,32 @@ export class HostApply extends HostSteps {
           )
         ) {
           throw new ConcurrentEditError({
-            message: `Native marketplace registration changed: ${spec.name}`,
+            problem: `Native marketplace registration changed: ${spec.name} in ${settings ? settingsPath : registryPath}`,
+            step: STEPS.pullAgain(),
           });
         }
         const source = isPlainRecord(entry) ? entry["source"] : undefined;
         if (!isPlainRecord(entry) || !isPlainRecord(source)) {
-          throw new HostStepError({ message: "'source'" });
+          throw new HostStepError({
+            message: `Native marketplace registration names no source: ${spec.name} in ${settings ? settingsPath : registryPath}`,
+          });
         }
         source["ref"] = repo.commit;
         entry["autoUpdate"] = false;
       };
       yield* step(() => {
-        this.files.jsonSync(
-          path.join(this.roots.claudeHome, "settings.json"),
-          (data) => {
-            pinSource(data, true);
-          },
-        );
-        this.files.jsonSync(
-          path.join(
-            this.roots.claudeHome,
-            "plugins",
-            "known_marketplaces.json",
-          ),
-          (data) => {
-            pinSource(data, false);
-          },
-        );
+        this.files.jsonSync(settingsPath, (data) => {
+          pinSource(data, true);
+        });
+        this.files.jsonSync(registryPath, (data) => {
+          pinSource(data, false);
+        });
       });
       const pinned = yield* this.registration(spec, repo);
       const root = pinned.native?.root;
       if (root === undefined) {
         return yield* new HostStepError({
-          message: `Native marketplace registration is missing: ${spec.name}`,
+          message: `Native marketplace registration is missing: ${spec.name} in ${registryPath}`,
         });
       }
       yield* step(() =>
@@ -1041,7 +1049,7 @@ export class HostApply extends HostSteps {
       const actual = (yield* this.registration(spec, repo)).native;
       if (actual === null || !actual.pinned || actual.commit !== repo.commit) {
         return yield* new HostStepError({
-          message: `Native marketplace did not retain its exact pin: ${spec.name}`,
+          message: `Native marketplace did not retain its exact pin: ${spec.name} in ${registryPath}`,
         });
       }
     });
@@ -1166,7 +1174,9 @@ export class HostApply extends HostSteps {
     if (source === null) {
       const built = this.built[name];
       if (built === undefined) {
-        throw new HostStepError({ message: `'${name}'` });
+        throw new BuildError({
+          message: `The release has no build of ${name} for the personal catalog`,
+        });
       }
       source = built.root;
       if (!isUnder(source, path.dirname(this.roots.agentsHome))) {
@@ -1267,12 +1277,14 @@ function stageSource(source: string, destination: string): void {
       whileHeld(() => {
         if (published()) {
           throw new ConcurrentEditError({
-            message: `Tree changed during replacement: ${destination}`,
+            problem: `Tree changed during replacement: ${destination}`,
+            step: STEPS.pullAgain(),
           });
         }
         if (!same(image(staged), expected)) {
           throw new ConcurrentEditError({
-            message: `Staged source differs from prepared content: ${destination}`,
+            problem: `Staged source differs from prepared content: ${destination}`,
+            step: STEPS.pullAgain(),
           });
         }
         fs.renameSync(staged, destination);
@@ -1283,7 +1295,8 @@ function stageSource(source: string, destination: string): void {
   }
   if (!same(image(destination), expected)) {
     throw new ConcurrentEditError({
-      message: `Cached immutable source was edited: ${destination}`,
+      problem: `Cached immutable source was edited: ${destination}`,
+      step: STEPS.moveAside(destination),
     });
   }
 }

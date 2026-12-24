@@ -2,9 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Layer, Result, Schema } from "effect";
-import { AgentBunError, PullError, SyncStep } from "../src/index.ts";
+import { AgentBunError, PullError, STEPS, SyncStep } from "../src/index.ts";
 import type { SyncRequest } from "../src/index.ts";
-import { pruneStaleIsolatedNodeModules, quoteCommandArg } from "../src/pull.ts";
+import { pruneStaleIsolatedNodeModules } from "../src/pull.ts";
 import {
   bun,
   commit,
@@ -79,26 +79,26 @@ describe("the Bun sync step", () => {
   test("a Bun sync that did not end by recording its status is a stop that names its exit", async () => {
     const root = tempRoot();
     const crashed =
-      "dotfiles sync exited 1 without recording how it ended, as after a crash or a kill; ";
+      "dotfiles sync exited 1 without recording how it ended, as after a crash or a kill · ";
     for (const [text, head] of [
       ['throw new Error("a stand-in sync that crashes");\n', crashed],
       ["process.exit(1);\n", crashed],
       [
         "process.exit(0);\n",
-        "dotfiles sync exited 0 without recording how it ended; ",
+        "dotfiles sync exited 0 without recording how it ended · ",
       ],
       [
         recordingBunSync(1, "process.exit(1);"),
-        "dotfiles sync recorded status 1 and then exited 1; ",
+        "dotfiles sync recorded status 1 and then exited 1 · ",
       ],
       [
         recordingBunSync(0, "process.exit(2);"),
-        "dotfiles sync recorded status 0 and then exited 2; ",
+        "dotfiles sync recorded status 0 and then exited 2 · ",
       ],
     ] as const) {
       const stop = failure(await sync(root, text));
       expect(stop).toStartWith(head);
-      expect(stop).toEndWith("; its own output above, if any, says why");
+      expect(stop).toEndWith(` · ${STEPS.lookAbove("dotfiles sync")}`);
     }
     const unreadable =
       "dotfiles sync exited 0, and its record of how it ended cannot be read: ";
@@ -130,40 +130,21 @@ describe("the Bun sync step", () => {
       expect(
         failure(await sync(root, 'process.kill(process.pid, "SIGKILL");\n')),
       ).toStartWith(
-        "dotfiles sync exited -9 without recording how it ended, as after a crash or a kill; ",
+        "dotfiles sync exited -9 without recording how it ended, as after a crash or a kill · ",
       );
       fs.rmSync(root, { recursive: true, force: true });
     },
   );
 
-  test("a Bun sync past its time limit stops naming the command and timeout", async () => {
+  test("a Bun sync past its time limit stops naming the checkout, the limit and the step", async () => {
     const root = tempRoot();
     const stop = failure(
       await sync(root, "await Bun.sleep(30_000);\n", { timeoutSeconds: 1 }),
     );
-    const repr = (text: string) => `'${text.replaceAll("\\", "\\\\")}'`;
-    const head = [
-      bun,
-      path.join(root, ENTRY),
-      "sync",
-      "--public",
-      path.join(root, "setup"),
-      "--check",
-      "--public-only",
-      "--ending",
-    ]
-      .map(repr)
-      .join(", ");
-    expect(stop).toStartWith(`Command '[${head}, `);
-    expect(stop).toEndWith(`ending.json']' timed out after 1 seconds`);
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
-  test("quoteCommandArg escapes Windows backslashes and embedded single quotes on every OS", () => {
-    expect(quoteCommandArg("C:\\Users\\runner\\bun.exe")).toBe(
-      "'C:\\\\Users\\\\runner\\\\bun.exe'",
+    expect(stop).toBe(
+      `dotfiles sync from ${root} did not finish within 1 seconds · ${STEPS.pullAgain()}`,
     );
-    expect(quoteCommandArg("it's")).toBe("'it\\'s'");
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   test("the record's folder goes whether the Bun sync ended well or not, and so does one left over a day ago", async () => {
