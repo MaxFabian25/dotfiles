@@ -409,13 +409,25 @@ function Open-Book($xl, [string] $path, [bool] $readOnly) {
   return $wb, $info
 }
 
-$xl = $null; $wb = $null; $excelPid = 0
+function Get-OwnExcel([int] $id, $started) {
+  # The job's Excel while it runs. One that started at another time only has the ID of an Excel that has ended.
+  try { Get-Process -Id $id -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'EXCEL' -and $_.StartTime -eq $started } } catch { }
+}
+
+function Stop-LeftExcel($left, $result) {
+  try { Stop-Process -Id $left.Id -Force; $result.killed_after_quit = $true } catch { $result.stop_error = $_.Exception.Message }
+  [void]$left.WaitForExit(60000)
+}
+
+$xl = $null; $wb = $null; $excelPid = 0; $excelStarted = $null
 try {
   $registered = [XlCom.BusyFilter]::Register(1000 * [int]$spec.calc_timeout_s)
   if ($registered -ne 0) { throw ('the busy filter did not register: 0x{0:X8}' -f $registered) }
   $xl = New-Object -ComObject Excel.Application
   $p = [uint32]0; [void][XlCom.Win]::GetWindowThreadProcessId([IntPtr]$xl.Hwnd, [ref]$p); $excelPid = [int]$p
+  $excelStarted = (Get-Process -Id $excelPid).StartTime
   Set-Content -LiteralPath (Join-Path $dir 'excel.pid') -Value $excelPid
+  $result.excel = [ordered]@{ pid = $excelPid }
   # The job goes on without a session rather than fail over its logs.
   try { $session = & (Join-Path $dir 'office-logs.ps1') -Dir $dir -Record | ConvertFrom-Json } catch { $session = [pscustomobject]@{ session = $null; reason = $_.Exception.Message } }
   $xl.Visible = $false; $xl.DisplayAlerts = $false; $xl.ScreenUpdating = $false; $xl.AskToUpdateLinks = $false
@@ -471,9 +483,8 @@ try {
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
   if ($excelPid) {
     $deadline = (Get-Date).AddSeconds(15)
-    while ((Get-Process -Id $excelPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
-    $left = Get-Process -Id $excelPid -ErrorAction SilentlyContinue
-    if ($left -and $left.ProcessName -eq 'EXCEL') { try { Stop-Process -Id $excelPid -Force } catch { }; $result.killed_after_quit = $true; [void]$left.WaitForExit(60000) }
+    while (($left = Get-OwnExcel $excelPid $excelStarted) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+    if ($left) { Stop-LeftExcel $left $result }
     # A job that Excel finished keeps its result whatever happens to the logs.
     try { $result.office_logs = & (Join-Path $dir 'office-logs.ps1') -Dir $dir | ConvertFrom-Json } catch { $result.office_logs = [ordered]@{ reason = $_.Exception.Message } }
   }

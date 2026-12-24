@@ -54,6 +54,7 @@ export const PARSER: argparse.Parser = {
     { flag: "--job-timeout", kind: "int" },
     { flag: "--calc-timeout", kind: "int" },
     { flag: "--test-hold", kind: "int" },
+    { flag: "--test-tag", kind: "store" },
   ],
   usage: USAGE,
   help: `${USAGE}
@@ -259,7 +260,8 @@ const entries = (value: PyValue): Array<[string, PyValue]> => {
   throw new TypeError(`${str(value)} has no items()`);
 };
 
-// How many Office log files of the job's Excel stayed, or unknown when the deletion found no session or failed.
+// How many Office log files of the job's Excel stayed, or unknown when the deletion gave a reason and counted no file
+// left, such as when it found no session or failed.
 export const leftLogs = (result: PyDict): PyValue => {
   const logs = or(
     or(result.get("office_logs"), get(item(result, "runner"), "office_logs")),
@@ -341,13 +343,14 @@ export interface Job {
   readonly jobTimeout: bigint;
   readonly calcTimeout: bigint;
   readonly hold: bigint;
+  readonly tag: string; // what the job folder's name starts with after xlcom-, for test_fixtures.mjs to know its own
 }
 
 export const runJob = Effect.fn("runJob")(function* (here: string, job: Job) {
   const processes = yield* Processes;
   const stdio = yield* Stdio;
   const temp = yield* windowsTemp(PROG);
-  const name = `xlcom-${crypto.randomBytes(4).toString("hex")}`;
+  const name = `xlcom-${job.tag}${crypto.randomBytes(4).toString("hex")}`;
   const work = path.join(temp.wsl, name);
   const workWin = `${temp.win}\\${name}`;
   yield* Effect.sync(() => {
@@ -526,6 +529,7 @@ export const main = (argv: ReadonlyArray<string>, here: string) =>
     }
     const read = option("--read");
     const save = option("--save");
+    const tag = option("--test-tag");
     const number = (flag: string, otherwise: bigint) => {
       const found = option(flag);
       return typeof found === "bigint" ? found : otherwise;
@@ -538,6 +542,7 @@ export const main = (argv: ReadonlyArray<string>, here: string) =>
       jobTimeout: number("--job-timeout", 300n),
       calcTimeout: number("--calc-timeout", 120n),
       hold: number("--test-hold", 0n),
+      tag: typeof tag === "string" ? tag : "",
     }).pipe(
       Effect.catchTag("ScriptExit", (stopped) =>
         stdio.err(`${stopped.message}\n`).pipe(Effect.as(undefined)),

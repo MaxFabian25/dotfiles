@@ -244,9 +244,12 @@ describe("a job that Excel finished", () => {
         "7",
         "--test-hold",
         "5",
+        "--test-tag",
+        "0a1b2c3d-",
       ],
       {
         script: (script, work) => {
+          expect(path.basename(work)).toMatch(/^xlcom-0a1b2c3d-[0-9a-f]{8}$/);
           expect(
             fs.readFileSync(path.join(work, "job.json"), "utf8"),
           ).toEndWith('"calc_timeout_s": 7, "hold_s": 5}');

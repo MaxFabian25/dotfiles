@@ -9,15 +9,20 @@ import type {
   CellValue,
   Worksheet,
 } from "exceljs";
+import { AtomicFs, HostInfo, ProcessLock } from "@dotfiles/platform";
 import {
   Clock,
   Duration,
   Effect,
+  Layer,
   Option,
   Predicate,
-  Result,
+  Schedule,
   Schema,
 } from "effect";
+// From the files, because @dotfiles/core as a whole adds 600 kB to the bundle.
+import { releaseClaim, takeClaim } from "../../../../core/src/claims.ts";
+import { interruptOnStopSignals } from "../../../../core/src/pull/lock-signals.ts";
 import { bunScript, runScript, splitLines, Stdio } from "../../lib/cli.ts";
 import { decodeJson } from "../../lib/json.ts";
 import { Processes } from "../../lib/processes.ts";
@@ -37,9 +42,10 @@ export const USAGE = `Prove excel.mjs in desktop Excel with workbooks that have 
     bun --no-env-file --config=/dev/null test_fixtures.mjs EVIDENCE_DIR [--no-excel]
 
 Prints PASS or FAIL per check and exits 1 on any FAIL. EVIDENCE_DIR must not exist yet, and keeps each job's JSON,
-what it printed (NAME.out) and its stderr (NAME.stderr). --no-excel runs only the cases that start no Excel: the
-stand-in workbooks, the cut of --set REF=VALUE, a job that excel.mjs turns away for its arguments, the stop of a
-sleeping process and the crash check's read of Windows' log.`;
+what it printed (NAME.out) and its stderr (NAME.stderr). A run holds the windows-desktop claim until it ends, and
+exits 3 before it starts any Excel when another task holds that claim. --no-excel takes no claim and runs only the
+cases that start no Excel: the stand-in workbooks, the cut of --set REF=VALUE, a job that excel.mjs turns away for its
+arguments, the stop of a sleeping process and the crash check's read of Windows' log.`;
 
 const PROG = "test_fixtures.mjs";
 const POWERSHELL = [
@@ -743,16 +749,63 @@ const sleep = (seconds: number) =>
   Effect.sleep(Duration.millis(seconds * 1000));
 const now = Effect.map(Clock.currentTimeMillis, (millis) => millis / 1000);
 
-const excelCount = () =>
-  strip(
-    run(
-      [
-        ...POWERSHELL,
-        "@(Get-Process EXCEL -ErrorAction SilentlyContinue).Count",
-      ],
-      { timeout: 60 },
-    ).stdout,
+const decodeProcesses = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        ProcessId: Schema.Int,
+        Name: Schema.String,
+        CommandLine: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
+  { onExcessProperty: "error" },
+);
+
+// The IDs of the Excels that COM started, in the process list Windows printed, or none from a read that failed. An
+// Excel that the user opened has no /automation -Embedding on its command line.
+export const parseExcels = (
+  status: number,
+  said: string,
+): ReadonlyArray<number> | null =>
+  status === 0
+    ? Option.match(decodeProcesses(said), {
+        onNone: () => null,
+        onSome: (rows) =>
+          rows
+            .filter(
+              (row) =>
+                row.Name.toUpperCase() === "EXCEL.EXE" &&
+                /\/automation\s+-embedding\b/i.test(row.CommandLine ?? ""),
+            )
+            .map((row) => row.ProcessId),
+      })
+    : null;
+
+const comExcels = () => {
+  const done = run(
+    [
+      ...POWERSHELL,
+      "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -Filter 'Name = ''EXCEL.EXE''' -ErrorAction Stop | Select-Object ProcessId, Name, CommandLine)",
+    ],
+    { timeout: 60 },
   );
+  return { excels: parseExcels(done.status, done.stdout), stderr: done.stderr };
+};
+
+// The jobs of this run whose Excel still runs, by its process ID, or why nobody can tell.
+export const leftExcels = (
+  running: ReadonlyArray<number> | null,
+  jobs: ReadonlyMap<number, string>,
+): Plain => {
+  if (running === null) {
+    return "Windows gave no process list";
+  }
+  const left = running.filter((pid) => jobs.has(pid));
+  return left.length === 0
+    ? null
+    : Object.fromEntries(left.map((pid) => [String(pid), jobs.get(pid)]));
+};
 
 const windowsTemp = () => {
   const win = strip(
@@ -776,7 +829,19 @@ const glob = (folder: string, prefix: string) => {
   }
 };
 
-const jobFolders = (temp: string) => glob(temp, "xlcom-");
+// One run of the suite. The names of its job and helper folders hold its tag, so it knows them from another session's.
+interface Suite {
+  readonly tag: string;
+  // Takes the windows-desktop claim again before each job, or stops the run when another task has it by now.
+  readonly keepClaim: Effect.Effect<void, SuiteExit>;
+  job: Child | undefined; // the excel.mjs started last
+}
+
+const jobFolders = (temp: string, suite: Suite) =>
+  glob(temp, `xlcom-${suite.tag}-`);
+
+const helperName = (suite: Suite) =>
+  `xlbusy-${suite.tag}-${crypto.randomBytes(4).toString("hex")}`;
 
 // Every file under a folder whose name ends with suffix, as Path.rglob("*" + suffix) gave them.
 const rglob = (folder: string, suffix: string) => {
@@ -900,15 +965,19 @@ export const crashedJobs = (
 
 // The folder of the job this run just started on `book`, with the process IDs of its Excel and its PowerShell.
 //
-// The folder is this job's when it was not in `known`, the folders there just before the job started, and its
-// workbook copy has the bytes of the workbook this run built, which no other session's job has. The job is under
-// way once it has written both process IDs.
-const jobFolder = (temp: string, known: ReadonlyArray<string>, book: string) =>
+// The folder is this job's when it was not in `known`, this run's folders there just before the job started, and its
+// workbook copy has the bytes of `book`. The job is under way once it has written both process IDs.
+const jobFolder = (
+  temp: string,
+  suite: Suite,
+  known: ReadonlyArray<string>,
+  book: string,
+) =>
   Effect.gen(function* () {
     const wanted = fs.readFileSync(book);
     const deadline = (yield* now) + 120;
     while ((yield* now) < deadline) {
-      for (const name of jobFolders(temp)) {
+      for (const name of jobFolders(temp, suite)) {
         const found = known.includes(name)
           ? undefined
           : readJob(path.join(temp, name), wanted);
@@ -930,7 +999,7 @@ const readJob = (folder: string, wanted: Uint8Array) => {
     ) {
       return undefined;
     }
-    const [excel, driver] = ["excel.pid", "ps.pid"].map((file) => {
+    const [excel] = ["excel.pid", "ps.pid"].map((file) => {
       const id = strip(
         new TextDecoder().decode(fs.readFileSync(path.join(folder, file))),
       );
@@ -939,7 +1008,7 @@ const readJob = (folder: string, wanted: Uint8Array) => {
       }
       return Number(id);
     });
-    return { folder, excel: excel ?? 0, driver: driver ?? 0 };
+    return { folder, excel: excel ?? 0 };
   } catch {
     return undefined; // The job is still copying the workbook or writing an ID.
   }
@@ -956,21 +1025,32 @@ const processName = (pid: number) =>
     ).stdout,
   );
 
-// Stop a process whose ID a job of this run wrote, if it is still the named program.
-const stopProcess = (pid: number, program: string) => {
-  run(
-    [
-      ...POWERSHELL,
-      `$p = Get-Process -Id ${String(pid)} -ErrorAction SilentlyContinue; ` +
-        `if ($p -and $p.ProcessName -eq '${program}') { Stop-Process -Id ${String(pid)} -Force; Wait-Process -Id ${String(pid)} -Timeout 30 -ErrorAction SilentlyContinue }`,
-    ],
-    { timeout: 90 },
+const hasEnded = (outcome: string) => /^(?:stopped|gone)/.test(outcome);
+
+// Whether the Excel of an ended job still ran, which this stops by a copy of the job's excel.pid. Once excel.mjs said
+// that this Excel ended, its ID can only name somebody else's, so nothing is looked up or stopped.
+export const stopUnreported = Effect.fnUntraced(function* (
+  result: Plain,
+  excel: number,
+  pidFile: string,
+) {
+  const reported = list(k(k(result, "runner"), "stopped")).some(
+    (entry) =>
+      g(entry, "program") === "EXCEL" &&
+      g(entry, "pid") === excel &&
+      hasEnded(text(g(entry, "outcome"))),
   );
-};
+  const stopped = reported ? undefined : yield* stop(pidFile, "EXCEL");
+  return (
+    stopped !== undefined &&
+    !str(stopped.get("outcome") ?? null).startsWith("gone")
+  );
+});
 
 // Start one excel.mjs job, with what it prints in NAME.out and its stderr in NAME.stderr, both in the evidence
 // folder: a job that ends without a result says why on stderr only.
 const startJob = (
+  suite: Suite,
   here: string,
   evidence: string,
   name: string,
@@ -980,21 +1060,127 @@ const startJob = (
   const said = fs.openSync(path.join(evidence, `${name}.out`), "w");
   const complained = fs.openSync(path.join(evidence, `${name}.stderr`), "w");
   try {
-    return start(
+    const job = start(
       [
         ...bunScript(path.join(here, "excel.mjs")),
         path.join(evidence, book),
         "--json",
         path.join(evidence, `${name}.json`),
+        "--test-tag",
+        `${suite.tag}-`,
         ...args,
       ],
       { stdout: said, stderr: complained },
     );
+    suite.job = job;
+    return job;
   } finally {
     fs.closeSync(said);
     fs.closeSync(complained);
   }
 };
+
+const DESKTOP = "windows-desktop";
+// Each job takes the claim again, so it only has to outlast one job. After a killed run it keeps others out this long.
+const CLAIM_HOURS = 0.5;
+
+// The windows-desktop claim, under a name no other run has, because a second take by the same name succeeds.
+const desktopClaim = (who: string) =>
+  Effect.gen(function* () {
+    const host = yield* HostInfo;
+    const claimsDir = path.join((yield* host.current).stateDir, "claims");
+    // Another task's take or release locks the store for a moment.
+    const patient = {
+      while: Predicate.isTagged("LockHeldError"),
+      schedule: Schedule.spaced("100 millis"),
+      times: 100,
+    };
+    const store = Layer.mergeAll(AtomicFs.layer, ProcessLock.layer);
+    return {
+      take: takeClaim({
+        claimsDir,
+        name: DESKTOP,
+        who,
+        hours: CLAIM_HOURS,
+        note: "the test suite of excel-com-wsl: hidden Excels over COM, usually for 3 to 12 minutes; the foreground and the clipboard stay free",
+      }).pipe(Effect.retry(patient), Effect.provide(store)),
+      release: releaseClaim(claimsDir, DESKTOP, who).pipe(
+        Effect.retry(patient),
+        Effect.provide(store),
+      ),
+    };
+  });
+
+// Ends one job that this run left unfinished, deletes its folder and says whether its Excel is gone for certain.
+export const endJob = (folder: string, folderWin: string) =>
+  Effect.gen(function* () {
+    const wrote = (file: string) => fs.existsSync(path.join(folder, file));
+    const excelPid = path.join(folder, "excel.pid");
+    const deadline = (yield* now) + 60;
+    // An Excel that is still starting has no process ID to stop it by yet.
+    while (
+      recorded(excelPid) === undefined &&
+      !wrote("result.json") &&
+      (yield* now) < deadline
+    ) {
+      yield* sleep(0.2);
+    }
+    const stopped = yield* stop(excelPid, "EXCEL");
+    const ended =
+      stopped === undefined
+        ? wrote("result.json") || !wrote("ps.pid")
+        : hasEnded(str(stopped.get("outcome") ?? null));
+    yield* stop(path.join(folder, "ps.pid"), "powershell");
+    if (ended) {
+      if (stopped !== undefined) {
+        yield* officeLogs(folder, folderWin);
+      }
+      removeQuietly(folder);
+    }
+    return ended;
+  });
+
+// Ends the jobs that a stop or an error left unfinished. Gives the jobs whose Excel may still run, those by the name of
+// their folder, and an ended job whose recorded Excel still runs by its own name.
+const endJobs = (
+  suite: Suite,
+  evidence: string,
+  temp: string,
+  tempWin: string,
+) =>
+  Effect.gen(function* () {
+    // excel.mjs goes first, or it could still start an Excel.
+    if (suite.job !== undefined) {
+      yield* kill(suite.job);
+    }
+    const unsure: Array<string> = [];
+    for (const name of jobFolders(temp, suite)) {
+      const ended = yield* endJob(
+        path.join(temp, name),
+        `${tempWin}\\${name}`,
+      ).pipe(Effect.catchCause(() => Effect.succeed(false)));
+      if (!ended) {
+        unsure.push(name);
+      }
+    }
+    const jobs = jobExcels(evidence);
+    const running =
+      jobs.size === 0
+        ? []
+        : yield* Effect.sync(() => comExcels().excels).pipe(
+            Effect.catchCause(() => Effect.succeed(null)),
+          );
+    if (running === null) {
+      unsure.push("every job (Windows gave no process list)");
+    }
+    for (const pid of running ?? []) {
+      const name = jobs.get(pid);
+      if (name !== undefined) {
+        unsure.push(`${name} (process ${String(pid)})`);
+      }
+    }
+    return unsure;
+  });
 
 const readCell = (file: string, sheet: string, address: string) =>
   Effect.promise(async () => {
@@ -1028,6 +1214,7 @@ const excelCases = (
   evidence: string,
   temp: string,
   tempWin: string,
+  suite: Suite,
 ) =>
   Effect.gen(function* () {
     const { check, note } = checks;
@@ -1036,7 +1223,10 @@ const excelCases = (
       name: string,
       book: string,
       ...args: ReadonlyArray<string>
-    ) => startJob(here, evidence, name, book, ...args);
+    ) =>
+      Effect.map(suite.keepClaim, () =>
+        startJob(suite, here, evidence, name, book, ...args),
+      );
     const finish = (name: string, running: Child) =>
       Effect.map(
         wait(running, 500),
@@ -1044,7 +1234,9 @@ const excelCases = (
           [readJson(path.join(evidence, `${name}.json`)), code] as const,
       );
     const job = (name: string, book: string, ...args: ReadonlyArray<string>) =>
-      finish(name, begin(name, book, ...args));
+      Effect.flatMap(begin(name, book, ...args), (running) =>
+        finish(name, running),
+      );
     const printed = (name: string) =>
       fs.readFileSync(path.join(evidence, `${name}.out`), "utf8");
 
@@ -1685,10 +1877,7 @@ const excelCases = (
     // job runs up to three times, until a rebuild lands on the reopened copy. Every one of those jobs has to pass and
     // one has to have waited for a busy Excel. A run in which no rebuild landed on the reopened copy says so in a NOTE
     // line, because its read after the reopen was then not under load.
-    const helper = path.join(
-      temp,
-      `xlbusy-${crypto.randomBytes(4).toString("hex")}`,
-    );
+    const helper = path.join(temp, helperName(suite));
     fs.mkdirSync(helper);
     const attempts: Array<readonly [Plain, number, Plain]> = [];
     yield* Effect.gen(function* () {
@@ -1697,8 +1886,8 @@ const excelCases = (
         path.join(helper, "test-busy.ps1"),
       );
       for (const attempt of ["busy", "busy-2", "busy-3"]) {
-        const known = jobFolders(temp);
-        const running = begin(
+        const known = jobFolders(temp, suite);
+        const running = yield* begin(
           attempt,
           "busy.xlsx",
           "--read",
@@ -1708,6 +1897,7 @@ const excelCases = (
         );
         const { folder } = yield* jobFolder(
           temp,
+          suite,
           known,
           path.join(evidence, "busy.xlsx"),
         );
@@ -1803,8 +1993,8 @@ const excelCases = (
       );
     }
 
-    const known = jobFolders(temp);
-    const running = begin(
+    const known = jobFolders(temp, suite);
+    const running = yield* begin(
       "driver-died",
       "tiny.xlsx",
       "--read",
@@ -1814,15 +2004,18 @@ const excelCases = (
     );
     const started = yield* jobFolder(
       temp,
+      suite,
       known,
       path.join(evidence, "tiny.xlsx"),
     );
-    stopProcess(started.driver, "powershell");
+    // excel.mjs deletes the job's folder. The copy keeps the file's time, which stop compares the start time with.
+    const pidFile = path.join(evidence, "driver-died.pid");
+    const written = fs.statSync(path.join(started.folder, "excel.pid")).mtime;
+    writeText(pidFile, String(started.excel));
+    fs.utimesSync(pidFile, written, written);
+    yield* stop(path.join(started.folder, "ps.pid"), "powershell");
     [result, code] = yield* finish("driver-died", running);
-    const left = processName(started.excel) === "EXCEL";
-    if (left) {
-      stopProcess(started.excel, "EXCEL");
-    }
+    const left = yield* stopUnreported(result, started.excel, pidFile);
     const stopped = has(k(k(result, "runner"), "stopped"), {
       pid: started.excel,
       program: "EXCEL",
@@ -1967,13 +2160,11 @@ const officeLogCases = (
   evidence: string,
   temp: string,
   tempWin: string,
+  suite: Suite,
 ) =>
   Effect.gen(function* () {
     const { check } = checks;
-    const helper = path.join(
-      temp,
-      `xlbusy-${crypto.randomBytes(4).toString("hex")}`,
-    );
+    const helper = path.join(temp, helperName(suite));
     const win = `${tempWin}\\${path.basename(helper)}`;
     const sessions = `HKCU:\\Software\\xlcom-test-${path.basename(helper)}`;
     const guid = Object.fromEntries(
@@ -2102,6 +2293,8 @@ const officeLogCases = (
         "New-ItemProperty -LiteralPath (Join-Path $Key $p.Name) -Name '4' -PropertyType Binary -Value ([Text.Encoding]::UTF8.GetBytes($p.Value)) | Out-Null } }\n",
     );
     const unlistable = `${win}\\tmp2\\Diagnostics\\EXCEL`;
+    const standInTemp = (folder: string) =>
+      `$env:TMP = '${win}\\${folder}'; $env:TEMP = $env:TMP; $env:LOCALAPPDATA = $env:TMP; $env:USERPROFILE = $env:TMP;`;
     const holder = start(
       [
         ...POWERSHELL,
@@ -2114,9 +2307,18 @@ const officeLogCases = (
     const kept: Record<string, boolean> = {};
     let summaries: Array<Plain> = [];
     let recordedFile: string | null = null;
+    // Another session's job deletes logs of its own from the real folder at any time, so a file of this run's stands
+    // in for all that is there.
     const real = path.join(temp, "Diagnostics", "EXCEL");
-    const before = new Set(rglob(real, ".log"));
+    const bystander = path.join(
+      real,
+      `Primary1_${crypto.randomUUID().toUpperCase()}.log`,
+    );
+    let spared = false;
     yield* Effect.gen(function* () {
+      fs.mkdirSync(real, { recursive: true });
+      // When an Excel starts, Office itself can delete the logs here that hold only zeros.
+      writeText(bystander, "a log with content\n");
       run(
         [
           ...PS_FILE,
@@ -2129,21 +2331,25 @@ const officeLogCases = (
         ],
         { timeout: 120, cwd: helper, check: true },
       );
-      const deadline = (yield* now) + 60;
-      while (
-        !fs.existsSync(path.join(helper, "held.ready")) &&
-        (yield* now) < deadline
-      ) {
-        yield* sleep(0.2);
-      }
+      const appears = (file: string) =>
+        Effect.gen(function* () {
+          const deadline = (yield* now) + 60;
+          while (
+            !fs.existsSync(path.join(helper, file)) &&
+            (yield* now) < deadline
+          ) {
+            yield* sleep(0.2);
+          }
+        });
+      yield* appears("held.ready");
       for (const [job, , , mode] of jobs) {
         let command = `& '${win}\\office-logs.ps1' -Dir '${win}\\${job}' -Sessions '${sessions}' ${mode}`;
         if (job === "unlistable") {
           command =
-            `$env:TMP = '${win}\\tmp2'; $env:TEMP = $env:TMP; $env:LOCALAPPDATA = $env:TMP; $env:USERPROFILE = $env:TMP; icacls '${unlistable}' /deny "$($env:USERNAME):(RD)" | Out-Null; ` +
+            `${standInTemp("tmp2")} icacls '${unlistable}' /deny "$($env:USERNAME):(RD)" | Out-Null; ` +
             `try { ${command} } finally { icacls '${unlistable}' /remove:d $env:USERNAME | Out-Null }`;
         } else {
-          command = `$env:TMP = '${win}\\${job === "no_folder" ? "tmp3" : "tmp"}'; $env:TEMP = $env:TMP; $env:LOCALAPPDATA = $env:TMP; $env:USERPROFILE = $env:TMP; ${command}`;
+          command = `${standInTemp(job === "no_folder" ? "tmp3" : "tmp")} ${command}`;
         }
         said[job] = printedJson(
           run([...PS_FILE, "-Command", command], { timeout: 120, cwd: helper }),
@@ -2153,12 +2359,12 @@ const officeLogCases = (
         [
           ...PS_FILE,
           "-Command",
-          `& '${win}\\office-logs.ps1' -Dir '${win}\\late_value' -Sessions '${sessions}' -Record`,
+          `${standInTemp("tmp")} Set-Content -LiteralPath '${win}\\late_value.started' -Value 1; & '${win}\\office-logs.ps1' -Dir '${win}\\late_value' -Sessions '${sessions}' -Record`,
         ],
         { cwd: helper, stdin: "inherit", stdout: "pipe", stderr: "pipe" },
       );
       const output = new Response(recording.stdout).text();
-      yield* sleep(3); // A slower start of -Record finds the value at once, which passes too; only no second try fails.
+      yield* appears("late_value.started"); // -Record reads at once, before the next PowerShell can write the value.
       const value = dumps(fromPlain(entry(1006, "late_value", 5)));
       run(
         [
@@ -2208,9 +2414,11 @@ const officeLogCases = (
         const value = fromPlain(result);
         return value instanceof Map ? toPlain(leftLogs(value)) : null;
       });
+      spared = fs.existsSync(bystander);
     }).pipe(
       Effect.ensuring(
         Effect.gen(function* () {
+          fs.rmSync(bystander, { force: true });
           yield* kill(holder);
           run(
             [
@@ -2244,12 +2452,10 @@ const officeLogCases = (
       gone === "False",
       gone,
     );
-    const after = new Set(rglob(real, ".log"));
-    const vanished = [...before].filter((name) => !after.has(name)).sort();
     yield* check(
-      "the stand-in cases delete none of the real Office logs",
-      vanished.length === 0,
-      vanished,
+      "the stand-in cases delete no log of another session in the real Office log folder",
+      spared,
+      bystander,
     );
     const nothing = {
       session: null,
@@ -2361,7 +2567,7 @@ const officeLogCases = (
       unlisted,
     );
     yield* check(
-      "excel.mjs's summary counts the Office logs left, and says unknown when the deletion found no session or failed",
+      "excel.mjs's summary counts the Office logs left, and says unknown when the deletion gave a reason and counted none left",
       same(summaries, [0, 1, "unknown"]),
       summaries,
     );
@@ -2390,13 +2596,11 @@ const standInCases = (
   evidence: string,
   temp: string,
   tempWin: string,
+  suite: Suite,
 ) =>
   Effect.gen(function* () {
     const { check } = checks;
-    const helper = path.join(
-      temp,
-      `xlbusy-${crypto.randomBytes(4).toString("hex")}`,
-    );
+    const helper = path.join(temp, helperName(suite));
     fs.mkdirSync(helper);
     let sleeper: Child | undefined;
     let guard: Plain = {};
@@ -2444,6 +2648,7 @@ const standInCases = (
       );
       turnedAway = yield* wait(
         startJob(
+          suite,
           here,
           evidence,
           "no-value",
@@ -2602,6 +2807,20 @@ const standInCases = (
         two_areas: "set target two_areas is not one cell",
       }),
       sets,
+    );
+
+    yield* check(
+      "a job takes a process for its Excel after the quit only by its ID, name and start time",
+      same(g(guard, "own_excel"), [1]),
+      g(guard, "own_excel"),
+    );
+    yield* check(
+      "a job reports an Excel it stopped after the quit as killed, and a stop that Windows refused by its error",
+      same(g(guard, "stops"), {
+        stopped: { killed_after_quit: true },
+        refused: { stop_error: "the stand-in stop was refused" },
+      }),
+      g(guard, "stops"),
     );
 
     const scan = (name: string) =>
@@ -3121,8 +3340,14 @@ const crashLogCases = (checks: Checks, self: string, evidence: string) =>
     );
   });
 
-// Runs the suite. `here` is the folder that holds excel.mjs and the PowerShell scripts, and `self` this script.
-export const main = (argv: ReadonlyArray<string>, here: string, self: string) =>
+// Runs the suite. `here` is the folder that holds excel.mjs and the PowerShell scripts, and `self` this script. A test
+// gives cases of its own in place of those that need a real Excel.
+export const main = (
+  argv: ReadonlyArray<string>,
+  here: string,
+  self: string,
+  throughExcel: typeof excelCases = excelCases,
+) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
     const [evidenceArgument = "", ...rest] = argv;
@@ -3137,56 +3362,133 @@ export const main = (argv: ReadonlyArray<string>, here: string, self: string) =>
     }
     const full = argv.length === 1;
     const checks = makeChecks(stdio);
-    const suite = Effect.gen(function* () {
+    const tag = crypto.randomBytes(4).toString("hex");
+    const who = `excel-com-wsl test_fixtures.mjs ${tag}`;
+    const claim = yield* desktopClaim(who);
+    const suite: Suite = {
+      tag,
+      keepClaim: claim.take.pipe(
+        Effect.asVoid,
+        Effect.mapError(
+          (error) =>
+            new SuiteExit({
+              message: Predicate.isTagged(error, "ClaimConflictError")
+                ? `${PROG}: stopped before the next job: this run lost the ${DESKTOP} claim, which ${error.holder.who} now holds until ${error.holder.until}`
+                : `${PROG}: stopped before the next job: the ${DESKTOP} claim could not be renewed: ${error.message}`,
+            }),
+        ),
+      ),
+      job: undefined,
+    };
+    let unsure: ReadonlyArray<string> = [];
+    const cases = Effect.gen(function* () {
       const evidence = path.resolve(evidenceArgument);
       fs.mkdirSync(path.dirname(evidence), { recursive: true });
       fs.mkdirSync(evidence);
       const { temp, tempWin } = windowsTemp();
-      const before = excelCount();
-      const foldersBefore = jobFolders(temp);
+      const known = comExcels().excels ?? [];
       const startedMs = yield* Clock.currentTimeMillis;
-      if (full) {
-        yield* excelCases(checks, here, evidence, temp, tempWin);
-      }
-      yield* standInCases(checks, here, evidence, temp, tempWin);
-      yield* officeLogCases(checks, here, evidence, temp, tempWin);
-      yield* crashLogCases(checks, self, evidence);
-      if (full) {
-        const crashes = excelCrashes(startedMs);
-        yield* stdio.err(crashes.stderr);
-        const why = crashedJobs(crashes.crashes, jobExcels(evidence));
-        yield* checks.check("no job's Excel crashed", why === null, why);
-      }
-      const after = excelCount();
-      const foldersAfter = jobFolders(temp);
-      yield* checks.check(
-        "no Excel process left behind",
-        before === after,
-        `before ${before}, after ${after}`,
-      );
-      yield* checks.check(
-        "no job folder left behind",
-        same(foldersBefore, foldersAfter),
-        foldersAfter,
-      );
-      const helpers = glob(temp, "xlbusy-").map((name) =>
-        path.join(temp, name),
-      );
-      yield* checks.check(
-        "no helper folder left behind",
-        helpers.length === 0,
-        helpers,
+      yield* Effect.gen(function* () {
+        if (full) {
+          yield* throughExcel(checks, here, evidence, temp, tempWin, suite);
+        }
+        yield* standInCases(checks, here, evidence, temp, tempWin, suite);
+        yield* officeLogCases(checks, here, evidence, temp, tempWin, suite);
+        yield* crashLogCases(checks, self, evidence);
+        const jobs = jobExcels(evidence);
+        const { excels, stderr } = comExcels();
+        yield* stdio.err(stderr);
+        if (full) {
+          const crashes = excelCrashes(startedMs);
+          yield* stdio.err(crashes.stderr);
+          const why = crashedJobs(crashes.crashes, jobs);
+          yield* checks.check("no job's Excel crashed", why === null, why);
+        }
+        const others = (excels ?? []).filter(
+          (pid) => !known.includes(pid) && !jobs.has(pid),
+        );
+        if (others.length > 0) {
+          yield* checks.note(
+            `NOTE  COM started an Excel during this run that no job of the run recorded, process ${others.join(", ")}`,
+          );
+        }
+        const left = leftExcels(excels, jobs);
+        yield* checks.check(
+          "no Excel process of this run left behind",
+          left === null,
+          left,
+        );
+        const folders = jobFolders(temp, suite);
+        yield* checks.check(
+          "no job folder of this run left behind",
+          folders.length === 0,
+          folders,
+        );
+        const helpers = glob(temp, `xlbusy-${tag}-`);
+        yield* checks.check(
+          "no helper folder of this run left behind",
+          helpers.length === 0,
+          helpers,
+        );
+      }).pipe(
+        Effect.ensuring(
+          Effect.map(endJobs(suite, evidence, temp, tempWin), (names) => {
+            unsure = names;
+          }),
+        ),
       );
       yield* stdio.out(`${String(checks.failures())} failed\n`);
       return checks.failures() > 0 ? 1 : 0;
-    });
-    const ended = yield* Effect.result(suite);
-    if (Result.isFailure(ended)) {
-      yield* stdio.err(`${ended.failure.message}\n`);
-      return 1;
+    }).pipe(
+      Effect.catch((stopped) =>
+        Effect.as(stdio.err(`${stopped.message}\n`), 1),
+      ),
+    );
+    if (!full) {
+      return yield* cases;
     }
-    return ended.success;
-  });
+    const giveBack = Effect.suspend(() =>
+      unsure.length > 0
+        ? stdio.err(
+            `${PROG}: the Excel of ${unsure.join(", ")} may still run, so ${who} keeps the ${DESKTOP} claim until it runs out within half an hour\n`,
+          )
+        : claim.release.pipe(
+            Effect.asVoid,
+            Effect.catchTag("ClaimConflictError", ({ holder }) =>
+              stdio.err(
+                `${PROG}: this run lost the ${DESKTOP} claim, which ${holder.who} now holds\n`,
+              ),
+            ),
+            Effect.catch((error) =>
+              stdio.err(
+                `${PROG}: the ${DESKTOP} claim of ${who} could not be released and runs out within half an hour: ${error.message}\n`,
+              ),
+            ),
+          ),
+    );
+    return yield* Effect.acquireUseRelease(
+      claim.take,
+      () => cases,
+      () => giveBack,
+    ).pipe(
+      Effect.catchTag("ClaimConflictError", ({ holder }) =>
+        Effect.as(
+          stdio.err(
+            `${PROG}: no Excel was started, because ${holder.who} holds the ${DESKTOP} claim until ${holder.until}: ${holder.note ?? ""} · wait for its release, or use --no-excel, which needs no claim. Release a claim of your own first, because a run takes its own.\n`,
+          ),
+          3,
+        ),
+      ),
+      Effect.catch((error) =>
+        Effect.as(
+          stdio.err(
+            `${PROG}: no Excel was started, because the ${DESKTOP} claim could not be taken: ${error.message}\n`,
+          ),
+          1,
+        ),
+      ),
+    );
+  }).pipe(interruptOnStopSignals, Effect.provide(HostInfo.layer));
 
 if (import.meta.main) {
   runScript(
