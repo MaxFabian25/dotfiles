@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { Schema } from "effect";
-import { IS_WINDOWS, removeTempDir } from "@dotfiles/platform/testing";
+import {
+  IS_WINDOWS,
+  makeTempDir,
+  removeTempDir,
+} from "@dotfiles/platform/testing";
 import { ALLOWED } from "../testing/isolated-run.ts";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
@@ -36,9 +39,7 @@ let home: string;
 let tmp: string;
 
 beforeEach(() => {
-  root = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), "isolated-run-")),
-  );
+  root = makeTempDir("isolated-run-");
   home = path.join(root, "user");
   tmp = path.join(root, "tmp");
   fs.mkdirSync(home);
