@@ -425,9 +425,9 @@ try {
   if ($registered -ne 0) { throw ('the busy filter did not register: 0x{0:X8}' -f $registered) }
   $xl = New-Object -ComObject Excel.Application
   $p = [uint32]0; [void][XlCom.Win]::GetWindowThreadProcessId([IntPtr]$xl.Hwnd, [ref]$p); $excelPid = [int]$p
+  $excelStarted = (Get-Process -Id $excelPid).StartTime
   Set-Content -LiteralPath (Join-Path $dir 'excel.pid') -Value $excelPid
   $result.excel = [ordered]@{ pid = $excelPid }
-  $excelStarted = (Get-Process -Id $excelPid).StartTime
   # The job goes on without a session rather than fail over its logs.
   try { $session = & (Join-Path $dir 'office-logs.ps1') -Dir $dir -Record | ConvertFrom-Json } catch { $session = [pscustomobject]@{ session = $null; reason = $_.Exception.Message } }
   $xl.Visible = $false; $xl.DisplayAlerts = $false; $xl.ScreenUpdating = $false; $xl.AskToUpdateLinks = $false

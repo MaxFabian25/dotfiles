@@ -57,12 +57,13 @@ const suite = (
   plan: Plan,
   args: ReadonlyArray<string> = [],
   evidence = "evidence",
+  program = SUITE,
 ) => {
   const child = Bun.spawn(
     [
       process.execPath,
       "--no-env-file",
-      SUITE,
+      program,
       path.join(root, evidence),
       ...args,
     ],
@@ -255,6 +256,45 @@ describe.skipIf(IS_WINDOWS)("the windows-desktop claim", () => {
     expect(err).toMatch(
       /the Excel of \w+ \(process 4242\) may still run, so excel-com-wsl test_fixtures\.mjs [0-9a-f]{8} keeps the windows-desktop claim/,
     );
+    expect(fs.existsSync(claim)).toBe(true);
+  });
+
+  const UNLISTED =
+    /the Excel of every job \(Windows gave no process list\) may still run, so excel-com-wsl test_fixtures\.mjs [0-9a-f]{8} keeps the windows-desktop claim/;
+
+  test("stays after an error when Windows gives no process list for a run that started an Excel", async () => {
+    const { status, err } = await suite({
+      JOBS: "dies",
+      PROCESSES: "Get-CimInstance failed",
+      STOP: "still running: Access is denied",
+    }).done;
+    expect(status).toBe(1);
+    expect(err).toMatch(UNLISTED);
+    expect(fs.existsSync(claim)).toBe(true);
+  });
+
+  const toTheEnd = (plan: Plan) =>
+    suite(plan, [], "evidence", path.join(import.meta.dir, "stand-in-suite.ts"))
+      .done;
+
+  test("stays after an error when PowerShell no longer starts", async () => {
+    const { status, err } = await toTheEnd({ THEN: "error" });
+    expect(status).toBe(1);
+    expect(err).toContain("the stand-in case failed");
+    expect(err).toMatch(UNLISTED);
+    expect(fs.existsSync(claim)).toBe(true);
+  });
+
+  test("is given back at a normal end, and stays there when Windows gives no process list", async () => {
+    const listed = await toTheEnd({});
+    expect(listed.out).toMatch(/\n\d+ failed\n$/);
+    expect(listed.err).not.toContain("claim");
+    expect(fs.existsSync(claim)).toBe(false);
+
+    fs.rmSync(path.join(root, "evidence"), { recursive: true });
+    const unlisted = await toTheEnd({ PROCESSES: "Get-CimInstance failed" });
+    expect(unlisted.out).toMatch(/\n\d+ failed\n$/);
+    expect(unlisted.err).toMatch(UNLISTED);
     expect(fs.existsSync(claim)).toBe(true);
   });
 

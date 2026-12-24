@@ -1167,10 +1167,13 @@ const endJobs = (
     const running =
       jobs.size === 0
         ? []
-        : yield* Effect.sync(() => comExcels().excels ?? []).pipe(
-            Effect.catchCause(() => Effect.succeed([])),
+        : yield* Effect.sync(() => comExcels().excels).pipe(
+            Effect.catchCause(() => Effect.succeed(null)),
           );
-    for (const pid of running) {
+    if (running === null) {
+      unsure.push("every job (Windows gave no process list)");
+    }
+    for (const pid of running ?? []) {
       const name = jobs.get(pid);
       if (name !== undefined) {
         unsure.push(`${name} (process ${String(pid)})`);
@@ -2314,7 +2317,7 @@ const officeLogCases = (
     let spared = false;
     yield* Effect.gen(function* () {
       fs.mkdirSync(real, { recursive: true });
-      // Whenever an Excel starts, Office itself deletes the logs here that hold only zeros.
+      // When an Excel starts, Office itself can delete the logs here that hold only zeros.
       writeText(bystander, "a log with content\n");
       run(
         [
@@ -3337,8 +3340,14 @@ const crashLogCases = (checks: Checks, self: string, evidence: string) =>
     );
   });
 
-// Runs the suite. `here` is the folder that holds excel.mjs and the PowerShell scripts, and `self` this script.
-export const main = (argv: ReadonlyArray<string>, here: string, self: string) =>
+// Runs the suite. `here` is the folder that holds excel.mjs and the PowerShell scripts, and `self` this script. A test
+// gives cases of its own in place of those that need a real Excel.
+export const main = (
+  argv: ReadonlyArray<string>,
+  here: string,
+  self: string,
+  throughExcel: typeof excelCases = excelCases,
+) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
     const [evidenceArgument = "", ...rest] = argv;
@@ -3381,7 +3390,7 @@ export const main = (argv: ReadonlyArray<string>, here: string, self: string) =>
       const startedMs = yield* Clock.currentTimeMillis;
       yield* Effect.gen(function* () {
         if (full) {
-          yield* excelCases(checks, here, evidence, temp, tempWin, suite);
+          yield* throughExcel(checks, here, evidence, temp, tempWin, suite);
         }
         yield* standInCases(checks, here, evidence, temp, tempWin, suite);
         yield* officeLogCases(checks, here, evidence, temp, tempWin, suite);

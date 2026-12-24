@@ -15,6 +15,7 @@ export interface Plan {
   readonly STOP?: string; // what the stop of a process prints
   readonly WIPES?: "logs"; // the deletion takes every log in the real Office log folder
   readonly LEAVES?: "all"; // the run leaves an Excel, a job folder and a helper folder
+  readonly THEN?: "error"; // how the cases of stand-in-suite.ts end
 }
 
 export const claimFile = (home: string) =>

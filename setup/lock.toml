@@ -18,8 +18,8 @@ codex = { version = "1.2.0+upstream.e5136d82418d.codex3.explicit.bc697828bceacdb
 claude = { version = "1.2.0+codex-aligned.aa8185477e01", tree = "sha256:a5c251e61590c9d96b0fb573e1f91a5a27a988f084b6c8abc560b603ce69546a" }
 
 [excel-com-wsl]
-intent = "sha256:8cc468f9b500fa2e130bbf6e5c55e02678be86f9301707bf028bb08ee7314dd1"
-placements = { agents = "sha256:163a3ebfd5b33757c08c29ba53d1f1eacc74db5b202b96995199aa108b7bf427", claude = "sha256:163a3ebfd5b33757c08c29ba53d1f1eacc74db5b202b96995199aa108b7bf427" }
+intent = "sha256:ce57d7d6299dafd5fe25176b445df4c7dab9119c72d36e4c901dfb2090142127"
+placements = { agents = "sha256:bc2ca711b1757f9dfd7532e5655b13101af6ced35b05b34d36401a7cebb9754d", claude = "sha256:bc2ca711b1757f9dfd7532e5655b13101af6ced35b05b34d36401a7cebb9754d" }
 
 [imagegen]
 intent = "sha256:87b8991053d02ef207042c6a15a3e03fcffc5cc45e411419a0fb7f536ecc4f64"
