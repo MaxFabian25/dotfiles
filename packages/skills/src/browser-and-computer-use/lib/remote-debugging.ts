@@ -233,6 +233,8 @@ export const address = Effect.fnUntraced(function* (folder: string) {
   return /^\d+$/.test(port) ? { port: Number(port), route } : undefined;
 });
 
+const LOOPBACK = "127.0.0.1";
+
 // Where a DevTools client connects to that browser.
 export const endpoint = ({
   port,
@@ -240,12 +242,12 @@ export const endpoint = ({
 }: {
   readonly port: number;
   readonly route: string;
-}) => `ws://127.0.0.1:${String(port)}${route}`;
+}) => `ws://${LOOPBACK}:${String(port)}${route}`;
 
 // Whether a new connection gets in. One that is neither taken nor refused in time counts as taken.
 const accepts = (port: number) =>
   Effect.callback<boolean>((resume) => {
-    const socket = net.createConnection({ host: "127.0.0.1", port });
+    const socket = net.createConnection({ host: LOOPBACK, port });
     socket.once("connect", () => {
       resume(Effect.succeed(true));
       socket.destroy();
@@ -295,7 +297,8 @@ const endOf = (text: string): End => {
   return {
     host: text
       .slice(0, Math.max(colon, 0))
-      .replace(/^\[|%[^\]]*|\]$/g, "")
+      .replace(/%[^\]]*/, "")
+      .replace(/^\[|\]$/g, "")
       .replace(/^::ffff:/i, ""),
     port: Number(text.slice(colon + 1)),
   };
@@ -436,11 +439,14 @@ export const look = Effect.fnUntraced(function* (profile: Profile) {
   // From the socket table rather than a probe, whose own connection would show among the clients.
   const all = at === undefined ? [] : yield* sockets(profile.where, at.port);
   // Another browser can hold the port that this one's old DevToolsActivePort file names.
-  const listener = all.find(
+  const listeners = all.filter(
     ({ listening, pid }) =>
       listening &&
       (typeof chrome !== "number" || pid === undefined || pid === chrome),
   );
+  // Chrome's process is not known on Windows, where another program can hold the same port number at ::1.
+  const listener =
+    listeners.find(({ local }) => local.host === LOOPBACK) ?? listeners[0];
   return {
     stored: on,
     running: chrome !== undefined,

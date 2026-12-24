@@ -544,6 +544,24 @@ describe("the Windows Chrome, from WSL", () => {
     });
   });
 
+  test("a program that listens on the same port number at another address is not taken for Chrome", async () => {
+    expect(
+      await windowsChrome(
+        `Listen ::1:9222 :::0 99 other server\r\n${LISTENING}`,
+        OTHER,
+      ),
+    ).toEqual({ state: "in-use", by: ["other task (process 4711)"] });
+  });
+
+  test("a client at another of the addresses that Chrome listens on keeps it on", async () => {
+    expect(
+      await windowsChrome(
+        "Listen 0.0.0.0:9222 0.0.0.0:0 1 chrome\r\nEstablished 10.0.0.2:9222 10.0.0.3:50001 1 chrome\r\n",
+        "",
+      ),
+    ).toEqual({ state: "in-use", by: ["an unknown program"] });
+  });
+
   test("--windows reads the folder that Windows names", async () => {
     const folder = path.join(root, "Google/Chrome/User Data");
     fs.mkdirSync(folder, { recursive: true });
@@ -722,6 +740,17 @@ describe("the socket lists of each system", () => {
     );
     const mapped = OTHER.replaceAll("127.0.0.1", "[::ffff:127.0.0.1]");
     expect(clients(parseSs(mapped + MINE), CHROME)).toEqual(expected);
+  });
+
+  test("an address with its network interface", () => {
+    for (const [text, host] of [
+      ["[::]%lo", "::"],
+      ["[::1%lo]", "::1"],
+      ["127.0.0.1%lo", "127.0.0.1"],
+    ] as const) {
+      const [socket] = parseSs(`LISTEN 0 10 ${text}:9222 *:*\n`);
+      expect(socket?.local).toEqual({ host, port: PORT });
+    }
   });
 
   test.each([
@@ -1025,6 +1054,27 @@ describe.skipIf(!LISTS_SOCKETS)("the script, on real sockets", () => {
     expect(await new Response(child.stderr).text()).toBe(
       `cdp_insert_text: remote debugging is off in ${root}: read back as off, and the port refuses connections\n`,
     );
+    expect(chrome.savedOn()).toBe(false);
+  });
+
+  test("off whose reader has gone still switches it off", async () => {
+    const chrome = standInChrome(root);
+    const child = Bun.spawn(
+      [
+        "/bin/sh",
+        "-c",
+        '"$@" 2>&1 | true',
+        "sh",
+        process.execPath,
+        "--no-env-file",
+        path.join(path.dirname(SCRIPT), OFF[0]),
+        "--profile",
+        root,
+        ...OFF.slice(1),
+      ],
+      { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+    );
+    await child.exited;
     expect(chrome.savedOn()).toBe(false);
   });
 
