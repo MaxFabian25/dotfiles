@@ -11,8 +11,8 @@ actionlint = { version = "1.7.12", os = ["linux", "macos"] }
 gitleaks = "8.30.1"
 docker-cli = "29.10.2"
 docker-compose = "5.8.1"
-pnpm = "12.30.1"
-"npm:@openai/codex" = "0.181.0-alpha.6"
+pnpm = "12.31.0"
+"npm:@openai/codex" = "0.181.0-alpha.22"
 "npm:agent-browser" = "0.45.1"
 opencode = "2.6.7"
 # bun does not read ~/.npmrc, so config/bun/bunfig.toml gives it the same one-day limit as minimumReleaseAge.
@@ -24,7 +24,7 @@ bun = "1.5.0"
 # mise installs this toolchain through rustup, into ~/.rustup. rustup's own programs run its default version wherever
 # RUSTUP_TOOLCHAIN is not set, such as in a shell that inherits only PATH, so each install makes this version the default.
 # Windows runs the command in cmd. mise 2026.11.9 knows no {{ version }} here, so the command reads the variable.
-rust = { version = "1.100.1", postinstall = { run = "rustup default {% if os() == 'windows' %}%MISE_TOOL_VERSION%{% else %}$MISE_TOOL_VERSION{% endif %}", when = "always" } }
+rust = { version = "1.101.0", postinstall = { run = "rustup default {% if os() == 'windows' %}%MISE_TOOL_VERSION%{% else %}$MISE_TOOL_VERSION{% endif %}", when = "always" } }
 shellcheck = "0.12.0"
 restic = { version = "0.20.0", os = ["macos"] }
 age = { version = "1.4.0", os = ["macos"] }
