@@ -21,9 +21,6 @@ faults go, and each test is a check.
   because the sandbox made them fail. With another tool, add one copy with a crash planted, which
   proves the harness sees a failure.
 - A mutation tester for the language, such as StrykerJS for JavaScript, makes faults of this kind.
-  Where the private dotfiles repository is checked out, its `maintenance/ci-census/mutate_js.mjs`
-  does it in this sandbox for an app whose tests run on `node --test`; the `README.md` beside it
-  lists its follow-up and report scripts.
 - For the changed lines of a diff, `plant.mjs --diff A...B` picks the faults: 30 by default, the same
   ones in each run. Three dots take what `B` changed since it left `A`. Two dots also take the lines that
   only `A` changed since, which aren't yours. Commit first, because the files have to be as they are in
