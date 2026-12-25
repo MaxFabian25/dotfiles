@@ -354,8 +354,12 @@ the pull owns only its command and `CUA_DRIVER_BIN`. In Codex's `disabled_tools`
 `cua_browser_tools` from the private `config/mcp-tool-filters/filters.json`, and it removes none. It saves each file under
 `~/.local/state/dotfiles/mcp-server-backups/` before its first change. A server in another shape keeps its command, and a file
 a Claude process holds locked stays as it is: the pull prints `MCP server left as it is` and exits 1. Without `--apply` it prints
-`MCP server to point` or `MCP server to hide` and exits 1. A pull writes the whole `cua-driver` entry of OpenCode and Antigravity: on Linux and
-macOS the wrapper once it is there, and on Windows the driver itself.
+`MCP server to point`, `MCP server to remove` or `MCP server to hide` and exits 1.
+
+`claude = false` in the same `mcp.toml` takes the server out of Claude Code, after the same backup. For OpenCode and
+Antigravity a pull writes the whole `cua-driver` entry while `mcp` in their private `setup.toml` names it: on Linux and
+macOS the wrapper once it is there, and on Windows the driver itself. An empty `mcp = []` takes the entry out again, and
+without the key a pull leaves it alone.
 
 ### Warnings about another version
 

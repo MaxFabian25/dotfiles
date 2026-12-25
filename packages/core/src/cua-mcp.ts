@@ -426,9 +426,10 @@ export interface McpOptions {
 /** Point the cua-driver MCP server of Claude Code and Codex at cua-driver-defaults, the private dotfiles' wrapper, or
  * back at the driver, as the private checkout's config/cua-driver/mcp.toml says. With claude = false there, Claude Code
  * loses its server, because it starts one for each session and its agents have the command line. Codex starts a server
- * only when an agent first uses it. Apart from that, a pull owns only the command and CUA_DRIVER_BIN, and moves a server only between the driver and the wrapper; a server in any other shape is left as it
- * is and named. In Codex's list of disabled tools it also adds the browser tools that the private checkout hides, and
- * removes none. Null when the private checkout has no switch. */
+ * only when an agent first uses it. Apart from that, a pull owns only the command and CUA_DRIVER_BIN, and moves a server
+ * only between the driver and the wrapper; a server in any other shape is left as it is and named. In Codex's list of
+ * disabled tools it also adds the browser tools that the private checkout hides, and removes none. Null when the private
+ * checkout has no switch. */
 export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
   privateRoot: string,
   home: string,
