@@ -1,6 +1,8 @@
 # Google's standard install locations for Google Chrome, in order of preference. Each device sets
 # executablePath in ~/.agent-browser/config.json to the first one that exists, or keeps its current
 # value when that is one of them. Chrome for Testing is never a candidate.
+# ardia-agent starts Ardia in Chrome's place. It comes last, so a machine gets it only by naming it in its config.json,
+# and goes back to Chrome by naming Chrome there.
 macos = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "{home}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -9,6 +11,7 @@ linux = [
   "/opt/google/chrome/chrome",
   "/usr/bin/google-chrome-stable",
   "/usr/bin/google-chrome",
+  "{home}/.local/bin/ardia-agent",
 ]
 windows = [
   '%ProgramFiles%\Google\Chrome\Application\chrome.exe',
