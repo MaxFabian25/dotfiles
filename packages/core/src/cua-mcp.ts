@@ -187,28 +187,13 @@ const claudeBytes = (document: unknown, before: string): Uint8Array =>
     `${JSON.stringify(document, null, 2)}${before.endsWith("\n") ? "\n" : ""}`,
   );
 
-/** Claude Code's file without the server, or null when it has none. Fails with ServerLeft for a server that isn't ours. */
-function withoutServer(data: Uint8Array, wrapper: string): Uint8Array | null {
-  const text = utf8(data);
-  const document = text.trim() === "" ? {} : decodeJson(text);
-  const servers = isPlainRecord(document) ? document["mcpServers"] : undefined;
-  if (!isPlainRecord(servers) || !(SERVER in servers)) {
-    return null;
-  }
-  if (shapeOf(servers[SERVER], wrapper) === null) {
-    throw new ServerLeft({ reason: OTHER_SHAPE });
-  }
-  delete servers[SERVER];
-  return claudeBytes(document, text);
-}
-
-/** The file with its server pointed as wanted, or null when it needs no change. Fails with ServerLeft for a server
- * in a shape this does not move. */
+/** The file with its server pointed as wanted, or taken out when toWrapper is null, which Claude Code's file allows, or
+ * null when it needs no change. Fails with ServerLeft for a server in a shape this does not move. */
 function rewritten(
   data: Uint8Array,
   syntax: "json" | "toml",
   wrapper: string,
-  toWrapper: boolean,
+  toWrapper: boolean | null,
 ): Uint8Array | null {
   const text = utf8(data);
   let document: unknown;
@@ -227,6 +212,10 @@ function rewritten(
   const server = shapeOf(raw, wrapper);
   if (server === null) {
     throw new ServerLeft({ reason: OTHER_SHAPE });
+  }
+  if (toWrapper === null && isPlainRecord(servers)) {
+    delete servers[SERVER];
+    return claudeBytes(document, text);
   }
   if ((server.shape === "wrapper") === toWrapper) {
     return null;
@@ -471,15 +460,14 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
   );
   const point = (syntax: "json" | "toml") => (data: Uint8Array) =>
     rewritten(data, syntax, wrapper, toWrapper);
+  const takeOut = (data: Uint8Array) => rewritten(data, "json", wrapper, null);
   const steps = [
-    forClaude
-      ? [claudeConfig(home, env), "json", point("json"), changed]
-      : [
-          claudeConfig(home, env),
-          "json",
-          (data: Uint8Array) => withoutServer(data, wrapper),
-          removed,
-        ],
+    [
+      claudeConfig(home, env),
+      "json",
+      forClaude ? point("json") : takeOut,
+      forClaude ? changed : removed,
+    ],
     [codexConfig, "toml", point("toml"), changed],
     [codexConfig, "toml", (data: Uint8Array) => hiding(data, tools), hidden],
   ] as const;
