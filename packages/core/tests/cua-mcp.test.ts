@@ -323,6 +323,22 @@ describe.skipIf(process.platform === "win32")(
       expect(s.files()).toEqual(after);
     });
 
+    test("server = false leaves both servers until the wrapper, which agents need instead, is on the disk", async () => {
+      const s = new Servers();
+      s.toggle(true, "server = false\n");
+      releaseRemoval(
+        s.pair.private,
+        `${HOME_SOURCE}/.local/bin/cua-driver-defaults`,
+      );
+      expect((await s.pull())[0]).toBe(0);
+      expect(s.files()).toEqual([...s.originals]);
+      s.delivered();
+      expect((await s.pull())[1]).toBe(
+        "MCP server removed: cua-driver in ~/.claude.json\n" +
+          "MCP server removed: cua-driver in ~/.codex/config.toml\n",
+      );
+    });
+
     test("server = false takes out Codex's last server with the choices saved for its tools", async () => {
       const s = new Servers();
       s.toggle(true, "server = false\n");
@@ -356,6 +372,9 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(s.files()).toEqual([text, layout]);
       }
+      fs.writeFileSync(s.codex, "[mcp_servers\n");
+      const [, , said] = await s.pull();
+      expect(said.split("~/.codex/config.toml: ")).toHaveLength(2);
 
       const kept = new Servers();
       kept.toggle(true, "server = true\n");
@@ -501,6 +520,7 @@ describe.skipIf(process.platform === "win32")(
       }
       expect(s.files()[0]).toBe(s.originals[0]);
       expect(s.commands()[1]).toBe(s.wrapper);
+      expect(fs.existsSync(lock)).toBe(true);
     });
 
     test("a linked .claude.json is locked beside the link and stays a link", async () => {

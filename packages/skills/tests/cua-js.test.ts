@@ -28,10 +28,13 @@ afterEach(() => {
   removeTempDir(dir);
 });
 
+/** The machine's own PATH can hold the real driver and its wrapper. */
+const searchPath = () => [dir, "/usr/bin", "/bin"].join(path.delimiter);
+
 const run = async (
   args: ReadonlyArray<string>,
   stdin = "return 1",
-  searchPath = `${dir}${path.delimiter}${process.env["PATH"] ?? ""}`,
+  PATH = searchPath(),
 ) => {
   const child = Bun.spawn(
     [
@@ -43,7 +46,7 @@ const run = async (
     ],
     {
       cwd: dir,
-      env: { ...process.env, PATH: searchPath },
+      env: { ...process.env, PATH },
       stdin: new TextEncoder().encode(stdin),
       stdout: "pipe",
       stderr: "pipe",
@@ -94,6 +97,21 @@ testPosix("prints the script's console output and its value", async () => {
   );
   expect(request()).toEqual({ script: "return 1" });
 });
+
+testPosix(
+  "asks through the wrapper where one is installed, because `cua-driver call` starts no driver",
+  async () => {
+    answering({ ok: true, value: "wrapped" });
+    fs.renameSync(
+      path.join(dir, "cua-driver"),
+      path.join(dir, "cua-driver-defaults"),
+    );
+    fs.writeFileSync(path.join(dir, "cua-driver"), "#!/bin/sh\nexit 1\n", {
+      mode: 0o755,
+    });
+    expect(await run([])).toEqual({ code: 0, out: "wrapped\n", err: "" });
+  },
+);
 
 testPosix("sends the file and every option", async () => {
   answering({ ok: true, value: "text" });
@@ -188,7 +206,7 @@ testPosix("a reader that stops early changes no exit status", async () => {
       cwd: dir,
       env: {
         ...process.env,
-        PATH: `${dir}${path.delimiter}${process.env["PATH"] ?? ""}`,
+        PATH: searchPath(),
       },
       stdin: new TextEncoder().encode("return 1"),
       stderr: "pipe",

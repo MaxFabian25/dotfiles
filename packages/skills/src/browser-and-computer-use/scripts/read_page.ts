@@ -18,6 +18,7 @@ import {
 } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { bunScript, runScript, splitLines, Stdio } from "../../lib/cli.ts";
+import { cuaCommand } from "../lib/cua-command.ts";
 import {
   flagValue,
   listValue,
@@ -82,8 +83,7 @@ export const SPEC: ParserSpec = {
     {
       flag: "--cua",
       kind: "string",
-      default: "cua-driver",
-      help: "the cua-driver command; cua-driver.exe on WSL",
+      help: "the cua-driver command; pass cua-driver.exe on WSL",
     },
     {
       flag: "--wait",
@@ -311,7 +311,9 @@ const tokenHex = (bytes: number) =>
     Effect.forEach(
       Array.from({ length: bytes }),
       () => Random.nextIntBetween(0, 256),
-      { concurrency: 1 },
+      {
+        concurrency: 1,
+      },
     ),
     (values) =>
       values.map((value) => value.toString(16).padStart(2, "0")).join(""),
@@ -704,7 +706,10 @@ export const hyprland = (
               String(pid),
               ...args,
             ],
-            { env, timeout: 120 },
+            {
+              env,
+              timeout: 120,
+            },
           )
           .pipe(
             Effect.mapError(
@@ -1546,7 +1551,12 @@ export const main = (argv: ReadonlyArray<string>) =>
     const urls = listValue(parsed.values, "urls");
     const profile = stringValue(parsed.values, "--profile") ?? "Default";
     const out = stringValue(parsed.values, "--out");
-    const cua = stringValue(parsed.values, "--cua") ?? "cua-driver";
+    // On a Linux desktop this script starts a driver of its own, while on macOS it needs the one that all agents share.
+    const cua =
+      stringValue(parsed.values, "--cua") ??
+      (system.platform === "darwin"
+        ? cuaCommand(system.platform, system.which)
+        : "cua-driver");
     const wait = numberValue(parsed.values, "--wait");
     const expandFirst = flagValue(parsed.values, "--expand");
     const driver = parts.makeDriver(

@@ -75,7 +75,8 @@ export function mcpLines(outcome: McpOutcome, applied: boolean): Array<string> {
 }
 
 /** Whether the servers run the wrapper, with null for no server at all, or null when the private checkout leaves them
- * alone. A server pointed at a wrapper that is not there would not start, so a missing wrapper points it back. */
+ * alone. A server pointed at a wrapper that is not there would not start, so a missing wrapper points it back. Agents
+ * without a server need the wrapper too, so the server stays until it is there. */
 function wanted(
   privateRoot: string,
   home: string,
@@ -97,12 +98,12 @@ function wanted(
       message: `${CUA_SWITCH} must hold wrapper = true or false, and can hold server = true or false`,
     });
   }
+  const delivered = isFile(path.join(home, ...CUA_WRAPPER.split("/")));
   return {
     toWrapper:
-      table["server"] === false
+      delivered && table["server"] === false
         ? null
-        : table["wrapper"] &&
-          isFile(path.join(home, ...CUA_WRAPPER.split("/"))),
+        : delivered && table["wrapper"],
   };
 }
 
@@ -301,6 +302,9 @@ function hiding(
   data: Uint8Array,
   tools: ReadonlyArray<string>,
 ): Uint8Array | null {
+  if (tools.length === 0) {
+    return null;
+  }
   const text = utf8(data);
   const document: unknown = Bun.TOML.parse(text);
   const servers = isPlainRecord(document) ? document["mcp_servers"] : null;
@@ -362,10 +366,12 @@ const claudeLock = (file: string, pauseMs: number) => {
           "a Claude Code process held its lock on the file, so the next pull tries again",
       });
     }),
-    () =>
+    (held) =>
       Effect.sync(() => {
         try {
-          fs.rmdirSync(lock);
+          if (held()) {
+            fs.rmdirSync(lock);
+          }
         } catch {
           // Another process removed the folder, which leaves nothing to give back.
         }
