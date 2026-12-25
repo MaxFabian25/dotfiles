@@ -509,7 +509,9 @@ test("nothing that vanishes with what is retired is lost, and a plan and a dry r
     expect(lost(before, "")).toContain(path.join(gone, "mine.md"));
   }
   expect(
-    lost(before, "").some((file) => file.includes("codex-aligned/plugins")),
+    lost(before, "").some((file) =>
+      file.includes(path.join("codex-aligned", "plugins")),
+    ),
   ).toBe(true);
 });
 
