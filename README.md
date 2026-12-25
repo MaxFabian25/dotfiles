@@ -206,10 +206,15 @@ For edited Codex plugin folders and loose skill folders recorded at the same pat
 an apply checks for other blockers under the sync lock, then moves each edited folder to
 `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`. If a move or installation fails, sync restores missing
 folders and keeps backups where a replacement already exists. The log and pull receipt name both paths.
-Codex and Claude Code delete the clone of a marketplace that they remove. So for each marketplace that
-`setup/retired.toml` names, an apply first moves the whole clone to
-`CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/moved/`, and prints
-`Marketplace clone backed up before the sync removes its marketplace:` with both paths.
+The apps delete the installed copies of a plugin that they uninstall, and the clone of a marketplace that they remove.
+So before an apply uninstalls anything that `setup/retired.toml` names, it copies those folders, edited or not, to
+`CODEX_HOME/sync-backups/dotfiles/retired/` and reads each copy back. That goes for the installed copies of a retired
+plugin, in Codex as in Claude Code, for its builds of `codex-aligned`, and for the clone of a retired marketplace. For
+Claude Code it also covers `NAME.bak` and `NAME.json` beside the clone, and the installed copies of all the marketplace's
+plugins. The apply prints `Retired and backed up before it is deleted:` with both paths. If a copy fails, it stops before
+the first uninstall. The name of a copy ends in a digest of its contents, so a repeated apply uses the copy that is
+there. Where a link stands in place of one of these folders, the apply copies nothing, because the apps delete only the
+link.
 Other unknown content, links, edits to shared settings and edits in a separate run folder stay in place. Hook approval
 is a separate native application decision, not something this tool grants. An apply does take back Codex's
 trust in the hooks of a plugin whose entry keeps them untrusted, and leaves the hooks' other settings.

@@ -223,50 +223,72 @@ export class Files {
     return copy;
   }
 
-  /** Save a folder that is about to be deleted, whatever it holds, at the given place under `moved` in the backup folder,
-   * and return where. Null when nothing stands there, or only a link. A rename can't reach another file system. The
-   * backup is then a copy that was read back, and the folder stays for whoever deletes it. */
-  moveFolder(source: string, place: string) {
-    const saved = path.join(this.backup, "moved", place);
+  /** Copy a file or folder that something else is about to delete, read the copy back, and return where it is. Null when
+   * nothing stands there, or only a link. A pipe or a socket in the folder holds nothing and stays out. The copy stands at
+   * the given place under `retired`, beside the backup folders of the runs, and its name ends in a digest of what it holds.
+   * So a run that is repeated finds the copy of the one before. */
+  copyAside(source: string, place: string) {
     return Effect.try({
       try: () => {
         const found = fs.lstatSync(source, { throwIfNoEntry: false });
         if (found === undefined || found.isSymbolicLink()) return null;
-        fs.mkdirSync(path.dirname(this.backup), { recursive: true });
-        fs.mkdirSync(path.dirname(saved), { recursive: true, mode: 0o700 });
-        // A rename replaces an empty folder on Linux and macOS.
-        if (lstatOrAbsent(saved) !== undefined) {
-          throw new Error(`${saved} already holds a backup`);
-        }
-        try {
-          whileHeld(() => fs.renameSync(source, saved), undefined, this.held);
-          return saved;
-        } catch (error) {
-          if (errorCodeOf(error) !== "EXDEV") throw error;
-        }
-        const contentsOf = (folder: string) =>
-          fs
-            .readdirSync(folder, { encoding: "utf8", recursive: true })
-            .toSorted()
-            .map((name) => {
-              const at = path.join(folder, name);
-              const entry = fs.lstatSync(at);
-              if (entry.isSymbolicLink()) return [name, fs.readlinkSync(at)];
-              return entry.isFile()
-                ? [name, bytesDigest(fs.readFileSync(at))]
-                : [name];
-            });
-        const copy = `${saved}.unfinished`;
-        try {
-          fs.cpSync(source, copy, { recursive: true, verbatimSymlinks: true });
-          if (!equalJson(contentsOf(copy), contentsOf(source))) {
-            throw new Error("its copy on the other file system differs");
+        const canHold = (at: string) => {
+          const entry = fs.lstatSync(at);
+          return (
+            entry.isFile() || entry.isDirectory() || entry.isSymbolicLink()
+          );
+        };
+        const contentsOf = (root: string): string => {
+          const held: Array<ReadonlyArray<string>> = [];
+          const visit = (at: string, name: string) => {
+            const entry = fs.lstatSync(at);
+            if (entry.isSymbolicLink()) {
+              held.push([name, "link", fs.readlinkSync(at)]);
+            } else if (entry.isDirectory()) {
+              held.push([name, "folder"]);
+              for (const child of fs.readdirSync(at).toSorted()) {
+                visit(path.join(at, child), `${name}/${child}`);
+              }
+            } else if (entry.isFile()) {
+              held.push([name, "file", bytesDigest(fs.readFileSync(at))]);
+            }
+          };
+          visit(root, "");
+          return jsonText(held);
+        };
+        const contents = contentsOf(source);
+        const digest = bytesDigest(contents).slice("sha256:".length);
+        const wanted = path.join(
+          path.dirname(this.backup),
+          "retired",
+          `${place}-${digest.slice(0, 16)}`,
+        );
+        // A copy that has lost files since, as to a program that archives old files, stays as it is.
+        for (let n = 1; ; n += 1) {
+          const saved = n === 1 ? wanted : `${wanted}-${String(n)}`;
+          if (lstatOrAbsent(saved) !== undefined) {
+            if (contentsOf(saved) === contents) return saved;
+            continue;
           }
-          fs.renameSync(copy, saved);
-        } finally {
+          const copy = `${saved}.unfinished`;
+          // Of a run that was killed.
           fs.rmSync(copy, { recursive: true, force: true });
+          fs.mkdirSync(path.dirname(copy), { recursive: true, mode: 0o700 });
+          try {
+            fs.cpSync(source, copy, {
+              recursive: true,
+              verbatimSymlinks: true,
+              filter: canHold,
+            });
+            if (contentsOf(copy) !== contents) {
+              throw new Error("it changed, or its copy differs");
+            }
+            whileHeld(() => fs.renameSync(copy, saved), undefined, this.held);
+          } finally {
+            fs.rmSync(copy, { recursive: true, force: true });
+          }
+          return saved;
         }
-        return saved;
       },
       catch: (error) => {
         const at = isPlainRecord(error) ? error["path"] : undefined;

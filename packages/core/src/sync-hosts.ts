@@ -448,40 +448,41 @@ class HostSteps {
   }
 
   /** What the description retired and this device still has. */
-  private get retired(): ReadonlyArray<Difference> {
+  protected get retired(): ReadonlyArray<Difference> {
     return this.current.changes.filter(
       ({ kind, entry }) => kind === "extra" && entry === null,
     );
   }
 
-  protected get retiredMarketplaces(): ReadonlyArray<FactKey> {
-    return this.retired.flatMap(({ key }) =>
-      key?.surface === "marketplace" ? [key] : [],
-    );
-  }
-
-  /** Uninstalls the plugins that the description retired. An earlier sync can have stopped after any step of a
-   * retirement, so each one looks at what the app still has. The switches of a plugin's skills go before it, because once
-   * it is gone nothing says whose they are. A marketplace goes after its plugins. */
-  protected retirePlugins(): void {
+  /** Uninstalls what the description retired. An earlier sync can have stopped after any of these steps, so each one
+   * looks at what the app still has. The switches of a plugin's skills go before it, because once it is gone nothing
+   * says whose they are. A marketplace goes after its plugins. */
+  protected retire(): void {
     const { retired } = this;
+    const gone = (surface: "plugin" | "marketplace") =>
+      retired.flatMap(({ key }) => (key?.surface === surface ? [key] : []));
     this.skills(retired);
-    for (const { key } of retired) {
-      if (key?.surface !== "plugin") continue;
-      if (key.host === "codex") {
+    for (const { host, subject } of gone("plugin")) {
+      if (host === "codex") {
         // Codex answers "ok" for a plugin that it no longer has.
-        this.command(key.host, "plugin", "remove", key.subject, "--json");
+        this.command(host, "plugin", "remove", subject, "--json");
       } else {
-        this.retireClaudePlugin(key.subject);
+        this.retireClaudePlugin(subject);
       }
     }
-  }
-
-  protected retireMarketplace({ host, subject }: FactKey): void {
-    if (host === "codex") {
-      this.command(host, "plugin", "marketplace", "remove", subject, "--json");
-    } else {
-      this.retireClaudeMarketplace(subject);
+    for (const { host, subject } of gone("marketplace")) {
+      if (host === "codex") {
+        this.command(
+          host,
+          "plugin",
+          "marketplace",
+          "remove",
+          subject,
+          "--json",
+        );
+      } else {
+        this.retireClaudeMarketplace(subject);
+      }
     }
   }
 
@@ -757,8 +758,7 @@ export class HostRehearsal extends HostSteps {
   }
 
   run(): void {
-    this.retirePlugins();
-    for (const key of this.retiredMarketplaces) this.retireMarketplace(key);
+    this.retire();
     this.plugins();
     this.skills();
     this.hooks();
@@ -864,16 +864,12 @@ export class HostApply extends HostSteps {
         this.writes.preflight(prepared);
         preflightMirrors(this.current.profileMirrors);
       });
+      // Before the first uninstall, so that a copy that fails stops the sync while everything still stands.
+      yield* this.saveRetired();
       // While the catalogs still list the retired plugins, because each app looks a plugin up there.
       yield* step(() => {
-        this.retirePlugins();
+        this.retire();
       });
-      for (const key of this.retiredMarketplaces) {
-        yield* this.saveClone(key);
-        yield* step(() => {
-          this.retireMarketplace(key);
-        });
-      }
       yield* this.marketplaces();
       yield* this.runtime();
       yield* step(() => {
@@ -956,25 +952,40 @@ export class HostApply extends HostSteps {
     this.writes.close();
   }
 
-  /** Both apps delete the clone of a marketplace that they remove, with every commit and file that is nowhere else. So it
-   * goes to the backup first, whatever it holds. Of a link they delete only the link. */
-  private saveClone({ host, subject }: FactKey): Steps {
-    const clone = path.join(
-      host === "codex"
-        ? path.join(this.roots.codexHome, ".tmp")
-        : path.join(this.roots.claudeHome, "plugins"),
-      "marketplaces",
-      subject,
+  /** Copies all that goes with what is retired, with every edit, commit and file in it that is nowhere else. The originals
+   * stay for the apps to delete, because Codex lists no plugin at all while a clone that its settings name is gone. */
+  private saveRetired(): Steps {
+    const homes = {
+      codex: this.roots.codexHome,
+      claude: this.roots.claudeHome,
+    };
+    const places = this.retired.flatMap(({ key }) =>
+      key === null
+        ? []
+        : goesWith(key).map((place) => ({
+            place: path.join(key.host, place),
+            original: path.join(homes[key.host], place),
+          })),
     );
-    return this.files.moveFolder(clone, path.join(host, subject)).pipe(
-      Effect.map((saved) => {
-        if (saved === null) return;
-        this.warn(
-          `Marketplace clone backed up before the sync removes its marketplace: ${saved} holds what ${clone} held`,
-          "edited-backup",
-        );
-      }),
-      Effect.mapError(({ message }) => new HostStepError({ message })),
+    return Effect.forEach(
+      places.filter(
+        ({ place }) =>
+          !places.some(
+            (other) => other.place !== place && isUnder(place, other.place),
+          ),
+      ),
+      ({ place, original }) =>
+        this.files.copyAside(original, place).pipe(
+          Effect.map((copy) => {
+            if (copy === null) return;
+            this.warn(
+              `Retired and backed up before it is deleted: ${copy} holds what ${original} held`,
+              "edited-backup",
+            );
+          }),
+          Effect.mapError(({ message }) => new HostStepError({ message })),
+        ),
+      { concurrency: 1, discard: true },
     );
   }
 
@@ -1415,6 +1426,24 @@ export class HostApply extends HostSteps {
       this.warn(`Staged source left in place: ${held}: ${reason}`);
     }
   }
+}
+
+/** The files and folders, below the app's home, that go with a retired item. Codex 0.181.0-alpha.6 and Claude Code 2.1.358
+ * deleted these in sealed homes on 2026-12-25. Claude Code deletes an installed copy only about two weeks later, and a
+ * pull deletes the builds of codex-aligned after the machine has started again. */
+function goesWith({ host, surface, subject }: FactKey): ReadonlyArray<string> {
+  if (surface === "plugin") {
+    const [name = "", marketplace = ""] = subject.split("@");
+    const installed = path.join("plugins", "cache", marketplace, name);
+    const builds = path.join("marketplaces", marketplace, "plugins", name);
+    return host === "codex" ? [installed] : [installed, builds];
+  }
+  if (surface !== "marketplace") return [];
+  if (host === "codex") return [path.join(".tmp", "marketplaces", subject)];
+  const clone = path.join("plugins", "marketplaces", subject);
+  // Claude Code uninstalls the marketplace's other plugins too.
+  const installed = path.join("plugins", "cache", subject);
+  return [clone, `${clone}.bak`, `${clone}.json`, installed];
 }
 
 /** A table of a JSON document, or an empty one. */

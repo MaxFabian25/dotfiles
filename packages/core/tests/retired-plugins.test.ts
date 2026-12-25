@@ -2,12 +2,14 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Effect } from "effect";
 import {
   EntrySource,
   HostRehearsal,
   Install,
   STEPS,
   renderDiff,
+  sweepOldBuilds,
 } from "../src/index.ts";
 import type { FactKey, Host } from "../src/index.ts";
 import {
@@ -27,6 +29,7 @@ import {
   observedUpdate,
 } from "./observed-device.ts";
 import { commit, gitIn, repository } from "./pull-fixtures.ts";
+import { copiesNamed, lost, standing } from "./vanished.ts";
 
 const RETIRED: ReadonlyArray<FactKey> = [
   { host: "codex", surface: "plugin", subject: "kit@personal" },
@@ -153,11 +156,13 @@ beforeAll(async () => {
   fs.cpSync(f.dir, updated, { recursive: true, verbatimSymlinks: true });
   upstream = repository(`${f.dir}-upstream`, "old");
   gitIn(upstream, "remote", "add", "origin", URL);
-  commit(
-    upstream,
-    ".claude-plugin/marketplace.json",
-    '{"name":"old","plugins":[]}',
-  );
+  for (const folder of [".claude-plugin", ".agents/plugins"]) {
+    commit(
+      upstream,
+      `${folder}/marketplace.json`,
+      '{"name":"old","plugins":[]}',
+    );
+  }
 });
 
 afterAll(() => {
@@ -327,22 +332,18 @@ function registerAt(installLocation: string): void {
   save(f, REGISTRY, { ...registry, old });
 }
 
-/** Each marketplace clone that a sync saved, in the order of the syncs. */
-function savedClones(): ReadonlyArray<string> {
-  const backups = path.join(f.roots.codexHome, "sync-backups/dotfiles");
-  return fs
-    .readdirSync(backups)
-    .toSorted()
-    .flatMap((stamp) =>
-      ["claude", "codex"].map((host) =>
-        path.join(backups, stamp, "moved", host, "old"),
-      ),
-    )
-    .filter((folder) => fs.existsSync(folder));
-}
+const said = () => f.warnings.join("\n");
 
-const saidOf = (host: Host, saved: string) =>
-  `edited-backup: Marketplace clone backed up before the sync removes its marketplace: ${saved} holds what ${cloneOf(host)} held`;
+/** What the syncs have copied, one name for each copy. */
+function keptCopies(): ReadonlyArray<string> {
+  const kept = path.join(f.roots.codexHome, "sync-backups/dotfiles/retired");
+  return fs.existsSync(kept)
+    ? fs
+        .readdirSync(kept, { encoding: "utf8", recursive: true })
+        .filter((name) => /-[0-9a-f]{16}(?:-\d+)?$/u.test(name))
+        .toSorted()
+    : [];
+}
 
 function expectRetired(): void {
   const { settings, registry, config } = state();
@@ -351,33 +352,11 @@ function expectRetired(): void {
   expect(config).not.toContain("[marketplaces.old]");
 }
 
-/** Lets the backup stand on another file system than the clone, where a rename can't take it. */
-function onOtherFileSystem(): () => void {
-  const rename = fs.renameSync;
-  const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
-    if (String(from) === cloneOf("claude")) {
-      throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
-    }
-    rename(from, to);
-  });
-  return () => {
-    spy.mockRestore();
-  };
-}
-
 interface Work {
   readonly leave: (clone: string) => void;
-  /** What the user made, read from the clone or from its backup. */
+  /** What the user made, read from the clone or from its copy. */
   readonly find: (folder: string) => string;
-  readonly host?: Host;
-  readonly during?: () => () => void;
 }
-
-const stash = (clone: string) => {
-  addMine(clone);
-  gitIn(clone, "add", ".");
-  gitIn(clone, "stash", "push", "-q");
-};
 
 const WORK: Readonly<Record<string, Work>> = {
   "a commit that was never pushed": {
@@ -394,7 +373,14 @@ const WORK: Readonly<Record<string, Work>> = {
     },
     find: committed("mine"),
   },
-  "a stash": { leave: stash, find: committed("stash@{0}") },
+  "a stash": {
+    leave: (clone) => {
+      addMine(clone);
+      gitIn(clone, "add", ".");
+      gitIn(clone, "stash", "push", "-q");
+    },
+    find: committed("stash@{0}"),
+  },
   "a file that Git ignores": {
     leave: (clone) => {
       write(path.join(clone, ".git/info/exclude"), "mine.md\n");
@@ -415,13 +401,6 @@ const WORK: Readonly<Record<string, Work>> = {
     },
     find: readMine,
   },
-  "a file, while only the settings name the marketplace": {
-    leave: (clone) => {
-      addMine(clone);
-      save(f, REGISTRY, without(json(f, REGISTRY), "old"));
-    },
-    find: readMine,
-  },
   "a file, while the registry gives another place": {
     leave: (clone) => {
       addMine(clone);
@@ -429,42 +408,110 @@ const WORK: Readonly<Record<string, Work>> = {
     },
     find: readMine,
   },
-  "a stash, while the backup is on another file system": {
-    leave: stash,
-    find: committed("stash@{0}"),
-    during: onOtherFileSystem,
-  },
-  "a file, in the clone that Codex made": {
-    leave: addMine,
-    find: readMine,
-    host: "codex",
-  },
 };
 
 test.each(Object.entries(WORK))(
-  "a sync saves the clone of a retired marketplace and names the backup: %s",
-  async (_, { leave, find, host = "claude", during }) => {
+  "a sync copies the clone of a retired marketplace and names the copy: %s",
+  async (_, { leave, find }) => {
     restore();
-    const clone = addClone(host);
+    const clone = addClone("claude");
     leave(clone);
-
-    const plan = await observedPlan(f);
-    expect(plan.blocked).toEqual([]);
-    new HostRehearsal(f.setup, f.device, plan, {
-      warn: (line) => f.warnings.push(line),
-    }).run();
-    expect(fs.existsSync(clone)).toBe(true);
-    expect([find(clone), f.warnings]).toEqual([MINE, []]);
-
-    const end = during?.();
-    expect(await observedUpdate(f).finally(end)).toBeNull();
-    const saved = savedClones();
-    expect(saved.map(find)).toEqual([MINE]);
-    expect(f.warnings).toEqual(saved.map((folder) => saidOf(host, folder)));
+    expect(await observedUpdate(f)).toBeNull();
+    expect(find(copiesNamed(said()).get(clone) ?? "no copy")).toBe(MINE);
     expect(fs.existsSync(clone)).toBe(false);
     expectRetired();
   },
 );
+
+/** Puts a file of the user's own into every folder that has to do with what is retired. */
+function plantEverywhere(): void {
+  const { claudeHome, codexHome } = f.roots;
+  const plant = (folder: string) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name !== ".git") {
+        plant(path.join(folder, entry.name));
+      }
+    }
+    write(path.join(folder, "mine.md"), `Mine, in ${folder}.`);
+  };
+  const beside = (clones: string) => {
+    write(path.join(clones, "old.json"), "{}");
+    write(path.join(clones, "old.bak/work.md"), "Work.");
+    write(path.join(clones, "old.mine/work.md"), "Work.");
+    return clones;
+  };
+  write(
+    path.join(claudeHome, "plugins/cache/old/another/1.0.0/README.md"),
+    "another",
+  );
+  for (const folder of [
+    beside(path.dirname(addClone("claude"))),
+    beside(path.dirname(addClone("codex"))),
+    path.join(claudeHome, "plugins/data"),
+    path.join(claudeHome, "plugins/cache/old"),
+    path.join(claudeHome, "plugins/cache/personal-collections/kit"),
+    path.join(claudeHome, "marketplaces/codex-aligned/plugins/aligned"),
+    path.join(codexHome, "plugins/cache/personal/kit"),
+  ]) {
+    plant(folder);
+  }
+}
+
+/** What goes only later: Claude Code deletes each installed copy that its records no longer name, and a pull deletes each
+ * build of codex-aligned that nothing names once the machine has started again. */
+async function weeksLater(): Promise<void> {
+  const { claudeHome } = f.roots;
+  const cache = path.join(claudeHome, "plugins/cache");
+  const records = read(path.join(claudeHome, RECORDS));
+  for (const version of new Bun.Glob("*/*/*").scanSync({
+    cwd: cache,
+    onlyFiles: false,
+  })) {
+    const folder = path.join(cache, version);
+    if (!records.includes(JSON.stringify(folder))) {
+      fs.rmSync(folder, { recursive: true });
+    }
+  }
+  const notes = path.join(f.dir, "builds-out-of-use.json");
+  for (const [now, started] of [
+    [1, 0],
+    [3, 2],
+  ] as const) {
+    await Effect.runPromise(sweepOldBuilds(claudeHome, notes, now, started));
+  }
+}
+
+test("nothing that vanishes with what is retired is lost, and a plan and a dry run copy nothing", async () => {
+  restore();
+  plantEverywhere();
+  const before = standing(f.roots.home);
+  const plan = await observedPlan(f);
+  expect(plan.blocked).toEqual([]);
+  new HostRehearsal(f.setup, f.device, plan, {
+    warn: (line) => f.warnings.push(line),
+  }).run();
+  expect([standing(f.roots.home), f.warnings]).toEqual([before, []]);
+
+  expect(await observedUpdate(f)).toBeNull();
+  expectRetired();
+  await weeksLater();
+  expect(lost(before, said())).toEqual([]);
+  // What the check itself has to see: both clones, what stands beside one, installed copies and a build are gone.
+  const { claudeHome, codexHome } = f.roots;
+  for (const gone of [
+    cloneOf("claude"),
+    `${cloneOf("claude")}.bak`,
+    cloneOf("codex"),
+    path.join(claudeHome, "plugins/cache/old/another/1.0.0"),
+    path.join(codexHome, "plugins/cache/personal/kit"),
+  ]) {
+    expect(fs.existsSync(gone)).toBe(false);
+    expect(lost(before, "")).toContain(path.join(gone, "mine.md"));
+  }
+  expect(
+    lost(before, "").some((file) => file.includes("codex-aligned/plugins")),
+  ).toBe(true);
+});
 
 test.each<[string, (clone: string, elsewhere: string) => void]>([
   ["is gone", () => {}],
@@ -481,7 +528,7 @@ test.each<[string, (clone: string, elsewhere: string) => void]>([
     },
   ],
 ])(
-  "a sync removes a retired marketplace and moves nothing from outside Claude Code's folder: its clone %s",
+  "a sync removes a retired marketplace and leaves what is outside Claude Code's folder: its clone %s",
   async (_, make) => {
     restore();
     const clone = addClone("claude");
@@ -491,7 +538,7 @@ test.each<[string, (clone: string, elsewhere: string) => void]>([
     make(clone, elsewhere);
     expect(await observedUpdate(f)).toBeNull();
     expect(readMine(elsewhere)).toBe(MINE);
-    expect([savedClones(), f.warnings]).toEqual([[], []]);
+    expect(copiesNamed(said()).has(clone)).toBe(false);
     expect(fs.existsSync(clone)).toBe(false);
     expectRetired();
   },
@@ -499,11 +546,12 @@ test.each<[string, (clone: string, elsewhere: string) => void]>([
 
 // Windows has no such mode.
 test.skipIf(process.platform === "win32")(
-  "a clone that this account may not move stops the sync before Claude Code deletes it, until the account may",
+  "a clone that can't be read stops the sync before either app uninstalls anything, until it can",
   async () => {
     restore();
     const clone = addClone("claude");
     addMine(clone);
+    const before = state();
     fs.chmodSync(clone, 0);
     const messages = await observedUpdate(f).finally(() => {
       fs.chmodSync(clone, 0o700);
@@ -515,20 +563,15 @@ test.skipIf(process.platform === "win32")(
     expect(messages?.[0]).toEndWith(
       ` · ${STEPS.allowAccess(path.dirname(clone))}`,
     );
-    expect([readMine(clone), savedClones(), f.warnings]).toEqual([
-      MINE,
-      [],
-      [],
-    ]);
-    expect(state().registry).toHaveProperty("old");
+    expect([readMine(clone), state()]).toEqual([MINE, before]);
 
     expect(await observedUpdate(f)).toBeNull();
-    expect(savedClones().map(readMine)).toEqual([MINE]);
+    expect(readMine(copiesNamed(said()).get(clone) ?? "no copy")).toBe(MINE);
     expectRetired();
   },
 );
 
-test("a clone made again after a sync stopped gets a backup of its own", async () => {
+test("a sync that an app stops again and again keeps one copy, and a later edit gets a copy of its own", async () => {
   const start = () => {
     restore();
     addMine(addClone("claude"));
@@ -544,16 +587,35 @@ test("a clone made again after a sync stopped gets a backup of its own", async (
   start();
   write(stopFile(), `${String(removal + 1)} before`);
   expect(await observedUpdate(f)).not.toBeNull();
+  const once = keptCopies();
+  const first = copiesNamed(said()).get(cloneOf("claude")) ?? "no copy";
+  write(stopFile(), "1 before");
+  for (let again = 0; again < 2; again += 1) {
+    fs.rmSync(path.join(f.bin, "calls"));
+    expect(await observedUpdate(f)).not.toBeNull();
+    expect(keptCopies()).toEqual(once);
+  }
   fs.rmSync(stopFile());
-  const [first = "", ...others] = savedClones();
-  expect([readMine(first), others]).toEqual([MINE, []]);
-  expect(f.warnings).toEqual([saidOf("claude", first)]);
-  write(path.join(addClone("claude"), "mine.md"), "Made later.");
+  write(path.join(cloneOf("claude"), "mine.md"), "Made later.");
   expect(await observedUpdate(f)).toBeNull();
-  expect(savedClones().map(readMine)).toEqual([MINE, "Made later."]);
+  const second = copiesNamed(said()).get(cloneOf("claude")) ?? "no copy";
+  expect([first, second].map(readMine)).toEqual([MINE, "Made later."]);
+  expect(keptCopies()).toHaveLength(once.length + 1);
 });
 
-test("a failed read that names a kept item too still stops the sync before it moves a clone", async () => {
+test("a failed read that names nothing still stops the sync before it uninstalls anything", async () => {
+  restore();
+  addClone("claude");
+  const agents = path.join(f.roots.codexHome, "agents");
+  write(path.join(agents, "folder.toml", "x"), "");
+  const before = standing(f.roots.home);
+  const messages = await observedUpdate(f);
+  expect(messages).toHaveLength(1);
+  expect(messages?.[0]).toContain(agents);
+  expect(standing(f.roots.home)).toEqual(before);
+});
+
+test("a failed read that names a kept item too still stops the sync before it copies a clone", async () => {
   restore();
   const clone = addClone("claude");
   addMine(clone);
@@ -575,7 +637,7 @@ test("a failed read that names a kept item too still stops the sync before it mo
   expect(messages).toHaveLength(2);
   expect(messages?.join("\n")).toContain(kept);
   expect(messages?.join("\n")).toContain("no commit is recorded");
-  expect([readMine(clone), savedClones()]).toEqual([MINE, []]);
+  expect([readMine(clone), keptCopies()]).toEqual([MINE, []]);
 });
 
 test("a device that never had the retired items is left as it is", async () => {
@@ -592,20 +654,21 @@ test("a device that never had the retired items is left as it is", async () => {
 
 const stopFile = () => path.join(f.bin, "stop-at");
 
-/** Stops a sync at each step in turn, and expects the sync after it to end like one that never stopped, with the user's
- * work in one backup. */
+/** Stops a sync at each step in turn, and expects the sync after it to end like one that never stopped, with
+ * nothing lost. */
 async function stopEverywhere(
   stopAt: (step: number) => () => boolean,
 ): Promise<number> {
   const start = () => {
     restore();
-    addMine(addClone("claude"));
+    plantEverywhere();
+    return standing(f.roots.home);
   };
   start();
   expect(await observedUpdate(f)).toBeNull();
   const clean = state();
   for (let step = 1; ; step += 1) {
-    start();
+    const before = start();
     const stopped = stopAt(step);
     const first = await observedUpdate(f);
     if (!stopped()) {
@@ -616,7 +679,10 @@ async function stopEverywhere(
       // Each message names what still stops the device.
       .toBeNull();
     expect(state(), `after a stop at step ${String(step)}`).toEqual(clean);
-    expect(savedClones().map(readMine)).toEqual([MINE]);
+    expect(
+      lost(before, said()),
+      `after a stop at step ${String(step)}`,
+    ).toEqual([]);
   }
 }
 

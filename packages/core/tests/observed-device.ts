@@ -9,9 +9,11 @@
 //   that it does not have.
 // - Claude Code refuses to uninstall a plugin that it has no record of, and to remove a marketplace that its registry
 //   lacks. With a marketplace it drops the records of its plugins, in projects too, and deletes their data folders.
-// - With a marketplace both delete what stands under its name in their own folder of clones, wherever their records say
-//   that it is. Of a link they delete only the link, and nothing there is fine too (Codex 0.181.0-alpha.6 and Claude Code
-//   2.1.358, 2026-12-25).
+// Codex 0.181.0-alpha.6 and Claude Code 2.1.358 did this in sealed homes on 2026-12-25:
+// - Both delete the clone of a marketplace that they remove, wherever their records say that it is. Of a link they delete
+//   only the link, and nothing there is fine too. Claude Code also deletes what stands beside it as NAME.bak and NAME.json.
+// - Codex takes a marketplace out of its settings before it deletes the clone. While its settings name a marketplace
+//   without a clone, it lists no plugin at all.
 // A file named stop-at beside the stand-ins, such as "3 before", makes the third call that changes something fail before
 // or after it does its work.
 import * as fs from "node:fs";
@@ -95,6 +97,14 @@ if (args.includes("list")) {
   const config = path.join(codexHome, "config.toml");
   const switches = fs.existsSync(config) ? Bun.TOML.parse(fs.readFileSync(config, "utf8")).plugins ?? {} : {};
   const plugins = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).plugins : [];
+  const known = fs.existsSync(config) ? Bun.TOML.parse(fs.readFileSync(config, "utf8")).marketplaces ?? {} : {};
+  for (const name of Object.keys(known).filter((name) => known[name].source_type === "git")) {
+    const clone = path.join(codexHome, ".tmp", "marketplaces", name);
+    if (!fs.existsSync(path.join(clone, ".agents", "plugins", "marketplace.json"))) {
+      process.stderr.write("Error: failed to load configured marketplace snapshot(s):\\n- '" + name + "' at " + clone + ": marketplace root does not contain a supported manifest\\n");
+      process.exit(1);
+    }
+  }
   const installed = [];
   const available = [];
   for (const { name, source } of plugins) {
@@ -170,7 +180,9 @@ if (args[0] === "--version") {
     delete records.plugins[id];
     dropData(id);
   }
-  fs.rmSync(path.join(home, "plugins", "marketplaces", args[3]), { recursive: true, force: true });
+  for (const name of [args[3], args[3] + ".bak", args[3] + ".json"]) {
+    fs.rmSync(path.join(home, "plugins", "marketplaces", name), { recursive: true, force: true });
+  }
   writeJson(registryFile, registry);
   writeJson(recordsFile, records);
   writeJson(settingsFile, settings);
