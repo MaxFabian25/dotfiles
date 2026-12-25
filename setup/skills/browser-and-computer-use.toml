@@ -2,7 +2,7 @@ public = true
 
 [source]
 local = "skills/browser-and-computer-use"
-tree = "sha256:f18461313daac08300bd3bc54f69644e74c2429d233aef89de9bb8799572b5d5"
+tree = "sha256:19dab00f1ae0ce6e8663dc4291d73e47a7144c324512cea7091b0a4a9fb86985"
 
 [place]
 agents = true
