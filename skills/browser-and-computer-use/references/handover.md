@@ -7,7 +7,7 @@ For a browser window in which the user has to act, such as a login, MitID, a CAP
 Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so a window there goes unseen. Three cases differ:
 
 - **The user says they are at work.** Use the Windows desktop of the work PC, under its approval rules. Start it as [windows.md](windows.md) says, with `-LaunchArguments '--headed'`, from a native shell or from WSL through `winps -L`. Without that flag, or over SSH, which plain `winps` uses, the browser stays invisible.
-- **The step needs a profile that another machine holds.** For the accounts of `account-sign-in`, use its `window`, which shows the laptop's browser on the Mac. For any other profile, open the window on the machine that holds it. Tell the user which machine it is and why it can't be the Mac.
+- **The step needs a profile that another machine holds.** For the accounts of `account-sign-in`, use its `window`, which shows the laptop's browser on the Mac, and follow that skill's steps instead of the ones below. For any other profile, open the window on the machine that holds it, and tell the user which machine it is and why it can't be the Mac. WSL shows no window, so read [On WSL](#on-wsl) first.
 - **The Mac doesn't answer over SSH.** Ask the user which machine they are at.
 
 ## Hand it over
