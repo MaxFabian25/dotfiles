@@ -20,8 +20,8 @@ import {
   IMAGE_GEN_CASES,
   png,
   runImageGenCase,
-  type ImageGenCase,
 } from "./imagegen-fixtures.ts";
+import type { ImageGenCase } from "./imagegen-fixtures.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
 const SOURCE = path.join(
