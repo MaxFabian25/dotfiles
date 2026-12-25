@@ -1228,5 +1228,21 @@ console.log("approved " + trust.success.approvedKeys.join());
       dig(updated, "mcpServers", "cua-driver", "env", "CUA_DRIVER_BIN"),
     ).toBe("/usr/local/bin/cua-driver");
     expect(fs.existsSync(p.receipt)).toBe(true);
+
+    commitRelease(
+      p.private,
+      "config/cua-driver/mcp.toml",
+      "wrapper = true\nclaude = false\n",
+    );
+    const next = await runPull(p, { apply: true, platform: "darwin" });
+    expect(next.exitCode).toBe(0);
+    expect(next.steps).toContainEqual({
+      step: "mcp-servers",
+      outcome: "changes",
+      detail: "1 changed, 0 left",
+    });
+    expect(JSON.parse(fs.readFileSync(claudeConfig, "utf8"))).toEqual({
+      mcpServers: {},
+    });
   });
 });
