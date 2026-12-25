@@ -3,7 +3,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
-import { escapeJsonNonAscii, isPlainRecord } from "./host-state.ts";
+import {
+  bytesDigest,
+  escapeJsonNonAscii,
+  isPlainRecord,
+} from "./host-state.ts";
 import type { DeviceRoots } from "./host-state.ts";
 import type { HeldRetries } from "./portable.ts";
 import {
@@ -11,6 +15,7 @@ import {
   osErrorText,
   textModeLines,
   utcStamp,
+  whileHeld,
 } from "./portable.ts";
 import {
   decodeJsonBytes,
@@ -216,6 +221,70 @@ export class Files {
       });
     }
     return copy;
+  }
+
+  /** Save a folder that is about to be deleted, whatever it holds, at the given place under `moved` in the backup folder,
+   * and return where. Null when nothing stands there, or only a link. A rename can't reach another file system. The
+   * backup is then a copy that was read back, and the folder stays for whoever deletes it. */
+  moveFolder(source: string, place: string) {
+    const saved = path.join(this.backup, "moved", place);
+    return Effect.try({
+      try: () => {
+        const found = fs.lstatSync(source, { throwIfNoEntry: false });
+        if (found === undefined || found.isSymbolicLink()) return null;
+        fs.mkdirSync(path.dirname(this.backup), { recursive: true });
+        fs.mkdirSync(path.dirname(saved), { recursive: true, mode: 0o700 });
+        // A rename replaces an empty folder on Linux and macOS.
+        if (lstatOrAbsent(saved) !== undefined) {
+          throw new Error(`${saved} already holds a backup`);
+        }
+        try {
+          whileHeld(() => fs.renameSync(source, saved), undefined, this.held);
+          return saved;
+        } catch (error) {
+          if (errorCodeOf(error) !== "EXDEV") throw error;
+        }
+        const contentsOf = (folder: string) =>
+          fs
+            .readdirSync(folder, { encoding: "utf8", recursive: true })
+            .toSorted()
+            .map((name) => {
+              const at = path.join(folder, name);
+              const entry = fs.lstatSync(at);
+              if (entry.isSymbolicLink()) return [name, fs.readlinkSync(at)];
+              return entry.isFile()
+                ? [name, bytesDigest(fs.readFileSync(at))]
+                : [name];
+            });
+        const copy = `${saved}.unfinished`;
+        try {
+          fs.cpSync(source, copy, { recursive: true, verbatimSymlinks: true });
+          if (!equalJson(contentsOf(copy), contentsOf(source))) {
+            throw new Error("its copy on the other file system differs");
+          }
+          fs.renameSync(copy, saved);
+        } finally {
+          fs.rmSync(copy, { recursive: true, force: true });
+        }
+        return saved;
+      },
+      catch: (error) => {
+        const at = isPlainRecord(error) ? error["path"] : undefined;
+        const isBarred =
+          ["EACCES", "EPERM"].includes(errorCodeOf(error)) &&
+          typeof at === "string" &&
+          at.startsWith(source);
+        return new FilesError({
+          path: source,
+          message: stopText({
+            problem: `Could not back up ${source} before it is deleted: ${failureText(error)}`,
+            step: isBarred
+              ? STEPS.allowAccess(path.dirname(source))
+              : STEPS.fixNamed(),
+          }),
+        });
+      },
+    });
   }
 
   private writeReceipt(): void {

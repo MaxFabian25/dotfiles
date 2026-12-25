@@ -134,6 +134,69 @@ describe("Files", () => {
     );
   });
 
+  test("a folder never moves over an earlier backup, not even an empty one", () => {
+    const dir = root();
+    const source = path.join(dir, "clone");
+    const files = new Files(path.join(dir, "backups", "stamp"));
+    const move = () =>
+      Effect.runSync(files.moveFolder(source, path.join("claude", "old")));
+    fs.mkdirSync(source);
+    const saved = path.join(dir, "backups", "stamp", "moved", "claude", "old");
+    expect(move()).toBe(saved);
+    expect(fs.existsSync(source)).toBe(false);
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, "mine.md"), "Mine.\n");
+    expect(move).toThrow(`${saved} already holds a backup`);
+    expect(fs.readdirSync(saved)).toEqual([]);
+    expect(fs.readdirSync(source)).toEqual(["mine.md"]);
+  });
+
+  test.skipIf(process.platform === "win32").each(["whole", "damaged"])(
+    "a folder that can't move to another file system stays, and only a whole copy counts as its backup: %s",
+    (state) => {
+      const dir = root();
+      const source = path.join(dir, "clone");
+      fs.mkdirSync(source);
+      fs.writeFileSync(path.join(source, "mine.md"), "Mine.\n");
+      fs.symlinkSync("mine.md", path.join(source, "link"));
+      const { renameSync, cpSync } = fs;
+      const spies = [
+        spyOn(fs, "renameSync").mockImplementation((from, to) => {
+          if (from === source) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          renameSync(from, to);
+        }),
+        spyOn(fs, "cpSync").mockImplementation((from, to, options) => {
+          cpSync(from, to, options);
+          if (state === "damaged") {
+            fs.rmSync(path.join(String(to), "mine.md"));
+          }
+        }),
+      ];
+      const files = new Files(path.join(dir, "backup"));
+      const move = () => Effect.runSync(files.moveFolder(source, "old"));
+      const saved = path.join(dir, "backup", "moved", "old");
+      try {
+        if (state === "damaged") {
+          expect(move).toThrow("its copy on the other file system differs");
+          expect(fs.readdirSync(path.dirname(saved))).toEqual([]);
+        } else {
+          expect(move()).toBe(saved);
+          expect(fs.readFileSync(path.join(saved, "mine.md"), "utf8")).toBe(
+            "Mine.\n",
+          );
+          expect(fs.readlinkSync(path.join(saved, "link"))).toBe("mine.md");
+        }
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      expect(fs.readFileSync(path.join(source, "mine.md"), "utf8")).toBe(
+        "Mine.\n",
+      );
+    },
+  );
+
   test("a file that changed since it was read is left as it is", async () => {
     const dir = root();
     const settings = path.join(dir, "settings.json");

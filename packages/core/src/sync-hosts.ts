@@ -447,37 +447,41 @@ class HostSteps {
     return isPlainRecord(table) && identity in table;
   }
 
-  /** Uninstalls what the description retired. An earlier sync can have stopped after any of these steps, so each one
-   * looks at what the app still has. The switches of a plugin's skills go before it, because once it is gone nothing
-   * says whose they are. A marketplace goes after its plugins. */
-  protected retire(): void {
-    const retired = this.current.changes.filter(
+  /** What the description retired and this device still has. */
+  private get retired(): ReadonlyArray<Difference> {
+    return this.current.changes.filter(
       ({ kind, entry }) => kind === "extra" && entry === null,
     );
-    const gone = (surface: "plugin" | "marketplace") =>
-      retired.flatMap(({ key }) => (key?.surface === surface ? [key] : []));
+  }
+
+  protected get retiredMarketplaces(): ReadonlyArray<FactKey> {
+    return this.retired.flatMap(({ key }) =>
+      key?.surface === "marketplace" ? [key] : [],
+    );
+  }
+
+  /** Uninstalls the plugins that the description retired. An earlier sync can have stopped after any step of a
+   * retirement, so each one looks at what the app still has. The switches of a plugin's skills go before it, because once
+   * it is gone nothing says whose they are. A marketplace goes after its plugins. */
+  protected retirePlugins(): void {
+    const { retired } = this;
     this.skills(retired);
-    for (const { host, subject } of gone("plugin")) {
-      if (host === "codex") {
+    for (const { key } of retired) {
+      if (key?.surface !== "plugin") continue;
+      if (key.host === "codex") {
         // Codex answers "ok" for a plugin that it no longer has.
-        this.command(host, "plugin", "remove", subject, "--json");
+        this.command(key.host, "plugin", "remove", key.subject, "--json");
       } else {
-        this.retireClaudePlugin(subject);
+        this.retireClaudePlugin(key.subject);
       }
     }
-    for (const { host, subject } of gone("marketplace")) {
-      if (host === "codex") {
-        this.command(
-          host,
-          "plugin",
-          "marketplace",
-          "remove",
-          subject,
-          "--json",
-        );
-      } else {
-        this.retireClaudeMarketplace(subject);
-      }
+  }
+
+  protected retireMarketplace({ host, subject }: FactKey): void {
+    if (host === "codex") {
+      this.command(host, "plugin", "marketplace", "remove", subject, "--json");
+    } else {
+      this.retireClaudeMarketplace(subject);
     }
   }
 
@@ -753,7 +757,8 @@ export class HostRehearsal extends HostSteps {
   }
 
   run(): void {
-    this.retire();
+    this.retirePlugins();
+    for (const key of this.retiredMarketplaces) this.retireMarketplace(key);
     this.plugins();
     this.skills();
     this.hooks();
@@ -861,8 +866,14 @@ export class HostApply extends HostSteps {
       });
       // While the catalogs still list the retired plugins, because each app looks a plugin up there.
       yield* step(() => {
-        this.retire();
+        this.retirePlugins();
       });
+      for (const key of this.retiredMarketplaces) {
+        yield* this.saveClone(key);
+        yield* step(() => {
+          this.retireMarketplace(key);
+        });
+      }
       yield* this.marketplaces();
       yield* this.runtime();
       yield* step(() => {
@@ -943,6 +954,28 @@ export class HostApply extends HostSteps {
 
   close(): void {
     this.writes.close();
+  }
+
+  /** Both apps delete the clone of a marketplace that they remove, with every commit and file that is nowhere else. So it
+   * goes to the backup first, whatever it holds. Of a link they delete only the link. */
+  private saveClone({ host, subject }: FactKey): Steps {
+    const clone = path.join(
+      host === "codex"
+        ? path.join(this.roots.codexHome, ".tmp")
+        : path.join(this.roots.claudeHome, "plugins"),
+      "marketplaces",
+      subject,
+    );
+    return this.files.moveFolder(clone, path.join(host, subject)).pipe(
+      Effect.map((saved) => {
+        if (saved === null) return;
+        this.warn(
+          `Marketplace clone backed up before the sync removes its marketplace: ${saved} holds what ${clone} held`,
+          "edited-backup",
+        );
+      }),
+      Effect.mapError(({ message }) => new HostStepError({ message })),
+    );
   }
 
   private marketplaces(): Steps {
