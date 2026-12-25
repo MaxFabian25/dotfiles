@@ -1,6 +1,6 @@
-# The user's Ardia on the Mac
+# Ardia
 
-Ardia is a Chromium browser that the user is putting in Chrome's place, on the Mac first. Its `ardia` command works in background tabs of the open browser, with the accounts that are signed in there. Ardia lets it in without a prompt.
+Ardia is a Chromium browser that the user is putting in Chrome's place. On the Mac it is the user's own browser, which this page is about up to its last section. Its `ardia` command works in background tabs of the open browser, with the accounts that are signed in there. Ardia lets it in without a prompt.
 
 Its makers' own skill, `ardia`, is installed on the Mac and teaches the commands. This page adds the user's rules. Where the two differ, follow this page.
 
@@ -31,3 +31,13 @@ From another machine, run it over SSH with `PATH=$HOME/.local/bin:$PATH`.
 - **The site takes you for the user.** Ardia hides that a program is at work. Keep to the pace of a person on a signed-in account. At a bot check or an unexpected sign-out there, stop and tell the user, because the account is at stake. When a page that needs no sign-in shows a bot check, go on as [bot-walls.md](bot-walls.md) says.
 - **The same approvals hold as in Chrome.** Reading what the request needs is covered. Sending, posting and changing need the user's request.
 - **No setting to switch off.** The remote debugging steps in [attach.md](attach.md) are for Chrome. Leave "Let programs control Ardia" on.
+
+## Ardia on Omarchy and WSL
+
+There Ardia is the agents' browser, not yet the user's. `agent-browser`, `plain_page.mjs` and the account skills start it through `~/.local/bin/ardia-agent`, and you use them as with Chrome. The `ardia` command and skill are on the Mac only.
+
+- **Headless is a real window.** It opens on a hidden display, so its user agent is an ordinary one. Leave out `--user-agent`.
+- **The hidden display shows 5 pictures a second,** because Ardia draws in software there. Measure animations or frame rates in headless Chrome: pass `--executable-path /opt/google/chrome/chrome` and leave out `--headed`.
+- **The first page takes longer,** up to 10 seconds, while Ardia waits for its ad blocker.
+- **`--force-renderer-accessibility` with no session bus** is how `cua-driver` can read a page. The launcher takes care of it. Started another way, Ardia shows `cua-driver` no elements ("ambiguous AT-SPI application selection").
+- **When a site or tool fails only in Ardia,** use Chrome for that task with `--executable-path` and a profile of its own, and tell the user.

@@ -117,17 +117,23 @@ linux.each([
     option: [],
     started: "-u WAYLAND_DISPLAY DISPLAY=:5",
     flag: "",
+    named: "/opt/chrome/chrome",
+    chrome: () => "/opt/chrome/chrome",
   },
   {
     display: "Wayland",
     option: ["--wayland"],
     started: "-u DISPLAY WAYLAND_DISPLAY=wayland-5",
     flag: "--ozone-platform=wayland ",
+    // Where agents use Ardia, the scripts under test still attach to the user's Chrome.
+    named: "/home/someone/.local/bin/ardia-agent",
+    chrome: (bin: string) => path.join(bin, "google-chrome"),
   },
 ])(
   "on $display it attaches and closes each cycle, counts the attaches that worked and cleans up",
-  async ({ option, started, flag }) => {
+  async ({ option, started, flag, named, chrome }) => {
     const bin = path.join(root, "bin");
+    write(path.join(bin, "google-chrome"), "#!/bin/sh\n");
     write(
       path.join(bin, "systemd-run"),
       `#!/bin/sh
@@ -147,7 +153,7 @@ cp "$home/.config/google-chrome/Local State" '${root}/local-state'
     write(path.join(bin, "agent-browser"), "#!/bin/sh\n");
     write(
       path.join(root, ".agent-browser/config.json"),
-      JSON.stringify({ executablePath: "/opt/chrome/chrome" }),
+      JSON.stringify({ executablePath: named }),
       0o644,
     );
     const scripts = path.join(root, "scripts");
@@ -231,7 +237,7 @@ process.exit(closed("-first ") > closed("-second ") ? 3 : 0);
     expect(fs.readFileSync(path.join(root, "chrome-args"), "utf8")).toBe(
       `--user --unit=${tag} --collect --quiet --setenv=HOME=${home} --setenv=XDG_CONFIG_HOME=${home}/.config ` +
         `--setenv=XDG_CACHE_HOME=${home}/.cache /usr/bin/env ${started} ACCESSIBILITY_ENABLED=1 ` +
-        "/opt/chrome/chrome --force-renderer-accessibility --password-store=basic --no-first-run " +
+        `${chrome(bin)} --force-renderer-accessibility --password-store=basic --no-first-run ` +
         `--no-default-browser-check ${flag}about:blank\n`,
     );
     expect(fs.readFileSync(path.join(root, "stopped"), "utf8")).toBe(

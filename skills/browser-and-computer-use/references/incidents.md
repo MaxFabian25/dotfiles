@@ -32,6 +32,8 @@ On 24 December 2026 the user chose to replace Chrome with Ardia in stages: the M
 
 Installing the command also wrote its makers' skill, `ardia`, into the agents' skill folders. An agent removed it, because its description claims all web reading for the browser where the user is signed in. The user answered "that sounds positive, no?". So the skill is installed on the Mac, and Ardia goes first there, also for ordinary pages.
 
+On 25 December 2026 the user dropped the wait for Omarchy and WSL: "I just think it's stupid to be so careful? So unnecessary", "Just roll it out" and "We can always switch back to chrome if we don't like it". On Omarchy that day, 8 of 16 headless starts of Ardia 0.2.53 gave a page of 0 by 0, and none of Chrome's 6, so `ardia-agent` opens a window on a hidden display instead. An agent then reported that Ardia on Linux shows `cua-driver` only a window's title, and kept LinkedIn on Chrome. The user asked "are you sure this isn't just a config issue?". It was one: Ardia registers two accessibility apps, and without a session bus only the page's is left.
+
 ## A user agent that says `HeadlessChrome`
 
 On 13 November 2026 personal Outlook answered HTTP 500 to it and loaded with Chrome's ordinary one.

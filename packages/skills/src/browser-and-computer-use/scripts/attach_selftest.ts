@@ -145,7 +145,8 @@ const decodeConfig = Schema.decodeUnknownResult(
 );
 
 // The Chrome the dotfiles pull names in agent-browser's config, else one on PATH: Omarchy's Chrome package installs
-// google-chrome-stable and no google-chrome.
+// google-chrome-stable and no google-chrome. Where the config names Ardia's launcher this still tests Chrome, because
+// the user's Chrome is what those scripts attach to.
 const findBrowser = Effect.fnUntraced(function* (
   home: string,
   environment: Environment,
@@ -157,7 +158,10 @@ const findBrowser = Effect.fnUntraced(function* (
       Effect.flatMap((text) => Effect.fromResult(decodeConfig(text))),
       Effect.option,
     );
-  if (Option.isSome(named)) {
+  if (
+    Option.isSome(named) &&
+    path.basename(named.value.executablePath) !== "ardia-agent"
+  ) {
     return named.value.executablePath;
   }
   return (
