@@ -9,6 +9,7 @@ import {
 } from "@dotfiles/platform/testing";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import { cuaCommand } from "../src/browser-and-computer-use/lib/cua-command.ts";
 import { main } from "../src/browser-and-computer-use/scripts/cua-js.ts";
 import { recordingStdio } from "../src/lib/cli.ts";
 import { Processes } from "../src/lib/processes.ts";
@@ -112,6 +113,12 @@ testPosix(
     expect(await run([])).toEqual({ code: 0, out: "wrapped\n", err: "" });
   },
 );
+
+test("asks the driver itself on Windows, which has no wrapper", () => {
+  expect(cuaCommand("win32", (name) => name)).toBe("cua-driver");
+  expect(cuaCommand("linux", (name) => name)).toBe("cua-driver-defaults");
+  expect(cuaCommand("linux", () => null)).toBe("cua-driver");
+});
 
 testPosix("sends the file and every option", async () => {
   answering({ ok: true, value: "text" });
