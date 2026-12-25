@@ -300,7 +300,7 @@ describe("unlike image_gen.py", () => {
         "--prompt",
         "A cat",
         "--n",
-        "3",
+        "2",
         "--out",
         "out/cat.png",
       ],
@@ -311,7 +311,7 @@ describe("unlike image_gen.py", () => {
     expect(outcome.status).toBe(0);
     expect(posix(outcome.stdout)).toBe("Wrote out/cat-1.png\n");
     expect(posix(outcome.stderr)).toContain(
-      "Warning: the server sent 1 of the 3 images asked for. Not written: out/cat-2.png, out/cat-3.png\n",
+      "Warning: the server sent 1 of the 2 images asked for. Not written: out/cat-2.png\n",
     );
     expect([...outcome.files.keys()]).toEqual(["out/cat-1.png"]);
   });
