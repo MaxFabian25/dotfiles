@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Result } from "effect";
@@ -131,6 +132,97 @@ describe("Files", () => {
     expect(copied).toThrow();
     expect(fs.readFileSync(path.join(copy, "hand.txt"), "utf8")).toBe(
       "Mine.\n",
+    );
+  });
+
+  describe("a copy of what is about to be deleted", () => {
+    const made = () => {
+      const dir = root();
+      const source = path.join(dir, "clone");
+      fs.mkdirSync(path.join(source, "docs"), { recursive: true });
+      fs.writeFileSync(path.join(source, "docs", "mine.md"), "Mine.\n");
+      const copy = (stamp = "first") =>
+        Effect.runSync(
+          new Files(path.join(dir, "backups", stamp)).copyAside(source, "old"),
+        ) ?? "no copy";
+      const kept = () => fs.readdirSync(path.join(dir, "backups", "retired"));
+      return { source, copy, kept };
+    };
+    const mine = (folder: string) =>
+      fs.readFileSync(path.join(folder, "docs", "mine.md"), "utf8");
+
+    test("a later run finds it, unless the folder has changed", () => {
+      const { source, copy, kept } = made();
+      const first = copy();
+      expect([copy("second"), kept()]).toEqual([first, [path.basename(first)]]);
+      fs.writeFileSync(path.join(source, "docs", "mine.md"), "Other\n");
+      const other = copy("third");
+      expect([first, other, source].map(mine)).toEqual([
+        "Mine.\n",
+        "Other\n",
+        "Other\n",
+      ]);
+      expect(kept()).toHaveLength(2);
+    });
+
+    test("one that has lost a file since stays as it is, and a whole one is made", () => {
+      const { copy } = made();
+      const first = copy();
+      fs.rmSync(path.join(first, "docs", "mine.md"));
+      const second = copy();
+      expect(mine(second)).toBe("Mine.\n");
+      expect([second, fs.readdirSync(path.join(first, "docs"))]).toEqual([
+        `${first}-2`,
+        [],
+      ]);
+      expect(copy()).toBe(second);
+    });
+
+    test("one that a killed run left unfinished is made again", () => {
+      const { copy, kept } = made();
+      const saved = copy();
+      fs.renameSync(saved, `${saved}.unfinished`);
+      fs.writeFileSync(path.join(`${saved}.unfinished`, "half.md"), "");
+      expect(copy()).toBe(saved);
+      expect(fs.readdirSync(saved)).toEqual(["docs"]);
+      expect(kept()).toEqual([path.basename(saved)]);
+    });
+
+    test("one with other bytes under the same names doesn't count", () => {
+      const { source, copy, kept } = made();
+      const { cpSync } = fs;
+      const spy = spyOn(fs, "cpSync").mockImplementation(
+        (from, to, options) => {
+          cpSync(from, to, options);
+          fs.writeFileSync(path.join(String(to), "docs", "mine.md"), "Nime.\n");
+        },
+      );
+      try {
+        expect(copy).toThrow("it changed, or its copy differs");
+      } finally {
+        spy.mockRestore();
+      }
+      expect([kept(), mine(source)]).toEqual([[], "Mine.\n"]);
+    });
+
+    test.skipIf(process.platform === "win32")(
+      "links go into it as links, also one to a folder above, and pipes stay out",
+      () => {
+        const { source, copy } = made();
+        fs.symlinkSync("..", path.join(source, "docs", "up"));
+        fs.symlinkSync("nowhere", path.join(source, "broken"));
+        execFileSync("mkfifo", [path.join(source, "pipe")]);
+        const saved = copy();
+        expect(fs.readdirSync(saved).toSorted()).toEqual(["broken", "docs"]);
+        expect(
+          ["docs/up", "broken"].map((link) =>
+            fs.readlinkSync(path.join(saved, link)),
+          ),
+        ).toEqual(["..", "nowhere"]);
+        fs.rmSync(path.join(source, "broken"));
+        fs.symlinkSync("elsewhere", path.join(source, "broken"));
+        expect(fs.readlinkSync(path.join(copy(), "broken"))).toBe("elsewhere");
+      },
     );
   });
 

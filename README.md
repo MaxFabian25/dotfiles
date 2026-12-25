@@ -30,6 +30,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
 | `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities and harnesses |
 | `setup/codex-runtime.toml` | The pin for [Codex's workspace runtime](#pin-codexs-workspace-runtime-on-linux) |
+| `setup/retired.toml` | Optional, in the public or the private setup: per app, the plugins (`NAME@MARKETPLACE`) and marketplaces that every sync uninstalls. A sync leaves any other plugin that the setup does not name as it is |
 | [`packages/prose/`](packages/prose/README.md) | The Prose plugin (`prose`, `charts`, `decks`) and its release checks |
 | [`packages/visual/`](packages/visual/README.md) | The Visual plugin (`show-me`, `visual-pr`) and its tests |
 | `skills/` | Owned portable skills |
@@ -37,7 +38,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | `config/mise/config.toml` | Reviewed tool versions, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
 | `config/npm/npmrc.toml` | Reviewed top-level keys for each device's `~/.npmrc`. Other lines, such as registry credentials, stay local |
 | `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
-| `config/agent-browser/chrome.toml` | Google Chrome's install paths, from which each device sets `executablePath`, and no other key, in `~/.agent-browser/config.json`. A device without Google Chrome blocks its pull |
+| `config/agent-browser/chrome.toml` | Google Chrome's install paths and, on Linux, the launcher of Ardia, from which each device sets `executablePath`, and no other key, in `~/.agent-browser/config.json`. A device keeps the one that it names, and one without any of them blocks its pull |
 | [`packages/core/`](packages/core/README.md) | The engine that builds, compares and applies a release, and how it changes a device |
 | `packages/cli/` | The Bun command-line tools for building, inspecting, reconciling, and delivering releases |
 | `packages/devtools/` | Standalone tools for checking installed skills and testing skill drafts |
@@ -205,6 +206,15 @@ For edited Codex plugin folders and loose skill folders recorded at the same pat
 an apply checks for other blockers under the sync lock, then moves each edited folder to
 `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`. If a move or installation fails, sync restores missing
 folders and keeps backups where a replacement already exists. The log and pull receipt name both paths.
+The apps delete the installed copies of a plugin that they uninstall, and the clone of a marketplace that they remove.
+So before an apply uninstalls anything that `setup/retired.toml` names, it copies those folders, edited or not, to
+`CODEX_HOME/sync-backups/dotfiles/retired/` and reads each copy back. That goes for the installed copies of a retired
+plugin, in Codex as in Claude Code, for its builds of `codex-aligned`, and for the clone of a retired marketplace. For
+Claude Code it also covers `NAME.bak` and `NAME.json` beside the clone, and the installed copies of all the marketplace's
+plugins. The apply prints `Retired and backed up before it is deleted:` with both paths. If a copy fails, it stops before
+the first uninstall. The name of a copy ends in a digest of its contents, so a repeated apply uses the copy that is
+there. Where a link stands in place of one of these folders, the apply copies nothing, because the apps delete only the
+link.
 Other unknown content, links, edits to shared settings and edits in a separate run folder stay in place. Hook approval
 is a separate native application decision, not something this tool grants. An apply does take back Codex's
 trust in the hooks of a plugin whose entry keeps them untrusted, and leaves the hooks' other settings.

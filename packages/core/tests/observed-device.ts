@@ -5,6 +5,17 @@
 //   version folder that is a link is none.
 // - Claude Code lists a plugin while its install record names it, also when the plugin's folder is gone. Installing it
 //   again then copies it from its marketplace, and updating it does nothing.
+// - Both forget an uninstalled plugin's switch, and Codex deletes its cache folder. Codex also says "ok" for a plugin
+//   that it does not have.
+// - Claude Code refuses to uninstall a plugin that it has no record of, and to remove a marketplace that its registry
+//   lacks. With a marketplace it drops the records of its plugins, in projects too, and deletes their data folders.
+// Codex 0.181.0-alpha.6 and Claude Code 2.1.358 did this in sealed homes on 2026-12-25:
+// - Both delete the clone of a marketplace that they remove, wherever their records say that it is. Of a link they delete
+//   only the link, and nothing there is fine too. Claude Code also deletes what stands beside it as NAME.bak and NAME.json.
+// - Codex takes a marketplace out of its settings before it deletes the clone. While its settings name a marketplace
+//   without a clone, it lists no plugin at all.
+// A file named stop-at beside the stand-ins, such as "3 before", makes the third call that changes something fail before
+// or after it does its work.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -45,7 +56,40 @@ export function taintNext(f: Fixture, id: string): void {
   write(path.join(f.bin, "taint"), id);
 }
 
+const STOP = `
+{
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const here = path.dirname(process.argv[1]);
+  const stop = path.join(here, "stop-at");
+  const args = process.argv.slice(2);
+  if (fs.existsSync(stop) && args[0] === "plugin" && args[1] !== "list") {
+    const calls = path.join(here, "calls");
+    fs.appendFileSync(calls, args.join(" ") + "\\n");
+    const [at, when] = fs.readFileSync(stop, "utf8").split(" ");
+    if (fs.readFileSync(calls, "utf8").split("\\n").length - 1 === Number(at)) {
+      process.stderr.write("told to stop\\n");
+      if (when === "before") process.exit(1);
+      process.on("exit", () => {
+        process.exitCode = 1;
+      });
+    }
+  }
+}
+`;
+
 const CODEX_LIST = `
+if (args[0] === "app-server") {
+  // What Codex says while ChatGPT rejects its sign-in. Only a home with remote_plugin on asks.
+  for await (const line of console) {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined) continue;
+    console.log(JSON.stringify(method === "initialize"
+      ? { id, result: { userAgent: "fake" } }
+      : { id, error: { code: -32603, message: "failed with status 401 Unauthorized" } }));
+  }
+  process.exit(0);
+}
 if (args.includes("list")) {
   const codexHome = process.env.CODEX_HOME;
   const home = path.dirname(codexHome);
@@ -53,6 +97,14 @@ if (args.includes("list")) {
   const config = path.join(codexHome, "config.toml");
   const switches = fs.existsSync(config) ? Bun.TOML.parse(fs.readFileSync(config, "utf8")).plugins ?? {} : {};
   const plugins = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).plugins : [];
+  const known = fs.existsSync(config) ? Bun.TOML.parse(fs.readFileSync(config, "utf8")).marketplaces ?? {} : {};
+  for (const name of Object.keys(known).filter((name) => known[name].source_type === "git")) {
+    const clone = path.join(codexHome, ".tmp", "marketplaces", name);
+    if (!fs.existsSync(path.join(clone, ".agents", "plugins", "marketplace.json"))) {
+      process.stderr.write("Error: failed to load configured marketplace snapshot(s):\\n- '" + name + "' at " + clone + ": marketplace root does not contain a supported manifest\\n");
+      process.exit(1);
+    }
+  }
   const installed = [];
   const available = [];
   for (const { name, source } of plugins) {
@@ -71,6 +123,20 @@ if (args.includes("list")) {
   process.stdout.write(JSON.stringify({ installed, available }));
   process.exit(0);
 }
+const dropTable = (header) => {
+  const config = path.join(process.env.CODEX_HOME, "config.toml");
+  const kept = fs.readFileSync(config, "utf8").split(/^(?=\\[)/mu).filter((table) => !table.startsWith(header));
+  fs.writeFileSync(config, kept.join(""));
+};
+if (args.slice(0, 3).join(" ") === "plugin marketplace remove") {
+  dropTable("[marketplaces." + args[3] + "]");
+  fs.rmSync(path.join(process.env.CODEX_HOME, ".tmp", "marketplaces", args[3]), { recursive: true, force: true });
+}
+if (args[0] === "plugin" && args[1] === "remove") {
+  const [name, marketplace] = args[2].split("@");
+  dropTable('[plugins."' + args[2] + '"]');
+  fs.rmSync(path.join(process.env.CODEX_HOME, "plugins", "cache", marketplace, name), { recursive: true, force: true });
+}
 `;
 
 const CLAUDE_STAND_IN = `
@@ -86,7 +152,14 @@ const writeJson = (file, data) => {
 };
 const settingsFile = path.join(home, "settings.json");
 const recordsFile = path.join(home, "plugins", "installed_plugins.json");
+const registryFile = path.join(home, "plugins", "known_marketplaces.json");
 const settings = readJson(settingsFile, {});
+const registry = readJson(registryFile, {});
+const dropData = (id) => fs.rmSync(path.join(home, "plugins", "data", id.replace("@", "-")), { recursive: true, force: true });
+const refuse = (text) => {
+  process.stderr.write(text + "\\n");
+  process.exit(1);
+};
 const records = readJson(recordsFile, { version: 2, plugins: {} });
 const catalogOf = (directory) => readJson(path.join(directory, ".claude-plugin", "marketplace.json"), { plugins: [] });
 const say = (data) => process.stdout.write(JSON.stringify(data));
@@ -97,6 +170,33 @@ if (args[0] === "--version") {
     ...settings.extraKnownMarketplaces,
     [catalogOf(args[3]).name]: { source: { source: "directory", path: args[3] } },
   };
+  writeJson(settingsFile, settings);
+  say({ outcome: "ok" });
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace remove") {
+  if (registry[args[3]] === undefined) refuse("Marketplace '" + args[3] + "' not found");
+  delete registry[args[3]];
+  delete settings.extraKnownMarketplaces?.[args[3]];
+  for (const id of Object.keys(records.plugins).filter((item) => item.endsWith("@" + args[3]))) {
+    delete records.plugins[id];
+    dropData(id);
+  }
+  for (const name of [args[3], args[3] + ".bak", args[3] + ".json"]) {
+    fs.rmSync(path.join(home, "plugins", "marketplaces", name), { recursive: true, force: true });
+  }
+  writeJson(registryFile, registry);
+  writeJson(recordsFile, records);
+  writeJson(settingsFile, settings);
+  say({ outcome: "ok" });
+} else if (args[1] === "uninstall") {
+  const id = args[2];
+  const list = records.plugins[id] ?? [];
+  const kept = list.filter((item) => item.scope !== "user");
+  if (kept.length === list.length) refuse('Plugin "' + id + '" is not installed in user scope');
+  if (kept.length > 0) records.plugins[id] = kept;
+  else delete records.plugins[id];
+  if (!args.includes("--keep-data")) dropData(id);
+  delete settings.enabledPlugins?.[id];
+  writeJson(recordsFile, records);
   writeJson(settingsFile, settings);
   say({ outcome: "ok" });
 } else if (args[1] === "install" || args[1] === "update") {
@@ -177,7 +277,7 @@ function snapshotSource(privateRoot: string, name: string, skill: string) {
   return { snapshot, source };
 }
 
-const claudeInstall = (install: Install): Package["claude"] => ({
+export const claudeInstall = (install: Install): Package["claude"] => ({
   installs: [install],
   modes: {},
   windowsReplace: [],
@@ -185,7 +285,7 @@ const claudeInstall = (install: Install): Package["claude"] => ({
 });
 
 /** The setup with a package, locked to the trees that its builds give. */
-function lockPackage(f: Fixture, pkg: Package): Fixture["setup"] {
+export function lockPackage(f: Fixture, pkg: Package): Fixture["setup"] {
   const { name } = pkg;
   const { [name]: _, ...lock } = f.setup.lock;
   const setup = {
@@ -331,7 +431,7 @@ export function observedDevice(): Fixture {
   const script = path.join(f.bin, "codex.js");
   write(
     script,
-    read(script)
+    `${STOP}${read(script)}`
       .replace("const fail =", () => `${CODEX_LIST}const fail =`)
       .replace(
         /(\s+fs\.cpSync\(source, path\.join\(folder, version\).*\n)/u,
@@ -367,7 +467,10 @@ export function observedDevice(): Fixture {
   });
   releaseAligned(f, "ordinary release bytes\n");
   releaseSetting(f);
-  const claude = write(path.join(f.bin, "claude.js"), CLAUDE_STAND_IN);
+  const claude = write(
+    path.join(f.bin, "claude.js"),
+    `${STOP}${CLAUDE_STAND_IN}`,
+  );
   return {
     ...f,
     device: {
@@ -389,8 +492,8 @@ const options = (f: Fixture): ApplySyncOptions => ({
   held: f.held,
   codexProcesses: () => running(f),
   backupEdits: () => {},
-  warn: (line) => {
-    f.warnings.push(line);
+  warn: (line, kind) => {
+    f.warnings.push(kind === undefined ? line : `${kind}: ${line}`);
   },
 });
 

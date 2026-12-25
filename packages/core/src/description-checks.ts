@@ -22,6 +22,7 @@ import {
   Recipe,
   entryPath,
   installVia,
+  pluginId,
   isInstallManaged,
   packagePlacement,
   recipeSkills,
@@ -495,6 +496,29 @@ function sameReplaces(
 
 export function checkInvariants(setup: Setup, errors: Array<string>): void {
   const roots = setup.roots;
+  // A sync would install it and take it off again in turn.
+  const installed = new Set<string>();
+  for (const host of ALL_HOSTS) {
+    for (const [name, pkg] of Object.entries(setup.packages)) {
+      for (const install of packagePlacement(pkg, host)?.installs ?? []) {
+        installed.add(`${host}\0plugin\0${pluginId(name, install, host)}`);
+        installed.add(`${host}\0marketplace\0${installVia(install, host)}`);
+      }
+    }
+    for (const repo of Object.values(setup.repos)) {
+      const marketplace = repoMarketplace(repo, host);
+      if (marketplace !== null) {
+        installed.add(`${host}\0marketplace\0${marketplace.name}`);
+      }
+    }
+  }
+  for (const { host, surface, subject } of setup.retired ?? []) {
+    if (installed.has(`${host}\0${surface}\0${subject}`)) {
+      errors.push(
+        `retired.toml:${host}.${surface}: ${subject} is retired, and the description still installs it`,
+      );
+    }
+  }
   for (const entry of [
     ...Object.values(setup.packages),
     ...Object.values(setup.loose),
