@@ -11,6 +11,7 @@ import {
 import { jsonText } from "@dotfiles/platform/json";
 import { runScript, Stdio } from "../../lib/cli.ts";
 import { failStart, Processes } from "../../lib/processes.ts";
+import { cuaCommand } from "../lib/cua-command.ts";
 
 // Runs a cua-driver script from a file or stdin and prints only its console output and return value.
 // `cua-driver call run_script` needs the script wrapped in JSON and answers with a per-call log as well.
@@ -159,7 +160,11 @@ export const main = (
       failStart(
         processes.run(
           {
-            cmd: ["cua-driver", "call", "run_script"],
+            cmd: [
+              cuaCommand(process.platform, Bun.which),
+              "call",
+              "run_script",
+            ],
             stdin: jsonText({ ...request, script: script.success }),
           },
           limit,

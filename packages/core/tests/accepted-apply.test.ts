@@ -515,6 +515,84 @@ test("a dropped tool pin that this machine changed stops the sync and stays", as
   expect(read(file)).toBe('[tools]\ngo = "1.27.4"\n');
 });
 
+/** The files in which OpenCode, Antigravity and one Antigravity profile of T3 keep their servers. */
+function serverLists() {
+  const { f, apply } = projectionRetirementFixture();
+  const config = path.join(f.dir, "private", "config");
+  const driver = path.join(
+    f.dir,
+    "bin",
+    process.platform === "win32" ? "cua-driver.exe" : "cua-driver",
+  );
+  write(driver, "#!/bin/sh\n");
+  fs.chmodSync(driver, 0o755);
+  write(
+    path.join(config, "mcp-tool-filters", "filters.json"),
+    '{"claude_deny_rules":[],"cua_browser_tools":["page"]}',
+  );
+  const profile = path.join(
+    f.roots.home,
+    ".t3/userdata/providers/antigravity/one/config",
+  );
+  fs.mkdirSync(profile, { recursive: true });
+  const files = [
+    [path.join(f.roots.home, ".config/opencode/opencode.json"), "mcp"],
+    [path.join(f.roots.home, ".gemini/config/mcp_config.json"), "mcpServers"],
+    [path.join(profile, "mcp_config.json"), "mcpServers"],
+  ] as const;
+  /** A pull with this line in both setups. */
+  const pull = (line: string) => {
+    for (const app of ["opencode", "antigravity"]) {
+      write(
+        path.join(config, app, "setup.toml"),
+        `enabled = true\nbaseline = "codex"\nhooks = true\n${line}\n`,
+      );
+    }
+    const savedPath = process.env["PATH"];
+    process.env["PATH"] =
+      `${path.dirname(driver)}${path.delimiter}${savedPath ?? ""}`;
+    try {
+      return apply();
+    } finally {
+      process.env["PATH"] = savedPath;
+    }
+  };
+  return { files, pull };
+}
+
+test("an empty mcp list takes the cua-driver server out of OpenCode and Antigravity, and nothing else", () => {
+  const { files, pull } = serverLists();
+  const servers = () =>
+    files.map(([file, key]) =>
+      Object.keys(asRecord(field(JSON.parse(read(file)), key))).join(),
+    );
+  for (const [file, key] of files) {
+    write(file, JSON.stringify({ [key]: { mine: { command: "npx" } } }));
+  }
+  const both = files.map(() => "mine,cua-driver");
+  pull('mcp = ["cua-driver"]');
+  expect(servers()).toEqual(both);
+  pull("mcp = []");
+  expect(servers()).toEqual(files.map(() => "mine"));
+  expect(pull("mcp = []").changed).toEqual([]);
+  pull('mcp = ["cua-driver"]');
+  expect(servers()).toEqual(both);
+  // Without the key, the servers are the machine's own.
+  pull("");
+  expect(servers()).toEqual(both);
+});
+
+test("an empty mcp list makes no Antigravity server file on a machine that has none", () => {
+  const { files, pull } = serverLists();
+  pull("mcp = []");
+  expect(files.map(([file]) => fs.existsSync(file))).toEqual([
+    true,
+    false,
+    false,
+  ]);
+  expect(pull("mcp = []").changed).toEqual([]);
+});
+
 function projectionRetirementFixture() {
   const f = fixture({ plugin: false });
   const privateRoot = path.join(f.dir, "private", "setup");

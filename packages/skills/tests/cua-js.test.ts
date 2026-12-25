@@ -9,6 +9,7 @@ import {
 } from "@dotfiles/platform/testing";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import { cuaCommand } from "../src/browser-and-computer-use/lib/cua-command.ts";
 import { main } from "../src/browser-and-computer-use/scripts/cua-js.ts";
 import { recordingStdio } from "../src/lib/cli.ts";
 import { Processes } from "../src/lib/processes.ts";
@@ -28,10 +29,13 @@ afterEach(() => {
   removeTempDir(dir);
 });
 
+/** The machine's own PATH can hold the real driver and its wrapper. */
+const searchPath = () => [dir, "/usr/bin", "/bin"].join(path.delimiter);
+
 const run = async (
   args: ReadonlyArray<string>,
   stdin = "return 1",
-  searchPath = `${dir}${path.delimiter}${process.env["PATH"] ?? ""}`,
+  PATH = searchPath(),
 ) => {
   const child = Bun.spawn(
     [
@@ -43,7 +47,7 @@ const run = async (
     ],
     {
       cwd: dir,
-      env: { ...process.env, PATH: searchPath },
+      env: { ...process.env, PATH },
       stdin: new TextEncoder().encode(stdin),
       stdout: "pipe",
       stderr: "pipe",
@@ -93,6 +97,27 @@ testPosix("prints the script's console output and its value", async () => {
     "call run_script\n",
   );
   expect(request()).toEqual({ script: "return 1" });
+});
+
+testPosix(
+  "asks through the wrapper where one is installed, because `cua-driver call` starts no driver",
+  async () => {
+    answering({ ok: true, value: "wrapped" });
+    fs.renameSync(
+      path.join(dir, "cua-driver"),
+      path.join(dir, "cua-driver-defaults"),
+    );
+    fs.writeFileSync(path.join(dir, "cua-driver"), "#!/bin/sh\nexit 1\n", {
+      mode: 0o755,
+    });
+    expect(await run([])).toEqual({ code: 0, out: "wrapped\n", err: "" });
+  },
+);
+
+test("asks the driver itself on Windows, which has no wrapper", () => {
+  expect(cuaCommand("win32", (name) => name)).toBe("cua-driver");
+  expect(cuaCommand("linux", (name) => name)).toBe("cua-driver-defaults");
+  expect(cuaCommand("linux", () => null)).toBe("cua-driver");
 });
 
 testPosix("sends the file and every option", async () => {
@@ -188,7 +213,7 @@ testPosix("a reader that stops early changes no exit status", async () => {
       cwd: dir,
       env: {
         ...process.env,
-        PATH: `${dir}${path.delimiter}${process.env["PATH"] ?? ""}`,
+        PATH: searchPath(),
       },
       stdin: new TextEncoder().encode("return 1"),
       stderr: "pipe",

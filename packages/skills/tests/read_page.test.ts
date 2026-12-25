@@ -2020,8 +2020,9 @@ describe("expand", () => {
       // Nothing is left to do for the page when the session's end fails.
       end_session: () => done(JSON.stringify(UNAVAILABLE), 1),
     };
-    const { system } = fakeSystem({
+    const { runs, system } = fakeSystem({
       platform: "darwin",
+      which: (name) => (name === "cua-driver-defaults" ? `/bin/${name}` : null),
       answer: (argv, options) =>
         argv[0] === "ps"
           ? done(OWN)
@@ -2034,12 +2035,14 @@ describe("expand", () => {
       {},
       { system },
     );
-    return { ...result, asked, closed };
+    const commands = new Set(runs.map(([command]) => command));
+    return { ...result, asked, closed, commands };
   };
 
-  test("opens the collapsed answer", async () => {
+  test("opens the collapsed answer, through the wrapper that starts the Mac's shared driver", async () => {
     const result = await read(done('{"effect":"unverifiable"}'));
     expect([result.code, result.err]).toEqual([0, ""]);
+    expect(result.commands).toEqual(new Set(["cua-driver-defaults", "ps"]));
     expect(result.out).toContain("Yes, for a month.");
     expect(result.closed).toEqual([2]);
   });

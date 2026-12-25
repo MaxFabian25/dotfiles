@@ -10,6 +10,7 @@ import {
   HOME_SOURCE,
   reconcileMcpServers,
 } from "../src/index.ts";
+import { asRecord } from "./apply-fixtures.ts";
 import {
   commitRelease,
   dig,
@@ -114,11 +115,11 @@ class Servers {
     this.machine("wsl");
   }
 
-  toggle(wrapper: boolean): void {
+  toggle(wrapper: boolean, server = ""): void {
     commitRelease(
       this.pair.private,
       CUA_SWITCH_FOR_TESTS,
-      `wrapper = ${String(wrapper)}\n`,
+      `wrapper = ${String(wrapper)}\n${server}`,
     );
   }
 
@@ -266,6 +267,121 @@ describe.skipIf(process.platform === "win32")(
       expect(await s.pull()).toEqual([0, "", ""]);
     });
 
+    test("server = false takes the server out of both hosts and leaves everything else", async () => {
+      const s = new Servers();
+      const own = { type: "stdio", command: "npx", args: ["mine"], env: {} };
+      const before = asRecord(JSON.parse(s.originals[0]));
+      const withOwn = {
+        ...before,
+        mcpServers: { ...asRecord(before["mcpServers"]), mine: own },
+      };
+      fs.writeFileSync(s.claude, `${JSON.stringify(withOwn, null, 2)}\n`);
+      const rest =
+        '# mine\n[mcp_servers.rea]\nenabled = false\ncommand = "npx"\n';
+      fs.writeFileSync(
+        s.codex,
+        s.originals[1].replace(
+          "[mcp_servers.rea]",
+          "# mine\n[mcp_servers.rea]",
+        ),
+      );
+      await s.pull();
+      expect(s.commands()).toEqual([s.wrapper, s.wrapper]);
+      const pointed = s.files();
+      s.toggle(true, "server = false\n");
+      s.hide({ cua_browser_tools: ["page"] });
+      expect(await s.pull({ apply: false })).toEqual([
+        1,
+        "MCP server to remove: cua-driver in ~/.claude.json\n" +
+          "MCP server to remove: cua-driver in ~/.codex/config.toml\n",
+        "",
+      ]);
+      expect(s.files()).toEqual(pointed);
+      expect(await s.pull()).toEqual([
+        0,
+        "MCP server removed: cua-driver in ~/.claude.json\n" +
+          "MCP server removed: cua-driver in ~/.codex/config.toml\n",
+        "",
+      ]);
+      expect(s.files()).toEqual([
+        `${JSON.stringify({ ...before, mcpServers: { mine: own } }, null, 2)}\n`,
+        `model = "gpt"\n\n${rest}`,
+      ]);
+      const backups = path.join(s.pair.state, "mcp-server-backups");
+      const [, stamp = ""] = fs.readdirSync(backups).sort();
+      expect(
+        fs
+          .readdirSync(path.join(backups, stamp))
+          .filter((name) => name.startsWith("0"))
+          .sort()
+          .map((name) =>
+            fs.readFileSync(path.join(backups, stamp, name), "utf8"),
+          ),
+      ).toEqual([...pointed]);
+      const after = s.files();
+      expect(await s.pull()).toEqual([0, "", ""]);
+      expect(s.files()).toEqual(after);
+    });
+
+    test("server = false leaves both servers until the wrapper, which agents need instead, is on the disk", async () => {
+      const s = new Servers();
+      s.toggle(true, "server = false\n");
+      releaseRemoval(
+        s.pair.private,
+        `${HOME_SOURCE}/.local/bin/cua-driver-defaults`,
+      );
+      expect((await s.pull())[0]).toBe(0);
+      expect(s.files()).toEqual([...s.originals]);
+      s.delivered();
+      expect((await s.pull())[1]).toBe(
+        "MCP server removed: cua-driver in ~/.claude.json\n" +
+          "MCP server removed: cua-driver in ~/.codex/config.toml\n",
+      );
+    });
+
+    test("server = false takes out Codex's last server with the choices saved for its tools", async () => {
+      const s = new Servers();
+      s.toggle(true, "server = false\n");
+      const kept = 'model = "gpt"\n\n[profiles.mine]\nmodel = "other"\n';
+      for (const env of ["", "[mcp_servers.cua-driver.env]\n"]) {
+        fs.writeFileSync(
+          s.codex,
+          kept.replace(
+            "[profiles.mine]",
+            `[mcp_servers.cua-driver]\ncommand = "${s.driver}"\nargs = ["mcp"]\n\n${env}` +
+              '[mcp_servers.cua-driver.tools.click]\napproval_mode = "approve"\n\n[profiles.mine]',
+          ),
+        );
+        expect((await s.pull())[0]).toBe(0);
+        expect(s.files()[1]).toBe(kept);
+      }
+    });
+
+    test("server = false leaves a server in another shape or layout, and server = true changes nothing", async () => {
+      const s = new Servers();
+      const text = `${JSON.stringify({ mcpServers: { "cua-driver": { command: "/opt/driver/run", args: ["mcp"] } } }, null, 2)}\n`;
+      fs.writeFileSync(s.claude, text);
+      s.toggle(true, "server = false\n");
+      for (const env of ['{ DISPLAY = ":99" }', "{}"]) {
+        const layout = `[mcp_servers.cua-driver]\ncommand = "${s.driver}"\nargs = ["mcp"]\nenv = ${env}\n`;
+        fs.writeFileSync(s.codex, layout);
+        const [status, , err] = await s.pull();
+        expect(status).toBe(1);
+        expect(err).toMatch(
+          /^MCP server left as it is: cua-driver in ~\/\.claude\.json: .+\nMCP server left as it is: cua-driver in ~\/\.codex\/config\.toml: .+\n$/u,
+        );
+        expect(s.files()).toEqual([text, layout]);
+      }
+      fs.writeFileSync(s.codex, "[mcp_servers\n");
+      const [, , said] = await s.pull();
+      expect(said.split("~/.codex/config.toml: ")).toHaveLength(2);
+
+      const kept = new Servers();
+      kept.toggle(true, "server = true\n");
+      expect((await kept.pull())[0]).toBe(0);
+      expect(kept.commands()).toEqual([kept.wrapper, kept.wrapper]);
+    });
+
     test("a check names each server it would point and changes nothing", async () => {
       const s = new Servers();
       s.delivered();
@@ -404,6 +520,7 @@ describe.skipIf(process.platform === "win32")(
       }
       expect(s.files()[0]).toBe(s.originals[0]);
       expect(s.commands()[1]).toBe(s.wrapper);
+      expect(fs.existsSync(lock)).toBe(true);
     });
 
     test("a linked .claude.json is locked beside the link and stays a link", async () => {
@@ -462,7 +579,7 @@ describe.skipIf(process.platform === "win32")(
         const [status, , err] = await s.pull();
         expect(status).toBe(1);
         expect(err).toBe(
-          "MCP server left as it is: cua-driver in ~/.codex/config.toml: rewriting it would change more than its command and CUA_DRIVER_BIN, so it stays as it is\n",
+          "MCP server left as it is: cua-driver in ~/.codex/config.toml: rewriting it would change more than this pull owns, so it stays as it is\n",
         );
         expect(s.files()[1]).toBe(layout.replace("{0}", s.driver));
         expect(s.commands()[0]).toBe(s.wrapper);
@@ -496,10 +613,12 @@ describe.skipIf(process.platform === "win32")(
       }
     });
 
-    test("a switch that is not one boolean withholds the applied receipt and leaves configs untouched", async () => {
+    test("a switch that holds something else withholds the applied receipt and leaves configs untouched", async () => {
       const s = new Servers();
       for (const text of [
         'wrapper = "yes"\n',
+        "server = false\n",
+        'wrapper = true\nserver = "no"\n',
         "wrapper = true\nalso = 1\n",
         "wrapper = \n",
       ]) {
