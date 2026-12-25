@@ -640,7 +640,8 @@ export const pointMcpServers = Effect.fn("pointMcpServers")(function* (
     return null;
   }
   const lines = mcpLines(outcome, options.apply);
-  const edits = outcome.changed.length + outcome.hidden.length;
+  const edits =
+    outcome.removed.length + outcome.changed.length + outcome.hidden.length;
   for (const line of lines) {
     yield* (
       line.startsWith("MCP server left") ? options.say.err : options.say.out

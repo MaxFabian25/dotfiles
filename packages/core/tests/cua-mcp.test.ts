@@ -10,6 +10,7 @@ import {
   HOME_SOURCE,
   reconcileMcpServers,
 } from "../src/index.ts";
+import { asRecord } from "./apply-fixtures.ts";
 import {
   commitRelease,
   dig,
@@ -114,11 +115,11 @@ class Servers {
     this.machine("wsl");
   }
 
-  toggle(wrapper: boolean): void {
+  toggle(wrapper: boolean, claude = ""): void {
     commitRelease(
       this.pair.private,
       CUA_SWITCH_FOR_TESTS,
-      `wrapper = ${String(wrapper)}\n`,
+      `wrapper = ${String(wrapper)}\n${claude}`,
     );
   }
 
@@ -264,6 +265,67 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(s.files()).toEqual([...s.originals]);
       expect(await s.pull()).toEqual([0, "", ""]);
+    });
+
+    test("claude = false takes out Claude Code's server and nothing else, and Codex keeps its own", async () => {
+      const s = new Servers();
+      const own = { type: "stdio", command: "npx", args: ["mine"], env: {} };
+      const before = asRecord(JSON.parse(s.originals[0]));
+      const withOwn = {
+        ...before,
+        mcpServers: { ...asRecord(before["mcpServers"]), mine: own },
+      };
+      fs.writeFileSync(s.claude, `${JSON.stringify(withOwn, null, 2)}\n`);
+      await s.pull();
+      expect(s.commands()).toEqual([s.wrapper, s.wrapper]);
+      const pointed = s.files();
+      s.toggle(true, "claude = false\n");
+      expect(await s.pull({ apply: false })).toEqual([
+        1,
+        "MCP server to remove: cua-driver in ~/.claude.json\n",
+        "",
+      ]);
+      expect(s.files()).toEqual(pointed);
+      expect(await s.pull()).toEqual([
+        0,
+        "MCP server removed: cua-driver in ~/.claude.json\n",
+        "",
+      ]);
+      expect(s.files()).toEqual([
+        `${JSON.stringify({ ...before, mcpServers: { mine: own } }, null, 2)}\n`,
+        pointed[1],
+      ]);
+      const backups = path.join(s.pair.state, "mcp-server-backups");
+      const [, stamp = ""] = fs.readdirSync(backups).sort();
+      expect(
+        fs
+          .readdirSync(path.join(backups, stamp))
+          .filter((name) => name.startsWith("0"))
+          .map((name) =>
+            fs.readFileSync(path.join(backups, stamp, name), "utf8"),
+          ),
+      ).toEqual([pointed[0]]);
+      const after = s.files();
+      expect(await s.pull()).toEqual([0, "", ""]);
+      expect(s.files()).toEqual(after);
+    });
+
+    test("claude = false leaves a server in another shape, and claude = true changes nothing", async () => {
+      const s = new Servers();
+      const text = `${JSON.stringify({ mcpServers: { "cua-driver": { command: "/opt/driver/run", args: ["mcp"] } } }, null, 2)}\n`;
+      fs.writeFileSync(s.claude, text);
+      s.toggle(true, "claude = false\n");
+      const [status, , err] = await s.pull();
+      expect(status).toBe(1);
+      expect(err).toStartWith(
+        "MCP server left as it is: cua-driver in ~/.claude.json: ",
+      );
+      expect(fs.readFileSync(s.claude, "utf8")).toBe(text);
+
+      const kept = new Servers();
+      kept.toggle(true, "claude = true\n");
+      expect((await kept.pull())[0]).toBe(0);
+      expect(kept.commands()).toEqual([kept.wrapper, kept.wrapper]);
     });
 
     test("a check names each server it would point and changes nothing", async () => {
@@ -496,10 +558,12 @@ describe.skipIf(process.platform === "win32")(
       }
     });
 
-    test("a switch that is not one boolean withholds the applied receipt and leaves configs untouched", async () => {
+    test("a switch that holds something else withholds the applied receipt and leaves configs untouched", async () => {
       const s = new Servers();
       for (const text of [
         'wrapper = "yes"\n',
+        "claude = false\n",
+        'wrapper = true\nclaude = "no"\n',
         "wrapper = true\nalso = 1\n",
         "wrapper = \n",
       ]) {

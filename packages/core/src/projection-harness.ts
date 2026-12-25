@@ -215,6 +215,10 @@ function readSkillPolicyMetadata(
   return { description, implicit };
 }
 
+/** An empty list takes the server out that an earlier pull wrote. Without the key, a pull leaves the app's servers alone. */
+const namesNoServer = (settings: Readonly<Record<string, unknown>>): boolean =>
+  Array.isArray(settings["mcp"]) && settings["mcp"].length === 0;
+
 function resolveCuaExecutable(
   roots: DeviceRoots,
   platform: Platform,
@@ -1169,6 +1173,8 @@ export function planProjection(options: {
           effect: "deny",
         });
       }
+    } else if (namesNoServer(rawSettings)) {
+      fields.push([["mcp", "cua-driver"], null, "remove"]);
     }
     fields.push([["permissions"], permissions]);
 
@@ -1582,6 +1588,10 @@ export function planProjection(options: {
 
   const profileItems: Array<ConfigurationItem> = [];
   const mcpList = Array.isArray(rawSettings["mcp"]) ? rawSettings["mcp"] : [];
+  const serverKey = ["mcpServers", "cua-driver"];
+  let server: FieldEntry | null = namesNoServer(rawSettings)
+    ? [serverKey, null, "remove"]
+    : null;
   if (
     mcpList.includes("cua-driver") &&
     profileHasCapability(profile, "cua", true)
@@ -1605,17 +1615,22 @@ export function planProjection(options: {
           "Antigravity cua-driver exclusions must be a list of tool names",
       });
     }
-    const mcpObj = {
-      command: cua.command,
-      args: [...cua.args],
-      env: cua.environment,
-      disabledTools: [...excluded],
-    };
+    server = [
+      serverKey,
+      {
+        command: cua.command,
+        args: [...cua.args],
+        env: cua.environment,
+        disabledTools: [...excluded],
+      },
+    ];
+  }
+  if (server !== null) {
     configurations.push(
       ConfigurationItem.JsonConfiguration({
         name: "antigravity-mcp",
         destination: path.join(configDir, "mcp_config.json"),
-        fields: [[["mcpServers", "cua-driver"], mcpObj]],
+        fields: [server],
       }),
     );
     for (const profileCfg of profileConfigs) {
@@ -1623,7 +1638,7 @@ export function planProjection(options: {
         ConfigurationItem.JsonConfiguration({
           name: `antigravity-t3-mcp-${path.basename(path.dirname(profileCfg))}`,
           destination: path.join(profileCfg, "mcp_config.json"),
-          fields: [[["mcpServers", "cua-driver"], mcpObj]],
+          fields: [server],
         }),
       );
     }
