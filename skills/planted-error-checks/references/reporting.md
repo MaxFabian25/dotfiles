@@ -21,8 +21,7 @@ MEMORY plant from `plant.mjs` as not caught, and close it as the MISSED paragrap
 a test that fails within a time limit.
 
 A fault chosen at random names no check, so count it as caught when any test fails, and say beside
-its score how its tool counted a crash or a time-out, because some, such as the
-`mutation_report.mjs` beside the `mutate_js.mjs` that [test-suites.md](test-suites.md) names, count
+its score how its tool counted a crash or a time-out, because some tools count
 both as caught.
 
 `plant.mjs --diff` counts neither as caught. It lists each error that no test caught by file and line.
