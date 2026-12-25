@@ -33,12 +33,13 @@ const LONG_STILL = 5; // seconds without a change that so short a text has to sh
 
 export const SPEC: ParserSpec = {
   prog: "plain_page.mjs",
-  description: `Read public pages that turn agent-browser away, in a Google Chrome started the ordinary way.
+  description: `Read public pages that turn agent-browser away, in a browser started the ordinary way.
 
-It starts Chrome with an empty profile of its own, loads each address in turn, prints the page's text, closes that
-Chrome and deletes the profile. Nobody is signed in there, and it only reads: it has no way to click or type. On
-macOS the window opens behind the others, and on Linux and WSL on the hidden display :99. It does not run on Windows.
-It takes at most ${String(PAGE_LIMIT)} addresses. Chrome refuses every download, and no page can start the mail program.
+It starts the browser that agent-browser is set to, which is Google Chrome or, on some Linux machines, Ardia. That
+browser gets an empty profile of its own, loads each address in turn, prints the page's text and closes, and the profile
+is deleted. Nobody is signed in there, and it only reads: it has no way to click or type. On macOS the window opens
+behind the others, and on Linux and WSL on the hidden display :99. It does not run on Windows. It takes at most
+${String(PAGE_LIMIT)} addresses. The browser refuses every download, and no page can start the mail program.
 
 It reads each page every second until the page has loaded and its text stands still, or --wait seconds pass. A text under
 ${String(BRIEF)} characters has to stand still for ${String(LONG_STILL)} seconds, because it can be a word such as "Loading". It exits

@@ -37,7 +37,7 @@ From another machine, run it over SSH with `PATH=$HOME/.local/bin:$PATH`.
 There Ardia is the agents' browser, not yet the user's. `agent-browser`, `plain_page.mjs` and the account skills start it through `~/.local/bin/ardia-agent`, and you use them as with Chrome. The `ardia` command and skill are on the Mac only.
 
 - **Headless is a real window.** It opens on a hidden display, so its user agent is an ordinary one. Leave out `--user-agent`.
-- **The hidden display shows 5 pictures a second,** because Ardia draws in software there. Measure animations or frame rates in Chrome, with `--executable-path /opt/google/chrome/chrome`.
+- **The hidden display shows 5 pictures a second,** because Ardia draws in software there. Measure animations or frame rates in headless Chrome: pass `--executable-path /opt/google/chrome/chrome` and leave out `--headed`.
 - **The first page takes longer,** up to 10 seconds, while Ardia waits for its ad blocker.
 - **`--force-renderer-accessibility` with no session bus** is how `cua-driver` can read a page. The launcher takes care of it. Started another way, Ardia shows `cua-driver` no elements ("ambiguous AT-SPI application selection").
 - **When a site or tool fails only in Ardia,** use Chrome for that task with `--executable-path` and a profile of its own, and tell the user.
