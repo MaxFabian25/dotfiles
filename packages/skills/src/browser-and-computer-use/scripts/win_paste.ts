@@ -50,8 +50,8 @@ clipboard's text is held in memory only and never printed, and a message quotes 
 error code. Give the command a time limit of 4 minutes: a driver call may take 20 seconds.
 
 --replace selects all in the clicked field before the paste. The click goes to the window in the background.
-The key combinations bring the window to the front for a moment, which the user sees, because a combination
-sent in the background can arrive as plain letters. Tell the user before you run it.
+The key combinations bring the window to the front for a moment, which the user sees, because cua-driver
+refuses them in the background. Tell the user before you run it.
 
 Exit 3 means nothing was changed: the clipboard holds something other than plain text, such as an image, a
 file or formatted text from a browser or Word, which this cannot put back. A text clipboard can also list
@@ -464,12 +464,7 @@ export const paste = (request: Request, using: Dependencies) =>
       // From here on every way out, expected or not, goes through the wait and the restore below.
       let failure: string | undefined;
       let wait = 0;
-      const keys = request.replace
-        ? [
-            ["ctrl", "a"],
-            ["ctrl", "v"],
-          ]
-        : [["ctrl", "v"]];
+      const keys = request.replace ? ["a", "v"] : ["v"]; // each with Ctrl
       const pasted = yield* Effect.exit(
         endable(
           Effect.gen(function* () {
@@ -482,14 +477,15 @@ export const paste = (request: Request, using: Dependencies) =>
               });
             }
             yield* say("clipboard holds the text");
-            // Sent in the background, a key combination can arrive as its letters alone and still report
-            // success: on 11 November 2026 a text box received "av" for Ctrl+A, Ctrl+V. In the foreground the
-            // driver brings the window forward for each combination and then puts the user's window back.
+            // cua-driver 0.86.0 refuses a key combination in the background. Older releases could send its
+            // letters alone and still report success: on 11 November 2026 a text box received "av" for
+            // Ctrl+A, Ctrl+V. In the foreground the driver brings the window forward for each combination
+            // and then puts the user's window back.
             const steps = [
               { tool: "click", args: { x: request.x, y: request.y } },
-              ...keys.map((combination) => ({
-                tool: "hotkey",
-                args: { keys: combination, delivery_mode: "foreground" },
+              ...keys.map((key) => ({
+                tool: "press_key",
+                args: { key, modifiers: ["ctrl"], delivery_mode: "foreground" },
               })),
             ];
             wait = Math.max(request.settle, using.unsureWait); // until the driver has answered, the steps may still be running
@@ -512,7 +508,7 @@ export const paste = (request: Request, using: Dependencies) =>
               });
             }
             yield* say(
-              `sent the click and ${keys.map((combination) => combination.join("+")).join(" then ")}`,
+              `sent the click and ${keys.map((key) => `ctrl+${key}`).join(" then ")}`,
             );
           }),
         ),

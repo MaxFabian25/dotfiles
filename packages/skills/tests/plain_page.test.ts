@@ -35,6 +35,14 @@ describe("how Chrome starts", () => {
     }
   });
 
+  test("a page goes on drawing while other windows cover it", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(chromeFlags("/tmp/profile", 4711, platform)).toContain(
+        "--disable-backgrounding-occluded-windows",
+      );
+    }
+  });
+
   test("on macOS it starts in the background and without a window", () => {
     expect(chromeFlags("/tmp/profile", 4711, "darwin")).toContain(
       "--no-startup-window",
@@ -273,6 +281,18 @@ ${at("file")} did not load: it is a file to download, and this script refuses do
       out: article("late") + article("blips"),
       err: `${at("moves")} did not load: it moved on to an address that did not load\n`,
     });
+  }, 60_000);
+
+  test("a page cannot open a mail draft, and an error status is named beside the text", async () => {
+    const done = await ended(start(["mails", "gone"].map(at)));
+    expect(done).toEqual({
+      status: 6,
+      out: article("gone"),
+      err: `${at("mails")} did not load: it moved on to an address that did not load
+${at("gone")} answered with status 404, so its text can be an error page
+`,
+    });
+    expect(fs.existsSync(path.join(home(), "mail-draft"))).toBe(false);
   }, 60_000);
 
   test("it saves pages in a folder", async () => {

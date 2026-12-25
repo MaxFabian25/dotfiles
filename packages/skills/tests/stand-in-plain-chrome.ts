@@ -77,6 +77,14 @@ const HALF = {
   loaded: false,
   text: "The text of the article. ".repeat(24),
 };
+// Like Chrome, it opens a draft for a page that jumps to a mailto: address, unless the profile blocks such addresses.
+const mailBlocked = () => {
+  const file = path.join(flag("user-data-dir") ?? "", "Default/Preferences");
+  return (
+    fs.existsSync(file) &&
+    fs.readFileSync(file, "utf8").includes('"url_blocklist":["mailto:*"]')
+  );
+};
 const shown = () => {
   reads += 1;
   switch (new URL(url).pathname) {
@@ -90,6 +98,21 @@ const shown = () => {
       return HALF;
     case "/late":
       return reads < 5 ? { ...ARTICLE, text: "Loading" } : ARTICLE;
+    case "/mails":
+      if (!mailBlocked()) {
+        fs.writeFileSync(
+          path.join(process.env["HOME"] ?? "", "mail-draft"),
+          "",
+        );
+        return ARTICLE;
+      }
+      return {
+        ...ARTICLE,
+        url: "chrome-error://chromewebdata/",
+        text: "This page is blocked",
+      };
+    case "/gone":
+      return { ...ARTICLE, status: 404 };
     case "/moves":
       return {
         ...ARTICLE,
