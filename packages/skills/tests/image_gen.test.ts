@@ -20,6 +20,7 @@ import {
   IMAGE_GEN_CASES,
   png,
   runImageGenCase,
+  type ImageGenCase,
 } from "./imagegen-fixtures.ts";
 
 const REPO = path.resolve(import.meta.dir, "../../..");
@@ -259,6 +260,61 @@ describe("as image_gen.py did", () => {
       30_000,
     );
   }
+});
+
+describe("unlike image_gen.py", () => {
+  const run = (item: ImageGenCase) => {
+    const folder = fs.mkdtempSync(path.join(root, "changed-"));
+    return runImageGenCase(api, folder, item, [
+      process.execPath,
+      "--no-env-file",
+      SOURCE,
+    ]);
+  };
+
+  test("gpt-image-2 is asked for a transparent background", async () => {
+    const outcome = await run({
+      name: "transparent",
+      argv: [
+        "generate",
+        "--prompt",
+        "A cat",
+        "--background",
+        "transparent",
+        "--out",
+        "out/cat.png",
+      ],
+    });
+    expect(outcome.status).toBe(0);
+    expect(outcome.requests).toMatchObject([
+      { body: { model: "gpt-image-2", background: "transparent" } },
+    ]);
+    expect([...outcome.files.keys()]).toEqual(["out/cat.png"]);
+  });
+
+  test("a server that sends fewer images than asked for gets a warning", async () => {
+    const outcome = await run({
+      name: "fewer images",
+      argv: [
+        "generate",
+        "--prompt",
+        "A cat",
+        "--n",
+        "3",
+        "--out",
+        "out/cat.png",
+      ],
+      script: {
+        sequence: [{ status: 200, body: { data: [{ b64_json: "aGVsbG8=" }] } }],
+      },
+    });
+    expect(outcome.status).toBe(0);
+    expect(posix(outcome.stdout)).toBe("Wrote out/cat-1.png\n");
+    expect(posix(outcome.stderr)).toContain(
+      "Warning: the server sent 1 of the 3 images asked for. Not written: out/cat-2.png, out/cat-3.png\n",
+    );
+    expect([...outcome.files.keys()]).toEqual(["out/cat-1.png"]);
+  });
 });
 
 describe("pieces that match Python", () => {

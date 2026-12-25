@@ -1,19 +1,16 @@
 # Image API quick reference
 
-This file is for the fallback CLI mode only. [Rules](../SKILL.md#rules) in `SKILL.md` says when to use it.
-
-These parameters describe the Image API and bundled CLI fallback surface. Do not assume they are normal arguments on the codex CLI bridge.
+These parameters describe the Image API as the bundled `scripts/image_gen.mjs` calls it. The account pool behind `agent imagegen` ignores some of them, as [Quick start](../SKILL.md#quick-start) in `SKILL.md` says. The codex CLI bridge has arguments of its own.
 
 ## Scope
-- This fallback CLI is intended for GPT Image models (`gpt-image-2`, `gpt-image-1.5`, `gpt-image-1`, and `gpt-image-1-mini`).
-- The codex CLI bridge and the fallback CLI do not expose the same controls.
+- The script is intended for GPT Image models (`gpt-image-2`, `gpt-image-1.5`, `gpt-image-1`, and `gpt-image-1-mini`).
 
 ## Model summary
 
 | Model | Quality | Input fidelity | Resolutions | Recommended use |
 | --- | --- | --- | --- | --- |
 | `gpt-image-2` | `low`, `medium`, `high`, `auto` | Always high fidelity for image inputs; do not set `input_fidelity` | `auto` or flexible sizes that satisfy the constraints below | Default for new CLI/API workflows: high-quality generation and editing, text-heavy images, photorealism, compositing, identity-sensitive edits, and workflows where fewer retries matter |
-| `gpt-image-1.5` | `low`, `medium`, `high`, `auto` | `low`, `high` | `1024x1024`, `1024x1536`, `1536x1024`, `auto` | True transparent-background fallback and backward-compatible workflows |
+| `gpt-image-1.5` | `low`, `medium`, `high`, `auto` | `low`, `high` | `1024x1024`, `1024x1536`, `1536x1024`, `auto` | Transparent backgrounds when `gpt-image-2` refuses them, and backward-compatible workflows |
 | `gpt-image-1` | `low`, `medium`, `high`, `auto` | `low`, `high` | `1024x1024`, `1024x1536`, `1536x1024`, `auto` | Legacy compatibility |
 | `gpt-image-1-mini` | `low`, `medium`, `high`, `auto` | `low`, `high` | `1024x1024`, `1024x1536`, `1536x1024`, `auto` | Cost-sensitive draft batches and lower-stakes previews |
 
@@ -68,7 +65,7 @@ Model-specific note for `input_fidelity`:
 
 ## Transparent backgrounds
 
-`gpt-image-2` does not currently support the Image API `background=transparent` parameter. CLI `gpt-image-1.5` does, with a transparent-capable output format such as `png` or `webp`. [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` gives the skill's default route and says when to offer this fallback.
+`background=transparent` needs `png` or `webp` as the output format. [OpenAI's reference](https://developers.openai.com/api/reference/cli/resources/images/methods/generate), read on 26 December 2026, calls it a preview for `gpt-image-2`. [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` says how to use it on each route.
 
 ## Output
 - `data[]` list with `b64_json` per image
@@ -81,8 +78,4 @@ Model-specific note for `input_fidelity`:
 - Large sizes and high quality increase latency and cost.
 - Use `quality=low` for fast drafts, thumbnails, and quick iterations. Use `medium` or `high` for final assets, dense text, diagrams, identity-sensitive edits, or high-resolution outputs.
 - High `input_fidelity` can materially increase input token usage on models that support it.
-- If a request fails because a specific option is unsupported by the selected GPT Image model, retry manually without that option only when the option is not required by the user. If true transparent CLI output is required, ask before switching to `gpt-image-1.5` instead of dropping `background=transparent`, unless the user already explicitly chose that fallback.
-
-## Important boundary
-- `quality`, `input_fidelity`, explicit masks, `background`, `output_format`, and related parameters are fallback-only execution controls.
-- Do not assume they are codex CLI bridge arguments.
+- If a request fails because a specific option is unsupported by the selected GPT Image model, retry manually without that option only when the option is not required by the user.

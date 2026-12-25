@@ -1,10 +1,9 @@
-// Fallback CLI for explicit image generation or editing with GPT Image models.
-//
-// Used only when the user explicitly opts into CLI fallback mode, or when explicit transparent output requires the
-// `gpt-image-1.5` fallback path. Defaults to gpt-image-2 and a structured prompt augmentation workflow.
+// CLI for image generation or editing with GPT Image models. Defaults to gpt-image-2 and a structured prompt
+// augmentation workflow. SKILL.md says which server and key it runs with.
 /*! image_gen: a modified version of the imagegen skill's image_gen.py, licensed under the Apache License 2.0 (see
 LICENSE.txt in the skill folder). Changed: ported to TypeScript; it calls the Images API over HTTP as the openai
-Python SDK did, with its retries and error lines, and downscales through Bun.Image instead of Pillow. */
+Python SDK did, with its retries and error lines, and downscales through Bun.Image instead of Pillow; it lets
+gpt-image-2 make transparent backgrounds and warns when the server sends fewer images than asked for. */
 import * as fs from "node:fs";
 import * as net from "node:net";
 import {
@@ -728,25 +727,13 @@ const validateTransparency = (
 
 const validateModelSpecificOptions = (
   model: string,
-  background: Json | undefined,
-  inputFidelity?: string,
-) => {
-  if (model !== GPT_IMAGE_2_MODEL) {
-    return Effect.void;
-  }
-  if (background === "transparent") {
-    return die(
-      "transparent backgrounds are not supported in gpt-image-2, the latest model. " +
-        "Use --model gpt-image-1.5 --background transparent --output-format png instead.",
-    );
-  }
-  if (inputFidelity !== undefined) {
-    return die(
-      "input_fidelity is not supported in gpt-image-2 because image inputs always use high fidelity for this model.",
-    );
-  }
-  return Effect.void;
-};
+  inputFidelity: string | undefined,
+) =>
+  model === GPT_IMAGE_2_MODEL && inputFidelity !== undefined
+    ? die(
+        "input_fidelity is not supported in gpt-image-2 because image inputs always use high fidelity for this model.",
+      )
+    : Effect.void;
 
 const validateGeneratePayload = (payload: Readonly<Record<string, Json>>) =>
   Effect.gen(function* () {
@@ -762,7 +749,6 @@ const validateGeneratePayload = (payload: Readonly<Record<string, Json>>) =>
     yield* validateSize(size, model);
     yield* validateQuality(quality);
     yield* validateBackground(background);
-    yield* validateModelSpecificOptions(model, background);
     const compression = payload["output_compression"];
     if (compression !== undefined && compression !== null) {
       const level = yield* pyInt(compression);
@@ -997,6 +983,12 @@ const decodeWriteAndDownscale = (
         catch: ioError,
       });
       yield* stdio.out(`Wrote ${derived}\n`);
+    }
+    const missing = outputs.slice(images.length);
+    if (missing.length > 0) {
+      yield* warn(
+        `the server sent ${String(images.length)} of the ${String(outputs.length)} images asked for. Not written: ${missing.join(", ")}`,
+      );
     }
   });
 
@@ -1984,11 +1976,9 @@ export const main = (argv: ReadonlyArray<string>) =>
       yield* validateQuality(
         argparse.text(values, "quality") ?? DEFAULT_QUALITY,
       );
-      const background = argparse.text(values, "background");
-      yield* validateBackground(background);
+      yield* validateBackground(argparse.text(values, "background"));
       yield* validateModelSpecificOptions(
         model,
-        background,
         argparse.text(values, "input_fidelity"),
       );
       const env = yield* environment;

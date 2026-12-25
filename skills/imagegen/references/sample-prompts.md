@@ -1,8 +1,6 @@
 # Sample prompts (copy/paste)
 
-These prompt recipes are shared across both top-level modes of the skill:
-- codex CLI bridge (default)
-- `scripts/image_gen.mjs` CLI fallback, when [Rules](../SKILL.md#rules) in `SKILL.md` allows it
+These prompt recipes work on every route of the skill.
 
 Use these as starting points. They are intentionally complete prompt recipes, not the default amount of augmentation to add to every user request.
 
@@ -13,10 +11,10 @@ When adapting a user's prompt:
 
 The labeled lines are prompt scaffolding, not a closed schema. `Asset type` and `Input images` are prompt-only scaffolding; the CLI does not expose them as dedicated flags.
 
-Execution details such as explicit CLI flags, `quality`, `input_fidelity`, masks, output formats, and local output paths depend on mode. Use the codex CLI bridge by default, and apply CLI-specific controls only in the fallback mode. For transparent images, follow [Transparent images](../SKILL.md#transparent-images) in `SKILL.md`.
+Execution details such as explicit CLI flags, `quality`, `input_fidelity`, masks, output formats, and local output paths depend on the route, which [`SKILL.md`](../SKILL.md) says how to choose. For transparent images, follow [Transparent images](../SKILL.md#transparent-images) in `SKILL.md`.
 
 CLI model notes:
-- `gpt-image-2` is the fallback CLI default for new workflows.
+- `gpt-image-2` is the script's default.
 - `gpt-image-2` supports `quality` values `low`, `medium`, `high`, and `auto`.
 - For 4K-style `gpt-image-2` output, use `3840x2160` or `2160x3840`.
 - Do not set `input_fidelity` with `gpt-image-2`; image inputs already use high fidelity.
@@ -390,11 +388,10 @@ Constraints: preserve subject identity, geometry, camera angle, and composition;
 Use case: background-extraction
 Input images: Image 1: product photo
 Primary request: isolate the product on a clean transparent background
-Scene/backdrop: perfectly flat solid #00ff00 chroma-key background for local background removal
-Constraints: background must be one uniform color with no shadows, gradients, texture, reflections, floor plane, or lighting variation; crisp silhouette; generous padding; no halos or fringing; preserve label text exactly; no restyling; do not use #00ff00 anywhere in the subject
+Constraints: crisp silhouette; generous padding; no shadow; no halos or fringing; preserve label text exactly; no restyling
 ```
 
-Post-process note: after generating the chroma-key source, remove the key and validate the result as [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` says.
+Run it as an edit with `--background transparent`, and check the result as [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` says.
 
 ### style-transfer
 ```
