@@ -1097,6 +1097,8 @@ export interface Observation {
   readonly notes: ReadonlyArray<Note>;
   readonly unknown: ReadonlyArray<Unknown>;
   readonly details: ReadonlyMap<string, Detail>;
+  /** Each plugin and marketplace that an entry in the app's own files names, whether or not the app still has it. */
+  readonly named?: ReadonlySet<string> | undefined;
 }
 
 export interface ObserveRequest {

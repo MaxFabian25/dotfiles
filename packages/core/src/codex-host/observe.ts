@@ -70,6 +70,7 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
   const configPlugins = isPlainRecord(config["plugins"])
     ? config["plugins"]
     : {};
+  seen.names("plugin", Object.keys(configPlugins));
   const configMarketplaces = isPlainRecord(config["marketplaces"])
     ? config["marketplaces"]
     : {};

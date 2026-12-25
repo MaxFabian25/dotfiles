@@ -30,6 +30,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
 | `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities and harnesses |
 | `setup/codex-runtime.toml` | The pin for [Codex's workspace runtime](#pin-codexs-workspace-runtime-on-linux) |
+| `setup/retired.toml` | Optional, in the public or the private setup: per app, the plugins (`NAME@MARKETPLACE`) and marketplaces that every sync uninstalls. A sync leaves any other plugin that the setup does not name as it is |
 | [`packages/prose/`](packages/prose/README.md) | The Prose plugin (`prose`, `charts`, `decks`) and its release checks |
 | [`packages/visual/`](packages/visual/README.md) | The Visual plugin (`show-me`, `visual-pr`) and its tests |
 | `skills/` | Owned portable skills |
@@ -205,6 +206,15 @@ For edited Codex plugin folders and loose skill folders recorded at the same pat
 an apply checks for other blockers under the sync lock, then moves each edited folder to
 `CODEX_HOME/sync-backups/dotfiles/<UTC stamp>/edited/`. If a move or installation fails, sync restores missing
 folders and keeps backups where a replacement already exists. The log and pull receipt name both paths.
+The apps delete the installed copies of a plugin that they uninstall, and the clone of a marketplace that they remove.
+So before an apply uninstalls anything that `setup/retired.toml` names, it copies those folders, edited or not, to
+`CODEX_HOME/sync-backups/dotfiles/retired/` and reads each copy back. That goes for the installed copies of a retired
+plugin, in Codex as in Claude Code, for its builds of `codex-aligned`, and for the clone of a retired marketplace. For
+Claude Code it also covers `NAME.bak` and `NAME.json` beside the clone, and the installed copies of all the marketplace's
+plugins. The apply prints `Retired and backed up before it is deleted:` with both paths. If a copy fails, it stops before
+the first uninstall. The name of a copy ends in a digest of its contents, so a repeated apply uses the copy that is
+there. Where a link stands in place of one of these folders, the apply copies nothing, because the apps delete only the
+link.
 Other unknown content, links, edits to shared settings and edits in a separate run folder stay in place. Hook approval
 is a separate native application decision, not something this tool grants. An apply does take back Codex's
 trust in the hooks of a plugin whose entry keeps them untrusted, and leaves the hooks' other settings.

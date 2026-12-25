@@ -936,6 +936,10 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
   >();
   const extraMpsVal = settings["extraKnownMarketplaces"];
   const extraMps = isPlainRecord(extraMpsVal) ? extraMpsVal : {};
+  seen.names("marketplace", [
+    ...Object.keys(extraMps),
+    ...Object.keys(marketplaces),
+  ]);
 
   for (const [name, rawEntry] of Object.entries(extraMps)) {
     if (!isPlainRecord(rawEntry)) {
@@ -1059,6 +1063,10 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
   const enabledPlugins = isPlainRecord(settings["enabledPlugins"])
     ? settings["enabledPlugins"]
     : {};
+  seen.names("plugin", [
+    ...Object.keys(enabledPlugins),
+    ...user.map(({ id }) => id),
+  ]);
   // Claude Code still lists a plugin whose folder in its cache is gone, and copies it again when it is installed again. A
   // sync builds the folder of the engine's own marketplace again, and no other one.
   const cache = path.join(roots.claudeHome, "plugins", "cache");
