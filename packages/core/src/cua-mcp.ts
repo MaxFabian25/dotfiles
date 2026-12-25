@@ -14,6 +14,7 @@ import {
   wallClockNanos,
 } from "./portable.ts";
 import { Files, contents, isFile } from "./sync-files.ts";
+import type { TomlDocument } from "./toml-edit.ts";
 import { TomlEditError, editToml } from "./toml-edit.ts";
 import { sameJsonValue } from "./windows-hooks.ts";
 
@@ -41,7 +42,8 @@ class ServerLeft extends Schema.TaggedError<
 }) {}
 
 export interface McpOutcome {
-  readonly toWrapper: boolean;
+  /** Null when the servers are taken out. */
+  readonly toWrapper: boolean | null;
   /** Pointed, or with apply off, waiting for that. */
   readonly changed: ReadonlyArray<string>;
   /** Where the server was taken out, or with apply off, still stands. */
@@ -72,12 +74,12 @@ export function mcpLines(outcome: McpOutcome, applied: boolean): Array<string> {
   ];
 }
 
-/** Whether the servers run the wrapper and whether Claude Code has one, or null when the private checkout leaves them
+/** Whether the servers run the wrapper, with null for no server at all, or null when the private checkout leaves them
  * alone. A server pointed at a wrapper that is not there would not start, so a missing wrapper points it back. */
 function wanted(
   privateRoot: string,
   home: string,
-): { readonly toWrapper: boolean; readonly forClaude: boolean } | null {
+): { readonly toWrapper: boolean | null } | null {
   const switchPath = path.join(privateRoot, ...CUA_SWITCH.split("/"));
   if (!isFile(switchPath)) {
     return null;
@@ -87,18 +89,20 @@ function wanted(
   );
   if (
     !isPlainRecord(table) ||
-    Object.keys(table).some((key) => key !== "wrapper" && key !== "claude") ||
+    Object.keys(table).some((key) => key !== "wrapper" && key !== "server") ||
     typeof table["wrapper"] !== "boolean" ||
-    ("claude" in table && typeof table["claude"] !== "boolean")
+    ("server" in table && typeof table["server"] !== "boolean")
   ) {
     throw new CuaMcpError({
-      message: `${CUA_SWITCH} must hold wrapper = true or false, and can hold claude = true or false`,
+      message: `${CUA_SWITCH} must hold wrapper = true or false, and can hold server = true or false`,
     });
   }
   return {
     toWrapper:
-      table["wrapper"] && isFile(path.join(home, ...CUA_WRAPPER.split("/"))),
-    forClaude: table["claude"] !== false,
+      table["server"] === false
+        ? null
+        : table["wrapper"] &&
+          isFile(path.join(home, ...CUA_WRAPPER.split("/"))),
   };
 }
 
@@ -179,7 +183,7 @@ function shapeOf(server: unknown, wrapper: string): Server | null {
 const OTHER_SHAPE =
   "it is neither cua-driver run with the one argument mcp nor cua-driver-defaults with CUA_DRIVER_BIN";
 const MORE_THAN_OURS =
-  "rewriting it would change more than its command and CUA_DRIVER_BIN, so it stays as it is";
+  "rewriting it would change more than this pull owns, so it stays as it is";
 
 /** Claude Code writes the file as JSON.stringify(config, null, 2) does, so only the changed lines differ. */
 const claudeBytes = (document: unknown, before: string): Uint8Array =>
@@ -187,8 +191,24 @@ const claudeBytes = (document: unknown, before: string): Uint8Array =>
     `${JSON.stringify(document, null, 2)}${before.endsWith("\n") ? "\n" : ""}`,
   );
 
-/** The file with its server pointed as wanted, or taken out when toWrapper is null, which Claude Code's file allows, or
- * null when it needs no change. Fails with ServerLeft for a server in a shape this does not move. */
+/** Takes a table out with the tables under it. The comments right above the next table stay. */
+function takeOut(
+  doc: TomlDocument,
+  at: ReadonlyArray<string>,
+  table: Readonly<Record<string, unknown>>,
+): void {
+  for (const [key, value] of Object.entries(table)) {
+    if (isPlainRecord(value)) {
+      takeOut(doc, [...at, key], value);
+    } else {
+      doc.delete([...at, key]);
+    }
+  }
+  doc.dropEmptyTable(at);
+}
+
+/** The file with its server pointed as wanted, or taken out when toWrapper is null, or null when it needs no change.
+ * Fails with ServerLeft for a server in a shape this does not move. */
 function rewritten(
   data: Uint8Array,
   syntax: "json" | "toml",
@@ -210,33 +230,36 @@ function rewritten(
     return null;
   }
   const server = shapeOf(raw, wrapper);
-  if (server === null) {
+  if (server === null || !isPlainRecord(servers) || !isPlainRecord(raw)) {
     throw new ServerLeft({ reason: OTHER_SHAPE });
-  }
-  if (toWrapper === null && isPlainRecord(servers)) {
-    delete servers[SERVER];
-    return claudeBytes(document, text);
   }
   if ((server.shape === "wrapper") === toWrapper) {
     return null;
   }
   const environment: Record<string, unknown> = { ...server.env };
-  let command: string;
-  if (toWrapper) {
-    environment[DRIVER_BIN] = server.command;
-    command = wrapper;
+  let command = wrapper;
+  if (toWrapper === null) {
+    delete servers[SERVER];
   } else {
-    command = String(environment[DRIVER_BIN]);
-    delete environment[DRIVER_BIN];
-  }
-  if (syntax === "json" && isPlainRecord(raw)) {
+    if (toWrapper) {
+      environment[DRIVER_BIN] = server.command;
+    } else {
+      command = String(environment[DRIVER_BIN]);
+      delete environment[DRIVER_BIN];
+    }
     raw["env"] = environment;
     raw["command"] = command;
+  }
+  if (syntax === "json") {
     return claudeBytes(document, text);
   }
   let after: string | null = null;
   try {
     after = editToml(text, (doc) => {
+      if (toWrapper === null) {
+        takeOut(doc, ["mcp_servers", SERVER], raw);
+        return;
+      }
       doc.set(["mcp_servers", SERVER, "command"], command);
       if (toWrapper) {
         doc.set(["mcp_servers", SERVER, "env", DRIVER_BIN], server.command);
@@ -258,23 +281,15 @@ function rewritten(
       throw error;
     }
   }
-  const expected =
-    isPlainRecord(document) && isPlainRecord(servers) && isPlainRecord(raw)
-      ? {
-          ...document,
-          mcp_servers: {
-            ...servers,
-            [SERVER]: { ...raw, command, env: environment },
-          },
-        }
-      : null;
   let reread: unknown = null;
   try {
-    reread = after === null ? null : Bun.TOML.parse(after);
+    // The table of all servers goes with its last one.
+    reread =
+      after === null ? null : { mcp_servers: {}, ...Bun.TOML.parse(after) };
   } catch {
     reread = null;
   }
-  if (after === null || expected === null || !sameJsonValue(reread, expected)) {
+  if (after === null || !sameJsonValue(reread, document)) {
     throw new ServerLeft({ reason: MORE_THAN_OURS });
   }
   return new TextEncoder().encode(after);
@@ -413,12 +428,11 @@ export interface McpOptions {
 }
 
 /** Point the cua-driver MCP server of Claude Code and Codex at cua-driver-defaults, the private dotfiles' wrapper, or
- * back at the driver, as the private checkout's config/cua-driver/mcp.toml says. With claude = false there, Claude Code
- * loses its server, because it starts one for each session and its agents have the command line. Codex starts a server
- * only when an agent first uses it. Apart from that, a pull owns only the command and CUA_DRIVER_BIN, and moves a server
- * only between the driver and the wrapper; a server in any other shape is left as it is and named. In Codex's list of
- * disabled tools it also adds the browser tools that the private checkout hides, and removes none. Null when the private
- * checkout has no switch. */
+ * back at the driver, as the private checkout's config/cua-driver/mcp.toml says. With server = false there, both lose
+ * the server, because each thread starts one of its own and agents have the command line. Apart from that, a pull owns
+ * only the command and CUA_DRIVER_BIN, and moves a server only between the driver and the wrapper; a server in any other
+ * shape is left as it is and named. In Codex's list of disabled tools it also adds the browser tools that the private
+ * checkout hides, and removes none. Null when the private checkout has no switch. */
 export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
   privateRoot: string,
   home: string,
@@ -431,7 +445,10 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
       const servers = wanted(privateRoot, home);
       return {
         wants: servers,
-        tools: servers === null ? [] : toolsToHide(privateRoot),
+        tools:
+          servers === null || servers.toWrapper === null
+            ? []
+            : toolsToHide(privateRoot),
       };
     },
     catch: (error) =>
@@ -445,7 +462,7 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
   if (wants === null) {
     return null;
   }
-  const { toWrapper, forClaude } = wants;
+  const { toWrapper } = wants;
   const wrapper = path.join(home, ...CUA_WRAPPER.split("/"));
   const files = new Files(
     path.join(state, "mcp-server-backups", utcStamp(yield* wallClockNanos)),
@@ -460,15 +477,10 @@ export const reconcileMcpServers = Effect.fn("reconcileMcpServers")(function* (
   );
   const point = (syntax: "json" | "toml") => (data: Uint8Array) =>
     rewritten(data, syntax, wrapper, toWrapper);
-  const takeOut = (data: Uint8Array) => rewritten(data, "json", wrapper, null);
+  const moved = toWrapper === null ? removed : changed;
   const steps = [
-    [
-      claudeConfig(home, env),
-      "json",
-      forClaude ? point("json") : takeOut,
-      forClaude ? changed : removed,
-    ],
-    [codexConfig, "toml", point("toml"), changed],
+    [claudeConfig(home, env), "json", point("json"), moved],
+    [codexConfig, "toml", point("toml"), moved],
     [codexConfig, "toml", (data: Uint8Array) => hiding(data, tools), hidden],
   ] as const;
   for (const [file, syntax, edit, done] of steps) {

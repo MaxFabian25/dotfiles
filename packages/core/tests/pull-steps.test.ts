@@ -1232,7 +1232,7 @@ console.log("approved " + trust.success.approvedKeys.join());
     commitRelease(
       p.private,
       "config/cua-driver/mcp.toml",
-      "wrapper = true\nclaude = false\n",
+      "wrapper = true\nserver = false\n",
     );
     const next = await runPull(p, { apply: true, platform: "darwin" });
     expect(next.exitCode).toBe(0);
