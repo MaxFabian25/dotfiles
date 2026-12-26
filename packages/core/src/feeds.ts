@@ -1286,7 +1286,7 @@ export function buildFeedPlan(scan: FeedScanReport): FeedPlan {
       if (reasons.length === 0) {
         action = "auto-merge-candidate";
         reasons.push(
-          "modified Markdown files only; eligible for 4-condition gate + independent READY review by Neon xhigh (Opus high when Neon leads; when Neon is out, Astra Max if Opus wrote the change, else Opus high)",
+          "modified Markdown files only; eligible for 4-condition gate + independent READY review by Neon xhigh (Opus medium when Neon leads; when Neon is out, Astra Max if Opus wrote the change, else Opus medium)",
         );
       } else {
         action = "decision-required";
