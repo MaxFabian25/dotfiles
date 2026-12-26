@@ -141,7 +141,7 @@ echo 'eval "$($HOME/.local/bin/mise activate bash)"' >> ~/.bashrc
 bun packages/cli/src/index.ts pull --public-only --update --apply
 ```
 
-To run that pull every half hour, install a schedule. Most containers can't run one.
+To get each release within minutes, install a schedule. Most containers can't run one.
 [Schedule local pulls](#schedule-local-pulls) says what each platform needs:
 
 ```sh
@@ -426,15 +426,24 @@ the draft in place of the installed copy and leaves the installed files unchange
 
 ### Schedule local pulls
 
-Preview a half-hourly local pull schedule:
+Preview the local schedule:
 
 ```sh
 bun packages/cli/src/index.ts schedule --root . --private ../dotfiles-private
 ```
 
-Add `--install` to enable it after the pair and the device check pass.
-macOS uses a LaunchAgent, Windows a per-user Scheduled Task, and Linux
-a systemd user timer. Linux, WSL included, requires an available systemd user session.
+Add `--install` to enable it after the pair and the device check pass. It has two jobs:
+
+- **The pull** runs every half hour. It installs the newest release and repairs what has changed on the device since.
+- **The look** (`dotfiles look`) asks origin every two minutes which releases have passed their tests. It starts the
+  pull when one of them is new to the device. A release that failed to install gets its next try from the half-hourly
+  run. Windows has no look.
+
+macOS uses two LaunchAgents, `dev.dotfiles.pull` and `dev.dotfiles.look`. Linux uses two systemd user timers,
+`dotfiles-pull.timer` and `dotfiles-look.timer`, and requires an available systemd user session, on WSL too. Windows
+uses a per-user Scheduled Task. While the pull's timer or LaunchAgent is stopped, the look starts nothing, so stopping
+that one is enough for quiet hours.
+
 A pull never changes the installed schedule, so run the command with `--install` again after a release
 that changes it.
 

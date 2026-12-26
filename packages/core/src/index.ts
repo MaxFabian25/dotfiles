@@ -609,8 +609,11 @@ export type {
   SyncEnding,
   SyncRequest,
 } from "./pull.ts";
+export { look, LookError, pullJob } from "./look.ts";
+export type { LookOptions } from "./look.ts";
 export { isPullRunId, PullRunId, PullRunReceipt } from "./pull-runs.ts";
 export {
+  lookCommand,
   renderSchedule,
   resolveBun,
   schedule,

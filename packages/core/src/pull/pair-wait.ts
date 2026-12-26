@@ -42,19 +42,16 @@ class PairCheckError extends Schema.TaggedError<
 const checkError = (cause: unknown) =>
   new PairCheckError({ message: osErrorText(cause) });
 
-/** The pair this device last installed in full, or null when it has none. */
-const appliedPair = Effect.fnUntraced(function* (state: string) {
-  const receipt = path.join(state, "last-applied.json");
+/** The pair of releases that a file in the state folder names, or null without the file. */
+export const readPair = Effect.fnUntraced(function* (file: string) {
   const text = yield* Effect.try({
-    try: () =>
-      fs.existsSync(receipt) ? fs.readFileSync(receipt, "utf8") : null,
+    try: () => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null),
     catch: checkError,
   });
   if (text === null) return null;
   return yield* decodeApplied(text).pipe(
     Effect.mapError(
-      (error) =>
-        new PairCheckError({ message: `${receipt}: ${error.message}` }),
+      (error) => new PairCheckError({ message: `${file}: ${error.message}` }),
     ),
   );
 });
@@ -134,7 +131,8 @@ export const waitForPair = Effect.fn("waitForPair")(
     gitOptions: GitOptions,
   ) {
     if (options.privateRoot === null || selected.private === null) return null;
-    const installed = yield* appliedPair(state);
+    // The pair this device last installed in full.
+    const installed = yield* readPair(path.join(state, "last-applied.json"));
     if (
       installed === null ||
       installed.private === null ||

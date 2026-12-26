@@ -4,13 +4,13 @@ import {
   Observer,
   observeLoose,
   observeTrees,
+  readFolder,
   runCliOutput,
 } from "../host-observation.ts";
 import type { TreeHashOptions } from "../host-observation.ts";
 import {
   Detail,
   FactValue,
-  bytesDigest,
   compareCodeUnits,
   factKeyId,
   getStringProp,
@@ -27,10 +27,8 @@ import { readApprovedHooks } from "./app-server.ts";
 import {
   isLooseDir,
   listLooseChildren,
-  listTomlFileNames,
   readConfigToml,
   readExplicitAndImplicitSafe,
-  readFileBytesIfExists,
   readSkillNamesSafe,
 } from "./filesystem.ts";
 import { findStrayApprovals } from "./hooks.ts";
@@ -370,29 +368,20 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
   }
 
   const agentsDir = path.join(roots.codexHome, "agents");
-  const agentsListing = listTomlFileNames(agentsDir);
-  if (!agentsListing.ok) {
-    seen.unread(agentsDir, agentsListing.error, ["agent"]);
-  } else {
-    for (const name of agentsListing.files) {
-      const digestRes = yield* roots
-        .fileDigest(path.join(agentsDir, name))
-        .pipe(
-          Effect.match({
-            onSuccess: (digest) => ({ ok: true as const, digest }),
-            onFailure: (error) => ({ ok: false as const, error }),
-          }),
-        );
-      if (!digestRes.ok) {
-        seen.unread(agentsDir, digestRes.error, ["agent"]);
-        break;
-      }
-      seen.add(
-        "agent",
-        name,
-        FactValue.FileValue({ digest: digestRes.digest }),
-      );
+  const agentNames =
+    seen.valueAt(agentsDir, readFolder(agentsDir), ["agent"]) ?? [];
+  for (const name of agentNames.filter((one) => one.endsWith(".toml"))) {
+    const digestRes = yield* roots.fileDigest(path.join(agentsDir, name)).pipe(
+      Effect.match({
+        onSuccess: (digest) => ({ ok: true as const, digest }),
+        onFailure: (error) => ({ ok: false as const, error }),
+      }),
+    );
+    if (!digestRes.ok) {
+      seen.unread(agentsDir, digestRes.error, ["agent"]);
+      break;
     }
+    seen.add("agent", name, FactValue.FileValue({ digest: digestRes.digest }));
   }
 
   const hooksSection = isPlainRecord(config["hooks"]) ? config["hooks"] : {};
@@ -485,17 +474,7 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     yield* observeLoose(seen, folder, isLooseDir, treeOptions);
   }
 
-  const rulesPath = path.join(roots.codexHome, "AGENTS.md");
-  const rulesRes = readFileBytesIfExists(rulesPath);
-  if (!rulesRes.ok) {
-    seen.unread(rulesPath, rulesRes.error, ["rules"]);
-  } else if (rulesRes.bytes !== null) {
-    seen.add(
-      "rules",
-      "AGENTS.md",
-      FactValue.FileValue({ digest: bytesDigest(rulesRes.bytes) }),
-    );
-  }
+  seen.rulesAt(path.join(roots.codexHome, "AGENTS.md"));
 
   const deviceLocalCounts: ReadonlyArray<readonly [number, string]> = [
     [

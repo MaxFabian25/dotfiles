@@ -3,12 +3,13 @@ import * as path from "node:path";
 import { decodeJson } from "@dotfiles/platform";
 import {
   UnreadError,
+  readFolder,
+  readPlace,
   readUtf8Strict,
   skillPaths,
 } from "../host-observation.ts";
 import type { Observer } from "../host-observation.ts";
 import {
-  compareCodeUnits,
   errorMessage,
   isPlainRecord,
   isRelativeTo,
@@ -29,18 +30,14 @@ export function isLooseDir(childPath: string, name: string): boolean {
   }
 }
 
+/** The skill folders in folder. `observeLoose` looks there too, and it reports a folder that can't be read. */
 export function listLooseChildren(folder: string): ReadonlyArray<string> {
-  try {
-    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) {
-      return [];
-    }
-    return fs
-      .readdirSync(folder)
-      .filter((name) => isLooseDir(path.join(folder, name), name))
-      .map((name) => path.join(folder, name));
-  } catch {
-    return [];
-  }
+  const place = readFolder(folder);
+  return place.state === "read"
+    ? place.value
+        .filter((name) => isLooseDir(path.join(folder, name), name))
+        .map((name) => path.join(folder, name))
+    : [];
 }
 
 export function readCodexExplicitSkills(
@@ -95,30 +92,16 @@ export function readConfigToml(
   configPath: string,
   seen: Observer,
 ): Record<string, unknown> {
-  if (!fs.existsSync(configPath) || !fs.statSync(configPath).isFile()) {
-    return {};
-  }
-  try {
-    const parsed: unknown = Bun.TOML.parse(readUtf8Strict(configPath));
-    return isPlainRecord(parsed) ? parsed : {};
-  } catch (error) {
-    seen.unread(configPath, error, ["marketplace", "plugin", "skill", "hook"]);
-    return {};
-  }
-}
-
-export function readJsonRecordSafe(filePath: string):
-  | { readonly ok: true; readonly data: Record<string, unknown> }
-  | {
-      readonly ok: false;
-      readonly error: unknown;
-    } {
-  try {
-    const parsed: unknown = decodeJson(readUtf8Strict(filePath));
-    return { ok: true, data: isPlainRecord(parsed) ? parsed : {} };
-  } catch (error) {
-    return { ok: false, error };
-  }
+  const place = readPlace(configPath, "file", (at): unknown =>
+    Bun.TOML.parse(readUtf8Strict(at)),
+  );
+  const parsed = seen.valueAt(configPath, place, [
+    "marketplace",
+    "plugin",
+    "skill",
+    "hook",
+  ]);
+  return isPlainRecord(parsed) ? parsed : {};
 }
 
 export function checkStagedSourcePath(
@@ -256,46 +239,6 @@ export function readExplicitAndImplicitSafe(
       }
     }
     return { ok: true, explicit, implicit };
-  } catch (error) {
-    return { ok: false, error };
-  }
-}
-
-export function listTomlFileNames(dir: string):
-  | { readonly ok: true; readonly files: ReadonlyArray<string> }
-  | {
-      readonly ok: false;
-      readonly error: unknown;
-    } {
-  try {
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-      return { ok: true, files: [] };
-    }
-    const files = fs
-      .readdirSync(dir)
-      .filter((f) => f.endsWith(".toml"))
-      .sort(compareCodeUnits);
-    return { ok: true, files };
-  } catch (error) {
-    return { ok: false, error };
-  }
-}
-
-export function readFileBytesIfExists(filePath: string):
-  | { readonly ok: true; readonly bytes: Uint8Array | null }
-  | {
-      readonly ok: false;
-      readonly error: unknown;
-    } {
-  try {
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-      return { ok: true, bytes: null };
-    }
-    const buf = fs.readFileSync(filePath);
-    return {
-      ok: true,
-      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-    };
   } catch (error) {
     return { ok: false, error };
   }

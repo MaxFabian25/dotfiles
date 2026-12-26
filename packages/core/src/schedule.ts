@@ -11,6 +11,7 @@ import { which } from "./which.ts";
 import type { WhichOptions } from "./which.ts";
 
 export const SCHEDULE_LABEL = "dev.dotfiles.pull";
+const LOOK_LABEL = "dev.dotfiles.look";
 
 export class ScheduleError extends Schema.TaggedError<
   ScheduleError,
@@ -38,14 +39,11 @@ export function resolveBun(options: WhichOptions = {}): string | null {
   return which(shimPath, options) ?? found;
 }
 
-/** What the schedule runs: this engine's pull through bun. */
-export function scheduledCommand(
+function engineCommand(
+  command: "look" | "pull",
   root: string,
   privateRoot: string | null,
   bun: string | null,
-  options?: {
-    readonly profile?: string | undefined;
-  },
 ): Array<string> {
   if (bun === null) {
     throw new ScheduleError({
@@ -55,10 +53,31 @@ export function scheduledCommand(
   return [
     bun,
     path.join(root, "packages", "cli", "src", "index.ts"),
-    "pull",
+    command,
     "--root",
     root,
     ...(privateRoot === null ? ["--public-only"] : ["--private", privateRoot]),
+  ];
+}
+
+/** What the schedule runs every two minutes, to start the pull below as soon as a new release is out. */
+export const lookCommand = (
+  root: string,
+  privateRoot: string | null,
+  bun: string | null,
+) => engineCommand("look", root, privateRoot, bun);
+
+/** What the schedule runs every half hour: this engine's pull through bun. */
+export function scheduledCommand(
+  root: string,
+  privateRoot: string | null,
+  bun: string | null,
+  options?: {
+    readonly profile?: string | undefined;
+  },
+): Array<string> {
+  return [
+    ...engineCommand("pull", root, privateRoot, bun),
     ...(options?.profile !== undefined ? ["--profile", options.profile] : []),
     "--update",
     "--apply",
@@ -171,47 +190,63 @@ export interface RenderContext {
   readonly user: string;
 }
 
-/** The files that install this device's half-hourly pull schedule, path to bytes, in the order they are written. */
+/** The command line of each scheduled job. */
+export interface ScheduledCommands {
+  readonly pull: ReadonlyArray<string>;
+  readonly look: ReadonlyArray<string>;
+}
+
+/** The files that install this device's schedule, path to bytes, in the order they are written: a pull every half hour
+ * and, except on Windows, a look for a new release every two minutes. */
 export function renderSchedule(
   platform: NodeJS.Platform,
   home: string,
-  argv: ReadonlyArray<string>,
+  commands: ScheduledCommands,
   context: RenderContext,
 ): Array<readonly [string, Uint8Array]> {
   const state = stateFolder(home);
   const encode = (value: string) => new TextEncoder().encode(value);
   if (platform === "darwin") {
-    const data = plist({
-      Label: SCHEDULE_LABEL,
-      ProgramArguments: argv,
-      RunAtLoad: true,
-      StartInterval: 1800,
-      Nice: 10,
-      // Without a type, launchd slows the pull and all it starts as much as with Background. On a busy Mac they then
-      // got a twentieth of a core and ran into their time limits.
-      ProcessType: "Interactive",
-      StandardOutPath: path.join(state, "pull.log"),
-      StandardErrorPath: path.join(state, "pull-error.log"),
-      EnvironmentVariables: {
-        PATH: [
-          path.join(home, ".local/bin"),
-          path.join(home, ".local/share/mise/shims"),
-          "/opt/homebrew/bin",
-          "/usr/local/bin",
-          "/usr/bin",
-          "/bin",
-        ].join(":"),
-      },
-    });
-    return [
-      [
-        path.join(home, "Library/LaunchAgents", `${SCHEDULE_LABEL}.plist`),
+    const agent = (
+      label: string,
+      argv: ReadonlyArray<string>,
+      seconds: number,
+      log: string,
+    ) => {
+      const data = plist({
+        Label: label,
+        ProgramArguments: argv,
+        RunAtLoad: true,
+        StartInterval: seconds,
+        Nice: 10,
+        // Without a type, launchd slows the pull and all it starts as much as with Background. On a busy Mac they then
+        // got a twentieth of a core and ran into their time limits.
+        ProcessType: "Interactive",
+        StandardOutPath: path.join(state, `${log}.log`),
+        StandardErrorPath: path.join(state, `${log}-error.log`),
+        EnvironmentVariables: {
+          PATH: [
+            path.join(home, ".local/bin"),
+            path.join(home, ".local/share/mise/shims"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+          ].join(":"),
+        },
+      });
+      return [
+        path.join(home, "Library/LaunchAgents", `${label}.plist`),
         encode(data),
-      ],
+      ] as const;
+    };
+    return [
+      agent(SCHEDULE_LABEL, commands.pull, 1800, "pull"),
+      agent(LOOK_LABEL, commands.look, 120, "look"),
     ];
   }
   if (platform === "win32") {
-    const args = xmlEscape(windowsCommandLine(argv.slice(1)));
+    const args = xmlEscape(windowsCommandLine(commands.pull.slice(1)));
     const start = `${new Date(context.nowMs + 60_000).toISOString().slice(0, 19)}+00:00`;
     const user = xmlEscape(context.user);
     const xml = `<?xml version="1.0" encoding="UTF-16"?>
@@ -222,7 +257,7 @@ export function renderSchedule(
  <Repetition><Interval>PT30M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger></Triggers>
  <Principals><Principal id="User"><UserId>${user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT25M</ExecutionTimeLimit><Enabled>true</Enabled></Settings>
- <Actions Context="User"><Exec><Command>${xmlEscape(argv[0] ?? "")}</Command><Arguments>${args}</Arguments></Exec></Actions>
+ <Actions Context="User"><Exec><Command>${xmlEscape(commands.pull[0] ?? "")}</Command><Arguments>${args}</Arguments></Exec></Actions>
 </Task>`;
     return [[path.join(state, "pull-task.xml"), utf16WithBom(xml)]];
   }
@@ -236,13 +271,32 @@ export function renderSchedule(
     "/usr/bin",
     "/bin",
   ].join(":");
-  const service = `[Unit]\nDescription=Pull verified dotfiles releases\n\n[Service]\nType=oneshot\nEnvironment=${quote(`PATH=${searchPath}`)}\nExecStart=${argv.map(quote).join(" ")}\n`;
+  const service = (
+    description: string,
+    argv: ReadonlyArray<string>,
+    more = "",
+  ) =>
+    encode(
+      `[Unit]\nDescription=${description}\n\n[Service]\nType=oneshot\nEnvironment=${quote(`PATH=${searchPath}`)}\nExecStart=${argv.map(quote).join(" ")}\n${more}`,
+    );
   const timer =
     "[Unit]\nDescription=Check dotfiles every 30 minutes\n\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec=30min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n";
+  const lookTimer =
+    "[Unit]\nDescription=Look for a new dotfiles release every 2 minutes\n\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec=2min\nAccuracySec=10s\n\n[Install]\nWantedBy=timers.target\n";
+  // systemd's own lines for 720 starts a day are at the level info. What the look itself says is a notice, and stays.
+  const quiet = "SyslogLevel=notice\nLogLevelMax=notice\n";
   const folder = path.join(home, ".config/systemd/user");
   return [
-    [path.join(folder, "dotfiles-pull.service"), encode(service)],
+    [
+      path.join(folder, "dotfiles-pull.service"),
+      service("Pull verified dotfiles releases", commands.pull),
+    ],
     [path.join(folder, "dotfiles-pull.timer"), encode(timer)],
+    [
+      path.join(folder, "dotfiles-look.service"),
+      service("Look for a new dotfiles release", commands.look, quiet),
+    ],
+    [path.join(folder, "dotfiles-look.timer"), encode(lookTimer)],
   ];
 }
 
@@ -254,19 +308,24 @@ export interface Registration {
 
 function registrations(
   platform: NodeJS.Platform,
-  first: string,
+  files: ReadonlyArray<string>,
   uid: number,
 ): Array<Registration> {
   if (platform === "darwin") {
     const domain = `gui/${String(uid)}`;
-    return [
+    return files.flatMap((file) => [
       {
         // Without --wait, bootstrap fails while a running pull still ends, and the Mac is left without a schedule.
-        cmd: ["launchctl", "bootout", "--wait", `${domain}/${SCHEDULE_LABEL}`],
+        cmd: [
+          "launchctl",
+          "bootout",
+          "--wait",
+          `${domain}/${path.basename(file, ".plist")}`,
+        ],
         check: false,
       },
-      { cmd: ["launchctl", "bootstrap", domain, first], check: true },
-    ];
+      { cmd: ["launchctl", "bootstrap", domain, file], check: true },
+    ]);
   }
   if (platform === "win32") {
     return [
@@ -277,7 +336,7 @@ function registrations(
           "/TN",
           SCHEDULE_LABEL,
           "/XML",
-          first,
+          files[0] ?? "",
           "/F",
         ],
         check: true,
@@ -287,7 +346,14 @@ function registrations(
   return [
     { cmd: ["systemctl", "--user", "daemon-reload"], check: true },
     {
-      cmd: ["systemctl", "--user", "enable", "--now", "dotfiles-pull.timer"],
+      cmd: [
+        "systemctl",
+        "--user",
+        "enable",
+        "--now",
+        "dotfiles-pull.timer",
+        "dotfiles-look.timer",
+      ],
       check: true,
     },
   ];
@@ -335,18 +401,23 @@ export const schedule = (options: ScheduleOptions) =>
   Effect.gen(function* () {
     const steps: Array<StepRecord> = [];
     const run = Effect.gen(function* () {
-      const argv = yield* Effect.try({
-        try: () =>
-          scheduledCommand(options.root, options.privateRoot, options.bun, {
-            profile: options.profile,
-          }),
+      const commands = yield* Effect.try({
+        try: (): ScheduledCommands => ({
+          pull: scheduledCommand(
+            options.root,
+            options.privateRoot,
+            options.bun,
+            { profile: options.profile },
+          ),
+          look: lookCommand(options.root, options.privateRoot, options.bun),
+        }),
         catch: (error) =>
           error instanceof ScheduleError
             ? error
             : new ScheduleError({ message: String(error) }),
       });
       if (!options.install) {
-        const files = renderSchedule(options.platform, options.home, argv, {
+        const files = renderSchedule(options.platform, options.home, commands, {
           nowMs: yield* Clock.currentTimeMillis,
           user: options.user,
         });
@@ -396,7 +467,7 @@ export const schedule = (options: ScheduleOptions) =>
       steps.push({ step: "sync", outcome: "done" });
       // The clock is read after the check, so that a check longer than a minute leaves the first run ahead.
       const now = yield* Clock.currentTimeMillis;
-      const files = renderSchedule(options.platform, options.home, argv, {
+      const files = renderSchedule(options.platform, options.home, commands, {
         nowMs: now,
         user: options.user,
       });
@@ -421,7 +492,7 @@ export const schedule = (options: ScheduleOptions) =>
       const register = options.register ?? runRegistration;
       for (const registration of registrations(
         options.platform,
-        files[0]?.[0] ?? "",
+        files.map(([target]) => target),
         options.uid,
       )) {
         yield* register(registration);

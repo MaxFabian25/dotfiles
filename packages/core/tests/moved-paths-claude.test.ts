@@ -436,7 +436,7 @@ const SKILLS_RULES_AND_SETTINGS: Readonly<Record<string, State>> = {
     before: (f) => {
       write(path.dirname(f.loose), "Mine.\n");
     },
-    says: "Refusing to replace",
+    says: "{codex_home}/skills: it is there, but it is not a folder",
   },
   "a Codex home that is a link to a folder without skills": {
     before: linkedCodexHome,

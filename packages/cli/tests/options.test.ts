@@ -89,6 +89,7 @@ describe("parseCommandOptions", () => {
           "build",
           "lock",
           "pull",
+          "look",
           "schedule",
           "codex-runtime",
           "feeds",

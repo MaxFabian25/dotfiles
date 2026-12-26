@@ -14,6 +14,7 @@ import {
   isWslHost,
   nativePlatform,
 } from "./host-state.ts";
+import { isGone } from "./host-observation.ts";
 import type { FactKey, Host, Platform } from "./host-state.ts";
 
 export const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/u;
@@ -415,7 +416,7 @@ export function hostConfigPath(home: string): string {
 
 function readHostConfigProfileId(home: string): string | undefined {
   const configPath = hostConfigPath(home);
-  if (!fs.existsSync(configPath)) {
+  if (isGone(configPath)) {
     return undefined;
   }
   let stat: fs.Stats;
