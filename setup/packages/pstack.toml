@@ -189,7 +189,7 @@ replace = '''A routine `/how` walkthrough runs in the current session. Workflows
 [[codex.replace]]
 path = 'skills/poteto-help/SKILL.md'
 find = '''Only `/setup-pstack` loads from the user's words. The others load when the user types them or when `/poteto-mode` runs them, and it doesn't run every skill.'''
-replace = '''Check the active app's skill list and the selection rules with `maintain-dotfiles`. Name an available skill directly for a specific workflow. In Codex, `/setup-pstack` needs a direct request.'''
+replace = '''Check the active app's skill list and the selection rules with `maintain-dotfiles`. Name an available skill directly for a specific workflow.'''
 
 # The user chose automatic teach on 2026-12-18. With upstream's description, Claude Code answered lessons without it.
 [[codex.replace]]
