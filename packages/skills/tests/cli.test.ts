@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
-import { bunScript } from "../src/lib/cli.ts";
+import { Effect, Exit } from "effect";
+import { bunScript, Stdio } from "../src/lib/cli.ts";
 
 // On every system the tests run on, Windows included, where Bun refuses --config=/dev/null.
 test("bunScript runs a script with no .env or bunfig.toml from the folder it starts in", () => {
@@ -76,6 +77,29 @@ await Effect.runPromise(program.pipe(Effect.provide(Stdio.layerOutlivingReader))
     removeTempDir(box);
   }
 });
+
+test.each([
+  ["EPIPE", "drops"],
+  ["ENOTCONN", "drops"],
+  ["ENOSPC", "reports"],
+] as const)(
+  "an outliving script that gets %s for its output %s it",
+  (code, does) => {
+    const write = spyOn(fs, "writeSync").mockImplementation(() => {
+      throw Object.assign(new Error(code), { code });
+    });
+    try {
+      const wrote = Effect.gen(function* () {
+        const stdio = yield* Stdio;
+        yield* stdio.out("text");
+      }).pipe(Effect.provide(Stdio.layerOutlivingReader), Effect.runSyncExit);
+      expect(Exit.isSuccess(wrote)).toBe(does === "drops");
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      write.mockRestore();
+    }
+  },
+);
 
 function ustarHeader(name: string, size: number): Uint8Array {
   const block = new Uint8Array(512);

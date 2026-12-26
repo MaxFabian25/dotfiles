@@ -37,7 +37,8 @@ const writeAll = (fd: number, text: string) => {
   }
 };
 
-// Drops what a closed pipe can no longer take.
+// Drops what a closed pipe can no longer take. Bun's pipe is a socket on macOS, and a write that meets the reader while
+// it closes can get ENOTCONN there.
 const writeWhileRead = (fd: number, text: string) => {
   try {
     writeAll(fd, text);
@@ -45,7 +46,7 @@ const writeWhileRead = (fd: number, text: string) => {
     if (!(
       error instanceof Error &&
       "code" in error &&
-      error.code === "EPIPE"
+      (error.code === "EPIPE" || error.code === "ENOTCONN")
     )) {
       throw error;
     }
