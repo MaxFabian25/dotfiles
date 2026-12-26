@@ -311,7 +311,10 @@ async function stopped(state: State, isNewer: boolean) {
 
 async function goesThrough(state: State, isNewer: boolean): Promise<void> {
   const { f, messages } = await stopped(state, isNewer);
-  expect(others(f).length).toBeGreaterThan(10);
+  // A first update can stop before it has installed anything.
+  if (state.make !== undefined) {
+    expect(others(f).length).toBeGreaterThan(10);
+  }
   const { says } = state;
   if (says === null) {
     expect(messages).toBeNull();
@@ -336,6 +339,7 @@ async function goesThrough(state: State, isNewer: boolean): Promise<void> {
     left = await observedUpdate(f);
   }
   expect(left).toBeNull();
+  expect(others(f).length).toBeGreaterThan(10);
   if (state.before === undefined) settled = f;
   for (let place = 0; mostNamed > 1 && place < mostNamed; place += 1) {
     await needsPath(state, isNewer, place);

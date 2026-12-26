@@ -10,7 +10,6 @@ import {
   ENGINE_MARKETPLACE,
   FactValue,
   Pin,
-  bytesDigest,
   cloneUrl,
   compareCodeUnits,
   errorCode,
@@ -46,14 +45,13 @@ import { decodeJsonBytes, equalJson, parseJson } from "./json-io.ts";
 import {
   Observer,
   UnreadError,
-  OUT_OF_REACH,
   barredStep,
   inspectCheckout,
   isGone,
-  isOutOfReach,
   observeLoose,
   observeTrees,
   parseFrontmatter,
+  readPlace,
   readUtf8Strict,
   runCliOutput,
   skillPaths,
@@ -521,26 +519,12 @@ function parseClaudePlugin(raw: unknown): ClaudePluginRecord {
   };
 }
 
-/** A marketplace's catalog, empty when there is none. `unread` says why one that is there can't be read. */
-function readCatalog(filePath: string): {
-  readonly catalog: Record<string, unknown>;
-  readonly unread?: string;
-} {
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-    return {
-      catalog: {},
-      ...(isOutOfReach(filePath) ? { unread: OUT_OF_REACH } : {}),
-    };
-  }
-  try {
-    const parsed: unknown = decodeJson(readUtf8Strict(filePath));
-    return isPlainRecord(parsed)
-      ? { catalog: parsed }
-      : { catalog: {}, unread: "JSON root is not an object" };
-  } catch (error) {
-    return { catalog: {}, unread: errorMessage(error) };
-  }
-}
+const readJsonTable = (filePath: string) =>
+  readPlace(filePath, "file", (at) => {
+    const parsed = parseJson(decodeJsonBytes(fs.readFileSync(at)));
+    if (isPlainRecord(parsed)) return parsed;
+    throw new UnreadError({ message: "JSON root is not an object" });
+  });
 
 function readAlignedEntrySafe(
   catalogs: ReadonlyMap<
@@ -727,26 +711,6 @@ function readClaudeSkillsSafe(
   }
 }
 
-function readFileBytesSafe(filePath: string):
-  | { readonly ok: true; readonly bytes: Uint8Array | null }
-  | {
-      readonly ok: false;
-      readonly error: unknown;
-    } {
-  try {
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-      return { ok: true, bytes: null };
-    }
-    const buf = fs.readFileSync(filePath);
-    return {
-      ok: true,
-      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-    };
-  } catch (error) {
-    return { ok: false, error };
-  }
-}
-
 export const observeClaude = Effect.fn("observeClaude")(function* (
   roots: DeviceRoots,
   cli: ReadonlyArray<string>,
@@ -758,38 +722,8 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
   const readJsonWithUnread = (
     filePath: string,
     surfaces: ReadonlyArray<Surface>,
-  ): Record<string, unknown> => {
-    const rawRes = readFileBytesSafe(filePath);
-    if (!rawRes.ok) {
-      seen.unread(filePath, rawRes.error, surfaces);
-      return {};
-    }
-    if (rawRes.bytes === null) {
-      if (isOutOfReach(filePath)) {
-        seen.unread(filePath, OUT_OF_REACH, surfaces);
-      }
-      return {};
-    }
-    try {
-      const parsed = parseJson(decodeJsonBytes(rawRes.bytes));
-      if (!isPlainRecord(parsed)) {
-        seen.unread(
-          filePath,
-          new UnreadError({ message: "JSON root is not an object" }),
-          surfaces,
-        );
-        return {};
-      }
-      return parsed;
-    } catch (error) {
-      seen.unread(
-        filePath,
-        new UnreadError({ message: errorMessage(error) }),
-        surfaces,
-      );
-      return {};
-    }
-  };
+  ): Record<string, unknown> =>
+    seen.valueAt(filePath, readJsonTable(filePath), surfaces) ?? {};
 
   const homeEnv: Record<string, string | undefined> = {
     ...process.env,
@@ -1005,7 +939,8 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
         ".claude-plugin",
         "marketplace.json",
       );
-      const { catalog, unread } = readCatalog(manifestPath);
+      const place = readJsonTable(manifestPath);
+      const catalog = place.state === "read" ? place.value : {};
       const matches = catalog["name"] === name;
       if (matches) {
         catalogs.set(name, { directory, catalog });
@@ -1060,9 +995,9 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       seen.note(
         "unmodeled",
         `extraKnownMarketplaces.${name}`,
-        unread === undefined
-          ? "directory source"
-          : `directory source, whose .claude-plugin/marketplace.json can't be read: ${unread}`,
+        place.state === "unread"
+          ? `directory source, whose catalog ${roots.tokens(manifestPath)} can't be read: ${errorMessage(place.reason)}`
+          : "directory source",
       );
     } else {
       seen.note(
@@ -1380,17 +1315,7 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
     }
   }
 
-  const rulesPath = path.join(roots.claudeHome, "CLAUDE.md");
-  const rulesRes = readFileBytesSafe(rulesPath);
-  if (!rulesRes.ok) {
-    seen.unread(rulesPath, rulesRes.error, ["rules"]);
-  } else if (rulesRes.bytes !== null) {
-    seen.add(
-      "rules",
-      "CLAUDE.md",
-      FactValue.FileValue({ digest: bytesDigest(rulesRes.bytes) }),
-    );
-  }
+  seen.rulesAt(path.join(roots.claudeHome, "CLAUDE.md"));
 
   const installedPaths = new Map<string, string>();
   const enabledTrees = new Map<string, string>();
