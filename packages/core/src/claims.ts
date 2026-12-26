@@ -8,6 +8,8 @@ import type {
 } from "@dotfiles/platform";
 import { Clock, Duration, Effect, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
+import { isGone } from "./host-observation.ts";
+import { errorMessage } from "./host-state.ts";
 
 export const CLAIM_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}$/u;
 
@@ -203,9 +205,15 @@ export const listActiveClaims = Effect.fn("listActiveClaims")(function* (
   const files = yield* Effect.tryPromise({
     // oxlint-disable-next-line anti-slop/require-try-promise-abort-signal -- fs.readdir has no AbortSignal parameter
     try: () => fs.readdir(claimsDir),
-    catch: () =>
-      new ClaimValidationError({ message: `Unreadable dir: ${claimsDir}` }),
-  }).pipe(Effect.orElseSucceed(() => emptyFiles));
+    catch: (error) =>
+      new ClaimValidationError({
+        message: `Unreadable dir: ${claimsDir}: ${errorMessage(error)}`,
+      }),
+  }).pipe(
+    Effect.catch((error) =>
+      isGone(claimsDir) ? Effect.succeed(emptyFiles) : Effect.fail(error),
+    ),
+  );
 
   const active: Array<{ readonly name: string; readonly record: ClaimRecord }> =
     [];

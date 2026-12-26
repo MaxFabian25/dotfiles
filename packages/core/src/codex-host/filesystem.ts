@@ -2,7 +2,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson } from "@dotfiles/platform";
 import {
+  OUT_OF_REACH,
   UnreadError,
+  isOutOfReach,
   readUtf8Strict,
   skillPaths,
 } from "../host-observation.ts";
@@ -95,14 +97,18 @@ export function readConfigToml(
   configPath: string,
   seen: Observer,
 ): Record<string, unknown> {
+  const surfaces = ["marketplace", "plugin", "skill", "hook"] as const;
   if (!fs.existsSync(configPath) || !fs.statSync(configPath).isFile()) {
+    if (isOutOfReach(configPath)) {
+      seen.unread(configPath, OUT_OF_REACH, surfaces);
+    }
     return {};
   }
   try {
     const parsed: unknown = Bun.TOML.parse(readUtf8Strict(configPath));
     return isPlainRecord(parsed) ? parsed : {};
   } catch (error) {
-    seen.unread(configPath, error, ["marketplace", "plugin", "skill", "hook"]);
+    seen.unread(configPath, error, surfaces);
     return {};
   }
 }

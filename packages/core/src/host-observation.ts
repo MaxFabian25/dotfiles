@@ -59,6 +59,11 @@ export function isGone(target: string): boolean {
   }
 }
 
+/** Whether target leads nowhere although it isn't free. `existsSync` says false for this and for a free path. */
+export const isOutOfReach = (target: string): boolean =>
+  !fs.existsSync(target) && !isGone(target);
+export const OUT_OF_REACH = "it is a broken link, or the way to it is closed";
+
 /** The step for a read that failed because this account has no right to a path, or because a link on the way there leads
  * to itself. Null for any other failure. */
 export function barredStep(error: unknown, folder?: string): string | null {
@@ -557,15 +562,22 @@ export const observeLoose = Effect.fn("observeLoose")(function* (
     return;
   }
   if (dirRead.names === null) {
+    if (isOutOfReach(folder)) {
+      observer.unread(folder, OUT_OF_REACH, ["loose_skill"]);
+    }
     return;
   }
 
   for (const name of dirRead.names) {
     const child = path.join(folder, name);
+    const subject = `${observer.roots.tokens(folder)}/${name}`;
+    if (!name.startsWith(".") && !fs.existsSync(child)) {
+      observer.note("residue", subject, "a skill that is a broken link");
+      continue;
+    }
     if (!isDirSafe(child) || !keep(child, name)) {
       continue;
     }
-    const subject = `${observer.roots.tokens(folder)}/${name}`;
     yield* Effect.gen(function* () {
       const linked = yield* inspectLinkedCheckout(child);
       if (linked !== null && !linked.cleanCommitted) {

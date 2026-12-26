@@ -46,9 +46,11 @@ import { decodeJsonBytes, equalJson, parseJson } from "./json-io.ts";
 import {
   Observer,
   UnreadError,
+  OUT_OF_REACH,
   barredStep,
   inspectCheckout,
   isGone,
+  isOutOfReach,
   observeLoose,
   observeTrees,
   parseFrontmatter,
@@ -519,15 +521,24 @@ function parseClaudePlugin(raw: unknown): ClaudePluginRecord {
   };
 }
 
-function readJsonOptional(filePath: string): Record<string, unknown> {
+/** A marketplace's catalog, empty when there is none. `unread` says why one that is there can't be read. */
+function readCatalog(filePath: string): {
+  readonly catalog: Record<string, unknown>;
+  readonly unread?: string;
+} {
   if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-    return {};
+    return {
+      catalog: {},
+      ...(isOutOfReach(filePath) ? { unread: OUT_OF_REACH } : {}),
+    };
   }
   try {
     const parsed: unknown = decodeJson(readUtf8Strict(filePath));
-    return isPlainRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
+    return isPlainRecord(parsed)
+      ? { catalog: parsed }
+      : { catalog: {}, unread: "JSON root is not an object" };
+  } catch (error) {
+    return { catalog: {}, unread: errorMessage(error) };
   }
 }
 
@@ -748,15 +759,15 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
     filePath: string,
     surfaces: ReadonlyArray<Surface>,
   ): Record<string, unknown> => {
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-      return {};
-    }
     const rawRes = readFileBytesSafe(filePath);
     if (!rawRes.ok) {
       seen.unread(filePath, rawRes.error, surfaces);
       return {};
     }
     if (rawRes.bytes === null) {
+      if (isOutOfReach(filePath)) {
+        seen.unread(filePath, OUT_OF_REACH, surfaces);
+      }
       return {};
     }
     try {
@@ -994,7 +1005,7 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
         ".claude-plugin",
         "marketplace.json",
       );
-      const catalog = readJsonOptional(manifestPath);
+      const { catalog, unread } = readCatalog(manifestPath);
       const matches = catalog["name"] === name;
       if (matches) {
         catalogs.set(name, { directory, catalog });
@@ -1049,7 +1060,9 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
       seen.note(
         "unmodeled",
         `extraKnownMarketplaces.${name}`,
-        "directory source",
+        unread === undefined
+          ? "directory source"
+          : `directory source, whose .claude-plugin/marketplace.json can't be read: ${unread}`,
       );
     } else {
       seen.note(
