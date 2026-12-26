@@ -24,6 +24,14 @@ find = '''where $PATH:curl.exe >nul 2>nul'''
 replace = '''echo impeccable: no engine found, and this setup never downloads one on Windows; install the pinned npm:impeccable with mise. 1>&2 & exit /b 1'''
 
 [[replace]]
+path = 'skills/impeccable/scripts/impeccable.cmd'
+find = '''rem Impeccable launcher (Windows).'''
+replace = '''rem Dotfiles owns this skill's version and the agents' rule files, as the POSIX launcher beside this one says.
+set "IMPECCABLE_NO_UPDATE_CHECK=1"
+set "IMPECCABLE_NO_SWITCH_SYNC=1"
+rem Impeccable launcher (Windows).'''
+
+[[replace]]
 path = 'skills/impeccable/scripts/impeccable'
 find = '''if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then'''
 replace = '''if [ "$os" = windows ]; then
