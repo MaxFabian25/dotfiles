@@ -4,7 +4,7 @@ import { runTree } from "@dotfiles/platform";
 import { Clock, Effect, Schema } from "effect";
 import { DeviceRoots } from "./host-state.ts";
 import { stateFolder, osErrorText, wallClockNanos } from "./portable.ts";
-import { clean, endingOf, SyncStep, syncTimeoutSeconds } from "./pull.ts";
+import { clean, endingOf, SYNC_TIMEOUT_SECONDS, SyncStep } from "./pull.ts";
 import type { Say, StepRecord } from "./pull.ts";
 import { Files, backupDirectory, contents } from "./sync-files.ts";
 import { which } from "./which.ts";
@@ -454,7 +454,7 @@ export const schedule = (options: ScheduleOptions) =>
         state,
         apply: false,
         notes: false,
-        timeoutSeconds: syncTimeoutSeconds(options.platform),
+        timeoutSeconds: SYNC_TIMEOUT_SECONDS,
         stdout: options.syncStdout,
       });
       if (status !== 0) {

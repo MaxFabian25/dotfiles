@@ -51,7 +51,7 @@ import {
   warnAboutShadowed,
   writeAppliedReceipt,
 } from "./pull/post-sync.ts";
-import { SyncStep, syncTimeoutSeconds } from "./pull/sync-step.ts";
+import { SYNC_TIMEOUT_SECONDS, SyncStep } from "./pull/sync-step.ts";
 import type { SyncEnding } from "./pull/sync-step.ts";
 import { STEPS, withStep } from "./stop-steps.ts";
 
@@ -75,9 +75,9 @@ export {
   withPullLock,
 } from "./pull/lock-signals.ts";
 export {
+  SYNC_TIMEOUT_SECONDS,
   SyncStep,
   SyncStepError,
-  syncTimeoutSeconds,
 } from "./pull/sync-step.ts";
 export type { SyncEnding, SyncRequest } from "./pull/sync-step.ts";
 
@@ -275,7 +275,7 @@ export const pull = (options: PullOptions) =>
             state,
             apply: options.apply,
             notes: options.notes,
-            timeoutSeconds: syncTimeoutSeconds(options.platform),
+            timeoutSeconds: SYNC_TIMEOUT_SECONDS,
             stdout: options.syncStdout,
           });
           const { status } = syncEnding;

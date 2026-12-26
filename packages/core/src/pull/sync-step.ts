@@ -14,11 +14,9 @@ const lookAbove = (problem: string) =>
     message: stopText({ problem, step: STEPS.lookAbove("dotfiles sync") }),
   });
 
-/** How long a sync may run. Windows gets an hour because there the first open of each of the sync's 15,400 files waits
- * on Defender's scan, and macOS because a Mac busy with other work took over 20 minutes for a sync that was still
- * going. */
-export const syncTimeoutSeconds = (platform: NodeJS.Platform): number =>
-  platform === "win32" || platform === "darwin" ? 3600 : 1200;
+/** How long a sync may run. A computer busy with other work took over 20 minutes for a sync that was still going, both
+ * on macOS and on Linux. On Windows the first open of each of the sync's 15,400 files waits on Defender's scan. */
+export const SYNC_TIMEOUT_SECONDS = 3600;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The sync step: runs the release checkout's own Bun/Effect TS sync CLI in a subprocess, so a self-updating

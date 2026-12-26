@@ -313,15 +313,11 @@ describe("schedule --install", () => {
     ]);
   }, 60_000);
 
-  test("the sync check gets an hour on Windows and macOS and 20 minutes on Linux", async () => {
-    for (const [platform, timeoutSeconds] of [
-      ["win32", 3600],
-      ["darwin", 3600],
-      ["linux", 1200],
-    ] as const) {
+  test("the sync check gets an hour on every platform", async () => {
+    for (const platform of ["win32", "darwin", "linux"] as const) {
       const { sync } = await install(0, false, platform);
       expect(sync.requests.map((request) => request.timeoutSeconds)).toEqual([
-        timeoutSeconds,
+        3600,
       ]);
     }
   }, 60_000);

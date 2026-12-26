@@ -971,11 +971,11 @@ describe("pull", () => {
 
   test("the sync gets the pull's mode, notes, checkouts, state folder and time limit", async () => {
     const p = pair();
-    for (const [apply, notes, platform, timeoutSeconds] of [
-      [false, false, "linux", 1200],
-      [true, true, "linux", 1200],
-      [true, false, "win32", 3600],
-      [true, false, "darwin", 3600],
+    for (const [apply, notes, platform] of [
+      [false, false, "linux"],
+      [true, true, "linux"],
+      [true, false, "win32"],
+      [true, false, "darwin"],
     ] as const) {
       const sync = fakeSync(0);
       const ending = await runPull(p, {
@@ -992,7 +992,7 @@ describe("pull", () => {
         state: p.state,
         apply,
         notes,
-        timeoutSeconds,
+        timeoutSeconds: 3600,
         stdout: "inherit",
       });
       if (apply) {

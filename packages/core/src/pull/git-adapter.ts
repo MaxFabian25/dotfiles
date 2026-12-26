@@ -9,8 +9,8 @@ import { STEPS, saidText, stopText } from "../stop-steps.ts";
 import { PullError, decodeTrimmedText } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
 
-const GIT_TIMEOUT_SECONDS = 180;
-const ANCESTRY_TIMEOUT_SECONDS = 30;
+/** How long one git run may take. On a laptop short of memory, a fetch and a checkout each took over 3 minutes. */
+const GIT_TIMEOUT_SECONDS = 900;
 const MAIN = "refs/remotes/origin/main";
 /** The newest commit on main that passed the full test run there. CI moves this branch, only ever forward. */
 const TESTED = "refs/remotes/origin/tested";
@@ -178,7 +178,7 @@ const isAncestor = Effect.fn("isAncestor")(function* (
     ancestor,
     descendant,
   ];
-  const limit = options.timeoutSeconds ?? ANCESTRY_TIMEOUT_SECONDS;
+  const limit = options.timeoutSeconds ?? GIT_TIMEOUT_SECONDS;
   const ancestry = yield* runTree({
     cmd: command,
     env: options.env,
