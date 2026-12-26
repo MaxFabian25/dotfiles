@@ -112,7 +112,9 @@ agent imagegen edit --background transparent --image photo.png --out output/imag
   --prompt "Isolate the apple with its stem and leaf. Keep it unchanged. No shadow."
 ```
 
-Check that the corners are clear and the subject is solid. Allow for rounding: a clear corner can have an alpha of 1, and a solid subject comes out at about 250 to 254 of 255.
+**Say in the prompt that the subject stands alone,** in words such as "isolated cutout on a transparent background, no floor, no shadow". The option only clears what lies outside the scene that the prompt describes. On 26 December 2026, three of three prompts that said just "studio photo" kept a white patch of floor with the shadow on it, and four of four that asked for a transparent background came out clean.
+
+Check three things: the corners are clear, the subject is solid, and nothing else is left. A patch of floor passes the first two, so view the image over a strong color, for example in an HTML page with a magenta background. Allow for rounding: a clear corner can have an alpha of 1, and a solid subject comes out at about 250 to 254 of 255.
 
 With an `OPENAI_API_KEY`, the option is the same, but nobody has tried it there. OpenAI calls it a preview for `gpt-image-2`, so if the API refuses it, use `--model gpt-image-1.5`.
 
