@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "exceptions": {
-    "impeccable:codex:replace:skills/impeccable/reference/animate.md#803551109ed638be": {
+    "impeccable:codex:replace:skills/impeccable/reference/animate.md#42cc18efe9b0bba6": {
       "reason": "The motion reviewer must run at the user's level for reviews in Claude Code and follow the first configured seat elsewhere, also across harnesses."
     },
     "impeccable:codex:replace:skills/impeccable/reference/live.md#8a8ba90562a773ba": {
@@ -16,7 +16,7 @@
     "impeccable:codex:replace:skills/impeccable/reference/new-work.md#5ecb4270a18778dd": {
       "reason": "The new work agent instruction must follow the first configured seat even across harnesses."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/new-work.md#de14e9bc0211287f": {
+    "impeccable:codex:replace:skills/impeccable/reference/new-work.md#4723130a35f6b63f": {
       "reason": "The finish reviewer must run at the user's level for reviews in Claude Code and follow the first configured seat elsewhere, also across harnesses."
     },
     "impeccable:codex:replace:skills/impeccable/reference/visualize.md#84ce2391da58fa06": {
