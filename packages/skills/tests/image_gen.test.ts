@@ -264,7 +264,8 @@ describe("as image_gen.py did", () => {
 
 describe("unlike image_gen.py", () => {
   const run = (item: ImageGenCase) => {
-    const folder = fs.mkdtempSync(path.join(root, "changed-"));
+    const folder = path.join(root, item.name);
+    fs.mkdirSync(folder);
     return runImageGenCase(api, folder, item, [
       process.execPath,
       "--no-env-file",
