@@ -158,6 +158,8 @@ export interface PlanOptions extends AcceptedInstallationsOptions {
   readonly approvedHooks?:
     ((home: string) => ReturnType<typeof readApprovedHooks>) | null | undefined;
   readonly runtimeMachine?: string | undefined;
+  /** As in diffSetup. */
+  readonly allowUncommitted?: boolean | undefined;
 }
 
 export const planSync = Effect.fn("planSync")(function* (
@@ -202,6 +204,7 @@ export const planSync = Effect.fn("planSync")(function* (
     treeOptions: options?.treeOptions,
     profile: activeProfile,
     machine: options?.runtimeMachine,
+    allowUncommitted: options?.allowUncommitted,
   });
   const owner = new AcceptedInstallations(projected, device, options);
   const validate: RuntimeValidator =

@@ -17,8 +17,8 @@ import {
   checkSkillDescriptions,
   dumpSimpleYaml,
   exportCodexPolicy,
+  lockPackage,
   packageFiles,
-  refreshLocks,
   runGit,
   snapshotContentHashes,
 } from "../src/index.ts";
@@ -489,7 +489,7 @@ describe("RecipeBuilder & AlignedBuilder", () => {
     }
   });
 
-  test("PackageBuilder.overlay applies windowsReplace when windows=true (B3) and refreshLocks computes trusted hooks count (B5)", () => {
+  test("PackageBuilder.overlay applies windowsReplace when windows=true (B3) and lockPackage computes trusted hooks count (B5)", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-b3-b5-"));
     try {
       const pubRepo = path.join(tmp, "dotfiles");
@@ -623,13 +623,13 @@ describe("RecipeBuilder & AlignedBuilder", () => {
       expect(winWrites.length).toBe(1);
       expect(winWrites[0]?.after).toBe("echo OFFLINE_ONLY\n");
 
-      // B5: refreshLocks must recompute trusted hooks count (3 instead of stale 1)
-      const refreshed = refreshLocks({
-        setup,
+      // B5: a new lock must count the trusted hooks again (3 instead of stale 1)
+      const { hooks } = lockPackage({
         builder,
-        names: ["demo"],
+        pkg,
+        previous: setup.lock["demo"],
       });
-      expect(refreshed.lock["demo"]?.hooks).toBe(3);
+      expect(hooks).toBe(3);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

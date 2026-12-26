@@ -27,7 +27,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 
 | Path | Purpose |
 | --- | --- |
-| `setup/` | Public source pins, selected skills, host choices, and reproducible build locks |
+| `setup/` | Public source pins, selected skills, host choices, and build locks of other people's sources |
 | `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities and harnesses |
 | `setup/codex-runtime.toml` | The pin for [Codex's workspace runtime](#pin-codexs-workspace-runtime-on-linux) |
 | `setup/retired.toml` | Optional, in the public or the private setup: per app, the plugins (`NAME@MARKETPLACE`) and marketplaces that every sync uninstalls. A sync leaves any other plugin that the setup does not name as it is |
@@ -243,8 +243,10 @@ an edit.
 
 ## Review source changes
 
-The entry in `setup` describes the intended source, selection, policy, and host placement. Its lock
-records verified build outputs. Change only reviewed entries, then [refresh their locks](#deliver-a-paired-release).
+The entry in `setup` describes the intended source, selection, policy, and host placement. For an entry from somebody
+else's source, `setup/lock.toml` records the verified build outputs. Change only reviewed entries, then
+[refresh their locks](#deliver-a-paired-release). For the skills and packages that these repositories own, the engine
+[works those digests out from the files](docs/adr/0003-own-entries-store-no-checksum.md), so nothing is stored.
 The daily maintainer skill in the private checkout owns source review, freezes, holds, discovery choices, and
 compatibility monitoring. Device pulls do not select upstream updates or new defaults.
 
@@ -271,14 +273,13 @@ request, [scan its title and description](.githooks/README.md#keep-the-other-pub
 first when a change has both. CI runs the suite on Linux, macOS and Windows here, and on a
 self-hosted runner in the private repository.
 
-When a setup entry, an owned skill or package, or a skill's script changes, run `bun run refresh` before committing. It
-rebuilds the stale script bundles and refreshes the lock entries that are stale or whose owned files you edited.
-`bun run refresh -- --check` only reports them, and the pre-push check stops on them.
+When a setup entry or a skill's script changes, run `bun run refresh` before committing. It rebuilds the stale script
+bundles and refreshes the stale locks. `bun run refresh -- --check` only reports them, and the pre-push check stops on
+them. An edit to an owned skill or package needs neither.
 
 To refresh the lock of one entry yourself, leave out `--write` first to preview the change. Replace `NAME` with the entry
 name, `OUT` with an empty folder outside the repository, and `../dotfiles-private` with your private checkout when it is
-not the sibling folder. Add `--refresh-owned` when you edited the files of an owned skill or package on purpose, and never
-to accept unexplained installed drift. The candidate check reports whether this device's pull would stop on the change.
+not the sibling folder. The candidate check reports whether this device's pull would stop on the change.
 
 ```sh
 bun packages/cli/src/index.ts lock --public setup --private ../dotfiles-private/setup \

@@ -37,13 +37,13 @@ import {
   Recipe,
   SCHEMA_VERSION,
   entryPath,
-  entryVisibility,
   installVia,
   isFolder,
   isHooks,
   isInstallManaged,
   isSkillRoot,
   isToolNotes,
+  ownSource,
 } from "./description.ts";
 import type {
   Adaptation,
@@ -365,9 +365,8 @@ function parseRecipe(table: TableReader, build: string): Recipe | undefined {
 
 function parseLocalSource(table: TableReader): LocalSource {
   const localPath = table.getString("local", true) ?? "";
-  const treeText = table.getString("tree", true);
-  const digest =
-    treeText !== undefined ? parseDigestValue(table, "tree", treeText) : "";
+  // Commits from before own entries lost their stored checksums still have one. Nothing reads it.
+  table.markUsed("tree");
   const rawVariants = table.getDict("variants");
   const variants: Record<string, string> = {};
   let badVariant = false;
@@ -381,7 +380,7 @@ function parseLocalSource(table: TableReader): LocalSource {
   if (badVariant) {
     table.error("variants", "expected codex, agents or claude relative paths");
   }
-  return EntrySource.LocalSource({ path: localPath, digest, variants });
+  return EntrySource.LocalSource({ path: localPath, digest: "", variants });
 }
 
 function parsePackageSource(table: TableReader | undefined): PackageSource {
@@ -1290,7 +1289,8 @@ function mergeRoots(
   };
 }
 
-export const loadSetup = Effect.fn("loadSetup")(function* (roots: Roots) {
+/** The setup as its files describe it. Own entries have no digest and no lock yet; loadSetup adds them. */
+export const readSetup = Effect.fn("readSetup")(function* (roots: Roots) {
   return yield* Effect.suspend(() => {
     const errors: Array<string> = [];
     const pub = readRoot(roots.publicRoot, "public", errors);
@@ -1542,10 +1542,7 @@ function dumpInstall(install: Install, host: Host): InlineTable {
 }
 
 function dumpLocal(source: LocalSource): Record<string, unknown> {
-  const result: Record<string, unknown> = {
-    local: source.path,
-    tree: source.digest,
-  };
+  const result: Record<string, unknown> = { local: source.path };
   if (Object.keys(source.variants).length > 0) {
     result["variants"] = new InlineTable({ ...source.variants });
   }
@@ -1970,12 +1967,13 @@ export function renderRoot(
     }
   }
 
-  const ownLocks: Record<EntryName, Lock> = {};
+  const storedLocks: Record<EntryName, Lock> = {};
   for (const [name, lock] of Object.entries(setup.lock)) {
-    if (entryVisibility(setup, name) === visibility) {
-      ownLocks[name] = lock;
+    const entry = setup.packages[name] ?? setup.loose[name];
+    if (entry?.visibility === visibility && ownSource(entry) === null) {
+      storedLocks[name] = lock;
     }
   }
-  files["lock.toml"] = encoder.encode(renderLock(ownLocks));
+  files["lock.toml"] = encoder.encode(renderLock(storedLocks));
   return files;
 }

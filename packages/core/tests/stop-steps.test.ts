@@ -731,6 +731,26 @@ const follows = {
       );
       expect(read(path.join(p.public, "content"))).toBe(before);
     },
+    "by discarding a change to an own skill that a sync from the checkout would install":
+      async () => {
+        const f = await settled(fixture());
+        const root = path.dirname(f.setup.roots.publicRoot);
+        gitIn(root, "init", "-q", "-b", "main");
+        const source = path.join(f.looseSource, "SKILL.md");
+        const before = read(source);
+        commit(root, ".gitignore", "");
+        gitIn(root, "add", "owned");
+        commit(root, "owned/loose/SKILL.md", before);
+        write(source, "Mine.");
+        const said = await stop(f);
+        expect(said).toStartWith(
+          `${root}: changes that no commit has in owned/loose/SKILL.md · `,
+        );
+        expect(stepOf(said)).toBe(STEPS.clearCheckout("tracked"));
+        runGit(root, stepOf(said));
+        expect(read(source)).toBe(before);
+        expect(await update(f)).toBeNull();
+      },
     "with a new file, a changed one and a deleted one": async () => {
       const p = pair();
       const newest = commit(p.publicOrigin, "second", "The release's.");

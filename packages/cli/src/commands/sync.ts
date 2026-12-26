@@ -283,7 +283,10 @@ export const runSync = Effect.fn("runSync")(function* (
     const plan = yield* Effect.gen(function* () {
       const cache = yield* DigestCache;
       const treeOptions = { treeOptions: { cache }, profile };
-      let current: Plan = yield* planSync(setup, device, treeOptions);
+      let current: Plan = yield* planSync(setup, device, {
+        ...treeOptions,
+        allowUncommitted: candidate,
+      });
       assessment.plan = current;
       if (candidate) {
         // The apply step, which a candidate never reaches, validates changed settings and checks each

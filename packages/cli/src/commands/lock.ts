@@ -7,8 +7,9 @@ import {
   PackageBuilder,
   SourceCache,
   errorMessage,
-  findStaleOrEditedEntries,
+  findStaleLocks,
   loadSetup,
+  ownSource,
   refreshLocks,
   renderRoot,
   resolveRoots,
@@ -24,17 +25,12 @@ import { BaseRuntimeLayer, resolvePublicOnlyFlag } from "../runtime.ts";
 
 const LOCK_SPEC: OptionSpec = {
   values: ["--public", "--private", "--output", "--entry", "--seed"],
-  booleans: [
-    "--refresh-owned",
-    "--write",
-    "--check",
-    "--json",
-    "--public-only",
-  ],
+  booleans: ["--write", "--check", "--json", "--public-only"],
   help: [
-    "usage: dotfiles lock [-h] --public SETUP [--private SETUP | --public-only] [--output DIR] [--entry NAME ...] [--seed DIR ...] [--refresh-owned] [--write | --check [--json]]",
+    "usage: dotfiles lock [-h] --public SETUP [--private SETUP | --public-only] [--output DIR] [--entry NAME ...] [--seed DIR ...] [--write | --check [--json]]",
     "",
-    "Preview or write setup lock digests.",
+    "Preview or write the lock digests of entries from other people's sources.",
+    "The digests of own skills and packages are worked out from their files and stored nowhere.",
     "",
     "options:",
     "  -h, --help       show this help message and exit",
@@ -44,9 +40,8 @@ const LOCK_SPEC: OptionSpec = {
     "  --output DIR     isolated build output directory (required unless --check)",
     "  --entry NAME     entry name to refresh or check (repeatable)",
     "  --seed DIR       optional source cache seed directory (repeatable)",
-    "  --refresh-owned  refresh owned local entries",
     "  --write          write updated lock files",
-    "  --check          check for stale or edited entries without writing",
+    "  --check          check for stale locks and unusable own entries without writing",
     '  --json           with --check, also write {"stale": [NAME, ...]}, the entries without a matching lock, to stdout',
   ].join("\n"),
 };
@@ -78,7 +73,6 @@ export const runLock = Effect.fn("runLock")(function* (
   const outputArg = parsedRes.parsed.values.get("--output");
   const entries = parsedRes.parsed.multiValues.get("--entry") ?? [];
   const checkOnly = parsedRes.parsed.booleans.has("--check");
-  const refreshOwned = parsedRes.parsed.booleans.has("--refresh-owned");
   const writeFiles = parsedRes.parsed.booleans.has("--write");
   if (checkOnly && writeFiles) {
     yield* Console.error(
@@ -121,23 +115,18 @@ export const runLock = Effect.fn("runLock")(function* (
         return 2;
       }
       const selected = new Set(entries);
-      const findings = (yield* findStaleOrEditedEntries(
-        setup,
-        DeviceRoots.current(),
-      )).filter((item) => selected.size === 0 || selected.has(item.name));
+      const findings = findStaleLocks(setup).filter(
+        (item) => selected.size === 0 || selected.has(item.name),
+      );
       if (json) {
-        const stale = findings.filter((f) => f.stale).map((f) => f.name);
-        yield* Console.log(jsonText({ stale }));
+        yield* Console.log(jsonText({ stale: findings.map((f) => f.name) }));
       }
-      if (findings.length > 0) {
-        for (const finding of findings) {
-          yield* Console.error(
-            `${finding.name}: ${finding.reason}; run ${finding.refreshCommand}`,
-          );
-        }
-        return 1;
+      for (const { name, reason, refreshCommand } of findings) {
+        yield* Console.error(
+          `${name}: ${reason}${refreshCommand === null ? "" : `; run ${refreshCommand}`}`,
+        );
       }
-      return 0;
+      return findings.length > 0 ? 1 : 0;
     });
     return yield* checkEffect.pipe(
       Effect.provide(BaseRuntimeLayer),
@@ -194,6 +183,15 @@ export const runLock = Effect.fn("runLock")(function* (
       );
       return 2;
     }
+    for (const name of entries) {
+      const entry = setup.packages[name] ?? setup.loose[name];
+      const source = entry === undefined ? null : ownSource(entry);
+      if (source !== null) {
+        yield* Console.log(
+          `${name}: nothing to lock, because its digests are worked out from ${source.path}`,
+        );
+      }
+    }
     const device = DeviceRoots.current();
     const buildRoots = DeviceRoots.current({ engine: output });
     const builder = new PackageBuilder(
@@ -208,7 +206,6 @@ export const runLock = Effect.fn("runLock")(function* (
           setup,
           builder,
           names: entries,
-          owned: refreshOwned,
           installedEngine: device.installedEngine() ?? device.engine,
         }),
       catch: (error) => new BuildError({ message: errorMessage(error) }),

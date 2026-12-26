@@ -2,7 +2,6 @@ public = true
 
 [source]
 local = "packages/prose/plugin"
-tree = "sha256:759803a597ef132668265e6e9a61d7e9ce8902bad394026b02468aa500848d20"
 
 [skills]
 explicit = ["prose-maintainer"]

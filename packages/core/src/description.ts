@@ -201,6 +201,7 @@ export type EntrySource = Data.TaggedEnum<{
   };
   readonly LocalSource: {
     readonly path: string;
+    /** Worked out from the files under `path` by loadSetup. Setup files don't store it. */
     readonly digest: Digest;
     readonly variants: Readonly<Record<string, string>>;
   };
@@ -368,6 +369,13 @@ export interface LooseSkill {
   readonly codexEnableRow: boolean;
 }
 
+/** The source of an entry whose files these repositories hold, or null for one from somebody else's source. */
+export function ownSource(entry: Package | LooseSkill): LocalSource | null {
+  return entry.source !== null && EntrySource.$is("LocalSource")(entry.source)
+    ? entry.source
+    : null;
+}
+
 export interface NoteRule {
   readonly match: string;
   readonly note: string;
@@ -403,6 +411,8 @@ export interface Setup {
   readonly noteRules: ReadonlyArray<NoteRule>;
   readonly publicRepositories: ReadonlySet<string>;
   readonly lock: Readonly<Record<EntryName, Lock>>;
+  /** Why loadSetup could not lock an own entry, or what is wrong with its files. */
+  readonly ownProblems?: Readonly<Record<EntryName, string>> | undefined;
   readonly expectedUnmanaged: Readonly<
     Partial<Record<DeviceList, ReadonlyArray<FactKey>>>
   >;
@@ -817,6 +827,7 @@ export function staleEntries(setup: Setup): ReadonlySet<EntryName> {
   for (const [name, entry] of entries) {
     const lock = setup.lock[name];
     if (
+      setup.ownProblems?.[name] !== undefined ||
       lock === undefined ||
       lock.intent !== computeIntent(entry, setup.repos) ||
       !isLockComplete(entry, lock)

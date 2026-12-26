@@ -414,6 +414,15 @@ function configuredHome(
   return undefined;
 }
 
+/** Whether a tree digest covers the file at this path. */
+export function countsInTree(relative: string): boolean {
+  const parts = relative.split("/");
+  return (
+    parts.at(-1) !== ".orphaned_at" &&
+    !parts.some((part) => SKIPPED_PARTS.has(part))
+  );
+}
+
 function collectTreeFiles(
   root: string,
 ): ReadonlyArray<{ readonly relative: string; readonly fullPath: string }> {

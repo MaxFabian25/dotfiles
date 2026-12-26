@@ -8,7 +8,8 @@ history whose objects are available locally. If it cannot read those refs, it st
 read of the destination to each push. A destination with no refs requires a scan of the whole reachable history.
 
 The hook then runs `scripts/refresh.ts --check` on the pushed commits. A skill script bundle or a setup lock that no
-longer matches its source also stops the push. `bun run refresh` rebuilds and refreshes what it names.
+longer matches its source also stops the push, and `bun run refresh` rebuilds and refreshes it. So does an owned skill
+or package that can't be installed, such as one whose folder is missing, and its author has to repair that.
 
 ## Install in a canonical checkout
 

@@ -5,14 +5,13 @@ import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { stringifyCanonicalJson } from "../src/host-state.ts";
 import { Effect } from "effect";
 import {
-  DeviceRoots,
   EntrySource,
   computeIntent,
-  editedOwned,
   loadSetup,
   staleEntries,
 } from "../src/index.ts";
 import type { LooseSkill } from "../src/index.ts";
+import { asRecord } from "./apply-fixtures.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const PUBLIC_SETUP = path.join(REPO_ROOT, "setup");
@@ -110,19 +109,29 @@ describe("PublicSetupLocks", () => {
       }),
     ));
 
-  test("every owned source matches the tree its entry pins", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const setup = yield* loadSetup({
-          publicRoot: PUBLIC_SETUP,
-          privateRoot: null,
-        });
-        const edited = yield* editedOwned(setup, DeviceRoots.current());
-        expect([...edited.keys()].sort()).toEqual([]);
-      }),
-    ));
+  test("no own entry stores a checksum, because two branches that change it would clash there", () => {
+    const table = (file: string): Record<string, unknown> =>
+      asRecord(
+        Bun.TOML.parse(fs.readFileSync(path.join(PUBLIC_SETUP, file), "utf8")),
+      );
+    const locks = table("lock.toml");
+    const own = ["packages", "skills"].flatMap((kind) =>
+      fs
+        .readdirSync(path.join(PUBLIC_SETUP, kind))
+        .map((name) => ({
+          name: path.basename(name, ".toml"),
+          source: asRecord(table(path.join(kind, name))["source"] ?? {}),
+        }))
+        .filter(({ source }) => "local" in source),
+    );
+    expect(own.length).toBeGreaterThan(0);
+    expect(
+      own.filter(({ name, source }) => "tree" in source || name in locks),
+      "delete the `tree` line of each in setup/skills or setup/packages, and its table in setup/lock.toml",
+    ).toEqual([]);
+  });
 
-  test("lock --check and refresh --check catch stale owned locks without writing and refresh is idempotent", () => {
+  test("lock --check and refresh --check catch stale locks without writing and refresh is idempotent", () => {
     const cli = path.join(REPO_ROOT, "packages", "cli", "src", "index.ts");
     const refreshScript = path.join(REPO_ROOT, "scripts", "refresh.ts");
 
@@ -146,44 +155,41 @@ describe("PublicSetupLocks", () => {
     try {
       const pubRepo = path.join(tmp, "repo");
       const pubSetup = path.join(pubRepo, "setup");
+      const url = "https://github.com/example/theirs.git";
       fs.mkdirSync(path.join(pubSetup, "skills"), { recursive: true });
       fs.mkdirSync(path.join(pubSetup, "packages"), { recursive: true });
       fs.mkdirSync(path.join(pubSetup, "repos"), { recursive: true });
-      fs.mkdirSync(path.join(pubRepo, "skills", "demo-skill"), {
-        recursive: true,
-      });
       fs.writeFileSync(
         path.join(pubSetup, "setup.toml"),
-        "schema = 1\npublic = true\npublic_repositories = []\n",
+        `schema = 1\npublic = true\npublic_repositories = ["${url}"]\n`,
         "utf8",
       );
       fs.writeFileSync(
-        path.join(pubRepo, "skills", "demo-skill", "SKILL.md"),
-        "---\nname: demo-skill\ndescription: demo\n---\nBody v1.\n",
+        path.join(pubSetup, "repos", "theirs.toml"),
+        `public = true\nurl = "${url}"\ncommit = "${"1".repeat(40)}"\n`,
         "utf8",
       );
+      // Not installed anywhere, so its lock needs no build, and nothing here reaches the network.
+      const entry = path.join(pubSetup, "packages", "demo.toml");
       fs.writeFileSync(
-        path.join(pubSetup, "skills", "demo-skill.toml"),
+        entry,
         [
           "public = true",
-          'note = "demo"',
           "",
           "[source]",
-          'local = "skills/demo-skill"',
-          'tree = "sha256:0000000000000000000000000000000000000000000000000000000000000000"',
+          'repo = "theirs"',
           "",
-          "[place]",
-          "agents = true",
+          "[codex]",
+          'install = [{ via = "personal", enabled = false }]',
           "",
         ].join("\n"),
         "utf8",
       );
       fs.writeFileSync(path.join(pubSetup, "lock.toml"), "", "utf8");
 
-      const beforeEntry = fs.readFileSync(
-        path.join(pubSetup, "skills", "demo-skill.toml"),
-        "utf8",
-      );
+      const readLock = () =>
+        fs.readFileSync(path.join(pubSetup, "lock.toml"), "utf8");
+      const beforeEntry = fs.readFileSync(entry, "utf8");
       const staleCheck = Bun.spawnSync(
         [
           process.execPath,
@@ -197,17 +203,12 @@ describe("PublicSetupLocks", () => {
         { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
       );
       expect(staleCheck.exitCode, staleCheck.stderr.toString()).toBe(1);
-      expect(staleCheck.stderr.toString()).toContain("demo-skill");
+      expect(staleCheck.stderr.toString()).toContain("lock demo: ");
       expect(staleCheck.stderr.toString()).toContain("bun run refresh");
       // --check must not modify files.
-      expect(
-        fs.readFileSync(
-          path.join(pubSetup, "skills", "demo-skill.toml"),
-          "utf8",
-        ),
-      ).toBe(beforeEntry);
+      expect(readLock()).toBe("");
 
-      // First refresh updates the stale entry and lock.toml.
+      // First refresh writes the lock and leaves the entry alone.
       const firstRefresh = Bun.spawnSync(
         [
           process.execPath,
@@ -220,16 +221,9 @@ describe("PublicSetupLocks", () => {
         { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
       );
       expect(firstRefresh.exitCode, firstRefresh.stderr.toString()).toBe(0);
-      const afterEntry = fs.readFileSync(
-        path.join(pubSetup, "skills", "demo-skill.toml"),
-        "utf8",
-      );
-      const afterLock = fs.readFileSync(
-        path.join(pubSetup, "lock.toml"),
-        "utf8",
-      );
-      expect(afterEntry).not.toBe(beforeEntry);
-      expect(afterLock).toContain("demo-skill");
+      const afterLock = readLock();
+      expect(fs.readFileSync(entry, "utf8")).toBe(beforeEntry);
+      expect(afterLock).toContain("[demo]");
 
       // Second refresh changes nothing and --check passes.
       const secondRefresh = Bun.spawnSync(
@@ -244,15 +238,7 @@ describe("PublicSetupLocks", () => {
         { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
       );
       expect(secondRefresh.exitCode, secondRefresh.stderr.toString()).toBe(0);
-      expect(
-        fs.readFileSync(
-          path.join(pubSetup, "skills", "demo-skill.toml"),
-          "utf8",
-        ),
-      ).toBe(afterEntry);
-      expect(fs.readFileSync(path.join(pubSetup, "lock.toml"), "utf8")).toBe(
-        afterLock,
-      );
+      expect(readLock()).toBe(afterLock);
 
       const postCheck = Bun.spawnSync(
         [

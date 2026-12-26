@@ -151,6 +151,7 @@ export {
   isPublicOnlyEnv,
   isSkillRoot,
   isToolNotes,
+  ownSource,
   packagePlacement,
   pluginId,
   recipeSkills,
@@ -200,12 +201,12 @@ export {
 } from "./description-checks.ts";
 export {
   compileForbidRegex,
-  loadSetup,
   renderEntry,
   renderLock,
   renderRoot,
   renderSetupToml,
 } from "./description-toml.ts";
+export { loadSetup } from "./load-setup.ts";
 export {
   detectCurrentDevice,
   deviceForProfile,
@@ -215,8 +216,8 @@ export {
   diffToJsonObject,
   driftDifferences,
   editedOwned,
-  findStaleOrEditedEntries,
   expectedUnmanaged,
+  findStaleLocks,
   renderDiff,
   verdictOf,
 } from "./drift.ts";
@@ -511,6 +512,7 @@ export {
   checkSkillDescriptions,
   composePackage,
   exportCodexPolicy,
+  lockPackage,
   packageFiles,
   readPluginManifest,
   refreshLocks,

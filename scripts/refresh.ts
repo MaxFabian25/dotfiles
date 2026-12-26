@@ -1,24 +1,13 @@
 #!/usr/bin/env bun
-// Builds changed skill bundles and refreshes affected owned/stale lock entries across public (and optional private)
-// checkout roots. With --check, verifies bundles and owned locks without writing and prints the refresh command.
+// Builds changed skill bundles and refreshes stale lock entries across public (and optional private) checkout roots.
+// With --check, verifies bundles and locks without writing and prints the refresh command.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  DeviceRoots,
-  findStaleOrEditedEntries,
-  loadSetup,
-  resolveRoots,
-} from "@dotfiles/core";
-import {
-  AtomicFs,
-  CommandRunner,
-  HostInfo,
-  ProcessLock,
-  extractTar,
-} from "@dotfiles/platform";
-import { Effect, Layer } from "effect";
+import { findStaleLocks, loadSetup, resolveRoots } from "@dotfiles/core";
+import { extractTar } from "@dotfiles/platform";
+import { Effect } from "effect";
 import {
   SKILLS,
   buildSkillBundles,
@@ -29,13 +18,6 @@ const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const CLI_ENTRY = path.join(REPO_ROOT, "packages", "cli", "src", "index.ts");
 const OBJECT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const ALL_ZERO_OID = /^0+$/u;
-
-const RuntimeLayer = Layer.mergeAll(
-  AtomicFs.layer,
-  CommandRunner.layer,
-  HostInfo.layer,
-  ProcessLock.layer,
-);
 
 export interface RefreshOptions {
   readonly publicRoot: string;
@@ -209,15 +191,10 @@ async function checkSingleRoot(
       publicOnly: privateSetup === undefined ? true : undefined,
       env: process.env,
     });
-    const findings = await Effect.runPromise(
-      Effect.gen(function* () {
-        const setup = yield* loadSetup(roots);
-        return yield* findStaleOrEditedEntries(setup, DeviceRoots.current());
-      }).pipe(Effect.provide(RuntimeLayer)),
-    );
-    for (const finding of findings) {
+    const setup = await Effect.runPromise(loadSetup(roots));
+    for (const { name, reason, refreshCommand } of findStaleLocks(setup)) {
       problems.push(
-        `${prefix}lock ${finding.name}: ${finding.reason}; run bun run refresh`,
+        `${prefix}lock ${name}: ${reason}${refreshCommand === null ? "" : "; run bun run refresh"}`,
       );
     }
   }
@@ -349,7 +326,8 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
     );
   }
 
-  // 2. Refresh affected stale or edited-owned lock entries using a scratch staging output directory.
+  // 2. Refresh stale lock entries using a scratch staging output directory. Own entries have no stored lock, so only
+  // their author can repair one that can't be used.
   const publicSetup = path.join(options.publicRoot, "setup");
   const privateSetup =
     !options.publicOnly &&
@@ -363,12 +341,14 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
     publicOnly: privateSetup === undefined ? true : undefined,
     env: process.env,
   });
-  const findings = await Effect.runPromise(
-    Effect.gen(function* () {
-      const setup = yield* loadSetup(roots);
-      return yield* findStaleOrEditedEntries(setup, DeviceRoots.current());
-    }).pipe(Effect.provide(RuntimeLayer)),
-  );
+  const findings = findStaleLocks(await Effect.runPromise(loadSetup(roots)));
+  const unusable = findings.filter((item) => item.refreshCommand === null);
+  for (const { name, reason } of unusable) {
+    process.stderr.write(`${name}: ${reason}\n`);
+  }
+  if (unusable.length > 0) {
+    return 1;
+  }
   if (findings.length === 0) {
     return 0;
   }
@@ -380,7 +360,6 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
       fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-refresh-stage-")),
     );
   try {
-    const needsOwned = findings.some((item) => item.editedPath !== undefined);
     const args: Array<string> = [
       process.execPath,
       "--no-env-file",
@@ -394,7 +373,6 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
       "--output",
       stageDir,
       ...findings.flatMap((item) => ["--entry", item.name]),
-      ...(needsOwned ? ["--refresh-owned"] : []),
       "--write",
     ];
     const done = Bun.spawnSync(args, {
