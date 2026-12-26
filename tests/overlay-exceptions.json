@@ -28,6 +28,9 @@
     "impeccable:codex:replace:skills/impeccable/scripts/impeccable#fb78231682359cf1": {
       "reason": "The setup allows no engine download on Windows, and an aligned Claude copy gets no Windows patches, so the guard checks the system itself."
     },
+    "impeccable:codex:replace:skills/impeccable/scripts/impeccable.cmd#baa0ce9a86418f54": {
+      "reason": "OpenCode and Antigravity load this skill on Windows without the switches that Codex and Claude Code set in their settings, and a note can't set the engine's environment."
+    },
     "impeccable:codex:replace:skills/impeccable/scripts/impeccable.cmd#3e155d0e0c67a24f": {
       "reason": "The setup allows no engine download on Windows, and an aligned Claude copy gets no Windows patches, so the guard is in every platform's copy."
     },

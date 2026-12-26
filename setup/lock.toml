@@ -26,9 +26,9 @@ intent = "sha256:355e3ad1dd12a64a5244dd01cd6449ebab7489596f1c4b30402afaf71871337
 placements = { claude = "sha256:978cefe0dbe9fa669752da6b4ce678d77f785fb91f99e06f5966c3ca339531f1" }
 
 [impeccable]
-intent = "sha256:883172bae68610e6978b9eb1627117002f833afe845ab6b49fcd88c4467f7881"
-codex = { version = "4.13.20", tree = "sha256:9135ad357c090893d73a14f8a5c1c00bcf0041080ced0592c564ef08d0c12bf5" }
-claude = { version = "4.13.20+codex-aligned.eac626019be8", tree = "sha256:10d60cb790599334f08161a385ecf6dab3a3f75b642d70d48c60c96d343c8a6b" }
+intent = "sha256:50db381580f97b9776329e0035b3d40bcd80b1e4ddb01b64ae9c9cbb0150bd21"
+codex = { version = "4.13.21", tree = "sha256:6b695ea1d13ed93b78747952728ce767a70160e1d0b1446e07b843b66476d0f9" }
+claude = { version = "4.13.21+codex-aligned.b416a6b55f88", tree = "sha256:aa02d397d52f255f1ef8c84a5629b5fa9a134663c025eb5ae27ce52c875aa730" }
 hooks = 3
 
 [mattpocock-skills]
