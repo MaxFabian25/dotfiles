@@ -130,6 +130,8 @@ function resolveBaseCommit(
   return null;
 }
 
+const say = (text: string) => process.stderr.write(`${text}\n`);
+
 export async function runCheckOverlays(
   options: CheckOverlaysOptions,
 ): Promise<number> {
@@ -140,6 +142,9 @@ export async function runCheckOverlays(
   const exceptions = loadOverlayExceptions(options.exceptionsPath);
   const baseCommit = resolveBaseCommit(options.repoRoot, options.baseRef);
   if (baseCommit === null) {
+    say(
+      `check-overlays: ${options.repoRoot} has no commit to compare with, so nothing was checked`,
+    );
     return 0;
   }
 
@@ -194,7 +199,7 @@ export async function runCheckOverlays(
       exceptions,
     );
     if (errors.length > 0) {
-      process.stderr.write(`${errors.join("\n")}\n`);
+      say(errors.join("\n"));
       return 1;
     }
     return 0;
@@ -208,8 +213,8 @@ if (import.meta.main) {
     const opts = parseArgs(process.argv.slice(2));
     process.exitCode = await runCheckOverlays(opts);
   } catch (error) {
-    process.stderr.write(
-      `Overlay check stopped: ${error instanceof Error ? error.message : String(error)}\n`,
+    say(
+      `Overlay check stopped: ${error instanceof Error ? error.message : String(error)}`,
     );
     process.exitCode = 2;
   }

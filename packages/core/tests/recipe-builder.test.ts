@@ -22,7 +22,15 @@ import {
   runGit,
   snapshotContentHashes,
 } from "../src/index.ts";
+import { instructionBody } from "../src/recipe-builder.ts";
 import type { BuildSource, Package, Setup } from "../src/index.ts";
+
+test("a skill's body is all that follows its front matter, also after a line of its own", () => {
+  expect(
+    instructionBody("---\nname: a\n---\nOne\n\n---\n\nTwo --- three\n"),
+  ).toBe("\nOne\n\n---\n\nTwo --- three\n");
+  expect(instructionBody("no front matter\n")).toBe("");
+});
 
 function initSkillRepo(
   dir: string,

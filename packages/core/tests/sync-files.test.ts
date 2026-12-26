@@ -968,6 +968,23 @@ describe("Files edits", () => {
       ),
     ).toBe(true);
 
+    // A key goes into an inline table with or without a comma after its last entry.
+    for (const [end, after] of [
+      ["", ""],
+      [" ", " "],
+      [",", ","],
+      [" , ", " , "],
+    ]) {
+      const table = patchFields(
+        bytes(`tool = { version = "1"${end ?? ""}}\n`),
+        [[["tool", "os"], "linux"]],
+        "toml",
+      );
+      expect(new TextDecoder().decode(table)).toBe(
+        `tool = { version = "1", os = "linux"${after ?? ""}}\n`,
+      );
+    }
+
     // Changed inline tables, string-to-table updates, and [tools.<name>] section headers update cleanly.
     const changedInput = bytes(
       '[tools]\nactionlint = "1.7.11" # keep\n\n[tools."npm:appium"]\nversion = "3.8.0"\nos = ["macos"]\n',

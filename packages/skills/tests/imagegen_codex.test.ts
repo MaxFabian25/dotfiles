@@ -190,6 +190,28 @@ posix("the bridge says when codex ran out of time", () =>
   }),
 );
 
+const WHOLE = "\\211PNG made up \\000\\000\\000\\000IEND\\256B\\140\\202";
+posix.each([
+  ["final.png", WHOLE, 0, ""],
+  ["final.png", "\\211PNG made", 1, "left only a part of the image"],
+  ["final.jpg", "made up", 0, "look whether the image is whole"],
+])(
+  "after a stop, %s that holds %j exits with %i",
+  (name, bytes, exitCode, said) =>
+    withTempDir("imagegen-codex-", (root) => {
+      const out = path.join(root, name);
+      const done = runBridge(
+        root,
+        `printf '${bytes}' > '${out}'`,
+        ["--out", out, "--prompt", "a lighthouse", "--timeout", "7"],
+        { timeout: 'shift; "$@"\nexit 124' },
+      );
+      expect(done.exitCode).toBe(exitCode);
+      expect(done.stdout).toBe(exitCode === 0 ? `SAVED ${out}\n` : "");
+      expect(done.stderr).toContain(said);
+    }),
+);
+
 posix(
   "the bridge doesn't wait for input that never ends",
   async () => {

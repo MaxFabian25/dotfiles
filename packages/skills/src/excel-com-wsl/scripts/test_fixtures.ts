@@ -1341,7 +1341,7 @@ const excelCases = (
         text(or(g(result, "error"), "")).startsWith(
           "2 of 4 reads failed; the first is NoSuchName at open: ",
         ) &&
-        said.includes(" ok=False ") &&
+        said.includes(" ok=false ") &&
         said.includes(" read_errors=2 "),
       { ...pick(result, ["ok", "error"]), exit: code, printed: said },
     );
