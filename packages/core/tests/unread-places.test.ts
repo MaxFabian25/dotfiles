@@ -11,6 +11,7 @@ import {
   OUT_OF_REACH,
   Observer,
   observeLoose,
+  readFolder,
 } from "../src/host-observation.ts";
 import { hostConfigPath, resolveHostProfile } from "../src/host-profile.ts";
 import { STEPS, withStep } from "../src/stop-steps.ts";
@@ -127,6 +128,22 @@ const loose = async (f: Fixture, folder: string) => {
 };
 
 describe.skipIf(process.platform === "win32")("a broken link", () => {
+  test("above a place leaves it unread, and a link to a real folder leaves it free", () => {
+    const f = fixture({ plugin: false });
+    const real = path.join(f.bin, "real");
+    fs.mkdirSync(real);
+    const linked = path.join(f.bin, "linked");
+    fs.symlinkSync(real, linked);
+    const broken = linkToNowhere(path.join(f.bin, "broken"));
+    for (const below of ["child", "child/grandchild"]) {
+      expect(readFolder(path.join(linked, below))).toEqual({ state: "free" });
+      expect(readFolder(path.join(broken, below))).toEqual({
+        state: "unread",
+        reason: OUT_OF_REACH,
+      });
+    }
+  });
+
   test("in place of the profile file stops, and doesn't give the default profile", () => {
     const f = fixture({ plugin: false });
     const home = path.join(f.bin, "home");

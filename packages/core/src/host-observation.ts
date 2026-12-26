@@ -52,17 +52,26 @@ export interface TreeHashOptions {
 
 /** Whether nothing stands at target. A broken link or a path that can't be read is not gone. */
 export function isGone(target: string): boolean {
-  try {
-    fs.lstatSync(target);
-    return false;
-  } catch (error) {
-    if (errorCode(error) !== "ENOENT") return false;
-    // Windows says ENOENT, not ENOTDIR, for a path that leads through a file.
-    let above = path.dirname(path.resolve(target));
-    while (!fs.existsSync(above) && path.dirname(above) !== above) {
-      above = path.dirname(above);
+  const resolved = path.resolve(target);
+  let place = resolved;
+  while (true) {
+    try {
+      const stat = fs.lstatSync(place);
+      if (place === resolved) return false;
+      if (stat.isSymbolicLink()) {
+        try {
+          return fs.statSync(place).isDirectory();
+        } catch {
+          return false;
+        }
+      }
+      return stat.isDirectory();
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") return false;
+      const parent = path.dirname(place);
+      if (parent === place) return true;
+      place = parent;
     }
-    return !fs.existsSync(above) || isDirSafe(above);
   }
 }
 
