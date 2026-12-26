@@ -519,6 +519,34 @@ describe(".githooks/pre-push", () => {
     expect(staleTagPush.exitCode).not.toBe(0);
     expect(staleTagPush.stdout + staleTagPush.stderr).toContain("bundle");
 
+    // So is each commit of a push, also behind a clean one.
+    const twoRefs = f.git(
+      [
+        "push",
+        "-q",
+        "origin",
+        `${cleanHead}:refs/heads/clean`,
+        "HEAD:refs/heads/stale",
+      ],
+      { cwd: linked, check: false },
+    );
+    expect(twoRefs.exitCode).not.toBe(0);
+    expect(twoRefs.stdout + twoRefs.stderr).toContain("bundle");
+
+    // A tag of a file leads to no commit, so there is nothing to refresh.
+    f.git(
+      [
+        "tag",
+        "-a",
+        "file",
+        "-m",
+        "Clean tag message",
+        "HEAD:skills/demo-skill/SKILL.md",
+      ],
+      { cwd: linked },
+    );
+    f.git(["push", "-q", "origin", "refs/tags/file"], { cwd: linked });
+
     // Restore bundle, make owned skill lock stale, and verify pre-push rejects it.
     fs.writeFileSync(bundlePath, cleanBundle, "utf8");
     fs.writeFileSync(

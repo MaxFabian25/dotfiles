@@ -170,18 +170,28 @@ export class Browser {
   }
 
   /**
-   * Load URL, or throw PageError with agent-browser's reason, so that a page that
-   * failed to load is never measured as the browser's error page.
+   * Run one command, or throw PageError with agent-browser's reason.
+   * @param {ReadonlyArray<string>} args
+   * @param {string} problem
+   * @returns {void}
+   */
+  must(args, problem) {
+    const out = this.run(args);
+    if (out.status) {
+      const reason =
+        (out.stdout + out.stderr).trim().split(/\r\n|\r|\n/)[0] || "no reason";
+      throw new PageError(`${problem}: ${reason}`);
+    }
+  }
+
+  /**
+   * Load URL. A page that failed to load is never measured as the browser's error
+   * page.
    * @param {string} url
    * @returns {void}
    */
   open(url) {
-    const out = this.run(["open", url]);
-    if (out.status) {
-      const reason =
-        (out.stdout + out.stderr).trim().split(/\r\n|\r|\n/)[0] || "no reason";
-      throw new PageError(`${url}: agent-browser could not open it: ${reason}`);
-    }
+    this.must(["open", url], `${url}: agent-browser could not open it`);
   }
 
   /**
@@ -190,7 +200,10 @@ export class Browser {
    * @returns {void}
    */
   atWidth(width, waitMs = 1500) {
-    this.call("set", "viewport", String(width), "900");
+    this.must(
+      ["set", "viewport", String(width), "900"],
+      `agent-browser could not set the width to ${width} px`,
+    );
     this.call("reload");
     this.call("wait", String(waitMs));
   }

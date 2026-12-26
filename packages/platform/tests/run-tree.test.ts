@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect, Fiber, Result } from "effect";
@@ -107,6 +107,40 @@ describe("runTree", () => {
         ),
       ),
     30_000,
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "the time limit leaves another program alone that got the ended command's number",
+    async () => {
+      const foreign = Bun.spawn(["sleep", "60"], { detached: true });
+      const ended = Bun.spawn([bun, "-e", ""], { stdout: "pipe" });
+      await ended.exited;
+      // The number is given out again while something in a session of its own still holds the output.
+      const reused = new Proxy(ended, {
+        get: (target, key): unknown => {
+          if (key === "pid") return foreign.pid;
+          if (key === "stdout") return new ReadableStream();
+          return Reflect.get(target, key, target);
+        },
+      });
+      const spawn = spyOn(Bun, "spawn").mockImplementation(() => reused);
+      try {
+        const outcome = await Effect.runPromise(
+          Effect.result(
+            runTree({ cmd: ["made-up"], stderr: 2, timeoutSeconds: 1 }),
+          ),
+        );
+        expect(
+          Result.isFailure(outcome) ? outcome.failure._tag : "it ended",
+        ).toBe("TreeTimeoutError");
+        await Bun.sleep(200);
+        expect(foreign.signalCode).toBeNull();
+      } finally {
+        spawn.mockRestore();
+        foreign.kill("SIGKILL");
+      }
+    },
+    20_000,
   );
 
   test.skipIf(process.platform === "win32")(

@@ -45,6 +45,22 @@ const CREDENTIALS = bytes(
 );
 const CREDENTIALS_FOUND = "C2PA content credentials claim generator=Maker";
 
+test.each(["dc:creator", "xmp:CreatorTool"])(
+  "a title that mentions %s hides nobody's name",
+  async (name) => {
+    for (const title of [
+      `<dc:title>How ${name} works, "in short"</dc:title>`,
+      `<rdf:Description dc:title="How ${name} works" rdf:about="x"/>`,
+    ]) {
+      const records = await found(
+        png(chunk("iTXt", "XML:com.adobe.xmp\0\0\0\0\0", title + XMP), IDAT),
+      );
+      expect(records.join("\n")).toContain("dc:creator=Ann, Bo");
+      expect(records.join("\n")).toContain("xmp:CreatorTool=Paint 1");
+    }
+  },
+);
+
 describe("PNG", () => {
   const LOOK = [
     chunk("gAMA", u32(45455)),

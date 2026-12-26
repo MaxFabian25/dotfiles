@@ -123,7 +123,8 @@ const writeNew = (file: string, bytes: Uint8Array) =>
         }),
       );
       if (Result.isSuccess(linked)) return;
-      if (fs.existsSync(file))
+      // `existsSync` says no for a broken link, and the rename below would replace it.
+      if (fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined)
         return yield* new Problem({
           code: "WRITE",
           message: `${file} exists already. Name another file with --output, or move it away.`,

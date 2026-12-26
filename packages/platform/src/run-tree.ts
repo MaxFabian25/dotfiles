@@ -2,6 +2,7 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { Cause, Context, Effect, Option, Runtime, Schema } from "effect";
+import { processRunning } from "./process-lock.ts";
 
 export class TreeTimeoutError extends Schema.TaggedError<
   TreeTimeoutError,
@@ -192,8 +193,13 @@ const runCommand = Effect.fnUntraced(function* (
   const end = () => {
     const hasEnded = spawned.exitCode !== null || spawned.signalCode !== null;
     // A command that ended can leave a process that holds its output open. On Windows its number can be another
-    // program's by then. On POSIX the session keeps it while a process is left.
-    if (isOver || (hasEnded && process.platform === "win32")) {
+    // program's by then. On POSIX, while a process is left in the group, no other program gets the number. So a live
+    // process with it is another's.
+    if (
+      isOver ||
+      (hasEnded &&
+        (process.platform === "win32" || processRunning(spawned.pid, null)))
+    ) {
       return;
     }
     ending ??= endTree(spawned, graceMs);
