@@ -510,6 +510,15 @@ describe(".githooks/pre-push", () => {
     );
     expect(staleBundlePush.stdout + staleBundlePush.stderr).toContain("bundle");
 
+    // An annotated tag brings its commit along, so that commit is checked too.
+    f.git(["tag", "-a", "stale", "-m", "Clean tag message"], { cwd: linked });
+    const staleTagPush = f.git(["push", "-q", "origin", "refs/tags/stale"], {
+      cwd: linked,
+      check: false,
+    });
+    expect(staleTagPush.exitCode).not.toBe(0);
+    expect(staleTagPush.stdout + staleTagPush.stderr).toContain("bundle");
+
     // Restore bundle, make owned skill lock stale, and verify pre-push rejects it.
     fs.writeFileSync(bundlePath, cleanBundle, "utf8");
     fs.writeFileSync(

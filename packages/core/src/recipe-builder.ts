@@ -1888,6 +1888,10 @@ export function buildClaudeCollection(options: {
   });
 }
 
+/** All that follows a skill's front matter, also after a `---` in the body. */
+export const instructionBody = (text: string): string =>
+  text.split("---").slice(2).join("---");
+
 function claudeHostNames(
   text: string,
   plugin: string,
@@ -2267,14 +2271,12 @@ export function buildClaudeAligned(options: {
       }
 
       for (const rel of selected) {
-        const origBody =
-          readUtf8(path.join(resolvedSource, ...rel.split("/"))).split(
-            "---",
-            3,
-          )[2] ?? "";
-        const curBody =
-          readUtf8(path.join(stage, ...rel.split("/"))).split("---", 3)[2] ??
-          "";
+        const origBody = instructionBody(
+          readUtf8(path.join(resolvedSource, ...rel.split("/"))),
+        );
+        const curBody = instructionBody(
+          readUtf8(path.join(stage, ...rel.split("/"))),
+        );
         if (curBody !== claudeHostNames(origBody, name, selectedAgentNames)) {
           throw new BuildError({
             message: `Instruction body changed beyond host names: ${rel}`,

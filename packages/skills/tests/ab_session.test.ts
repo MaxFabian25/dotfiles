@@ -764,6 +764,30 @@ describe("a session", () => {
   );
 
   unix(
+    "an attach that ignores the stop after a minute is killed five seconds later",
+    async () => {
+      const waiting = path.join(root, "waiting");
+      const bin = tool("bin", `trap '' TERM; touch '${waiting}'; sleep 60`);
+      const PATH = `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`;
+      const error = await Effect.gen(function* () {
+        const attach = yield* Effect.forkChild(
+          attachError("x", [], { ...process.env, PATH }),
+        );
+        yield* Effect.promise(async () => {
+          while (!fs.existsSync(waiting)) await Bun.sleep(10);
+        });
+        yield* TestClock.adjust("64 seconds");
+        yield* Effect.promise(() => Bun.sleep(300));
+        expect(attach.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("1 second");
+        return yield* Fiber.join(attach);
+      }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+      expect(error).toBe("not every prompt was allowed within 1m");
+    },
+    20_000,
+  );
+
+  unix(
     "a state folder that can't be made and an agent-browser that can't start stop with a sentence and exit 1",
     () => {
       const bin = tool("bin", "exit 0");

@@ -541,6 +541,54 @@ describe("UsageTest (chrome-broker)", () => {
     );
   });
 
+  test.skipIf(IS_WINDOWS)(
+    "a letter that arrives in two parts stays whole",
+    async () => {
+      const dir = makeTempDir("cb-letters-");
+      const socketPath = path.join(dir, "broker.sock");
+      const broker = Bun.spawn(
+        [
+          ...BUN_BROKER_ARGV,
+          "serve",
+          "--socket",
+          socketPath,
+          "--port-file",
+          path.join(dir, "no-port"),
+        ],
+        { stdout: "ignore", stderr: "ignore" },
+      );
+      try {
+        const deadline = Date.now() + 10_000;
+        while (!fs.existsSync(socketPath) && Date.now() < deadline) {
+          await Bun.sleep(20);
+        }
+        const body = Buffer.from(
+          JSON.stringify({ argv: ["store", "name"], stdin: "smørrebrød" }),
+        );
+        const { promise, resolve } = Promise.withResolvers<string>();
+        const client = net.connect(socketPath);
+        let answer = "";
+        client.on("data", (part) => (answer += part.toString()));
+        client.on("close", () => {
+          resolve(answer);
+        });
+        client.write(
+          `POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: ${String(body.length)}\r\n\r\n`,
+        );
+        const inside = body.indexOf("ø") + 1;
+        client.write(body.subarray(0, inside));
+        await Bun.sleep(200);
+        client.write(body.subarray(inside));
+        expect(await promise).toContain('{"held":"name","length":10}');
+      } finally {
+        broker.kill();
+        await broker.exited;
+        removeTempDir(dir);
+      }
+    },
+    20_000,
+  );
+
   test("ignores hostile bunfig.toml preload and .env in cwd", async () => {
     const dir = makeTempDir("cb-iso-");
     try {
