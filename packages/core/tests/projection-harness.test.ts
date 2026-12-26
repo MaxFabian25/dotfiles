@@ -445,7 +445,7 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     expect(longId).toBe(portableProjectionId(longInput, "Test"));
   });
 
-  test("distinct PStack requests work across hosts while protected workflows stay manual", async () => {
+  test("agents can start the same skills in every app, and a few skills stay manual", async () => {
     const setup = await Effect.runPromise(
       loadSetup({
         publicRoot: path.resolve(import.meta.dir, "../../../setup"),
@@ -476,30 +476,11 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
       ["pstack", "technical-writing", "off"],
       ["mattpocock-skills", "software-factory", "explicit"],
     ] as const) {
-      const pkg = setup.packages[pack];
-      expect(pkg?.modes[name], name).toBe(mode);
-      expect(pkg?.claude?.modes[name] ?? pkg?.modes[name], name).toBe(mode);
+      expect(setup.packages[pack]?.modes[name], name).toBe(mode);
     }
-    const pstack = setup.packages["pstack"];
-    for (const name of [
-      "arena",
-      "automate-me",
-      "bro",
-      "create-formal-verification-skill",
-      "create-verification-skill",
-      "figure-it-out",
-      "interrogate",
-      "maintain-formal-verification-skill",
-      "maintain-verification-skill",
-      "make-bot-ui",
-      "no-comments",
-      "setup-pstack",
-      "statechart",
-      "swarm",
-    ]) {
-      expect(pstack?.modes[name], name).toBe("explicit");
-      expect(pstack?.claude?.modes[name], name).toBe("on");
-    }
+    // What an agent can start doesn't depend on its app, so no package has a second list for Claude Code.
+    for (const [name, { claude }] of Object.entries(setup.packages))
+      expect(claude?.modes ?? {}, name).toEqual({});
   });
 
   test("Teach scopes ordinary requests before the original named lesson", async () => {

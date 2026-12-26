@@ -43,8 +43,8 @@
     "pstack:codex:replace:skills/no-prose/SKILL.md#615dec3e920e795f": {
       "reason": "S34: extends the owned dotfiles no-prose replacement to require splitting mixed instructions, tracing affected routes, and preserving exceptions and recovery steps when pruning prose."
     },
-    "pstack:codex:replace:skills/poteto-help/SKILL.md#7e0fd754b073128c": {
-      "reason": "The troubleshooting answer tells users setup-pstack loads automatically. The managed Codex package requires its name, while Claude Code allows automatic selection."
+    "pstack:codex:replace:skills/poteto-help/SKILL.md#9fdbf4baf678aaca": {
+      "reason": "The troubleshooting answer tells users setup-pstack loads automatically. Agents can start most workflows in every managed app, so the answer points to the app's own skill list."
     },
     "pstack:codex:replace:skills/poteto-help/SKILL.md#b4a82435605c3717": {
       "reason": "The delegation guide lists how as a team workflow. A routine walkthrough now runs in the current session, so users can request a trace without launching a team."
