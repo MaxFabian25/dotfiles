@@ -15,8 +15,8 @@ Respect the user's choice and existing repo conventions. Explain the command des
 
 Load only the runtime reference you choose:
 
-- Default to [Effect 4 TypeScript on Bun](references/runtime-typescript.md), including for standalone commands. Use `bun build --compile` to ship a single executable.
-- Choose [Blood](references/runtime-blood.md) only for a native requirement that Effect with existing libraries or tools cannot meet, or when a representative run shows that it misses a speed or memory target.
+- Default to [Blood](references/runtime-blood.md) for a new command that stands on its own, also one that mostly waits for a network or a database.
+- Choose [Effect 4 TypeScript on Bun](references/runtime-typescript.md) for a command that is part of an existing TypeScript project or imports its code, and for a computer that Blood's compiler doesn't support, such as one with Windows. Use `bun build --compile` to ship a single executable.
 
 Load source guidance only when it applies:
 
