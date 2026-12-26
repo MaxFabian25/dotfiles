@@ -127,6 +127,25 @@ describe("removing", () => {
     });
   });
 
+  test.skipIf(process.platform === "win32")(
+    "never writes over a broken link either",
+    () => {
+      inFolder((run, folder) => {
+        const link = path.join(folder, "new.png");
+        fs.symlinkSync("gone.png", link);
+        const { status, err } = run(
+          "--remove",
+          "--output",
+          "new.png",
+          "ann.png",
+        );
+        expect(status).toBe(3);
+        expect(err).toContain("new.png exists already");
+        expect(fs.readlinkSync(link)).toBe("gone.png");
+      });
+    },
+  );
+
   test("replaces the file itself with --in-place, and leaves nothing beside it", () => {
     inFolder((run, folder) => {
       const before = fs.readdirSync(folder);

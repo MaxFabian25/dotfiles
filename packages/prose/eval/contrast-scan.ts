@@ -132,8 +132,16 @@ export const scan = (folder: string): readonly [Array<number>, Array<Hit>] => {
 export const main = Effect.fn("contrastScan")(function* (
   argv: ReadonlyArray<string>,
 ) {
+  let status = 0;
   for (const arg of argv) {
     const folder = normPath(arg);
+    if (!fs.existsSync(joinPath(folder, "files"))) {
+      yield* write(
+        `== ${pathName(pathParent(folder))}/${pathName(folder)}  no files folder, so nothing was checked\n`,
+      );
+      status = 1;
+      continue;
+    }
     const [bg, hits] = yield* io(() => scan(folder));
     const hex = bg.map((x) => x.toString(16).padStart(2, "0")).join("");
     let text = `== ${pathName(pathParent(folder))}/${pathName(folder)}  background #${hex}  ${String(hits.length)} occurrences below 3:1\n`;
@@ -147,6 +155,7 @@ export const main = Effect.fn("contrastScan")(function* (
     }
     yield* write(text);
   }
+  return status;
 });
 
 if (import.meta.main) await runCli("contrast-scan.ts", main);

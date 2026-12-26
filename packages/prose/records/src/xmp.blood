@@ -26,9 +26,10 @@ pub fn value(xml: [u8], name: [u8]) -> Option<Vec<u8>> {
         let before = if at == 0 { ' ' } else { xml[at - 1] }
         let after = if end < xml.len() { xml[end] } else { ' ' }
         if before == '<' && (after == '>' || is_space(after)) { return .Some(element(xml, end, name)) }
-        if is_space(before) && (after == '=' || is_space(after)) {
-            let open = std.bytes.find_byte2(xml, end, xml.len(), '"', '\'')
-            if open == xml.len() { return .None }
+        // Without the equals sign and the quote it is a word in somebody's text, such as a title.
+        let equals = past_spaces(xml, end)
+        let open = past_spaces(xml, equals + 1)
+        if is_space(before) && open < xml.len() && xml[equals] == '=' && (xml[open] == '"' || xml[open] == '\'') {
             let close = std.bytes.find_byte(xml, open + 1, xml.len(), xml[open])
             return .Some(xml[open + 1..close].to_vec())
         }
@@ -38,7 +39,13 @@ pub fn value(xml: [u8], name: [u8]) -> Option<Vec<u8>> {
 
 pub fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' }
 
-/// The text inside an element, with the text of its parts joined by a comma.
+fn past_spaces(xml: [u8], from: u64) -> u64 {
+    let at = from
+    while at < xml.len() && is_space(xml[at]) { at += 1 }
+    at
+}
+
+/// The text inside an element,with the text of its parts joined by a comma.
 fn element(xml: [u8], from: u64, name: [u8]) -> Vec<u8> {
     let close: Vec<u8> = b"</"
     close.push_bytes(name)

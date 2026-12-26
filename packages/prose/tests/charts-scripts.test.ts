@@ -131,6 +131,32 @@ describe.each(RUNTIMES)("page_width.mjs on $name", (runtime) => {
     expect(result.stderr).toContain("agent-browser is not on PATH");
   });
 
+  test.skipIf(process.platform === "win32")(
+    "a width that the browser refuses is an error, and no page is measured at another one",
+    () => {
+      const page = path.join(folder, "page.html");
+      fs.writeFileSync(page, FITTING_PAGE);
+      // A browser that keeps its own width, at which every page fits.
+      fs.writeFileSync(
+        path.join(folder, "agent-browser"),
+        `#!/bin/sh
+case "$3" in
+  set) echo "viewport refused" >&2; exit 1 ;;
+  eval) echo '"{\\"scroll\\": 1280, \\"viewport\\": 1280, \\"small\\": [], \\"n\\": 1, \\"min\\": 16}"' ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      const result = runScript(runtime, SCRIPTS.pageWidth, [page], {
+        env: { PATH: folder },
+      });
+      expect(result.exitCode, result.stdout).toBe(2);
+      expect(result.stderr).toContain(
+        "could not set the width to 390 px: viewport refused",
+      );
+    },
+  );
+
   test.skipIf(!hasBrowser)("a page wider than the phone fails", () => {
     const result = measure(WIDE_PAGE);
     expect(result.exitCode, result.stdout + result.stderr).toBe(1);

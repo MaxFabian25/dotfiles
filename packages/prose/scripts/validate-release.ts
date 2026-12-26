@@ -1731,7 +1731,18 @@ const claudeManifestParity = (
 ) => {
   const ours = parseJson(source.files.get(CODEX_MANIFEST_RELATIVE));
   const theirs = parseJson(installed.files.get(CLAUDE_MANIFEST_RELATIVE));
-  if (!isObject(ours) || !isObject(theirs)) {
+  // The checks of the source name its own manifest when that is broken.
+  if (!isObject(ours)) {
+    return;
+  }
+  if (!isObject(theirs)) {
+    findings.push(
+      finding(
+        "installed-manifest-invalid",
+        CLAUDE_MANIFEST_RELATIVE,
+        "Claude's manifest doesn't hold a JSON object.",
+      ),
+    );
     return;
   }
   const base = (version: JsonValue): JsonValue =>

@@ -432,6 +432,11 @@ describe("validate-release", () => {
       expect(
         yield* codes(source, claudeCopy(source, { version: "0.0.1+x" })),
       ).toContain("installed-manifest-mismatch");
+      const broken = claudeCopy(source);
+      writeText(path.join(broken, ".claude-plugin/plugin.json"), '{"name": ');
+      expect(yield* codes(source, broken)).toEqual(
+        new Set(["installed-manifest-invalid"]),
+      );
       const drifted = claudeCopy(source);
       writeText(path.join(drifted, "skills/prose/SKILL.md"), "Drift.\n");
       expect(yield* codes(source, drifted)).toContain(
