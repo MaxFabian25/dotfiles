@@ -309,6 +309,25 @@ describe("schedule --install", () => {
     }
   }, 60_000);
 
+  test("on macOS the old job has ended before the new one is loaded", async () => {
+    const { registered, p } = await install(0, false, "darwin");
+    expect(registered).toEqual([
+      {
+        cmd: ["launchctl", "bootout", "--wait", "gui/1000/dev.dotfiles.pull"],
+        check: false,
+      },
+      {
+        cmd: [
+          "launchctl",
+          "bootstrap",
+          "gui/1000",
+          path.join(p.home, "Library/LaunchAgents", "dev.dotfiles.pull.plist"),
+        ],
+        check: true,
+      },
+    ]);
+  }, 60_000);
+
   test("a dirty checkout stops the install before the sync", async () => {
     const p = new Pair();
     pairs.push(p);

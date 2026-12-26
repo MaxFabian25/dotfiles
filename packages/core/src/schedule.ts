@@ -261,7 +261,8 @@ function registrations(
     const domain = `gui/${String(uid)}`;
     return [
       {
-        cmd: ["launchctl", "bootout", `${domain}/${SCHEDULE_LABEL}`],
+        // Without --wait, bootstrap fails while a running pull still ends, and the Mac is left without a schedule.
+        cmd: ["launchctl", "bootout", "--wait", `${domain}/${SCHEDULE_LABEL}`],
         check: false,
       },
       { cmd: ["launchctl", "bootstrap", domain, first], check: true },
