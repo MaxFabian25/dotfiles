@@ -56,7 +56,13 @@ export function isGone(target: string): boolean {
     fs.lstatSync(target);
     return false;
   } catch (error) {
-    return errorCode(error) === "ENOENT";
+    if (errorCode(error) !== "ENOENT") return false;
+    // Windows says ENOENT, not ENOTDIR, for a path that leads through a file.
+    let above = path.dirname(path.resolve(target));
+    while (!fs.existsSync(above) && path.dirname(above) !== above) {
+      above = path.dirname(above);
+    }
+    return !fs.existsSync(above) || isDirSafe(above);
   }
 }
 
