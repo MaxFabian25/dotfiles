@@ -257,22 +257,25 @@ async function checkPushedRevisions(
       options.publicOnly,
     );
   }
-  const oids = pushedCommitOids(options.prePushInput);
-  if (oids.length === 0) {
-    return [];
-  }
-  const allProblems: Array<string> = [];
-  for (const oid of oids) {
-    const typeRes = Bun.spawnSync(
-      ["git", "-C", options.publicRoot, "cat-file", "-t", oid],
+  const commits = new Set<string>();
+  for (const oid of pushedCommitOids(options.prePushInput)) {
+    // An annotated tag is an object of its own that leads to a commit. A tag of a file or folder leads to none.
+    const commit = Bun.spawnSync(
+      [
+        "git",
+        "-C",
+        options.publicRoot,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `${oid}^{commit}`,
+      ],
       { stdout: "pipe", stderr: "pipe" },
     );
-    if (
-      typeRes.exitCode !== 0 ||
-      typeRes.stdout.toString().trim() !== "commit"
-    ) {
-      continue;
-    }
+    if (commit.exitCode === 0) commits.add(commit.stdout.toString().trim());
+  }
+  const allProblems: Array<string> = [];
+  for (const oid of commits) {
     const scratch = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "dotfiles-prepush-rev-")),
     );

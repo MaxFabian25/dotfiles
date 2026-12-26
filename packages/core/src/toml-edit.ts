@@ -657,15 +657,8 @@ function editInlineTable(
     return `{ ${addition} }`;
   }
   const lastEnd = entries[entries.length - 1]?.valEnd ?? closeAt;
-  const trailing = raw.slice(lastEnd, closeAt);
-  const comma = trailing.includes(",") ? "" : ", ";
-  return (
-    raw.slice(0, lastEnd) +
-    comma +
-    addition +
-    (trailing.includes(",") ? trailing : trailing) +
-    raw.slice(closeAt)
-  );
+  // A comma after the last entry stays behind the new one.
+  return `${raw.slice(0, lastEnd)}, ${addition}${raw.slice(lastEnd)}`;
 }
 
 const BLANK: () => Other = () => ({ kind: "other", text: "\n", blank: true });

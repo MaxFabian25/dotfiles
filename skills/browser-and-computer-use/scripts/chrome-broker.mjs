@@ -932,6 +932,8 @@ async function serve(argv) {
 	const broker = new Broker(portFile);
 	const server = http.createServer((req, res) => {
 		let body = '';
+		// Without it, a letter such as ø that arrives in two parts breaks.
+		req.setEncoding('utf8');
 		req.on('data', (chunk) => (body += chunk));
 		req.on('end', async () => {
 			let status = 200;

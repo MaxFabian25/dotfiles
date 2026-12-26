@@ -188,8 +188,12 @@ const runCommand = Effect.fnUntraced(function* (
   const graceMs =
     process.platform === "win32" ? 0 : (request.graceSeconds ?? 0) * 1000;
   let ending: Promise<void> | null = null;
+  let isOver = false;
   const end = () => {
-    if (spawned.exitCode !== null || spawned.signalCode !== null) {
+    const hasEnded = spawned.exitCode !== null || spawned.signalCode !== null;
+    // A command that ended can leave a process that holds its output open. On Windows its number can be another
+    // program's by then. On POSIX the session keeps it while a process is left.
+    if (isOver || (hasEnded && process.platform === "win32")) {
       return;
     }
     ending ??= endTree(spawned, graceMs);
@@ -201,7 +205,10 @@ const runCommand = Effect.fnUntraced(function* (
         spawned.exited,
         bytesOf(spawned.stdout),
         bytesOf(spawned.stderr),
-      ]);
+      ]).then((all) => {
+        isOver = true;
+        return all;
+      });
       // After the caller's stop, as Python's run_tree waits, at most 5 seconds for the command to end, since a process
       // that left its session can hold its output open.
       const stoppedEarly = caller.stopped.then(async () => {

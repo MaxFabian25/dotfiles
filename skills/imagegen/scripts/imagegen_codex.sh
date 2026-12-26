@@ -127,6 +127,14 @@ else
 fi
 
 if [ "$(sum_of "$OUT_ABS")" != "$BEFORE" ] && [ -f "$OUT_ABS" ]; then
+  if [ -n "$ENDED" ]; then
+    # Codex can have been stopped while it wrote the file. A whole PNG has IEND in its last 12 bytes.
+    case "$OUT_ABS:$(tail -c 12 "$OUT_ABS" | LC_ALL=C tr -cd 'A-Z')" in
+      *.png:*IEND*) ;;
+      *.png:*) err "codex $ENDED and left only a part of the image in $OUT_ABS.";;
+      *) echo "codex $ENDED, so look whether the image is whole." >&2;;
+    esac
+  fi
   echo "SAVED $OUT_ABS"
   exit 0
 fi
