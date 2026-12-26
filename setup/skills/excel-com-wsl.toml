@@ -2,7 +2,7 @@ public = true
 
 [source]
 local = "skills/excel-com-wsl"
-tree = "sha256:ffcf4fad3e4d2ab7c8ec14aed995025a046cf19ec55bb456f8c900c7b2cc6d73"
+tree = "sha256:b7b59ef9dccc03b63a61c9b888ce7be4ad8a7b1fd9b381f0ea249705f0bf0c22"
 
 [place]
 agents = true
