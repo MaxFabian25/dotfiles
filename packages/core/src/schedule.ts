@@ -186,8 +186,10 @@ export function renderSchedule(
       ProgramArguments: argv,
       RunAtLoad: true,
       StartInterval: 1800,
-      // Not ProcessType Background: on a busy Mac that starves the pull until Codex and git hit their time limits.
       Nice: 10,
+      // Without a type, launchd slows the pull and all it starts as much as with Background. On a busy Mac they then
+      // got a twentieth of a core and ran into their time limits.
+      ProcessType: "Interactive",
       StandardOutPath: path.join(state, "pull.log"),
       StandardErrorPath: path.join(state, "pull-error.log"),
       EnvironmentVariables: {
