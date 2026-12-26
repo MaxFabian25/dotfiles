@@ -7,6 +7,8 @@ description: Comparative studies of AI agents, chat apps, or agent tools (browse
 
 A study runs each setup on the same job many times and compares its time, cost and passes. Readers take three things on trust: that every setup did the same work, that a failure belongs to the tool and not to the harness, and that each sentence holds for the data behind it. Step 2 checks that the study can show a difference at all, and each later step protects one of them.
 
+Run a study when the user asks for one. To choose a model, tool, language or setting for their own work, change one thing in the real work and compare the records of the days before and after, because each run of a study spends tokens on work that nobody needs. Programs cost no tokens, so time those as often as the answer needs.
+
 Load the `benchmark-checklist` skill, where it is installed, before you design the pilot or choose run settings, and answer its questions for this comparison. Elsewhere, answer these: what limits each side, does every side run the way its users run it, did any run fail, does the result repeat over at least five alternating runs a side, and did the work happen inside the timed part?
 
 ## 1. Find the original inputs
