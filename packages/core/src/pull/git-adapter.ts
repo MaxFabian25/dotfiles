@@ -78,7 +78,7 @@ export const git = Effect.fn("git")(function* (
   });
 });
 
-const missingTested = (tree: string) =>
+export const missingTested = (tree: string) =>
   stop(
     `${tree}: origin has no tested branch, which marks the release to install; pull left all checkouts untouched`,
     STEPS.markTested(),
@@ -243,9 +243,9 @@ const mainHead = Effect.fnUntraced(function* (
   return yield* git(tree, ["rev-parse", "HEAD"], options);
 });
 
-const confirmTested = Effect.fnUntraced(function* (
+/** The commit that origin's tested branch holds now, or null without the branch. Fetches nothing. */
+export const liveTested = Effect.fnUntraced(function* (
   tree: string,
-  commit: string,
   options: GitOptions,
 ) {
   const ref = "refs/heads/tested";
@@ -254,7 +254,15 @@ const confirmTested = Effect.fnUntraced(function* (
     ["ls-remote", "--refs", "origin", ref],
     options,
   );
-  if (live !== `${commit}\t${ref}`) {
+  return live.endsWith(`\t${ref}`) ? live.slice(0, -ref.length - 1) : null;
+});
+
+const confirmTested = Effect.fnUntraced(function* (
+  tree: string,
+  commit: string,
+  options: GitOptions,
+) {
+  if ((yield* liveTested(tree, options)) !== commit) {
     return yield* stop(
       `${tree}: origin/tested changed or is missing, and both releases go in together`,
       STEPS.update(),
