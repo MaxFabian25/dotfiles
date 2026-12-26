@@ -78,12 +78,23 @@ url = "https://github.com/cursor/plugins/tree/main/pstack"
 off = ["technical-writing"]
 on = [
   "architect",
+  "arena",
+  "automate-me",
   "benchmark-checklist",
   "blast-radius",
+  "bro",
   "correct",
+  "create-formal-verification-skill",
+  "create-verification-skill",
+  "figure-it-out",
   "how",
   "in-your-own-words",
+  "interrogate",
   "ketchup",
+  "maintain-formal-verification-skill",
+  "maintain-verification-skill",
+  "make-bot-ui",
+  "no-comments",
   "poteto-help",
   "poteto-mode",
   "principle-attack-the-premise",
@@ -110,8 +121,11 @@ on = [
   "recall",
   "reflect",
   "reframe",
+  "setup-pstack",
   "sharpen",
   "show-me-your-work",
+  "statechart",
+  "swarm",
   "tdd",
   "teach",
   "typescript-best-practices",
@@ -119,25 +133,11 @@ on = [
   "why",
 ]
 explicit = [
-  "arena",
-  "automate-me",
-  "bro",
-  "create-formal-verification-skill",
-  "create-verification-skill",
-  "figure-it-out",
-  "interrogate",
   "ketchup-video",
-  "maintain-formal-verification-skill",
-  "maintain-verification-skill",
-  "make-bot-ui",
-  "no-comments",
   "no-prose",
   "principle-guard-the-context-window",
   "principle-never-block-on-the-human",
   "principle-prove-it-works",
-  "setup-pstack",
-  "statechart",
-  "swarm",
 ]
 tool_notes = "exempt"
 
@@ -382,21 +382,3 @@ directory = "agents/codex"
 
 [claude]
 install = [{ via = "codex-aligned", enabled = true }]
-
-[claude.skills]
-on = [
-  "arena",
-  "automate-me",
-  "bro",
-  "create-formal-verification-skill",
-  "create-verification-skill",
-  "figure-it-out",
-  "interrogate",
-  "maintain-formal-verification-skill",
-  "maintain-verification-skill",
-  "make-bot-ui",
-  "no-comments",
-  "setup-pstack",
-  "statechart",
-  "swarm",
-]
