@@ -156,6 +156,36 @@ describe("a look for a new release", () => {
     expect(d.starts()).toBe(1);
   }, 60_000);
 
+  test("starts nothing beside a pull that began while origin answered, and one afterwards", async () => {
+    const d = device();
+    const asked = path.join(d.pair.root, "asked");
+    const go = path.join(d.pair.root, "go");
+    const looking = d.run({
+      git: fakeGit(
+        `const fs = require("node:fs");
+        fs.writeFileSync(${JSON.stringify(asked)}, "");
+        while (!fs.existsSync(${JSON.stringify(go)})) await Bun.sleep(5);
+        console.log("${d.pair.initial}\\trefs/heads/tested");`,
+      ),
+    });
+    while (!fs.existsSync(asked)) await Bun.sleep(5);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const held = yield* ProcessLock;
+        yield* held.withLock(
+          path.join(d.pair.state, "pull.lock"),
+          Effect.promise(() => {
+            fs.writeFileSync(go, "");
+            return looking;
+          }),
+        );
+      }).pipe(Effect.provide(ProcessLock.layer)),
+    );
+    expect(d.starts()).toBe(0);
+    await d.run();
+    expect(d.starts()).toBe(1);
+  }, 60_000);
+
   test("starts nothing while somebody has stopped the schedule, and catches up afterwards", async () => {
     const d = device();
     expect(

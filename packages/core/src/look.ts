@@ -107,6 +107,8 @@ export const look = Effect.fn("look")(function* (options: LookOptions) {
     if (same(newest, known)) return false;
   }
   if ((yield* ask(options.job.isOn)).exitCode !== 0) return false;
+  // A pull can have begun while origin answered.
+  if (!lockFree(path.join(state, "pull.lock"))) return false;
   // Written first: a mark that can't be kept would otherwise start a pull at every look.
   yield* Effect.try({
     try: () => {
