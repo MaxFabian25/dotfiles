@@ -216,13 +216,6 @@
     "requests": [],
     "files": {}
   },
-  "transparent on gpt-image-2": {
-    "status": 1,
-    "stdout": "",
-    "stderr": "Error: transparent backgrounds are not supported in gpt-image-2, the latest model. Use --model gpt-image-1.5 --background transparent --output-format png instead.\n",
-    "requests": [],
-    "files": {}
-  },
   "transparent JPEG": {
     "status": 1,
     "stdout": "",

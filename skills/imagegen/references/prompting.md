@@ -1,10 +1,6 @@
 # Prompting best practices
 
-These prompting principles are shared by both top-level modes of the skill:
-- codex CLI bridge (default)
-- explicit `scripts/image_gen.mjs` CLI fallback
-
-This file is about prompt structure, specificity, and iteration. Fallback-only execution controls such as `quality`, `input_fidelity`, masks, and output format live in the fallback docs.
+These prompting principles hold on every route of the skill. This file is about prompt structure, specificity, and iteration. `references/cli.md` and `references/image-api.md` have the script's options, such as `quality`, `input_fidelity`, masks, and output format.
 
 ## Contents
 - [Structure](#structure)
@@ -16,7 +12,7 @@ This file is about prompt structure, specificity, and iteration. Fallback-only e
 - [Input images and references](#input-images-and-references)
 - [Iterate deliberately](#iterate-deliberately)
 - [Transparent images](#transparent-images)
-- [Fallback-only execution controls](#fallback-only-execution-controls)
+- [Script options](#script-options)
 - [Use-case tips](#use-case-tips)
 - [Where to find copy/paste recipes](#where-to-find-copypaste-recipes)
 
@@ -58,7 +54,7 @@ Do not add:
 - Put literal text in quotes or ALL CAPS and specify typography (font style, size, color, placement).
 - Spell uncommon words letter-by-letter if accuracy matters.
 - For in-image copy, require verbatim rendering and no extra characters.
-- In CLI fallback mode, use `medium` or `high` quality for small text, dense infographics, data-heavy slides, multi-font layouts, legends, axes, and footnotes.
+- With `scripts/image_gen.mjs`, use `medium` or `high` quality for small text, dense infographics, data-heavy slides, multi-font layouts, legends, axes, and footnotes.
 
 ## Input images and references
 - Do not assume that every provided image is an edit target.
@@ -73,13 +69,11 @@ Do not add:
 - Prefer one targeted follow-up at a time over rewriting the whole prompt.
 
 ## Transparent images
-- Follow [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` for the background prompt, the removal command and the choice of route.
+- Follow [Transparent images](../SKILL.md#transparent-images) in `SKILL.md`.
 
-## Fallback-only execution controls
-- `quality`, `input_fidelity`, explicit masks, and output format are fallback-only execution controls.
-- Do not assume they are codex CLI bridge arguments.
-- If the user explicitly chooses CLI fallback, see `references/cli.md` and `references/image-api.md` for those controls.
-- In CLI fallback mode, `gpt-image-2` is the default. It supports `quality=low|medium|high|auto`; use `low` for fast drafts and thumbnails, and move to `medium`, `high`, or `auto` for final assets.
+## Script options
+- The codex CLI bridge doesn't take these. The account pool behind `agent imagegen` ignores some of them, as [Quick start](../SKILL.md#quick-start) in `SKILL.md` says.
+- `gpt-image-2` is the default. It supports `quality=low|medium|high|auto`; use `low` for fast drafts and thumbnails, and move to `medium`, `high`, or `auto` for final assets.
 - `gpt-image-2` always uses high fidelity for image inputs, so do not set `input_fidelity` with that model.
 - If the user asks for 4K-style output with `gpt-image-2`, use `3840x2160` for landscape or `2160x3840` for portrait.
 
@@ -102,7 +96,7 @@ Edit:
 - identity-preserve: Lock identity (face, body, pose, hair, expression); change only the specified elements; match lighting and shadows.
 - precise-object-edit: Specify exactly what to remove/replace; preserve surrounding texture and lighting; keep everything else unchanged.
 - lighting-weather: Change only environmental conditions (light, shadows, atmosphere, precipitation); keep geometry, framing, and subject identity.
-- background-extraction: Request a clean cutout with a crisp silhouette; preserve label text exactly; no halos or restyling. [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` gives the background prompt.
+- background-extraction: Request a clean cutout with a crisp silhouette; preserve label text exactly; no halos or restyling. [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` gives the command.
 - style-transfer: Specify style cues to preserve (palette, texture, brushwork) and what must change; add `no extra elements` to prevent drift.
 - compositing: Reference inputs by index; specify what moves where; match lighting, perspective, and scale; keep the base framing unchanged.
 - sketch-to-render: Preserve layout, proportions, and perspective; choose materials and lighting that support the supplied sketch without adding new elements.

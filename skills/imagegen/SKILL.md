@@ -7,44 +7,63 @@ description: Generate or edit raster images when the task benefits from AI-creat
 
 Generate or edit images for the current project (website assets, game assets, UI mockups, product mockups, wireframes, logo exploration, photorealistic images, infographics).
 
-Claude Code has no built-in image tool. This skill generates images two ways:
+Claude Code has no built-in image tool. This skill makes images in three ways. Take the first one that the machine has:
 
-- **Default — codex CLI bridge (ChatGPT subscription):** shells out to the user's installed `codex` CLI, which runs Codex's built-in image generation on the user's ChatGPT subscription. No `OPENAI_API_KEY`, no per-image API billing. Wrapper: `scripts/imagegen_codex.sh`.
-- **Fallback — OpenAI Image API CLI:** the bundled `scripts/image_gen.mjs` (gpt-image-2), run with Bun. It has the API/model controls that the bridge lacks (masks, `generate-batch`, `input_fidelity`, `gpt-image-1.5` true transparency). Requires `OPENAI_API_KEY` and is **billed per image, separately from the ChatGPT subscription**.
+1. **`agent imagegen`, the default.** It runs the bundled `scripts/image_gen.mjs` through the Codex account pool that the machine's other Codex runs use. An image counts against the pool's allowance and costs nothing extra. A machine has this route when `agent imagegen --help` prints the script's help.
+2. **The codex CLI bridge**, `scripts/imagegen_codex.sh`, on a machine without `agent imagegen`. It runs Codex's own image tool on the ChatGPT plan that `codex` is signed in to, which has to be a paid one.
+3. **The OpenAI Image API**, `scripts/image_gen.mjs` with an `OPENAI_API_KEY`. It bills each image, so use it only when the user asks for it.
 
 ## Rules
 
-- Use the **codex bridge** by default for normal generation and editing.
-- Do not silently switch to the API-key fallback. Switch only when the codex CLI is missing, the user asks for explicit CLI/API/model controls, or a confirmed `gpt-image-1.5` true-transparency request requires it — and tell the user it costs per image via `OPENAI_API_KEY`.
-- Use the API `gpt-image-1.5 --background transparent` path only after the user confirms it. Explain that this path is needed because `gpt-image-2` does not support `background=transparent`, and that the default route is the one under [Transparent images](#transparent-images).
+- The owner of this setup chose the pool on 23 December 2026, over a paid plan for the bridge and over an API key that bills each image. So use it without asking. When it refuses, tell the user what it said and stop there. The other two routes don't take its place.
+- Tell the user about the cost per image before the first call with an `OPENAI_API_KEY` of their own.
 - Never modify `scripts/image_gen.mjs`, which is built from `packages/skills/src/imagegen/scripts/image_gen.ts` in the dotfiles repository. If something is missing, change that source and rebuild with `bun scripts/build-skills.ts imagegen` in that repository.
 
-## Quick start (codex bridge)
+## Quick start
+
+```bash
+# Generate
+agent imagegen generate --out output/imagegen/hero.png \
+  --prompt "Minimal hero photo of a ceramic coffee mug, soft studio light, generous negative space, no text, no watermark. Wide landscape image, 3:2 aspect ratio."
+
+# Edit an existing file. Say what stays. --mask FILE limits the change to the mask's transparent area.
+agent imagegen edit --image assets/product.png --out output/imagegen/product-sunset.png \
+  --prompt "Replace only the background with a warm sunset gradient. Keep the product and its edges unchanged."
+
+# Use a reference image for style only. Repeat --image for more.
+agent imagegen edit --image refs/moodboard.png --out output/imagegen/cover.png \
+  --prompt "New album cover with a lone lighthouse. Take only the color and texture from Image 1."
+
+# Print the request without sending it
+agent imagegen generate --dry-run --out output/imagegen/test.png --prompt "test"
+```
+
+An image takes about 15 to 45 seconds. Then **view it with the Read tool** to validate it. The script prints `OPENAI_API_KEY is set.`, which means the pool's key here.
+
+The pool doesn't follow every option (tried on 26 December 2026):
+
+- **Shape:** it ignores `--size`. Put the shape into the prompt, such as "Tall portrait image, 2:3 aspect ratio." The longest edge was 1672 pixels at most.
+- **Variants:** it sends one image per request, whatever `--n` says. Repeat the call, or give `generate-batch` one line per variant.
+- **Format:** it always sends a PNG. Give `--out` a `.png` name and convert the file afterwards.
+- **Model:** `gpt-image-1.5`, `gpt-image-2` and `gpt-image-2.6-sunburst` all got the same model, so leave out `--model`.
+- **Quality:** some requests for `low` came back as `medium`.
+
+[The CLI reference](references/cli.md) has the other options. Its commands work here with `agent imagegen` in place of `bun --no-env-file --config=/dev/null "$IMAGE_GEN"`.
+
+## The codex bridge
 
 ```bash
 BRIDGE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/imagegen_codex.sh"
 
-# Generate
-"$BRIDGE" --out output/imagegen/hero.png \
-  --prompt "minimal hero photo of a ceramic coffee mug, soft studio light, generous negative space, no text, no watermark"
-
-# Edit an existing file (preserve everything not mentioned)
-"$BRIDGE" --out output/imagegen/product-sunset.png \
-  --edit assets/product.png \
-  --prompt "replace only the background with a warm sunset gradient; keep the product and its edges unchanged"
-
-# Use reference images for style only
-"$BRIDGE" --out output/imagegen/cover.png \
-  --reference refs/moodboard.png \
-  --prompt "album cover in the reference's color and texture, new subject: a lone lighthouse"
-
-# Preview the exact codex invocation without running it
-"$BRIDGE" --dry-run --out /tmp/x.png --prompt "test"
+"$BRIDGE" --out output/imagegen/hero.png --prompt "..."
+"$BRIDGE" --out output/imagegen/product-sunset.png --edit assets/product.png --prompt "..."
+"$BRIDGE" --out output/imagegen/cover.png --reference refs/moodboard.png --prompt "..."
+"$BRIDGE" --dry-run --out output/imagegen/test.png --prompt "test"
 ```
 
-The bridge writes the image to `--out`, then **view it with the Read tool** to validate it. It runs `codex exec` headless with `--sandbox workspace-write`. Generation can take a couple of minutes.
+It runs `codex exec` headless with `--sandbox workspace-write` and writes the image to `--out`. An image can take a couple of minutes.
 
-When a run fails, read Codex's own messages above the last error line:
+When a bridge run fails, read Codex's own messages above the last error line:
 
 - **"The '…' model is not supported when using Codex with a ChatGPT account":** the account doesn't offer the model that `~/.codex/config.toml` names. While the sign-in works, `codex debug models | jq -r '.models[] | select(.visibility == "list").slug'` names the ones that it offers. Pass one of them with `--model`.
 - **The `image_gen` tool isn't available:** Codex doesn't offer it to an account on ChatGPT's free plan, whichever model you pass. Tell the user that the bridge needs a paid plan.
@@ -56,22 +75,22 @@ Beyond the cases in the description, do not use this skill for a small local edi
 
 ## Decide intent and strategy
 
-1. **Intent — generate vs edit.** If the user wants to modify an existing image while preserving parts of it, it's an **edit** (`--edit`). If images are only style/composition/mood references, or there are no images, it's a **generate** (optionally `--reference`).
-2. **Strategy — one asset vs many.** One asset → one bridge call. Many distinct assets → one bridge call each (or one `generate-batch` job in the fallback). Variants of one prompt → the API fallback's `--n` (1–10), or repeated bridge calls.
+1. **Intent — generate vs edit.** If the user wants to modify an existing image while preserving parts of it, it's an **edit**. If images are only style/composition/mood references, or there are no images, it's a new image. `agent imagegen` takes references through `edit --image`, with a prompt that says what to take from each. The bridge takes them through `--reference`.
+2. **Strategy — one asset vs many.** One asset → one call. Many distinct assets, or variants of one prompt → one `generate-batch` job, or one bridge call each.
 
 Assume a new image unless the user clearly asks to change an existing one.
 
 ## Workflow
 
-1. Pick the path: codex bridge by default; API fallback only when justified (above).
+1. Pick the route: the first of the three that the machine has.
 2. Decide intent (generate/edit) and strategy (single/many/variants).
 3. Decide whether output is preview-only or project-bound.
 4. Collect inputs: prompt(s), exact verbatim text, constraints/avoid list, and any input images with their role (reference vs edit target).
 5. Shape the prompt per [Prompt augmentation](#prompt-augmentation).
-6. Run the bridge (or fallback) and save per the policy below.
+6. Make the image and save it per the policy below.
 7. View each output with the Read tool and validate: subject, style, composition, text accuracy, invariants/avoid items.
 8. Iterate with one targeted change, then re-check.
-9. Report the final saved path(s), the final prompt(s), and which path (bridge or API fallback) was used.
+9. Report the final saved path(s), the final prompt(s), and which route was used.
 
 ## Save-path policy
 
@@ -82,11 +101,27 @@ Assume a new image unless the user clearly asks to change an existing one.
 
 ## Transparent images
 
-Default path (no API key): generate a removable chroma-key source via the bridge, then convert the key color to alpha locally.
+Ask for a transparent background, and the image gets real alpha, also around hair-fine edges and inside a handle:
 
 ```bash
-BRIDGE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/imagegen/scripts/imagegen_codex.sh"
-"$BRIDGE" --out tmp/imagegen/source.png --prompt "
+agent imagegen generate --background transparent --out output/imagegen/mug.png \
+  --prompt "A blue ceramic mug with a handle, product cutout, isolated, no shadow"
+
+# Cut a subject out of an existing picture
+agent imagegen edit --background transparent --image photo.png --out output/imagegen/apple.png \
+  --prompt "Isolate the apple with its stem and leaf. Keep it unchanged. No shadow."
+```
+
+Check that the corners are clear and the subject is solid. Allow for rounding: a clear corner can have an alpha of 1, and a solid subject comes out at about 250 to 254 of 255.
+
+With an `OPENAI_API_KEY`, the option is the same, but nobody has tried it there. OpenAI calls it a preview for `gpt-image-2`, so if the API refuses it, use `--model gpt-image-1.5`.
+
+### Remove a flat background color
+
+With the codex bridge, or when the edges of a transparent image fail the check, generate the subject on a flat key color and turn that color into alpha:
+
+```bash
+agent imagegen generate --out tmp/imagegen/source.png --prompt "
 Create the requested subject on a perfectly flat solid #00ff00 chroma-key background for background removal.
 The background must be one uniform color with no shadows, gradients, texture, reflections, floor plane, or lighting variation.
 Keep the subject fully separated with crisp edges and generous padding. Do not use #00ff00 in the subject.
@@ -100,8 +135,6 @@ bun --no-env-file --config=/dev/null "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills
 - Choose a key color unlikely to appear in the subject: default `#00ff00`; use `#ff00ff` for green subjects; avoid `#0000ff` for blue subjects.
 - Validate the result has an alpha channel, transparent corners, plausible coverage, and no key-color fringe. If a thin fringe remains, retry with `--edge-contract 1 --force`; use `--edge-feather 0.25` only for visibly stair-stepped edges on non-shiny subjects.
 - Use soft matte and despill for antialiased edges; hard tolerance-only removal is mainly for flat pixel-art or exact-color fixtures.
-- Offer the API fallback's true transparency (`gpt-image-1.5 --background transparent --output-format png`), under the asking rule in [Rules](#rules), for complex subjects (hair, fur, feathers, smoke, glass, liquids, translucent/reflective materials, soft shadows), when local removal fails validation, or when the user asks for true/native transparency.
-- `remove_chroma_key.mjs` and the API fallback need only Bun: each bundle carries its own image code and HTTP client, so there is nothing to install.
 
 ## Prompt augmentation
 
@@ -136,7 +169,7 @@ Generate: `photorealistic-natural`, `product-mockup`, `ui-mockup`, `infographic-
 
 Edit: `text-localization`, `identity-preserve`, `precise-object-edit`, `lighting-weather`, `background-extraction`, `style-transfer`, `compositing`, `sketch-to-render`.
 
-## API fallback (OpenAI Image API)
+## OpenAI Image API
 
 [Rules](#rules) says when to use it.
 
@@ -156,8 +189,8 @@ bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate-batch --input jobs.js
 
 ## Reference map
 
-- `references/prompting.md` — shared prompting principles for both paths.
+- `references/prompting.md` — prompting principles for every route.
 - `references/sample-prompts.md` — copy/paste prompt recipes by asset type (website, game, wireframe, logo, etc.).
-- `references/cli.md` — the API fallback CLI (`scripts/image_gen.mjs`) usage and examples.
-- `references/image-api.md` — API/CLI parameter reference for the fallback.
+- `references/cli.md` — usage and examples of `scripts/image_gen.mjs`, which `agent imagegen` runs too.
+- `references/image-api.md` — the Image API's parameters and models.
 - `scripts/remove_chroma_key.mjs` — local chroma-key → alpha helper for transparent images.

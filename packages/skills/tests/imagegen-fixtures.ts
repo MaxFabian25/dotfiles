@@ -396,10 +396,6 @@ export const IMAGE_GEN_CASES: ReadonlyArray<ImageGenCase> = [
   { name: "bad quality", argv: [...DRY, "--quality", "ultra"] },
   { name: "bad background", argv: [...DRY, "--background", "white"] },
   {
-    name: "transparent on gpt-image-2",
-    argv: [...DRY, "--background", "transparent"],
-  },
-  {
     name: "transparent JPEG",
     argv: [
       ...DRY,

@@ -1,14 +1,11 @@
 # CLI reference (`scripts/image_gen.mjs`)
 
-This file is for the fallback CLI mode only. [Rules](../SKILL.md#rules) in `SKILL.md` says when to use it.
-
-`generate-batch` is a CLI subcommand in this fallback path. It is not a top-level mode of the skill.
-The word `batch` in a user request is not CLI opt-in by itself.
+`agent imagegen` runs this script through the account pool. There, write `agent imagegen` in place of `bun --no-env-file --config=/dev/null "$IMAGE_GEN"`, and see [Quick start](../SKILL.md#quick-start) in `SKILL.md` for the options that the pool ignores. Without the pool, the script needs an `OPENAI_API_KEY`, and [Rules](../SKILL.md#rules) says when to use one.
 
 ## What this CLI does
 - `generate`: generate a new image from a prompt
 - `edit`: edit one or more existing images
-- `generate-batch`: run many generation jobs from a JSONL file after the user explicitly chooses CLI/API/model controls
+- `generate-batch`: run many generation jobs from a JSONL file
 
 Real API calls require **network access** + `OPENAI_API_KEY`. `--dry-run` does not.
 
@@ -54,10 +51,9 @@ bun --no-env-file --config=/dev/null "$IMAGE_GEN" edit \
 ```
 
 ## Guardrails
-- Use the bundled CLI directly (`bun --no-env-file --config=/dev/null "$IMAGE_GEN" ...`). On Windows, write `--config=NUL`; [SKILL.md](../SKILL.md#api-fallback-openai-image-api) explains both Bun flags.
+- Use the bundled CLI directly (`bun --no-env-file --config=/dev/null "$IMAGE_GEN" ...`). On Windows, write `--config=NUL`; [SKILL.md](../SKILL.md#openai-image-api) explains both Bun flags.
 - Do **not** create one-off runners (for example `gen_images.py`) unless the user explicitly asks for a custom wrapper.
 - **Never modify** `scripts/image_gen.mjs`. If something is missing, follow [Rules](../SKILL.md#rules) in `SKILL.md`.
-- Do not silently downgrade from CLI `gpt-image-2` or the codex CLI bridge to CLI `gpt-image-1.5`; [Rules](../SKILL.md#rules) says when to ask first.
 
 ## Defaults
 - Model: `gpt-image-2`
@@ -70,14 +66,13 @@ bun --no-env-file --config=/dev/null "$IMAGE_GEN" edit \
 
 ## gpt-image-2 size and model guidance
 
-`gpt-image-2` is the default model for new CLI fallback work.
+`gpt-image-2` is the default model.
 
 - Use `--quality low` for fast drafts, thumbnails, and quick iterations.
 - Use `--quality medium`, `--quality high`, or `--quality auto` for final assets, dense text, diagrams, identity-sensitive edits, and high-resolution outputs.
 - Square images are typically fastest. Use `--size 1024x1024` for quick square drafts.
 - If the user asks for 4K-style output, use `--size 3840x2160` for landscape or `--size 2160x3840` for portrait.
 - Do not pass `--input-fidelity` with `gpt-image-2`; this model always uses high fidelity for image inputs.
-- Do not use `--background transparent` with `gpt-image-2`; [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` gives the route to use instead.
 
 Popular `gpt-image-2` sizes:
 - `1024x1024`
@@ -126,21 +121,18 @@ bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
   --out output/imagegen/architecture-4k.png
 ```
 
-True transparent fallback request:
-
-[Rules](../SKILL.md#rules) in `SKILL.md` says when to ask for confirmation before using this command.
+Transparent background, as [Transparent images](../SKILL.md#transparent-images) in `SKILL.md` explains:
 
 ```bash
 bun --no-env-file --config=/dev/null "$IMAGE_GEN" generate \
-  --model gpt-image-1.5 \
   --prompt "A clean product cutout on a transparent background" \
   --background transparent \
   --output-format png \
   --out output/imagegen/product-cutout.png
 ```
 
-## Quality, input fidelity, and masks (CLI fallback only)
-These are explicit CLI controls. They are not codex CLI bridge arguments.
+## Quality, input fidelity, and masks
+The codex CLI bridge doesn't take these options.
 
 - `--quality` works for `generate`, `edit`, and `generate-batch`: `low|medium|high|auto`
 - `--input-fidelity` is **edit-only** and validated as `low|high`; it is not supported for `gpt-image-2`
@@ -227,11 +219,11 @@ Notes:
 
 ## CLI notes
 - Supported sizes depend on the model. `gpt-image-2` supports flexible constrained sizes; older GPT Image models support `1024x1024`, `1536x1024`, `1024x1536`, or `auto`.
-- True transparent CLI outputs require `output_format` to be `png` or `webp` and are not supported by `gpt-image-2`.
+- Transparent outputs require `output_format` to be `png` or `webp`.
 - `--output-compression`, `--force`, and `--no-augment` are supported by every subcommand. `--prompt-file` works for `generate` and `edit`; `generate-batch` ignores it and reads each prompt from its `--input` file. `--moderation` works for `generate` and `generate-batch`, and fails with `edit`. `--max-attempts` and `--fail-fast` are `generate-batch` only.
 - This CLI is intended for GPT Image models. Do not assume older non-GPT image-model behavior applies here.
 
 ## See also
-- API parameter quick reference for fallback CLI mode: `references/image-api.md`
-- Prompt examples shared across both top-level modes: `references/sample-prompts.md`
-- Transparent image workflow of the codex CLI bridge: [Transparent images](../SKILL.md#transparent-images) in `SKILL.md`
+- API parameter quick reference: `references/image-api.md`
+- Prompt examples for every route: `references/sample-prompts.md`
+- Transparent images: [Transparent images](../SKILL.md#transparent-images) in `SKILL.md`
