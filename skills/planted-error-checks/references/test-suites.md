@@ -38,6 +38,9 @@ faults go, and each test is a check.
   cannot read as success; and, for each guard, swapped same-type arguments, changed constants just
   either side of each boundary, removed list members, reordered statements, and a synthetic
   sensitive value leaked to output.
+- When a stand-in for a command passes calls on to the real program, give it that program's absolute path,
+  let it refuse to start itself, and put a time limit on the run. A stand-in that finds itself on `PATH`
+  starts copies until the memory is full.
 - Map claimed behaviors to faults. Vary spelling and normalization, break set construction, test
   both directions separately, and remove cleanup. Name claims left untested.
 - For the faults you choose yourself, run this skill's `scripts/plant.mjs`, by its absolute path. With
