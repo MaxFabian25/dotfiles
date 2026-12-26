@@ -2,7 +2,7 @@ public = true
 
 [source]
 local = "skills/agent-tool-study"
-tree = "sha256:66b0a0e4a1dbcde63540046ba5fa54013bfa2788c5606205226dd92eade4d93c"
+tree = "sha256:071a19ab2eaa8fc1a9005a3bf6096982b14607eef66d5fb41d44707af05b008e"
 
 [place]
 agents = true
