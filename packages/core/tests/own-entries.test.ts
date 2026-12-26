@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { encodeCanonicalJson } from "@dotfiles/platform";
 import { Effect, Result } from "effect";
 import {
   DeviceRoots,
@@ -13,6 +14,7 @@ import {
   loadSetup,
   refreshLocks,
   renderRoot,
+  snapshotContentHashes,
 } from "../src/index.ts";
 import type { Setup } from "../src/index.ts";
 import { STEPS } from "../src/stop-steps.ts";
@@ -340,6 +342,80 @@ test("a source of somebody else that no longer gives the files in its lock stops
 
   write(entry, `${read(entry)}\n[skills]\nexplicit = ["their"]\n`);
   expect(staleNames(await load(root))).toEqual(["theirs"]);
+});
+
+test("snapshots of somebody else's files are locked, unless the installed release of the same name holds other files", async () => {
+  const privateRoot = tempDir("dotfiles-private-");
+  const source = tempDir("dotfiles-snapshot-");
+  write(path.join(source, "skills/use/SKILL.md"), skillText("use"));
+  const fileHashes = snapshotContentHashes(path.join(source, "skills"));
+  const receipt = { files: fileHashes, source: { commit: null } };
+  const snapshot = new Bun.CryptoHasher("sha256")
+    .update(Effect.runSync(encodeCanonicalJson(receipt)))
+    .digest("hex");
+  fs.cpSync(source, path.join(privateRoot, "setup/snapshots", snapshot), {
+    recursive: true,
+  });
+  const files: Record<string, string> = {
+    "skills/theirs.toml": `[source]
+snapshot = { claude = "${BETA}" }
+
+[place]
+claude = true
+`,
+    [`snapshots/${BETA.slice(7)}/SKILL.md`]: skillText("beta"),
+    "packages/tool.toml": `[source]
+build = "snapshot"
+snapshot = "sha256:${snapshot}"
+packaging = 1
+display_name = "Tool"
+
+[source.origins]
+use = { repository = "local", path = "skills/use" }
+
+[source.metadata]
+description = "A tool"
+sourceKind = "local"
+
+[codex]
+install = [{ via = "personal", enabled = true }]
+`,
+    [`snapshots/${snapshot}/source.json`]: JSON.stringify({
+      commit: null,
+      snapshotSha256: snapshot,
+      fileHashes,
+    }),
+  };
+  for (const [name, text] of Object.entries(files)) {
+    write(path.join(privateRoot, "setup", name), text);
+  }
+  const setup = await load(await ownRepository(), privateRoot);
+  const engine = tempDir("dotfiles-own-engine-");
+  const lock = (installedEngine: string | null = null) =>
+    refreshLocks({
+      setup,
+      builder: new PackageBuilder(
+        setup,
+        DeviceRoots.current({ engine }),
+        engine,
+      ),
+      names: ["theirs", "tool"],
+      installedEngine,
+    }).lock;
+  const locks = lock();
+  expect(locks["theirs"]?.placements).toEqual({ claude: BETA });
+
+  const installed = tempDir("dotfiles-own-installed-");
+  fs.cpSync(engine, installed, { recursive: true });
+  expect(lock(installed)).toEqual(locks);
+  for (const file of fs.globSync("**/skills/use/SKILL.md", {
+    cwd: installed,
+  })) {
+    write(path.join(installed, file), skillText("other"));
+  }
+  expect(() => lock(installed)).toThrow(
+    /^tool: this build differs from the installed release/u,
+  );
 });
 
 const ALPHA =
