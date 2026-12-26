@@ -16,9 +16,9 @@ test("a delivery without a files folder isn't called checked, and the next one s
           process.execPath,
           "--no-env-file",
           SCRIPT,
-          ...letters.map((letter) => path.join(root, "task", letter)),
+          ...letters.map((letter) => `task/${letter}`),
         ],
-        { stdout: "pipe", stderr: "pipe" },
+        { cwd: root, stdout: "pipe", stderr: "pipe" },
       );
       return [done.exitCode, done.stdout.toString()] as const;
     };
