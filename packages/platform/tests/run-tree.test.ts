@@ -83,6 +83,33 @@ describe("runTree", () => {
   }, 60_000);
 
   test.skipIf(process.platform === "win32")(
+    "the time limit also stops what a command left behind that holds its output",
+    () =>
+      Effect.runPromise(
+        withTempDirEffect("dotfiles-run-tree-", (dir) =>
+          Effect.gen(function* () {
+            const marker = path.join(dir, "left");
+            const outcome = yield* Effect.result(
+              runTree({
+                cmd: ["sh", "-c", 'sleep 60 & echo $! > "$0"', marker],
+                timeoutSeconds: 3,
+              }),
+            );
+            expect(
+              Result.isFailure(outcome) ? outcome.failure._tag : "it ended",
+            ).toBe("TreeTimeoutError");
+            const left = Number(fs.readFileSync(marker, "utf8"));
+            for (let i = 0; i < 100 && processRunning(left, null); i += 1) {
+              yield* Effect.sleep("50 millis");
+            }
+            expect(processRunning(left, null)).toBe(false);
+          }),
+        ),
+      ),
+    30_000,
+  );
+
+  test.skipIf(process.platform === "win32")(
     "a caller that is hung up on or killed stops the command with what it started, runs its finalizers and exits 128 plus the signal, unless it ignores the signal",
     async () => {
       const entry = path.resolve(import.meta.dir, "../src/run-tree.ts");

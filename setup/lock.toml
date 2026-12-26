@@ -5,8 +5,8 @@ intent = "sha256:43fea32d8499a1d18e137c28ecef09837d1257402e76d5ae06233086df9e10a
 placements = { agents = "sha256:66b0a0e4a1dbcde63540046ba5fa54013bfa2788c5606205226dd92eade4d93c", claude = "sha256:66b0a0e4a1dbcde63540046ba5fa54013bfa2788c5606205226dd92eade4d93c" }
 
 [browser-and-computer-use]
-intent = "sha256:36e1a8a96925376eb3c5e1c17324dd3f27bc4e73ffe3af091fe87b52d01579b9"
-placements = { agents = "sha256:462acd13e59b7fdcdab4b556c19d3744d6623c70b2ca8dd2dc62050b71dbf793", claude = "sha256:462acd13e59b7fdcdab4b556c19d3744d6623c70b2ca8dd2dc62050b71dbf793" }
+intent = "sha256:103946c283b6155116cd688c1b3d1dd234470b9f1b065129586c0acaf142eb74"
+placements = { agents = "sha256:b2e68a9eaf0f36a5c055e4f5ecbc5ffb49798f8fab40fcede5fd659e3a02975e", claude = "sha256:b2e68a9eaf0f36a5c055e4f5ecbc5ffb49798f8fab40fcede5fd659e3a02975e" }
 
 [cli-creator]
 intent = "sha256:82bfb3e4181ad9d7e6136c396f8348a0aa16607ea25146fea48ff95793df3b3f"
@@ -18,12 +18,12 @@ codex = { version = "1.2.0+upstream.e5136d82418d.codex3.explicit.bc697828bceacdb
 claude = { version = "1.2.0+codex-aligned.aa8185477e01", tree = "sha256:a5c251e61590c9d96b0fb573e1f91a5a27a988f084b6c8abc560b603ce69546a" }
 
 [excel-com-wsl]
-intent = "sha256:5e2f5b8b278e2512f7c9e377a36ae09270098355741892cbeb03ac8197ac0a9e"
-placements = { agents = "sha256:d4f19d9260628d9c87e86666f8aa945fe27f40300c416d3f189710c3669f1828", claude = "sha256:d4f19d9260628d9c87e86666f8aa945fe27f40300c416d3f189710c3669f1828" }
+intent = "sha256:4a271616c0f60c74a311408e1e2fe3a7c8ceb10364902a976da1bbfdc13b6a49"
+placements = { agents = "sha256:9e1cfa4c2f5f6ab00b7e3909292b8bee701a6c6d43fcde1ec90f4b9e4549a6cc", claude = "sha256:9e1cfa4c2f5f6ab00b7e3909292b8bee701a6c6d43fcde1ec90f4b9e4549a6cc" }
 
 [imagegen]
-intent = "sha256:f456efede2db8c1182a8b22919338deeddf93004cbe8cad6e028e8f1331340d3"
-placements = { claude = "sha256:99da9cc4ae571be8590660d55ab9f4de07189ef036969e4586fb9af4f110095a" }
+intent = "sha256:355e3ad1dd12a64a5244dd01cd6449ebab7489596f1c4b30402afaf71871337b"
+placements = { claude = "sha256:978cefe0dbe9fa669752da6b4ce678d77f785fb91f99e06f5966c3ca339531f1" }
 
 [impeccable]
 intent = "sha256:a6aa516472ca5b65d46089dc4e6073ac1dbc24e0a076727e5958d5a62c5bf07d"

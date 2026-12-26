@@ -318,9 +318,10 @@ const runCommand = (
     });
     const child = yield* startCommand(argv, environment, { capture, group });
     // This does nothing when the command ended just now.
-    stop = () => {
-      Result.try(() => process.kill(group ? -child.pid : child.pid, "SIGTERM"));
+    const send = (signal: NodeJS.Signals) => {
+      Result.try(() => process.kill(group ? -child.pid : child.pid, signal));
     };
+    stop = () => send("SIGTERM");
     if (seen.signal !== undefined) {
       stop();
     }
@@ -330,15 +331,24 @@ const runCommand = (
       capture ? new Response(child.stderr).text() : "",
     ]);
     const ended = Effect.promise(() => over);
-    const stopLate = Effect.sync(() => {
+    const stopLate = Effect.gen(function* () {
       seen.late = true;
       stop();
+      // A program can ignore the first signal, and then nothing else ends the wait.
+      return yield* Effect.timeoutOrElse(ended, {
+        duration: Duration.seconds(5),
+        orElse: () =>
+          Effect.andThen(
+            Effect.sync(() => send("SIGKILL")),
+            ended,
+          ),
+      });
     });
     const [status, stdout, stderr] = yield* limit === undefined
       ? ended
       : Effect.timeoutOrElse(ended, {
           duration: limit,
-          orElse: () => Effect.andThen(stopLate, ended),
+          orElse: () => stopLate,
         });
     stop = () => {};
     return {
