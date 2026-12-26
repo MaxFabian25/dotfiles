@@ -138,7 +138,8 @@ describe("the Linux and macOS schedules", () => {
         "home = pathlib.Path('/Users/fixture')",
         "state = home / '.local/state/dotfiles'",
         `data = {'Label': 'dev.dotfiles.pull', 'ProgramArguments': ${JSON.stringify(argv)}, 'RunAtLoad': True,`,
-        "        'StartInterval': 1800, 'Nice': 10, 'StandardOutPath': str(state / 'pull.log'),",
+        "        'StartInterval': 1800, 'Nice': 10, 'ProcessType': 'Interactive',",
+        "        'StandardOutPath': str(state / 'pull.log'),",
         "        'StandardErrorPath': str(state / 'pull-error.log'), 'EnvironmentVariables': {'PATH': ':'.join([",
         "        str(home / '.local/bin'), str(home / '.local/share/mise/shims'), '/opt/homebrew/bin',",
         "        '/usr/local/bin', '/usr/bin', '/bin'])}}",
@@ -306,6 +307,25 @@ describe("schedule --install", () => {
         timeoutSeconds,
       ]);
     }
+  }, 60_000);
+
+  test("on macOS the old job has ended before the new one is loaded", async () => {
+    const { registered, p } = await install(0, false, "darwin");
+    expect(registered).toEqual([
+      {
+        cmd: ["launchctl", "bootout", "--wait", "gui/1000/dev.dotfiles.pull"],
+        check: false,
+      },
+      {
+        cmd: [
+          "launchctl",
+          "bootstrap",
+          "gui/1000",
+          path.join(p.home, "Library/LaunchAgents", "dev.dotfiles.pull.plist"),
+        ],
+        check: true,
+      },
+    ]);
   }, 60_000);
 
   test("a dirty checkout stops the install before the sync", async () => {

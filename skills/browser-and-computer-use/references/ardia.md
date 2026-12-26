@@ -1,6 +1,6 @@
 # Ardia
 
-Ardia is a Chromium browser that the user is putting in Chrome's place. On the Mac and the Omarchy laptop it is the user's own browser, which this page is about up to its last section. Its `ardia` command works in background tabs of the open browser, with the accounts that are signed in there. Ardia lets it in without a prompt.
+Ardia is a Chromium browser that the user is putting in Chrome's place. On the Mac and the Omarchy laptop it is the user's own browser, which this page is about up to its last two sections. Its `ardia` command works in background tabs of the open browser, with the accounts that are signed in there. Ardia lets it in without a prompt.
 
 Its makers' own skill, `ardia`, is installed on both and teaches the commands. This page adds the user's rules. Where the two differ, follow this page.
 
@@ -33,6 +33,13 @@ From another machine, run it on the Mac over SSH with `PATH=$HOME/.local/bin:$PA
 - **The site takes you for the user.** Ardia hides that a program is at work. Keep to the pace of a person on a signed-in account. At a bot check or an unexpected sign-out there, stop and tell the user, because the account is at stake. When a page that needs no sign-in shows a bot check, go on as [bot-walls.md](bot-walls.md) says.
 - **The same approvals hold as in Chrome.** Reading what the request needs is covered. Sending, posting and changing need the user's request.
 - **No setting to switch off.** The remote debugging steps in [attach.md](attach.md) are for Chrome. Leave "Let programs control Ardia" on, which the laptop's messages call "Let the ardia command control Ardia".
+
+## The agents' Ardia on the Mac
+
+"Ardia for agents" is a second Ardia on the Mac, with a profile that all agents share and an orange robot as its icon. Use it for an account that agents have there, such as X, or for a sign-in that a later task needs. `account-sign-in` says how under "The Mac's shared browser". The `ardia` command doesn't reach it.
+
+- **Sign-ins that Google Chrome saved don't come along.** On the Mac, Ardia 0.2.53 couldn't read the cookies of a Chrome 159 profile on 26 December 2026, and removed them. Open a Chrome profile in Ardia only as a copy.
+- **A window for each agent.** A click took 5 seconds in a tab hidden behind another in its window, and in Chrome 4 of 4 such clicks got lost.
 
 ## Ardia on Omarchy and WSL
 

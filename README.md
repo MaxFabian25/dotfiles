@@ -435,6 +435,8 @@ bun packages/cli/src/index.ts schedule --root . --private ../dotfiles-private
 Add `--install` to enable it after the pair and the device check pass.
 macOS uses a LaunchAgent, Windows a per-user Scheduled Task, and Linux
 a systemd user timer. Linux, WSL included, requires an available systemd user session.
+A pull never changes the installed schedule, so run the command with `--install` again after a release
+that changes it.
 
 Daily source review and local delivery are separate jobs. Creating these files does not install either
 schedule or authorise publishing private content.

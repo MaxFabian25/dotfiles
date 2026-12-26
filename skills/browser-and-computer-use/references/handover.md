@@ -24,7 +24,7 @@ Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so
 
 ## On the Mac
 
-From another machine, start the session over SSH. MAC is the Mac's name in `work-across-tailscale-machines`. The window stays open when the connection ends. Keep the quotes around the address, or the shell cuts it at the first `&`. Add `--profile DIR` when a later session needs the sign-in. Google refuses its sign-in in this browser, so for that one use the plain Chrome that the skill's "Profiles and sign-in" section describes. Step 4 doesn't work there. Ask the user to quit that Chrome when they are done, and wait until `pgrep -f -- --user-data-dir=DIR` on the Mac exits 1.
+From another machine, start the session over SSH. MAC is the Mac's name in `work-across-tailscale-machines`. The window stays open when the connection ends. Keep the quotes around the address, or the shell cuts it at the first `&`. When a later session needs the sign-in, open the page in the browser that agents share there instead, as `account-sign-in` says under "The Mac's shared browser". Google refuses its sign-in in both, so for that one use the `sign-in` command that `account-sign-in` describes there. Step 4 doesn't work with it. Ask the user to quit that browser when they are done. Until they do, the shared browser's `open` command stops and says that they are signing in.
 
 ```bash
 ssh -n MAC 'zsh -lc "cd ~/.claude/skills/browser-and-computer-use && bun --no-env-file --config=/dev/null scripts/ab_session.mjs start NAME --headed --idle-timeout 72h -- open \"URL\""'

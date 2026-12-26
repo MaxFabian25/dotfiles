@@ -186,8 +186,10 @@ export function renderSchedule(
       ProgramArguments: argv,
       RunAtLoad: true,
       StartInterval: 1800,
-      // Not ProcessType Background: on a busy Mac that starves the pull until Codex and git hit their time limits.
       Nice: 10,
+      // Without a type, launchd slows the pull and all it starts as much as with Background. On a busy Mac they then
+      // got a twentieth of a core and ran into their time limits.
+      ProcessType: "Interactive",
       StandardOutPath: path.join(state, "pull.log"),
       StandardErrorPath: path.join(state, "pull-error.log"),
       EnvironmentVariables: {
@@ -259,7 +261,8 @@ function registrations(
     const domain = `gui/${String(uid)}`;
     return [
       {
-        cmd: ["launchctl", "bootout", `${domain}/${SCHEDULE_LABEL}`],
+        // Without --wait, bootstrap fails while a running pull still ends, and the Mac is left without a schedule.
+        cmd: ["launchctl", "bootout", "--wait", `${domain}/${SCHEDULE_LABEL}`],
         check: false,
       },
       { cmd: ["launchctl", "bootstrap", domain, first], check: true },
