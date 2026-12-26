@@ -280,7 +280,7 @@ describe("MiseEnvironmentTests", () => {
         for (const name of ["rustup", "rustc", "cargo"]) {
           fs.writeFileSync(
             path.join(cargoBin, name),
-            `#!/bin/sh\necho "${name} $*" >> '${calls}'\ncase "$*" in "show profile") echo minimal ;; "component list"*) printf 'cargo\\nrust-std\\nrustc\\n' ;; esac\n`,
+            `#!/bin/sh\necho "${name} $*" >> '${calls}'\ncase "$*" in "show profile") echo minimal ;; "component list"*) printf 'cargo\\nrust-analyzer\\nrust-std\\nrustc\\n' ;; esac\n`,
             { mode: 0o755 },
           );
         }
