@@ -8,7 +8,7 @@ import type { ProcessLockError } from "@dotfiles/platform";
 import { Data, Effect, Equal, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import type { Roots } from "./description.ts";
-import { loadSetup } from "./description-toml.ts";
+import { readSetup } from "./description-toml.ts";
 import type { Difference, DifferenceKind } from "./drift.ts";
 import { profileHasCapability } from "./host-profile.ts";
 import type { HostProfile } from "./host-profile.ts";
@@ -1849,7 +1849,7 @@ export const reviewCodexRuntime = Effect.fn("reviewCodexRuntime")(function* (
     return 0;
   }
   fs.writeFileSync(pinPath, text);
-  const loaded = yield* Effect.result(loadSetup(roots));
+  const loaded = yield* Effect.result(readSetup(roots));
   if (Result.isFailure(loaded)) {
     if (before === null) {
       fs.rmSync(pinPath, { force: true });

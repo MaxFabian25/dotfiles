@@ -11,12 +11,14 @@ import {
 import { Effect, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import {
+  ALL_SKILL_ROOTS,
   EntrySource,
   Install,
   Recipe,
   computeIntent,
   installVia,
   isInstallManaged,
+  ownSource,
   packagePlacement,
   pluginId,
   recipeSkills,
@@ -27,7 +29,6 @@ import type {
   LocalSource,
   Lock,
   LockedTree,
-  LooseSkill,
   Package,
   Setup,
   SkillRoot,
@@ -2409,7 +2410,10 @@ export class PackageBuilder {
       treeDigestSync(this.roots, tree) !== source.digest
     ) {
       throw new BuildError({
-        message: `Owned source ${source.path} does not match its declared tree`,
+        message: withStep(
+          `Owned source ${source.path} changed after the setup was read`,
+          STEPS.pullAgain(),
+        ),
       });
     }
     const variant =
@@ -3076,7 +3080,7 @@ export function checkSkillDescriptions(tree: string): void {
         const desc = isPlainRecord(parsed) ? parsed["description"] : null;
         if (typeof desc === "string" && desc.length > DESCRIPTION_LIMIT) {
           throw new BuildError({
-            message: `${full}: the description has ${String(desc.length)} characters; the limit is ${String(DESCRIPTION_LIMIT)}, so shorten it before locking`,
+            message: `${full}: the description has ${String(desc.length)} characters; the limit is ${String(DESCRIPTION_LIMIT)}, so shorten it`,
           });
         }
       }
@@ -3085,176 +3089,121 @@ export function checkSkillDescriptions(tree: string): void {
   walk(tree);
 }
 
+/** What the builds of a package lock. `accept` sees the Codex build first, and throws to refuse it. */
+export function lockPackage(options: {
+  readonly builder: PackageBuilder;
+  readonly pkg: Package;
+  readonly previous?: Lock | undefined;
+  readonly accept?: ((built: BuiltTree) => void) | undefined;
+}): Lock {
+  const { builder, pkg, previous, accept } = options;
+  const trees: Partial<Record<Host, LockedTree>> = { ...previous?.trees };
+  let roles: Readonly<Record<string, Digest>> = previous?.roles ?? {};
+  let hooks = previous?.hooks ?? 0;
+
+  const hasManaged = [pkg.codex, pkg.claude].some(
+    (p) => p !== null && p.installs.some((i) => isInstallManaged(i)),
+  );
+  if (pkg.source !== null && hasManaged) {
+    const built = builder.codex(pkg, false);
+    accept?.(built);
+    trees["codex"] = { version: built.version, digest: built.digest };
+    const claudeBuilt = builder.claude(pkg, built, false);
+    for (const builtClaude of Object.values(claudeBuilt)) {
+      trees["claude"] = {
+        version: builtClaude.version,
+        digest: builtClaude.digest,
+      };
+    }
+    builder.checkOverlays(pkg, built, claudeBuilt);
+    if (pkg.codex !== null && pkg.codex.installs.some((i) => i.enabled)) {
+      const nextRoles: Record<string, Digest> = {};
+      for (const [roleName, data] of Object.entries(
+        builder.roles(pkg, built, false),
+      )) {
+        nextRoles[roleName] = bytesDigest(builder.roots.neutralBytes(data));
+      }
+      roles = nextRoles;
+      if (pkg.codex.hooks === "trusted") {
+        hooks = pluginHookKeys(pkg.name, built.root).size;
+      }
+    }
+  }
+  return {
+    intent: computeIntent(pkg, builder.setup.repos),
+    trees,
+    roles,
+    placements: previous?.placements ?? {},
+    hooks,
+  };
+}
+
+/** The setup with new locks for the named entries. Own entries have none to refresh, because loadSetup works them out. */
 export function refreshLocks(options: {
   readonly setup: Setup;
   readonly builder: PackageBuilder;
   readonly names: ReadonlyArray<string>;
-  readonly owned?: boolean | undefined;
   readonly installedEngine?: string | null | undefined;
 }): Setup {
-  const {
-    setup,
-    builder,
-    names,
-    owned = false,
-    installedEngine = null,
-  } = options;
-  const packages: Record<string, Package> = { ...setup.packages };
-  const loose: Record<string, LooseSkill> = { ...setup.loose };
+  const { setup, builder, names, installedEngine = null } = options;
   const locks: Record<string, Lock> = { ...setup.lock };
 
   for (const name of names) {
-    const pkgEntry = packages[name];
-    const looseEntry = loose[name];
-    if (pkgEntry !== undefined) {
-      let currentPkg = pkgEntry;
-      if (
-        owned &&
-        currentPkg.source !== null &&
-        EntrySource.$is("LocalSource")(currentPkg.source)
-      ) {
-        const visRoot = rootOf(setup.roots, currentPkg.visibility);
-        if (visRoot === null) {
-          throw new BuildError({
-            message: `${name}: private repository root is required`,
-          });
-        }
-        const tree = resolveChildPath(
-          path.dirname(visRoot),
-          currentPkg.source.path,
-        );
-        checkSkillDescriptions(tree);
-        currentPkg = {
-          ...currentPkg,
-          source: EntrySource.LocalSource({
-            path: currentPkg.source.path,
-            digest: treeDigestSync(builder.roots, tree),
-            variants: currentPkg.source.variants,
-          }),
-        };
-        packages[name] = currentPkg;
+    const pkg = setup.packages[name];
+    const skill = setup.loose[name];
+    if (pkg !== undefined) {
+      if (ownSource(pkg) !== null) {
+        continue;
       }
-
-      const previous = locks[name];
-      const trees: Partial<Record<Host, LockedTree>> = {
-        ...previous?.trees,
-      };
-      let roles: Readonly<Record<string, Digest>> = previous?.roles ?? {};
-      let hooks = previous?.hooks ?? 0;
-
-      const hasManaged = [currentPkg.codex, currentPkg.claude].some(
-        (p) => p !== null && p.installs.some((i) => isInstallManaged(i)),
-      );
-      if (currentPkg.source !== null && hasManaged) {
-        const built = builder.codex(currentPkg, false);
-        if (installedEngine !== null) {
+      locks[name] = lockPackage({
+        builder,
+        pkg,
+        previous: locks[name],
+        accept: (built) => {
           const release = built.pristine ?? built.root;
-          if (isRelativeTo(release, builder.directory)) {
-            const held = path.join(
-              installedEngine,
-              path.relative(builder.directory, release),
-            );
-            if (
-              fs.existsSync(held) &&
-              fs.statSync(held).isDirectory() &&
-              !recordsEqual(packageFiles(held), packageFiles(release))
-            ) {
-              throw new BuildError({
-                message: `${name}: this build differs from the installed release ${held}, which has the same name; raise packaging and lock again`,
-              });
-            }
+          if (
+            installedEngine === null ||
+            !isRelativeTo(release, builder.directory)
+          ) {
+            return;
           }
-        }
-        trees["codex"] = { version: built.version, digest: built.digest };
-        const claudeBuilt = builder.claude(currentPkg, built, false);
-        for (const builtClaude of Object.values(claudeBuilt)) {
-          trees["claude"] = {
-            version: builtClaude.version,
-            digest: builtClaude.digest,
-          };
-        }
-        builder.checkOverlays(currentPkg, built, claudeBuilt);
-        if (
-          currentPkg.codex !== null &&
-          currentPkg.codex.installs.some((i) => i.enabled)
-        ) {
-          const builtRoles = builder.roles(currentPkg, built, false);
-          const nextRoles: Record<string, Digest> = {};
-          for (const [roleName, data] of Object.entries(builtRoles)) {
-            nextRoles[roleName] = bytesDigest(builder.roots.neutralBytes(data));
-          }
-          roles = nextRoles;
-          if (currentPkg.codex.hooks === "trusted") {
-            hooks = pluginHookKeys(name, built.root).size;
-          }
-        }
-      }
-      locks[name] = {
-        intent: computeIntent(currentPkg, setup.repos),
-        trees,
-        roles,
-        placements: previous?.placements ?? {},
-        hooks,
-      };
-    } else if (looseEntry !== undefined) {
-      let currentLoose = looseEntry;
-      if (owned && EntrySource.$is("LocalSource")(currentLoose.source)) {
-        const visRoot = rootOf(setup.roots, currentLoose.visibility);
-        if (visRoot === null) {
-          throw new BuildError({
-            message: `${name}: private repository root is required`,
-          });
-        }
-        const tree = resolveChildPath(
-          path.dirname(visRoot),
-          currentLoose.source.path,
-        );
-        checkSkillDescriptions(tree);
-        currentLoose = {
-          ...currentLoose,
-          source: EntrySource.LocalSource({
-            path: currentLoose.source.path,
-            digest: treeDigestSync(builder.roots, tree),
-            variants: currentLoose.source.variants,
-          }),
-        };
-        loose[name] = currentLoose;
-      }
-
-      const placements: Partial<Record<SkillRoot, Digest>> = {};
-      const placeRoots: ReadonlyArray<SkillRoot> = [
-        "codex",
-        "agents",
-        "claude",
-      ];
-      for (const place of placeRoots) {
-        if (!(place in currentLoose.place)) {
-          continue;
-        }
-        let tree: string;
-        if (EntrySource.$is("LocalSource")(currentLoose.source)) {
-          tree = builder.local(
-            currentLoose.visibility,
-            currentLoose.source,
-            place,
+          const held = path.join(
+            installedEngine,
+            path.relative(builder.directory, release),
           );
-        } else {
-          const snapDigest = currentLoose.source.snapshots[place];
-          if (snapDigest === undefined || setup.roots.privateRoot === null) {
+          if (
+            fs.existsSync(held) &&
+            fs.statSync(held).isDirectory() &&
+            !recordsEqual(packageFiles(held), packageFiles(release))
+          ) {
             throw new BuildError({
-              message: `${name}: missing private snapshot for ${place}`,
+              message: `${name}: this build differs from the installed release ${held}, which has the same name; raise packaging and lock again`,
             });
           }
-          tree = path.join(
-            setup.roots.privateRoot,
-            "snapshots",
-            snapDigest.slice(7),
-          );
+        },
+      });
+    } else if (skill !== undefined) {
+      if (EntrySource.$is("LocalSource")(skill.source)) {
+        continue;
+      }
+      const placements: Partial<Record<SkillRoot, Digest>> = {};
+      for (const place of ALL_SKILL_ROOTS) {
+        if (skill.place[place] === undefined) {
+          continue;
         }
-        placements[place] = treeDigestSync(builder.roots, tree);
+        const snapDigest = skill.source.snapshots[place];
+        if (snapDigest === undefined || setup.roots.privateRoot === null) {
+          throw new BuildError({
+            message: `${name}: missing private snapshot for ${place}`,
+          });
+        }
+        placements[place] = treeDigestSync(
+          builder.roots,
+          path.join(setup.roots.privateRoot, "snapshots", snapDigest.slice(7)),
+        );
       }
       locks[name] = {
-        intent: computeIntent(currentLoose, setup.repos),
+        intent: computeIntent(skill, setup.repos),
         trees: {},
         roles: {},
         placements,
@@ -3265,10 +3214,5 @@ export function refreshLocks(options: {
     }
   }
 
-  return {
-    ...setup,
-    packages,
-    loose,
-    lock: locks,
-  };
+  return { ...setup, lock: locks };
 }

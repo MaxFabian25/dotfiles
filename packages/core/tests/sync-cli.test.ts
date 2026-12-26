@@ -99,16 +99,11 @@ test(
   "lock --check --json names the entries without a matching lock, and only those",
   () => {
     const d = device();
-    const skill = write(
-      path.join(d.engine, "skills", "loose", "SKILL.md"),
-      "Released skill.\n",
-    );
     write(
       path.join(d.publicRoot, "skills", "loose.toml"),
       `public = true
 [source]
 local = "skills/loose"
-tree = "sha256:${"0".repeat(64)}"
 [place]
 agents = true
 `,
@@ -118,20 +113,26 @@ agents = true
       const answer: unknown = JSON.parse(stdout);
       return [code, answer];
     };
+    // An own skill without its files can't be locked. One that changes needs no new lock.
     expect(check()).toEqual([1, { stale: ["loose"] }]);
-    const lock = d.command("lock", [
-      "--refresh-owned",
+    for (const text of ["Released skill.\n", "Edited skill.\n"]) {
+      write(path.join(d.engine, "skills", "loose", "SKILL.md"), text);
+      expect(check()).toEqual([0, { stale: [] }]);
+    }
+    const nothing = d.command("lock", [
       "--write",
       "--entry",
       "loose",
       "--output",
       path.join(d.home, "build"),
     ]);
-    expect([lock.code, lock.stderr]).toEqual([0, ""]);
-    expect(check()).toEqual([0, { stale: [] }]);
-    // An edited skill fails the check too, but its lock still matches the entry.
-    write(skill, "Edited skill.\n");
-    expect(check()).toEqual([1, { stale: [] }]);
+    expect([nothing.code, nothing.stderr]).toEqual([0, ""]);
+    expect(nothing.stdout).toContain(
+      "loose: nothing to lock, because its digests are worked out from skills/loose",
+    );
+    expect(
+      fs.readFileSync(path.join(d.publicRoot, "lock.toml"), "utf8"),
+    ).not.toContain("loose");
     expect(d.command("lock", ["--json"]).code).toBe(2);
   },
   CHILD_RUNS,
@@ -150,20 +151,10 @@ test.skipIf(process.platform === "win32")(
       `public = true
 [source]
 local = "skills/loose"
-tree = "sha256:${"0".repeat(64)}"
 [place]
 agents = true
 `,
     );
-    const lock = d.command("lock", [
-      "--refresh-owned",
-      "--write",
-      "--entry",
-      "loose",
-      "--output",
-      path.join(d.home, "build"),
-    ]);
-    expect([lock.code, lock.stderr]).toEqual([0, ""]);
     const fake = write(
       path.join(d.home, "host"),
       `#!/bin/sh
@@ -232,6 +223,66 @@ echo '{"installed":[],"available":[]}'
     expect(again.stderr).not.toContain("Edited copy moved aside");
     expect(fs.readFileSync(saved, "utf8")).toBe("My skill.\n");
     expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
+  },
+  CHILD_RUNS,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a change to an own skill that no commit has stops a sync, and one to its installed copy is reported",
+  () => {
+    const d = device();
+    const source = write(
+      path.join(d.engine, "skills", "loose", "SKILL.md"),
+      "Released skill.\n",
+    );
+    write(
+      path.join(d.publicRoot, "skills", "loose.toml"),
+      `public = true\n[source]\nlocal = "skills/loose"\n[place]\nagents = true\n`,
+    );
+    repository(path.dirname(d.engine), path.basename(d.engine));
+    const release = () => {
+      gitIn(d.engine, "add", "setup", "skills");
+      gitIn(d.engine, "commit", "-qm", "release");
+    };
+    release();
+    const fake = write(
+      path.join(d.home, "host"),
+      '#!/bin/sh\necho \'{"installed":[],"available":[]}\'\n',
+    );
+    fs.chmodSync(fake, 0o700);
+    write(
+      path.join(d.home, ".codex", "config.toml"),
+      "[features]\nremote_plugin = false\n",
+    );
+    const hosts = { CODEX_CLI: fake, CLAUDE_CLI: fake };
+    const installed = path.join(d.home, ".agents/skills/loose/SKILL.md");
+    const skill = () => fs.readFileSync(installed, "utf8");
+    expect(d.run(["--apply"], hosts).code).toBe(0);
+    expect(d.run(["--check"], hosts).code).toBe(0);
+
+    write(source, "Unfinished.\n");
+    const row = `uncommitted ${fs.realpathSync(d.engine)}: changes that no commit has in skills/loose/SKILL.md · ${STEPS.clearCheckout("tracked")}`;
+    for (const { code, stdout } of [
+      d.run(["--check"], hosts),
+      d.command("drift", [], hosts),
+    ]) {
+      expect(code).toBe(2);
+      expect(stdout).toContain(row);
+    }
+    expect(d.run(["--apply"], hosts).code).toBe(3);
+    expect(skill()).toBe("Released skill.\n");
+    const candidate = d.run(["--candidate"], hosts);
+    expect(candidate.stdout).not.toContain("uncommitted");
+    expect(candidate.code).toBe(0);
+
+    release();
+    expect(d.run(["--apply"], hosts).code).toBe(0);
+    expect(skill()).toBe("Unfinished.\n");
+
+    write(installed, "By hand.\n");
+    const byHand = d.run(["--check"], hosts);
+    expect(byHand.code).toBe(2);
+    expect(byHand.stdout).toMatch(/loose +local-edit .*accepted image/u);
   },
   CHILD_RUNS,
 );
@@ -416,12 +467,8 @@ const deviceThatChanges = (
   write(path.join(d.engine, "skills", "loose", "SKILL.md"), "Released.\n");
   write(
     path.join(d.publicRoot, "skills", "loose.toml"),
-    `public = true\n[source]\nlocal = "skills/loose"\ntree = "sha256:${"0".repeat(64)}"\n[place]\nagents = true\n`,
+    `public = true\n[source]\nlocal = "skills/loose"\n[place]\nagents = true\n`,
   );
-  const build = path.join(d.home, "build");
-  const refresh = `--refresh-owned --write --entry loose --output`.split(" ");
-  const lock = d.command("lock", [...refresh, build]);
-  expect([lock.code, lock.stderr]).toEqual([0, ""]);
   const [file, text] = change(d);
   const held = path.join(d.home, ".codex", "dotfiles", "sync.lock");
   const script = path.join(d.home, "codex.ts");

@@ -357,21 +357,13 @@ describe(".githooks/pre-push", () => {
       );
     }
 
-    // Plant an intentionally stale private setup beside the canonical checkout;
+    // Plant a private setup beside the canonical checkout whose own skill has no files;
     // public pre-push must pass --public-only and ignore it.
     const stalePrivSetup = path.join(f.privateRoot, "setup");
     fs.mkdirSync(path.join(stalePrivSetup, "skills"), { recursive: true });
-    fs.mkdirSync(path.join(f.privateRoot, "skills", "priv-only"), {
-      recursive: true,
-    });
     fs.writeFileSync(
       path.join(stalePrivSetup, "setup.toml"),
       "schema = 1\npublic = false\n",
-      "utf8",
-    );
-    fs.writeFileSync(
-      path.join(f.privateRoot, "skills", "priv-only", "SKILL.md"),
-      "---\nname: priv-only\ndescription: private\n---\nPrivate body.\n",
       "utf8",
     );
     fs.writeFileSync(
@@ -382,7 +374,6 @@ describe(".githooks/pre-push", () => {
         "",
         "[source]",
         'local = "skills/priv-only"',
-        'tree = "sha256:0000000000000000000000000000000000000000000000000000000000000000"',
         "",
         "[place]",
         "agents = true",
@@ -419,9 +410,16 @@ describe(".githooks/pre-push", () => {
       path.join(linked, "skills", "planted-error-checks", "scripts"),
       { recursive: true },
     );
+    const theirUrl = "https://github.com/example/theirs.git";
     fs.writeFileSync(
       path.join(linked, "setup", "setup.toml"),
-      "schema = 1\npublic = true\n",
+      `schema = 1\npublic = true\npublic_repositories = ["${theirUrl}"]\n`,
+      "utf8",
+    );
+    fs.mkdirSync(path.join(linked, "setup", "repos"));
+    fs.writeFileSync(
+      path.join(linked, "setup", "repos", "theirs.toml"),
+      `public = true\nurl = "${theirUrl}"\ncommit = "${"1".repeat(40)}"\n`,
       "utf8",
     );
     fs.writeFileSync(
@@ -437,7 +435,6 @@ describe(".githooks/pre-push", () => {
         "",
         "[source]",
         'local = "skills/demo-skill"',
-        'tree = "sha256:0000000000000000000000000000000000000000000000000000000000000000"',
         "",
         "[place]",
         "agents = true",
@@ -547,21 +544,31 @@ describe(".githooks/pre-push", () => {
     );
     f.git(["push", "-q", "origin", "refs/tags/file"], { cwd: linked });
 
-    // Restore bundle, make owned skill lock stale, and verify pre-push rejects it.
+    // Restore bundle, change an own skill, which needs no lock, and add an entry without its lock.
     fs.writeFileSync(bundlePath, cleanBundle, "utf8");
     fs.writeFileSync(
       path.join(linked, "skills", "demo-skill", "SKILL.md"),
-      "---\nname: demo-skill\ndescription: demo\n---\nBody v2 (unlocked).\n",
+      "---\nname: demo-skill\ndescription: demo\n---\nBody v2.\n",
       "utf8",
     );
-    f.commit(linked, "Make owned lock stale");
+    const unlocked = path.join(linked, "setup", "packages", "theirs.toml");
+    fs.mkdirSync(path.dirname(unlocked));
+    fs.writeFileSync(
+      unlocked,
+      'public = true\n\n[source]\nrepo = "theirs"\n\n[codex]\ninstall = [{ via = "personal", enabled = false }]\n',
+      "utf8",
+    );
+    f.commit(linked, "Add an entry without its lock");
     const staleLockPush = f.git(["push", "-q", "origin", "HEAD"], {
       cwd: linked,
       check: false,
     });
     expect(staleLockPush.exitCode).not.toBe(0);
     expect(staleLockPush.stdout + staleLockPush.stderr).toContain(
-      "lock demo-skill:",
+      "lock theirs:",
+    );
+    expect(staleLockPush.stdout + staleLockPush.stderr).not.toContain(
+      "demo-skill",
     );
     expect(staleLockPush.stdout + staleLockPush.stderr).toContain(
       "run bun run refresh",
@@ -569,11 +576,7 @@ describe(".githooks/pre-push", () => {
 
     // A branch that adds a new skill entrypoint to its own scripts/build-skills.ts
     // must be checked against the pushed commit's SKILLS manifest, not canonical main's.
-    fs.writeFileSync(
-      path.join(linked, "skills", "demo-skill", "SKILL.md"),
-      "---\nname: demo-skill\ndescription: demo\n---\nBody v1.\n",
-      "utf8",
-    );
+    fs.rmSync(unlocked);
     fs.mkdirSync(path.join(linked, "scripts"), { recursive: true });
     const branchBuildSkills = fs
       .readFileSync(path.join(REPO_ROOT, "scripts", "build-skills.ts"), "utf8")

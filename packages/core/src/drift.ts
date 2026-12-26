@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Data, Effect } from "effect";
@@ -8,11 +9,14 @@ import {
   CATALOGS,
   DeviceRoots,
   FactValue,
+  HostStateError,
   Pin,
   SURFACE_ORDER,
   compareCodeUnits,
   compareFactKeys,
+  countsInTree,
   deviceListOf,
+  errorMessage,
   factKeyId,
   factValuesEqual,
   isWslHost,
@@ -37,8 +41,8 @@ import type {
   Unknown,
 } from "./host-state.ts";
 import {
-  EntrySource,
   entryVisibility,
+  ownSource,
   packagePlacement,
   rootOf,
   setupForPlatform,
@@ -49,7 +53,8 @@ import { which } from "./which.ts";
 import { observeCodex, projectCodex } from "./codex-host.ts";
 import { observeClaude, projectClaude } from "./claude-host.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
-import { STEPS, withStep } from "./stop-steps.ts";
+import { runGit } from "./recipe-builder.ts";
+import { STEPS, stopText, withStep } from "./stop-steps.ts";
 
 /** A sync fixes `drift`, stops at `attention`, and leaves `unread` as it is while it does the rest. */
 export type Verdict = "drift" | "attention" | "unread";
@@ -62,6 +67,7 @@ export type DifferenceKind =
   | "approval"
   | "local-edit"
   | "stale-lock"
+  | "uncommitted"
   | "host-absent"
   | "refused"
   | "incomplete";
@@ -79,6 +85,7 @@ export function verdictOf({
     case "approval":
     case "local-edit":
     case "stale-lock":
+    case "uncommitted":
     case "host-absent":
     case "refused":
       return "attention";
@@ -379,31 +386,77 @@ function setupTargetsHost(setup: Setup, host: Host): boolean {
   );
 }
 
-export const editedOwned = Effect.fn("editedOwned")(function* (
-  setup: Setup,
-  roots: DeviceRoots,
-  treeOptions?: TreeHashOptions,
-) {
+/** What stops a sync of an own entry whose folder holds files, or changes to files, that no commit has. A sync would
+ * install them, and no release has them. A root that is not a Git checkout has no commit to compare with. */
+export const editedOwned = Effect.fn("editedOwned")(function* (setup: Setup) {
   const edited = new Map<EntryName, string>();
   const entries = [
-    ...Object.entries(setup.packages),
-    ...Object.entries(setup.loose),
+    ...Object.values(setup.packages),
+    ...Object.values(setup.loose),
   ];
-  for (const [name, entry] of entries) {
-    const setupRoot = rootOf(setup.roots, entry.visibility);
+  for (const visibility of ["public", "private"] as const) {
+    const setupRoot = rootOf(setup.roots, visibility);
+    const repository = setupRoot === null ? null : path.dirname(setupRoot);
+    const owned = entries.flatMap((entry) => {
+      const source = ownSource(entry);
+      return source !== null && entry.visibility === visibility
+        ? [{ name: entry.name, folder: source.path }]
+        : [];
+    });
     if (
-      entry.source !== null &&
-      EntrySource.$is("LocalSource")(entry.source) &&
-      setupRoot !== null
+      repository === null ||
+      owned.length === 0 ||
+      !fs.existsSync(path.join(repository, ".git"))
     ) {
-      const treeDir = path.join(
-        path.dirname(setupRoot),
-        ...entry.source.path.split("/"),
+      continue;
+    }
+    const status = yield* Effect.try({
+      try: () =>
+        new TextDecoder().decode(
+          runGit(repository, [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ...owned.map(({ folder }) => folder),
+          ]),
+        ),
+      catch: (error) => new HostStateError({ message: errorMessage(error) }),
+    });
+    const changes = status
+      .split("\0")
+      .filter(Boolean)
+      .map((line) => ({
+        tracked: !line.startsWith("??") && !line.startsWith("!!"),
+        file: line.slice(3),
+      }))
+      .filter(({ file }) => countsInTree(file));
+    for (const { name, folder } of owned) {
+      const own = changes.filter(({ file }) => file.startsWith(`${folder}/`));
+      if (own.length === 0) continue;
+      const files = own.slice(0, 5).map(({ file }) => file);
+      const more =
+        own.length > files.length
+          ? ` and ${String(own.length - files.length)} more`
+          : "";
+      const tracked = own.filter((change) => change.tracked).length;
+      edited.set(
+        name,
+        stopText({
+          problem: `${repository}: changes that no commit has in ${files.join(", ")}${more}`,
+          step: STEPS.clearCheckout(
+            tracked === 0
+              ? "untracked"
+              : tracked === own.length
+                ? "tracked"
+                : "both",
+          ),
+        }),
       );
-      const actual = yield* roots.treeDigest(treeDir, treeOptions);
-      if (actual !== entry.source.digest) {
-        edited.set(name, entry.source.path);
-      }
     }
   }
   return edited;
@@ -575,44 +628,26 @@ export function expectedUnmanaged(
   return { known: knownSet, notes };
 }
 
-export interface StaleLockFinding {
-  readonly name: string;
-  readonly stale: boolean;
-  readonly editedPath: string | undefined;
+export interface StaleLock {
+  readonly name: EntryName;
   readonly reason: string;
-  readonly refreshCommand: string;
+  /** What writes a new lock, or null for an own entry, which has no stored lock and needs its files repaired. */
+  readonly refreshCommand: string | null;
 }
 
-/** Find every entry whose lock digest is stale or whose owned source tree changed after its pin. */
-export const findStaleOrEditedEntries = Effect.fn("findStaleOrEditedEntries")(
-  function* (setup: Setup, roots: DeviceRoots, treeOptions?: TreeHashOptions) {
-    const stale = staleEntries(setup);
-    const edited = yield* editedOwned(setup, roots, treeOptions);
-    const names = [...new Set([...stale, ...edited.keys()])].sort(
-      compareCodeUnits,
-    );
-    const out: Array<StaleLockFinding> = [];
-    for (const name of names) {
-      const isStale = stale.has(name);
-      const editedPath = edited.get(name);
-      let reason = isStale
-        ? "its lock is missing or no longer matches the entry"
-        : `${editedPath ?? ""} changed after its tree was pinned`;
-      if (isStale && editedPath !== undefined) {
-        reason += `, and ${editedPath} differs from the tree its entry pins`;
-      }
-      const refreshCommand = `bun packages/cli/src/index.ts lock --entry ${name}${editedPath !== undefined ? " --refresh-owned" : ""} --write`;
-      out.push({
-        name,
-        stale: isStale,
-        editedPath,
-        reason,
-        refreshCommand,
-      });
-    }
-    return out;
-  },
-);
+/** Every entry without a lock that matches it. */
+export function findStaleLocks(setup: Setup): ReadonlyArray<StaleLock> {
+  return [...staleEntries(setup)].sort(compareCodeUnits).map((name) => {
+    const problem = setup.ownProblems?.[name];
+    return problem === undefined
+      ? {
+          name,
+          reason: "its lock is missing or no longer matches the entry",
+          refreshCommand: `bun packages/cli/src/index.ts lock --entry ${name} --write`,
+        }
+      : { name, reason: problem, refreshCommand: null };
+  });
+}
 
 export const diffSetup = Effect.fn("diffSetup")(function* (
   setup: Setup,
@@ -624,6 +659,8 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
     readonly applyExpectedUnmanaged?: boolean | undefined;
     readonly profile?: HostProfile | undefined;
     readonly machine?: string | undefined;
+    /** Leave out `uncommitted` rows, for a worktree whose changes are still on their way into a commit. */
+    readonly allowUncommitted?: boolean | undefined;
   },
 ) {
   const projected = setupForPlatform(setup, device.platform, {
@@ -633,27 +670,34 @@ export const diffSetup = Effect.fn("diffSetup")(function* (
   const differences: Array<Difference> = [];
   const notes: Array<Note> = [];
 
-  const lockFindings = yield* findStaleOrEditedEntries(
-    setup,
-    device.roots,
-    options?.treeOptions,
-  );
-  const stale = new Set(lockFindings.filter((f) => f.stale).map((f) => f.name));
-  for (const finding of lockFindings) {
-    differences.push({
-      kind: "stale-lock",
-      key: null,
-      expected: null,
-      observed: null,
-      entry: {
-        name: finding.name,
-        visibility: entryVisibility(setup, finding.name),
-      },
-      follows: null,
-      host: null,
-      detail: withStep(finding.reason, STEPS.relock(finding.refreshCommand)),
-      cause: null,
-    });
+  const attention = (
+    kind: "stale-lock" | "uncommitted",
+    name: EntryName,
+    detail: string,
+  ): Difference => ({
+    kind,
+    key: null,
+    expected: null,
+    observed: null,
+    entry: { name, visibility: entryVisibility(setup, name) },
+    follows: null,
+    host: null,
+    detail,
+    cause: null,
+  });
+  const staleLocks = findStaleLocks(setup);
+  const stale = new Set(staleLocks.map(({ name }) => name));
+  for (const { name, reason, refreshCommand } of staleLocks) {
+    const step =
+      refreshCommand === null
+        ? STEPS.newerRelease()
+        : STEPS.relock(refreshCommand);
+    differences.push(attention("stale-lock", name, withStep(reason, step)));
+  }
+  if (options?.allowUncommitted !== true) {
+    for (const [name, detail] of yield* editedOwned(setup)) {
+      differences.push(attention("uncommitted", name, detail));
+    }
   }
 
   for (const host of device.absent) {
@@ -1064,7 +1108,7 @@ export function renderDiff(
         let what: string;
         if (d.kind === "host-absent" && d.host !== null) {
           what = `${d.host}  was not found on this machine, and this setup needs it · install it and run this command again, or set ${d.host.toUpperCase()}_CLI to its path if it is installed elsewhere · agents: ask the user before installing it`;
-        } else if (d.kind === "stale-lock") {
+        } else if (d.kind === "stale-lock" || d.kind === "uncommitted") {
           what = d.detail;
         } else {
           what = `${d.host ?? ""}  ${withFix(d.detail, d.kind, diff.roots)}`;
