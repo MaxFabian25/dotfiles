@@ -78,7 +78,7 @@ bun render.ts maps-v4
 bun skill-usage.ts maps-v4
 bun blind.ts r17 17 prose-037,maps-v4 club-map
 bun measure.ts --map --out ~/prose-eval/judge/r17/measure.md ~/prose-eval/judge/r17/club-map
-bun contrast-scan.ts ~/prose-eval/judge/r17/club-map/*
+bun contrast-scan.ts ~/prose-eval/judge/r17/club-map/*/
 bun mech-checks.ts maps-v4
 ```
 
