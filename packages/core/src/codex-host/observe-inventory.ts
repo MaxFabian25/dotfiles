@@ -6,6 +6,8 @@ import {
   UnreadError,
   inspectCheckout,
   isGone,
+  readPlace,
+  readUtf8Strict,
   runCliOutput,
 } from "../host-observation.ts";
 import type { Observer, TreeHashOptions } from "../host-observation.ts";
@@ -31,7 +33,6 @@ import type { RemoteCatalogObservation } from "./app-server.ts";
 import {
   checkStagedSourcePath,
   readFetchedRevision,
-  readJsonRecordSafe,
   readPluginHooksSafe,
 } from "./filesystem.ts";
 import {
@@ -381,13 +382,16 @@ export const observeMarketplacesAndPlugins = Effect.fn(
     "marketplace.json",
   );
   let catalog: Record<string, unknown> = {};
-  if (fs.existsSync(personalPath) && fs.statSync(personalPath).isFile()) {
-    const readRes = readJsonRecordSafe(personalPath);
-    if (!readRes.ok) {
-      seen.unread(personalPath, readRes.error, ["marketplace"], [ENGINE_MP]);
-    } else {
-      catalog = readRes.data;
-    }
+  const personal = seen.valueAt(
+    personalPath,
+    readPlace(personalPath, "file", (at): unknown =>
+      decodeJson(readUtf8Strict(at)),
+    ),
+    ["marketplace"],
+    [ENGINE_MP],
+  );
+  if (isPlainRecord(personal)) {
+    catalog = personal;
     const catalogued =
       catalog["name"] === ENGINE_MP
         ? readEngineMarketplace(catalog)

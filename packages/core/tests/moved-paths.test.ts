@@ -404,7 +404,7 @@ test("each step that moves or makes something is counted here, so that a new one
     "codex-host/filesystem.ts": 1,
     "codex-host/observe-inventory.ts": 2,
     "codex-runtime.ts": 2,
-    "host-observation.ts": 2,
+    "host-observation.ts": 3,
     "installed-image.ts": 7,
     "profile-plugins.ts": 3,
     "pull/git-adapter.ts": 3,

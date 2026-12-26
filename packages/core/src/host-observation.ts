@@ -8,6 +8,7 @@ import {
   Detail,
   FactValue,
   GIT_BASE_ARGS,
+  bytesDigest,
   cloneUrl,
   compareCodeUnits,
   errorCode,
@@ -51,13 +52,71 @@ export interface TreeHashOptions {
 
 /** Whether nothing stands at target. A broken link or a path that can't be read is not gone. */
 export function isGone(target: string): boolean {
-  try {
-    fs.lstatSync(target);
-    return false;
-  } catch (error) {
-    return errorCode(error) === "ENOENT";
+  const resolved = path.resolve(target);
+  let place = resolved;
+  while (true) {
+    try {
+      const stat = fs.lstatSync(place);
+      if (place === resolved) return false;
+      if (stat.isSymbolicLink()) {
+        try {
+          return fs.statSync(place).isDirectory();
+        } catch {
+          return false;
+        }
+      }
+      return stat.isDirectory();
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") return false;
+      const parent = path.dirname(place);
+      if (parent === place) return true;
+      place = parent;
+    }
   }
 }
+
+/** Whether target leads nowhere although it isn't free. `existsSync` says false for this and for a free path. */
+export const isOutOfReach = (target: string): boolean =>
+  !fs.existsSync(target) && !isGone(target);
+export const OUT_OF_REACH = "it is a broken link, or the way to it is closed";
+
+/** What a read found: a free place, its content, or something that can't be read, and why. */
+export type Place<A> =
+  | { readonly state: "free" }
+  | { readonly state: "read"; readonly value: A }
+  | { readonly state: "unread"; readonly reason: unknown };
+
+/** Reads a place of the user's own. Only a free one counts as nothing, so a sync never takes the others for free. */
+export function readPlace<A>(
+  target: string,
+  kind: "file" | "folder",
+  read: (target: string) => A,
+): Place<A> {
+  if (isGone(target)) return { state: "free" };
+  if (isOutOfReach(target)) return { state: "unread", reason: OUT_OF_REACH };
+  try {
+    const stat = fs.statSync(target);
+    return (kind === "file" ? stat.isFile() : stat.isDirectory())
+      ? { state: "read", value: read(target) }
+      : {
+          state: "unread",
+          reason: withStep(
+            `it is there, but it is not a ${kind}`,
+            STEPS.moveAside(target),
+          ),
+        };
+  } catch (reason) {
+    return { state: "unread", reason };
+  }
+}
+
+export const readFolder = (folder: string): Place<ReadonlyArray<string>> =>
+  readPlace(folder, "folder", (at) =>
+    fs.readdirSync(at).sort(compareCodeUnits),
+  );
+
+export const readFileBytes = (file: string): Place<Uint8Array> =>
+  readPlace(file, "file", (at) => new Uint8Array(fs.readFileSync(at)));
 
 /** The step for a read that failed because this account has no right to a path, or because a link on the way there leads
  * to itself. Null for any other failure. */
@@ -403,6 +462,32 @@ export class Observer {
     });
   }
 
+  /** What was read at target, or undefined. It reports a place that can't be read. */
+  valueAt<A>(
+    target: string,
+    place: Place<A>,
+    surfaces: ReadonlyArray<Surface>,
+    subjects: ReadonlyArray<string> | null = null,
+  ): A | undefined {
+    if (place.state === "unread") {
+      this.unread(target, place.reason, surfaces, subjects);
+    }
+    return place.state === "read" ? place.value : undefined;
+  }
+
+  /** The rules file. The sync that writes it repairs a broken link and names anything else that isn't a file, so both
+   * count as missing here. */
+  rulesAt(target: string): void {
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return;
+    const bytes = this.valueAt(target, readFileBytes(target), ["rules"]);
+    if (bytes === undefined) return;
+    this.add(
+      "rules",
+      path.basename(target),
+      FactValue.FileValue({ digest: bytesDigest(bytes) }),
+    );
+  }
+
   unreadOnline(
     source: string,
     reason: unknown,
@@ -521,22 +606,6 @@ const inspectLinkedCheckout = Effect.fn("inspectLinkedCheckout")(function* (
   } satisfies LinkedCheckout;
 });
 
-function readDirSorted(folder: string):
-  | { readonly ok: true; readonly names: ReadonlyArray<string> | null }
-  | {
-      readonly ok: false;
-      readonly error: unknown;
-    } {
-  try {
-    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) {
-      return { ok: true, names: null };
-    }
-    return { ok: true, names: fs.readdirSync(folder).sort(compareCodeUnits) };
-  } catch (error) {
-    return { ok: false, error };
-  }
-}
-
 function isDirSafe(targetPath: string): boolean {
   try {
     return fs.statSync(targetPath).isDirectory();
@@ -551,21 +620,18 @@ export const observeLoose = Effect.fn("observeLoose")(function* (
   keep: (childPath: string, name: string) => boolean,
   treeOptions?: TreeHashOptions,
 ) {
-  const dirRead = readDirSorted(folder);
-  if (!dirRead.ok) {
-    observer.unread(folder, dirRead.error, ["loose_skill"]);
-    return;
-  }
-  if (dirRead.names === null) {
-    return;
-  }
-
-  for (const name of dirRead.names) {
+  const names =
+    observer.valueAt(folder, readFolder(folder), ["loose_skill"]) ?? [];
+  for (const name of names) {
     const child = path.join(folder, name);
+    const subject = `${observer.roots.tokens(folder)}/${name}`;
+    if (!name.startsWith(".") && !fs.existsSync(child)) {
+      observer.note("residue", subject, "a skill that is a broken link");
+      continue;
+    }
     if (!isDirSafe(child) || !keep(child, name)) {
       continue;
     }
-    const subject = `${observer.roots.tokens(folder)}/${name}`;
     yield* Effect.gen(function* () {
       const linked = yield* inspectLinkedCheckout(child);
       if (linked !== null && !linked.cleanCommitted) {
