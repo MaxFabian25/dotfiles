@@ -44,8 +44,16 @@ const INSTALLED_CHECK_TIMEOUT_SECONDS =
 
 const AgentDeliveryOutput = Schema.Struct({
   digest: Schema.String,
+  hooks: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        /** Why the hooks that just went live may start slower than the same hooks in the bundle. */
+        slower: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
 });
-// oxlint-disable-next-line anti-slop/require-excess-property-error -- scripts/deliver-agent.ts prints additional bundle metadata beyond the digest.
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- scripts/deliver-agent.ts prints additional bundle metadata beyond these fields.
 const decodeAgentDeliveryOutput = Schema.decodeUnknownResult(
   Schema.fromJsonString(AgentDeliveryOutput),
   { onExcessProperty: "ignore" },
@@ -120,6 +128,14 @@ export const deliverAgent = Effect.fn("deliverAgent")(function* (
       ? "Agent bundle delivered"
       : `Agent bundle delivered: ${detail}`,
   );
+  const slower = Result.isSuccess(decoded)
+    ? decoded.success.hooks?.slower
+    : undefined;
+  if (typeof slower === "string") {
+    yield* options.say.err(
+      `The new hooks are live, but may start slower: ${slower}`,
+    );
+  }
   return {
     outcome: "done",
     detail,

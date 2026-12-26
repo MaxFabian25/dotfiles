@@ -107,6 +107,32 @@ describe("pull steps", () => {
     expect(fs.existsSync(p.receipt)).toBe(true);
   });
 
+  test("a pull names hooks that may start slower, and still succeeds", async () => {
+    const p = pair();
+    const pullWith = async (slower: string | null) => {
+      const printed = JSON.stringify({ digest: "abcdef", hooks: { slower } });
+      commitRelease(
+        p.private,
+        "scripts/deliver-agent.ts",
+        `console.log(${JSON.stringify(printed)});\n`,
+      );
+      const heard = listener();
+      const ending = await runPull(p, { apply: true, heard });
+      expect(ending.exitCode).toBe(0);
+      expect(ending.steps).toContainEqual({
+        step: "agent-bundle",
+        outcome: "done",
+        detail: "abcdef",
+      });
+      return heard.err;
+    };
+
+    expect(await pullWith("70 ms at best, and 50 ms before")).toEqual([
+      "The new hooks are live, but may start slower: 70 ms at best, and 50 ms before",
+    ]);
+    expect(await pullWith(null)).toEqual([]);
+  });
+
   test("pull --apply delivers the agent bundle before Windows hook verification checks it", async () => {
     const p = pair();
     commitRelease(
