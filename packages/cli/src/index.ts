@@ -13,6 +13,7 @@ import { runDrift } from "./commands/drift.ts";
 import { runFeeds } from "./commands/feeds.ts";
 import { runLeaks } from "./commands/leaks.ts";
 import { runLock } from "./commands/lock.ts";
+import { runLook } from "./commands/look.ts";
 import { runPull } from "./commands/pull.ts";
 import { runSchedule } from "./commands/schedule.ts";
 import { runSync } from "./commands/sync.ts";
@@ -56,6 +57,10 @@ const TOP_LEVEL_COMMANDS = [
   {
     name: "pull",
     summary: "pull reviewed releases and reconcile this device",
+  },
+  {
+    name: "look",
+    summary: "start the scheduled pull when a new release is out",
   },
   {
     name: "schedule",
@@ -131,6 +136,8 @@ export const runCli = Effect.fn("runCli")(function* (
       return yield* runLock(rest, env);
     case "pull":
       return yield* runPull(rest, env);
+    case "look":
+      return yield* runLook(rest, env);
     case "schedule":
       return yield* runSchedule(rest, env);
     case "codex-runtime":

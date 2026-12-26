@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Effect } from "effect";
 import {
+  lookCommand,
   renderSchedule,
   resolveBun,
   schedule,
@@ -32,14 +33,19 @@ function tag(xml: string, name: string): string | null {
   return new RegExp(`<${name}>([^<]*)</${name}>`, "u").exec(xml)?.[1] ?? null;
 }
 
+const commandsOf = (root: string, privateRoot: string, bun: string) => ({
+  pull: scheduledCommand(root, privateRoot, bun),
+  look: lookCommand(root, privateRoot, bun),
+});
+
 describe("the Windows schedule", () => {
   test("has one indefinite half-hour clock and an immediate logon trigger", () => {
-    const argv = scheduledCommand(
+    const commands = commandsOf(
       "C:\\dotfiles",
       "C:\\my repo",
       "C:\\mise\\shims\\bun.exe",
     );
-    const files = renderSchedule("win32", "/home/fixture", argv, {
+    const files = renderSchedule("win32", "/home/fixture", commands, {
       nowMs: Date.parse("2026-10-15T23:59:30.123Z"),
       user: "fixture",
     });
@@ -81,14 +87,14 @@ describe("the Windows schedule", () => {
 });
 
 describe("the Linux and macOS schedules", () => {
-  test("the service runs the quoted bun pull command and the timer starts it every half hour", () => {
+  test("the services run the quoted bun commands, the pull every half hour and the look every two minutes", () => {
     const home = "/home/fixture";
-    const argv = scheduledCommand(
+    const commands = commandsOf(
       "/repo",
       '/my "100%" repo',
       "/home/fixture/.local/share/mise/shims/bun",
     );
-    const files = renderSchedule("linux", home, argv, {
+    const files = renderSchedule("linux", home, commands, {
       nowMs: 0,
       user: "fixture",
     });
@@ -96,57 +102,68 @@ describe("the Linux and macOS schedules", () => {
     expect(files.map(([target]) => target)).toEqual([
       path.join(folder, "dotfiles-pull.service"),
       path.join(folder, "dotfiles-pull.timer"),
+      path.join(folder, "dotfiles-look.service"),
+      path.join(folder, "dotfiles-look.timer"),
     ]);
-    const service = new TextDecoder().decode(files[0]?.[1]).split("\n");
+    const lines = (at: number) =>
+      new TextDecoder().decode(files[at]?.[1]).split("\n");
+    const service = lines(0);
     const cliEntry = path.join("/repo", "packages", "cli", "src", "index.ts");
     const escapedCli = cliEntry.replaceAll("\\", "\\\\");
     expect(service).toContain(
       `ExecStart="/home/fixture/.local/share/mise/shims/bun" "${escapedCli}" "pull" "--root" "/repo" "--private" "/my \\"100%%\\" repo" "--update" "--apply"`,
     );
-    expect(new TextDecoder().decode(files[1]?.[1]).split("\n")).toContain(
-      "OnUnitActiveSec=30min",
+    expect(lines(1)).toContain("OnUnitActiveSec=30min");
+    expect(lines(2)).toContain(
+      `ExecStart="/home/fixture/.local/share/mise/shims/bun" "${escapedCli}" "look" "--root" "/repo" "--private" "/my \\"100%%\\" repo"`,
     );
+    // Only the look leaves systemd's own lines out of the journal, because other programs read the pull's.
+    expect(lines(2)).toContain("LogLevelMax=notice");
+    expect(lines(0)).not.toContain("LogLevelMax=notice");
+    expect(lines(3)).toContain("OnUnitActiveSec=2min");
   });
 
   test.skipIf(PYTHON === null)(
-    "the launch agent is the property list Python's plistlib writes",
+    "the launch agents are the property lists Python's plistlib writes",
     () => {
-      const argv = scheduledCommand(
+      const commands = commandsOf(
         "/repo",
         "/a&b<c>",
         "/Users/fixture/.local/share/mise/shims/bun",
       );
-      const [[target, data] = ["", new Uint8Array()]] = renderSchedule(
-        "darwin",
-        "/Users/fixture",
-        argv,
-        {
-          nowMs: 0,
-          user: "fixture",
-        },
-      );
-      expect(target).toBe(
-        path.join(
-          "/Users/fixture",
-          "Library/LaunchAgents",
-          "dev.dotfiles.pull.plist",
-        ),
-      );
-      // The paths are joined as schedule.py joins them, so on Windows they take its separator.
-      const code = [
-        "import pathlib, plistlib, sys",
-        "home = pathlib.Path('/Users/fixture')",
-        "state = home / '.local/state/dotfiles'",
-        `data = {'Label': 'dev.dotfiles.pull', 'ProgramArguments': ${JSON.stringify(argv)}, 'RunAtLoad': True,`,
-        "        'StartInterval': 1800, 'Nice': 10, 'ProcessType': 'Interactive',",
-        "        'StandardOutPath': str(state / 'pull.log'),",
-        "        'StandardErrorPath': str(state / 'pull-error.log'), 'EnvironmentVariables': {'PATH': ':'.join([",
-        "        str(home / '.local/bin'), str(home / '.local/share/mise/shims'), '/opt/homebrew/bin',",
-        "        '/usr/local/bin', '/usr/bin', '/bin'])}}",
-        "sys.stdout.buffer.write(plistlib.dumps(data))",
-      ].join("\n");
-      const python = Bun.spawnSync([PYTHON ?? "python3", "-c", code]);
-      expect(new TextDecoder().decode(data)).toBe(python.stdout.toString());
+      const files = renderSchedule("darwin", "/Users/fixture", commands, {
+        nowMs: 0,
+        user: "fixture",
+      });
+      expect(files).toHaveLength(2);
+      for (const [at, name, argv, seconds] of [
+        [0, "pull", commands.pull, 1800],
+        [1, "look", commands.look, 120],
+      ] as const) {
+        const [target, data] = files[at] ?? ["", new Uint8Array()];
+        expect(target).toBe(
+          path.join(
+            "/Users/fixture",
+            "Library/LaunchAgents",
+            `dev.dotfiles.${name}.plist`,
+          ),
+        );
+        // The paths are joined as schedule.py joins them, so on Windows they take its separator.
+        const code = [
+          "import pathlib, plistlib, sys",
+          "home = pathlib.Path('/Users/fixture')",
+          "state = home / '.local/state/dotfiles'",
+          `data = {'Label': 'dev.dotfiles.${name}', 'ProgramArguments': ${JSON.stringify(argv)}, 'RunAtLoad': True,`,
+          `        'StartInterval': ${String(seconds)}, 'Nice': 10, 'ProcessType': 'Interactive',`,
+          `        'StandardOutPath': str(state / '${name}.log'),`,
+          `        'StandardErrorPath': str(state / '${name}-error.log'), 'EnvironmentVariables': {'PATH': ':'.join([`,
+          "        str(home / '.local/bin'), str(home / '.local/share/mise/shims'), '/opt/homebrew/bin',",
+          "        '/usr/local/bin', '/usr/bin', '/bin'])}}",
+          "sys.stdout.buffer.write(plistlib.dumps(data))",
+        ].join("\n");
+        const python = Bun.spawnSync([PYTHON ?? "python3", "-c", code]);
+        expect(new TextDecoder().decode(data)).toBe(python.stdout.toString());
+      }
     },
   );
 
@@ -309,22 +326,32 @@ describe("schedule --install", () => {
     }
   }, 60_000);
 
-  test("on macOS the old job has ended before the new one is loaded", async () => {
+  test("on macOS each old job has ended before the new one is loaded", async () => {
     const { registered, p } = await install(0, false, "darwin");
-    expect(registered).toEqual([
-      {
-        cmd: ["launchctl", "bootout", "--wait", "gui/1000/dev.dotfiles.pull"],
-        check: false,
-      },
-      {
-        cmd: [
-          "launchctl",
-          "bootstrap",
-          "gui/1000",
-          path.join(p.home, "Library/LaunchAgents", "dev.dotfiles.pull.plist"),
-        ],
-        check: true,
-      },
+    expect(registered).toEqual(
+      ["dev.dotfiles.pull", "dev.dotfiles.look"].flatMap((label) => [
+        {
+          cmd: ["launchctl", "bootout", "--wait", `gui/1000/${label}`],
+          check: false,
+        },
+        {
+          cmd: [
+            "launchctl",
+            "bootstrap",
+            "gui/1000",
+            path.join(p.home, "Library/LaunchAgents", `${label}.plist`),
+          ],
+          check: true,
+        },
+      ]),
+    );
+  }, 60_000);
+
+  test("on Linux both timers are started", async () => {
+    const { registered } = await install(0, false, "linux");
+    expect(registered.map(({ cmd }) => cmd.join(" "))).toEqual([
+      "systemctl --user daemon-reload",
+      "systemctl --user enable --now dotfiles-pull.timer dotfiles-look.timer",
     ]);
   }, 60_000);
 
@@ -376,10 +403,12 @@ describe("schedule --install", () => {
       }).pipe(Effect.provide(SyncStep.bunWith(["no-such-bun"]))),
     );
     expect(ending.exitCode).toBe(0);
-    expect(heard.out).toEqual([
-      `would install ${path.join(p.home, ".config/systemd/user/dotfiles-pull.service")}`,
-      `would install ${path.join(p.home, ".config/systemd/user/dotfiles-pull.timer")}`,
-    ]);
+    expect(heard.out).toEqual(
+      ["pull.service", "pull.timer", "look.service", "look.timer"].map(
+        (name) =>
+          `would install ${path.join(p.home, `.config/systemd/user/dotfiles-${name}`)}`,
+      ),
+    );
     expect(fs.existsSync(path.join(p.home, ".config"))).toBe(false);
   });
 
