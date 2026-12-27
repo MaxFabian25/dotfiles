@@ -4,6 +4,7 @@
 // 2026-11-30); only the device line, which names the machine, is matched loosely.
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { STEPS } from "../src/index.ts";
 import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
@@ -14,8 +15,21 @@ afterEach(cleanUp);
 
 const CLI = path.resolve(import.meta.dir, "../../cli/src/index.ts");
 const GIT = Bun.which("git");
-const REAL_CODEX = Bun.which("codex");
-const NODE = Bun.which("node");
+const MISE = Bun.which("mise");
+/** The program itself. A mise shim or launcher in front of it finds its pin through HOME, which a test run replaces. */
+const installed = (name: string, tool: string): string | null => {
+  if (MISE === null) return Bun.which(name);
+  const home = os.userInfo().homedir;
+  const found = Bun.spawnSync([MISE, "which", "--tool", tool, name], {
+    cwd: home,
+    env: { ...process.env, HOME: home },
+  })
+    .stdout.toString()
+    .trim();
+  return found === "" ? Bun.which(name) : found;
+};
+const REAL_CODEX = installed("codex", "npm:@openai/codex");
+const NODE = installed("node", "node");
 
 interface Run {
   readonly code: number | null;
@@ -983,6 +997,8 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       );
 
       gitIn(srcRepo, "init", "-b", "main");
+      gitIn(srcRepo, "config", "user.email", "test@example.invalid");
+      gitIn(srcRepo, "config", "user.name", "Test");
       gitIn(srcRepo, "add", ".");
       gitIn(srcRepo, "commit", "-m", "init");
       gitIn(d.home, "clone", "--bare", srcRepo, bareRepo);
