@@ -16,6 +16,14 @@ export function namedDescriptor(file: string): number | undefined {
   return number === undefined ? undefined : Number(number);
 }
 
+/** Whether results written to `output` would replace the file `input` that a tool reads. */
+export function replacesInput(input: string, output: string): boolean {
+  return sameFile(
+    namedDescriptor(input) ?? input,
+    namedDescriptor(output) ?? output,
+  );
+}
+
 /** Write all of `text`. A pipe that another program left non-blocking refuses a write with EAGAIN while it is full. */
 function writeDescriptor(descriptor: number, text: string): void {
   const bytes = Buffer.from(text, "utf-8");
