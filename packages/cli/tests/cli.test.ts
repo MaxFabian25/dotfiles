@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { withTempDir } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
 import { CLI_COMMAND_NAMES, runCli } from "../src/index.ts";
 import { dig, ENV, tempRoot } from "../../core/tests/pull-fixtures.ts";
@@ -240,4 +241,69 @@ describe("runCli", () => {
           }),
       ),
     ));
+
+  test("claims take and release without --who change nothing, name the holder and say what to type", () =>
+    withTempDir("dotfiles-cli-claims-", (dir) => {
+      const claims = (sub: string, ...args: ReadonlyArray<string>) => {
+        const child = Bun.spawnSync(
+          [
+            process.execPath,
+            path.resolve(import.meta.dir, "../src/index.ts"),
+            "claims",
+            sub,
+            "--dir",
+            dir,
+            ...args,
+          ],
+          { env: ENV, stdout: "pipe", stderr: "pipe" },
+        );
+        return {
+          code: child.exitCode,
+          out: child.stdout.toString(),
+          err: child.stderr.toString(),
+        };
+      };
+      const file = path.join(dir, "demo-claim.json");
+
+      for (const who of [[], ["--who="], ["--who", " "]]) {
+        const take = claims("take", "demo-claim", ...who);
+        expect(take.code).toBe(2);
+        expect(take.err).toContain(
+          "Type the same command again with this at its end: --who 'YOUR THREAD TITLE OR ID'\n",
+        );
+        expect(take.err).not.toContain("is held by");
+        expect(fs.existsSync(file)).toBe(false);
+      }
+
+      expect(claims("take", "demo-claim", "--who", "Max's thread").code).toBe(
+        0,
+      );
+      const held = fs.readFileSync(file, "utf8");
+      const holderLine =
+        /^Claim demo-claim is held by Max's thread until \S+\. Only if that is you, type this at the end instead: --who 'Max'\\''s thread'$/mu;
+      for (const sub of ["take", "release"]) {
+        for (const who of [[], ["--who="], ["--who", " "]]) {
+          const refused = claims(sub, "demo-claim", ...who);
+          expect(refused.code).toBe(2);
+          expect(refused.out).toBe("");
+          expect(refused.err).toMatch(holderLine);
+          expect(fs.readFileSync(file, "utf8")).toBe(held);
+        }
+      }
+
+      const wrong = claims("release", "demo-claim", "--who", "other thread");
+      expect(wrong.code).toBe(3);
+      expect(wrong.err).toContain("Claim demo-claim is held by Max's thread");
+      expect(fs.readFileSync(file, "utf8")).toBe(held);
+
+      // Follow the message: the refused command, with the holder's name at its end.
+      for (const who of [[], ["--who="], ["--who", " "]]) {
+        const followed = [...who, "--who", "Max's thread"];
+        expect(claims("take", "demo-claim", ...followed).code).toBe(0);
+        expect(fs.existsSync(file)).toBe(true);
+        const released = claims("release", "demo-claim", ...followed);
+        expect(released.out).toBe('{"released":true}\n');
+        expect(fs.existsSync(file)).toBe(false);
+      }
+    }));
 });
