@@ -1069,11 +1069,8 @@ describe("Windows hooks", () => {
       expect(fs.readFileSync(settings)).toEqual(original);
     };
     await check("deliver the Windows agent bundle");
-    try {
-      fs.linkSync(process.execPath, runtime);
-    } catch {
-      fs.copyFileSync(process.execPath, runtime);
-    }
+    // A hard link would change the running Bun's ctime, which tests that run beside this one compare.
+    fs.copyFileSync(process.execPath, runtime);
     fs.writeFileSync(config, 'preload = ["./unexpected.js"]\n');
     fs.writeFileSync(
       bundle,

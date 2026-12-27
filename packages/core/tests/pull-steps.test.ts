@@ -155,7 +155,8 @@ describe("pull steps", () => {
         'const runtime = path.join(lib, "runtime", "bun.exe");',
         "fs.mkdirSync(path.dirname(runtime), { recursive: true });",
         'fs.mkdirSync(path.join(lib, "current"), { recursive: true });',
-        "try { fs.linkSync(process.execPath, runtime); } catch { fs.copyFileSync(process.execPath, runtime); }",
+        // A hard link would change the running Bun's ctime, which tests that run beside this one compare.
+        "fs.copyFileSync(process.execPath, runtime);",
         'fs.writeFileSync(path.join(lib, "runtime", "bunfig.toml"), "# empty\\n");',
         'fs.writeFileSync(path.join(lib, "current", "agent.js"), "console.log(JSON.stringify({ok:true,securityGuardChecked:true}));\\n");',
         'console.log(JSON.stringify({ digest: "1234567890abcdef" }));',
