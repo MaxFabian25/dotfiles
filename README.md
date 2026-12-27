@@ -390,14 +390,6 @@ When another copy comes first on purpose, turn mise's copy off on that device. P
 disable_tools = ["docker-compose"]
 ```
 
-Each `mise install` without a tool name makes the selected Rust rustup's default. To keep a default of your own, name
-the version in the same file as plain text. mise then leaves the default alone, and you move this version yourself:
-
-```toml
-[tools]
-rust = "1.100.1"
-```
-
 ### Check the skills after a pull
 
 After a pull that changed skills or packages, run `bun packages/devtools/src/skill-listing.ts` to check
