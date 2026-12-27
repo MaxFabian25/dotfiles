@@ -11,7 +11,7 @@ export const PYTHON_KEPT_UNDER: ReadonlyArray<string> = [
 ];
 
 export const PYTHON_FIX =
-  "Write new code in this repository in Effect 4 on Bun. Python stays only under archive/, setup/snapshots/ or docs/.";
+  "Write a standalone script in Blood from ~/dotfiles-private/templates/blood-script.blood. Code that imports this repository stays in Effect 4 on Bun. Python stays only under archive/, setup/snapshots/ or docs/.";
 
 const UV_RUN =
   /^#!\s*(?:(?:\S+\/)?env\s+(?:-S\s+)?)?(?:\S+\/)?uv\s+run\s+(.+)$/u;
@@ -57,7 +57,7 @@ const SHELL_SCRIPTS: ReadonlySet<string> = new Set([
 ]);
 
 const SHELL_FIX =
-  "Write it in Effect 4 on Bun. A launcher that only starts Bun can use #!/bin/sh without the .sh ending.";
+  "Write it in Blood from ~/dotfiles-private/templates/blood-script.blood and start it with #!/usr/bin/env blood-script. A script that imports this repository's code stays in Effect 4 on Bun.";
 
 const isShell = (name: string, firstLine: string): boolean =>
   name.endsWith(".sh") || /^#!.*\b(?:bash|zsh)\b/u.test(firstLine);
@@ -179,6 +179,7 @@ describe("no new shell scripts, and no Node in our own commands", () => {
       "scripts/sync": "#!/usr/bin/env bash",
       ".githooks/pre-push": "#!/bin/sh",
       "scripts/tool.ts": "#!/usr/bin/env bun",
+      "scripts/count": "#!/usr/bin/env blood-script",
       "skills/imagegen/scripts/imagegen_codex.sh": "#!/usr/bin/env bash",
       "docs/example.sh": "#!/bin/bash",
     };
