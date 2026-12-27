@@ -278,8 +278,16 @@ export const codexSession = Effect.fn("codexSession")(function* (
   const child = yield* ChildProcess.make(program, args, {
     cwd: options.cwd,
     env: {
-      ...options.env,
+      ...Object.fromEntries(
+        Object.entries(options.env).filter(
+          ([key]) => key.toUpperCase() !== "GIT_ALLOW_PROTOCOL",
+        ),
+      ),
       ...(options.home === undefined ? {} : { CODEX_HOME: options.home }),
+      // Codex's app-server refreshes configured Git marketplaces on startup, replacing clones and
+      // installed copies without saving edits. A colon allows no Git transport protocol, also on
+      // Windows where an empty value can be dropped, so the refresh fails before touching disk.
+      GIT_ALLOW_PROTOCOL: ":",
     },
     shell,
     stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText),
