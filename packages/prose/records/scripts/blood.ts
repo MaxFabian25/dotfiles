@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { Console, Effect, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
-const BLOOD = "0.0.22";
+const BLOOD = "0.0.25";
 const ZIG = "0.17.1";
 
 interface Archive {
@@ -50,7 +50,7 @@ const MACHINES: Readonly<Record<string, Machine>> = {
   "linux-x64": {
     blood: blood(
       "linux-x86_64",
-      "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b",
+      "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
     ),
     zig: zig(
       "x86_64-linux",
@@ -61,7 +61,7 @@ const MACHINES: Readonly<Record<string, Machine>> = {
   "linux-arm64": {
     blood: blood(
       "linux-arm64",
-      "2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468",
+      "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249",
     ),
     zig: zig(
       "aarch64-linux",
@@ -72,7 +72,7 @@ const MACHINES: Readonly<Record<string, Machine>> = {
   "darwin-arm64": {
     blood: blood(
       "macos-arm64",
-      "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4",
+      "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566",
     ),
     zig: zig(
       "aarch64-macos",
