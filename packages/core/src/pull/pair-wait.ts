@@ -5,7 +5,7 @@ import { Clock, Effect, Schema } from "effect";
 import { osErrorText } from "../portable.ts";
 import { decodeTrimmedText } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
-import { git, releaseSources } from "./git-adapter.ts";
+import { git, isAncestor, releaseSources } from "./git-adapter.ts";
 import type { GitOptions } from "./git-adapter.ts";
 
 const CHECK_TIMEOUT_SECONDS = 300;
@@ -118,7 +118,8 @@ const waitedSeconds = Effect.fnUntraced(function* (
   return (yield* Clock.currentTimeMillis) / 1000 - oldest;
 });
 
-/** The pair this device already has, and why it stays, when the two selected releases don't match yet. Null when the
+/** The pair this device already has, and why it stays, when the two selected releases don't match yet. A private release
+ * that was taken back goes all the same, and only the public one stays. Null when the
  * selected pair can go in, and also unless both checkouts stand at the pair that was last installed in full: a pull that
  * stopped halfway leaves them past it, and installing the older pair again would take the device back. A check that fails also gives null, so that it can't keep a device from the release that
  * repairs it: the pull then goes on and the sync judges the pair. */
@@ -151,9 +152,18 @@ export const waitForPair = Effect.fn("waitForPair")(
       gitOptions,
     );
     if (!(waited < LONGEST_WAIT_SECONDS)) return null;
+    const wentBack =
+      installed.private !== selected.private &&
+      (yield* isAncestor(
+        options.privateRoot,
+        selected.private,
+        installed.private,
+        gitOptions,
+      ));
+    const kept = wentBack ? selected.private : installed.private;
     return {
-      release: installed,
-      note: `${path.basename(options.root)}: ${selected.public.slice(0, 7)} waits for its private half, whose locks do not match yet: ${stale.join(", ")}; this pull keeps the installed pair, public ${installed.public.slice(0, 7)} and private ${installed.private.slice(0, 7)}`,
+      release: { public: installed.public, private: kept },
+      note: `${path.basename(options.root)}: ${selected.public.slice(0, 7)} waits for its private half, whose locks do not match yet: ${stale.join(", ")}; this pull ${wentBack ? "installs" : "keeps the installed pair,"} public ${installed.public.slice(0, 7)} and private ${kept.slice(0, 7)}`,
     };
   },
   Effect.scoped,

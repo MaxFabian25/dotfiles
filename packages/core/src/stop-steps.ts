@@ -65,6 +65,8 @@ export const STEPS = {
     `run \`git fetch origin main && git push origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main, ${AGAIN}`,
   moveTested: (read: string) =>
     `run \`git push --force-with-lease=refs/heads/tested:${read} origin COMMIT:refs/heads/tested\` there with the newest commit whose tests passed on main, ${AGAIN}`,
+  takeBackLive: (read: string) =>
+    `run \`git push --force-with-lease=refs/heads/live:${read} origin refs/remotes/origin/tested:refs/heads/live\` there, which takes it back to the newest release whose tests passed on main, ${AGAIN}`,
   switchToMain: () => `run \`git switch main\` there, ${AGAIN}`,
   update: () => "pull again with --update",
   /** For a file that Git tracks a move is one more change, so such a file is committed or restored. */

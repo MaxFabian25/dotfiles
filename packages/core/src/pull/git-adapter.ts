@@ -12,8 +12,15 @@ import type { PullOptions, ReleaseCommits } from "./ending.ts";
 /** How long one git run may take. On a laptop short of memory, a fetch and a checkout each took over 3 minutes. */
 const GIT_TIMEOUT_SECONDS = 900;
 const MAIN = "refs/remotes/origin/main";
-/** The newest commit on main that passed the full test run there. CI moves this branch, only ever forward. */
-const TESTED = "refs/remotes/origin/tested";
+/** The branches that name the release to install. The first one that origin has counts. `tested` is the newest commit on
+ * main that passed the full test run there, and CI moves it only forward. `live` can run ahead of it, and goes back to it
+ * when that run fails. */
+const RELEASE_BRANCHES = {
+  public: ["tested"],
+  private: ["live", "tested"],
+} as const satisfies Record<keyof ReleaseCommits, ReadonlyArray<string>>;
+/** The release that the last pull chose for this checkout. When the release goes back behind it, so does the checkout. */
+const PULLED = "refs/dotfiles/pulled";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Git: the two checkouts a pull installs from.
@@ -128,16 +135,19 @@ const localCommits = Effect.fnUntraced(function* (tree: string) {
  * origin/main moved collide on that ref, and the loser exits 1 with "cannot lock ref"; the ref then stands where the
  * winner put it, so the second try has nothing left to change. A fetch that ran out of time is not tried again. */
 export const fetchOrigin = (root: string, options: GitOptions) => {
-  // A single-branch fetch can succeed while leaving a cached origin/tested untouched.
+  // A single-branch fetch can succeed while leaving a cached origin/tested untouched. The pattern lets the fetch succeed
+  // without a live branch, and --prune then drops the cached one.
   const fetch = git(
     root,
     [
       "fetch",
       "--atomic",
+      "--prune",
       "--refmap=",
       "origin",
       `+refs/heads/main:${MAIN}`,
-      `+refs/heads/tested:${TESTED}`,
+      "+refs/heads/tested:refs/remotes/origin/tested",
+      "+refs/heads/live*:refs/remotes/origin/live*",
     ],
     options,
   );
@@ -163,7 +173,7 @@ function checkouts(
 
 /** Whether descendant holds ancestor. Any exit but 0 says it does not; a run that ran out of time or did not start says
  * nothing of the commits, so it stops with its own words. */
-const isAncestor = Effect.fn("isAncestor")(function* (
+export const isAncestor = Effect.fn("isAncestor")(function* (
   tree: string,
   ancestor: string,
   descendant: string,
@@ -200,26 +210,48 @@ const isAncestor = Effect.fn("isAncestor")(function* (
   return ancestry.exitCode === 0;
 });
 
-const testedCommit = Effect.fnUntraced(function* (
+/** The commit of the first of these branches that a list of "commit<separator>ref" lines names, or null. */
+function firstListed(
+  listed: string,
+  separator: string,
+  refs: ReadonlyArray<string>,
+) {
+  const commits = new Map(
+    listed.split("\n").map((line) => {
+      const at = line.indexOf(separator);
+      return [line.slice(at + 1), line.slice(0, at)] as const;
+    }),
+  );
+  const ref = refs.find((name) => commits.has(name));
+  return ref === undefined ? null : { ref, commit: commits.get(ref) ?? "" };
+}
+
+const fetchedRelease = Effect.fnUntraced(function* (
   tree: string,
+  side: keyof ReleaseCommits,
   options: GitOptions,
 ) {
-  const ref = yield* git(
+  const refs = RELEASE_BRANCHES[side].map(
+    (branch) => `refs/remotes/origin/${branch}`,
+  );
+  const listed = yield* git(
     tree,
-    ["for-each-ref", "--format=%(refname) %(objectname)", TESTED],
+    ["for-each-ref", "--format=%(objectname) %(refname)", ...refs],
     options,
   );
-  if (!ref.startsWith(`${TESTED} `)) {
-    return yield* missingTested(tree);
-  }
-  const tested = ref.slice(TESTED.length + 1);
-  if (!(yield* isAncestor(tree, tested, MAIN, options))) {
+  const release = firstListed(listed, " ", refs);
+  if (release === null) return yield* missingTested(tree);
+  const { ref, commit } = release;
+  if (!(yield* isAncestor(tree, commit, MAIN, options))) {
+    const branch = ref.slice("refs/remotes/".length);
     return yield* stop(
-      `${tree}: origin/tested is not a commit on origin/main; no checkout was advanced`,
-      STEPS.moveTested(tested),
+      `${tree}: ${branch} is not a commit on origin/main; no checkout was advanced`,
+      branch === "origin/live"
+        ? STEPS.takeBackLive(commit)
+        : STEPS.moveTested(commit),
     );
   }
-  return tested;
+  return commit;
 });
 
 const requireMain = Effect.fnUntraced(function* (
@@ -243,53 +275,60 @@ const mainHead = Effect.fnUntraced(function* (
   return yield* git(tree, ["rev-parse", "HEAD"], options);
 });
 
-/** The commit that origin's tested branch holds now, or null without the branch. Fetches nothing. */
-export const liveTested = Effect.fnUntraced(function* (
+/** The release that origin names now, or null when it has no such branch. Fetches nothing. */
+export const originRelease = Effect.fnUntraced(function* (
   tree: string,
+  side: keyof ReleaseCommits,
   options: GitOptions,
 ) {
-  const ref = "refs/heads/tested";
-  const live = yield* git(
+  const refs = RELEASE_BRANCHES[side].map((branch) => `refs/heads/${branch}`);
+  const listed = yield* git(
     tree,
-    ["ls-remote", "--refs", "origin", ref],
+    ["ls-remote", "--refs", "origin", ...refs],
     options,
   );
-  return live.endsWith(`\t${ref}`) ? live.slice(0, -ref.length - 1) : null;
+  return firstListed(listed, "\t", refs)?.commit ?? null;
 });
 
-const confirmTested = Effect.fnUntraced(function* (
+const confirmRelease = Effect.fnUntraced(function* (
   tree: string,
+  side: keyof ReleaseCommits,
   commit: string,
   options: GitOptions,
 ) {
-  if ((yield* liveTested(tree, options)) !== commit) {
+  if ((yield* originRelease(tree, side, options)) !== commit) {
     return yield* stop(
-      `${tree}: origin/tested changed or is missing, and both releases go in together`,
+      `${tree}: the release on origin changed or is missing, and both releases go in together`,
       STEPS.update(),
     );
   }
 });
 
-// Both tested branches move only forward. Seeing the same private release on either side of the
-// public read proves that the two releases stood together, even if a test run finished between reads.
+// Seeing the same private release on either side of the public read proves that the two releases fit, even if a branch
+// moved between the reads. The public one only moves forward. The private one can go back in between, but only to a
+// commit that passed its tests with a public release of before, and that uses nothing that a later one removed.
 const releases = Effect.fnUntraced(function* (
   root: string,
   privateRoot: string | null,
   options: GitOptions,
   fetch: typeof fetchOrigin | null,
 ) {
-  const read = Effect.fnUntraced(function* (tree: string) {
+  const read = Effect.fnUntraced(function* (
+    tree: string,
+    side: keyof ReleaseCommits,
+  ) {
     if (fetch !== null) yield* fetch(tree, options);
-    const commit = yield* testedCommit(tree, options);
+    const commit = yield* fetchedRelease(tree, side, options);
     if (fetch === null && privateRoot !== null) {
-      yield* confirmTested(tree, commit, options);
+      yield* confirmRelease(tree, side, commit, options);
     }
     return commit;
   });
-  const privateCommit = privateRoot === null ? null : yield* read(privateRoot);
-  const publicCommit = yield* read(root);
+  const privateCommit =
+    privateRoot === null ? null : yield* read(privateRoot, "private");
+  const publicCommit = yield* read(root, "public");
   if (privateRoot !== null && privateCommit !== null) {
-    yield* confirmTested(privateRoot, privateCommit, options);
+    yield* confirmRelease(privateRoot, "private", privateCommit, options);
   }
   return { public: publicCommit, private: privateCommit };
 });
@@ -379,8 +418,30 @@ const isAheadOnMain = Effect.fnUntraced(function* (
   );
 });
 
-/** Fast-forward clean checkouts that trail origin/tested and keep checkouts already ahead on origin/main. When wait
- * names an installed pair, that pair is the release, and no checkout moves past it. */
+/** The release that this checkout still has to leave because it was taken back, or null. */
+const takenBack = Effect.fnUntraced(function* (
+  tree: string,
+  head: string,
+  release: string,
+  options: GitOptions,
+) {
+  const pulled = yield* git(
+    tree,
+    ["for-each-ref", "--format=%(objectname)", PULLED],
+    options,
+  );
+  return pulled !== "" &&
+    pulled !== release &&
+    head !== release &&
+    (yield* isAncestor(tree, release, pulled, options)) &&
+    (yield* isAheadOnMain(tree, head, release, options))
+    ? pulled
+    : null;
+});
+
+/** Fast-forward clean checkouts that trail their release and keep checkouts already ahead on origin/main. When the
+ * private release went back, its checkout goes back with it. When wait names another pair, that pair is the release, and
+ * no checkout moves past it. */
 export const update = Effect.fn("update")(function* (
   root: string,
   privateRoot: string | null,
@@ -467,15 +528,40 @@ export const update = Effect.fn("update")(function* (
     heads.set(tree, head);
     return head;
   });
-  for (const [tree, release] of targets) {
+  const moveOf = Effect.fnUntraced(function* (tree: string, release: string) {
     const head = yield* verifiedHead(tree, release);
-    if (head !== release && (yield* isAncestor(tree, head, release, options))) {
-      yield* checkNewPaths(tree, head, release, options);
+    if (
+      tree === privateRoot &&
+      (yield* takenBack(tree, head, release, options)) !== null
+    ) {
+      return { head, way: "back" } as const;
     }
+    const trails =
+      head !== release && (yield* isAncestor(tree, head, release, options));
+    return { head, way: trails ? "forward" : "stay" } as const;
+  });
+  for (const [tree, release] of targets) {
+    const { head, way } = yield* moveOf(tree, release);
+    if (way !== "stay") yield* checkNewPaths(tree, head, release, options);
   }
   for (const [tree, release] of targets) {
-    const head = yield* verifiedHead(tree, release);
-    if (head !== release && (yield* isAncestor(tree, head, release, options))) {
+    const { head, way } = yield* moveOf(tree, release);
+    const keep =
+      tree === privateRoot
+        ? git(tree, ["update-ref", PULLED, release], options)
+        : Effect.void;
+    if (way === "back") {
+      yield* git(tree, ["reset", "--quiet", "--keep", release], options);
+      notes.push(
+        `${path.basename(tree)}: the release was taken back, so this checkout goes back from ${head.slice(0, 7)} to ${release.slice(0, 7)}`,
+      );
+      // Last, so that a pull that ends in between leaves the next one the reason to go back.
+      yield* keep;
+      continue;
+    }
+    // First, so that a pull that ends in between still knows that it put the checkout there.
+    yield* keep;
+    if (way === "forward") {
       yield* git(
         tree,
         ["merge", "--ff-only", "--no-overwrite-ignore", release],
@@ -606,7 +692,7 @@ export const releaseCommits = Effect.fnUntraced(function* (
     if (head === commit) return;
     if (yield* isAheadOnMain(tree, head, commit, gitOptions)) return;
     return yield* stop(
-      `${tree}: HEAD must match origin/tested to install, and HEAD is ${head.slice(0, 7)} while origin/tested is ${commit.slice(0, 7)}`,
+      `${tree}: HEAD must match the release on origin to install, and HEAD is ${head.slice(0, 7)} while the release is ${commit.slice(0, 7)}`,
       STEPS.update(),
     );
   });

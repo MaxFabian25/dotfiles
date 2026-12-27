@@ -296,6 +296,12 @@ on `main` are waiting for tests. If a clean checkout is already ahead of `origin
 from `.git`. A dirty checkout, another branch, a local unpushed commit or a missing `tested` branch still
 stops the update.
 
+The private repository can also have a branch named `live`, and a pull then installs that commit in place of `tested`.
+CI can move `live` ahead of `tested` and set it back when the full test run fails. A pull follows it both ways: the
+private checkout goes back with `git reset --keep`, the older release is installed, and the home files that only the
+newer one had are removed, except those that someone edited since. Data that the newer release wrote elsewhere stays.
+Delete `live` on GitHub to go back to `tested` alone.
+
 `pull` uses the private checkout you name with `--private`. If you omit that flag, it looks for the
 setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`, and last for a
 sibling `private/setup`, which is how a release worktree is laid out.

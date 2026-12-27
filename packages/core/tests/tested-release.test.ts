@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 
 // A model of the two repositories, their CI and one device, small enough to walk every order of merges, runs, reruns
 // and pulls. Each main is a line of commits numbered from 0, so one commit holds another when its number is at least as
-// high. A pull stops before changing either checkout if one is ahead of the tested commit.
+// high. The private repository also has a live branch, which can run ahead of tested and is what a device installs. A pull
+// stops before changing the public checkout if it is ahead of the tested commit. The private one follows live back.
 
 type Side = "public" | "private";
 type Pair = Readonly<Record<Side, number>>;
@@ -16,6 +17,8 @@ interface Design {
   readonly failedRun: "leaves tested" | "moves tested";
   /** The private branch that must have stopped using what a public change removes before that change merges. */
   readonly removalWaitsFor: "tested" | "main";
+  /** What a commit has to show before live moves to it ahead of its full run, or that live never does. */
+  readonly earlyMove: "never" | "fits the public tested" | "nothing";
 }
 
 const DESIGN: Design = {
@@ -24,7 +27,10 @@ const DESIGN: Design = {
   lateRun: "refused",
   failedRun: "leaves tested",
   removalWaitsFor: "tested",
+  earlyMove: "never",
 };
+/** Reruns of a commit that passed are left out here. They would triple the walk, and the one without live has them. */
+const LIVE: Design = { ...DESIGN, earlyMove: "fits the public tested" };
 
 /** How the commits depend on each other: needs[i] is the first public commit that private commit i works with, and
  * removes[j] the first private commit that works without what public commit j took away. */
@@ -42,6 +48,8 @@ interface Commit {
 interface State {
   readonly main: Readonly<Record<Side, ReadonlyArray<Commit>>>;
   readonly tested: Pair;
+  /** The private live branch. */
+  readonly live: number;
   readonly device: Pair;
   readonly pull: {
     readonly private: number;
@@ -59,7 +67,19 @@ function* steps(
   plan: Plan,
   state: State,
 ): Generator<readonly [string, State]> {
-  const { main, tested, device, pull } = state;
+  const { main, tested, live, device, pull } = state;
+  for (let at = live + 1; at < main.private.length; at += 1) {
+    if (design.earlyMove === "never") break;
+    if (
+      design.earlyMove === "nothing" ||
+      fits(plan, { public: tested.public, private: at })
+    ) {
+      yield [`live to ${String(at)}`, { ...state, live: at }];
+    }
+  }
+  if (live > tested.private) {
+    yield ["take live back", { ...state, live: tested.private }];
+  }
   for (const side of SIDES) {
     const next = main[side].length;
     const other = side === "public" ? plan.removes : plan.needs;
@@ -98,6 +118,7 @@ function* steps(
       });
       const name = `${side} ${String(at)}`;
       if (commit.running === null) {
+        if (design.earlyMove !== "never" && commit.passed) continue;
         const reads =
           design.privateCiReads === "tested"
             ? tested.public
@@ -108,13 +129,15 @@ function* steps(
         ];
         continue;
       }
-      const ended = (change: Partial<Commit>, marks: boolean): State => ({
-        ...become({ running: null, ...change }),
-        tested:
-          marks && (at > tested[side] || design.lateRun !== "refused")
-            ? { ...tested, [side]: at }
-            : tested,
-      });
+      const ended = (change: Partial<Commit>, marks: boolean): State => {
+        const moves =
+          marks && (at > tested[side] || design.lateRun !== "refused");
+        return {
+          ...become({ running: null, ...change }),
+          tested: moves ? { ...tested, [side]: at } : tested,
+          live: moves && side === "private" ? Math.max(live, at) : live,
+        };
+      };
       // A failure, a cancelled run and a time limit look the same from here.
       yield [`fail ${name}`, ended({}, design.failedRun === "moves tested")];
       if (
@@ -127,10 +150,7 @@ function* steps(
   }
 
   if (pull === null) {
-    yield [
-      "read private",
-      { ...state, pull: { private: tested.private, public: null } },
-    ];
+    yield ["read private", { ...state, pull: { private: live, public: null } }];
   } else if (pull.public === null) {
     yield [
       "read public",
@@ -138,8 +158,8 @@ function* steps(
     ];
   } else {
     const fetched = { public: pull.public, private: pull.private };
-    const ahead = SIDES.some((side) => device[side] > fetched[side]);
-    const changed = design.confirmPrivate && tested.private !== pull.private;
+    const ahead = device.public > fetched.public;
+    const changed = design.confirmPrivate && live !== pull.private;
     yield [
       ahead || changed ? "stop" : "install",
       {
@@ -154,14 +174,23 @@ function* steps(
 /** What a step broke, or null. */
 function broken(plan: Plan, start: Pair, from: State, to: State) {
   for (const side of SIDES) {
-    if (to.device[side] < from.device[side]) return "a device went back";
+    if (
+      to.device[side] < from.device[side] &&
+      (side === "public" || to.device.private !== to.live)
+    )
+      return "a device went back";
     if (to.tested[side] < from.tested[side]) return "tested went back";
     const newest = to.main[side].findLastIndex((commit) => commit.passed);
     if (to.tested[side] !== newest) return "tested is not the newest pass";
     const installed = to.device[side];
-    if (installed !== start[side] && !to.main[side][installed]?.passed)
+    if (
+      side === "public" &&
+      installed !== start[side] &&
+      !to.main[side][installed]?.passed
+    )
       return "a device installed a commit that never passed";
   }
+  if (to.live < to.tested.private) return "live is behind tested";
   return fits(plan, to.device) ? null : "the installed pair does not fit";
 }
 
@@ -175,6 +204,7 @@ function walk(design: Design, plan: Plan, start: Pair) {
   const initial: State = {
     main: { public: merged(start.public), private: merged(start.private) },
     tested: { public: 0, private: 0 },
+    live: start.private,
     device: start,
     pull: null,
   };
@@ -222,11 +252,14 @@ function* cases(): Generator<readonly [Plan, Pair]> {
 }
 
 describe("the installed pair", () => {
-  test("fits even when a release finishes between any two reads", () => {
+  test.each([
+    ["a release finishes", DESIGN],
+    ["live moves ahead or is taken back", LIVE],
+  ] as const)("fits even when %s between any two reads", (_name, design) => {
     let states = 0;
     let walked = 0;
     for (const [plan, start] of cases()) {
-      const result = walk(DESIGN, plan, start);
+      const result = walk(design, plan, start);
       expect({ plan, start, ...result }).toMatchObject({
         problem: null,
         path: "",
@@ -244,6 +277,7 @@ describe("the installed pair", () => {
     [{ removalWaitsFor: "main" }, "the installed pair does not fit"],
     [{ lateRun: "moves tested back" }, "tested went back"],
     [{ failedRun: "moves tested" }, "tested is not the newest pass"],
+    [{ earlyMove: "nothing" }, "the installed pair does not fit"],
   ] as const)("breaks with %j", (wrong, problem) => {
     const found = cases().some(
       ([plan, start]) =>

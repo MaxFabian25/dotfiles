@@ -116,6 +116,48 @@ describe("a look for a new release", () => {
     expect(d.starts()).toBe(2);
   }, 60_000);
 
+  test("follows the private live branch both ways, and no live branch of the public repository", async () => {
+    const d = device();
+    const { pair } = d;
+    d.install(pair.initial, pair.privateInitial);
+    pair.setTested(pair.privateOrigin, pair.privateInitial);
+    const early = commit(pair.privateOrigin, "note", "early");
+    const publicTested = pair.initial;
+    pair.setTested(pair.publicOrigin, publicTested);
+    pair.setBranch(
+      pair.publicOrigin,
+      "live",
+      commit(pair.publicOrigin, "content", "untested"),
+    );
+    await d.run();
+    expect(d.starts()).toBe(0);
+
+    pair.setLive(early);
+    await d.run();
+    await d.run();
+    expect(d.starts()).toBe(1);
+    expect(d.heard.out.join()).toContain(`private ${early.slice(0, 7)}`);
+    d.install(publicTested, early);
+    pair.setLive(pair.privateInitial);
+    await d.run();
+    await d.run();
+    expect(d.starts()).toBe(2);
+  }, 60_000);
+
+  test("starts a pull when the release that didn't install is taken back, though the receipt names the one before", async () => {
+    const d = device();
+    const { pair } = d;
+    d.install(pair.initial, pair.privateInitial);
+    pair.setTested(pair.privateOrigin, pair.privateInitial);
+    pair.setLive(commit(pair.privateOrigin, "note", "broken"));
+    await d.run();
+    gitIn(pair.private, "fetch", "-q", "origin");
+    pair.setLive(pair.privateInitial);
+    await d.run();
+    await d.run();
+    expect(d.starts()).toBe(2);
+  }, 60_000);
+
   test("starts a pull on a device without a receipt, and on one whose receipt can't be read", async () => {
     for (const receipt of [null, "{"]) {
       const d = device();

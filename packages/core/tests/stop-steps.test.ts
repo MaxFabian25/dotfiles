@@ -665,6 +665,30 @@ const follows = {
       expect(p.head(p.public)).toBe(newest);
     },
   },
+  takeBackLive: {
+    "from a commit that main lacks": async () => {
+      const p = pair();
+      const tested = commit(p.privateOrigin, "note", "next");
+      p.setTested(p.privateOrigin, tested);
+      gitIn(p.privateOrigin, "switch", "-q", "-c", "unmerged");
+      const never = commit(p.privateOrigin, "note", "never");
+      p.setLive(never);
+      gitIn(p.privateOrigin, "switch", "-q", "main");
+      await pullClears(
+        STEPS.takeBackLive(never),
+        UPDATE,
+        (step) => {
+          // CI has moved the branch since the pull read it.
+          p.setLive(p.privateInitial);
+          expect(() => runGit(p.private, step)).toThrow();
+          p.setLive(never);
+          runGit(p.private, step);
+        },
+        p,
+      );
+      expect(p.head(p.private)).toBe(tested);
+    },
+  },
   switchToMain: {
     "from another branch": async () => {
       const p = pair();

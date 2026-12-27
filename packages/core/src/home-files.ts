@@ -35,6 +35,9 @@ export interface Delivery {
   readonly written: ReadonlyArray<string>;
   readonly edited: ReadonlyArray<readonly [string, string | null]>;
   readonly left: ReadonlyArray<readonly [string, string]>;
+  /** The paths it removed, or would with apply off, because only a release that was taken back had them. Absent when there
+   * are none. */
+  readonly removed?: ReadonlyArray<string>;
 }
 
 export function deliveryLines(
@@ -49,6 +52,10 @@ export function deliveryLines(
         : `Home file edited by hand, backed up: ~/${relative} to ${backup}`,
     ),
     ...delivery.written.map((relative) => `Home file ${verb}: ~/${relative}`),
+    ...(delivery.removed ?? []).map(
+      (relative) =>
+        `Home file ${applied ? "removed" : "to remove"}, which only the release that was taken back had: ~/${relative}`,
+    ),
     ...delivery.left.map(
       ([relative, reason]) =>
         `Home file left as it is: ~/${relative} ${reason}`,
@@ -118,6 +125,8 @@ function digest(data: Uint8Array): string {
 
 const RecordSchema = Schema.Struct({
   files: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  /** The newest commit whose files can be in the home folder. */
+  release: Schema.optional(Schema.String),
 });
 // oxlint-disable-next-line anti-slop/require-excess-property-error -- Python reads only "files", so another key is ignored and the next write leaves it out
 const decodeRecord = Schema.decodeUnknownResult(RecordSchema, {
@@ -125,14 +134,15 @@ const decodeRecord = Schema.decodeUnknownResult(RecordSchema, {
 });
 
 type Known = Readonly<Record<string, ReadonlyArray<string>>>;
+type DeliveryRecord = typeof RecordSchema.Type;
 
-function readRecord(record: string): Known {
+function readRecord(record: string): DeliveryRecord {
   let raw: unknown;
   try {
     raw = decodeJson(utf8(new Uint8Array(fs.readFileSync(record))));
   } catch (error) {
     if (errorCodeOf(error) === "ENOENT") {
-      return {};
+      return { files: {} };
     }
     throw new HomeFilesError({
       message: `${record}: cannot read the record of delivered home files: ${error instanceof Error ? error.message : String(error)}. Without that file a pull takes over each copy that matches the release and leaves the others`,
@@ -144,7 +154,7 @@ function readRecord(record: string): Known {
       message: `${record}: the record of delivered home files is not a table of digest lists`,
     });
   }
-  return decoded.success.files;
+  return decoded.success;
 }
 
 function sortedKeys(value: Known): Known {
@@ -155,12 +165,14 @@ function sortedKeys(value: Known): Known {
   );
 }
 
-function writeRecord(record: string, known: Known): void {
-  writeAtomicFileSync(
-    record,
-    `${escapeJsonNonAscii(jsonText({ files: sortedKeys(known) }, 2))}\n`,
-    { mode: 0o600, tempPrefix: ".home-files-" },
-  );
+const recordText = ({ files, release }: DeliveryRecord) =>
+  `${escapeJsonNonAscii(jsonText({ files: sortedKeys(files), release }, 2))}\n`;
+
+function writeRecord(record: string, now: DeliveryRecord): void {
+  writeAtomicFileSync(record, recordText(now), {
+    mode: 0o600,
+    tempPrefix: ".home-files-",
+  });
 }
 
 function executable(file: string): boolean {
@@ -176,6 +188,15 @@ export interface DeliverOptions {
   readonly apply: boolean;
   /** Path under home to source file, in place of the private checkout's home files. */
   readonly sources?: Readonly<Record<string, string>> | undefined;
+  readonly release?:
+    | {
+        readonly commit: string;
+        /** The paths under home that only the release `from` has, when it was taken back for this one, and otherwise null. */
+        readonly takenBack: (
+          from: string,
+        ) => Effect.Effect<ReadonlyArray<string> | null, HomeFilesError>;
+      }
+    | undefined;
 }
 
 /** Deliver the private checkout's home files: each file under config/agent-env/home goes to the same path under home,
@@ -183,7 +204,10 @@ export interface DeliverOptions {
  * read back before the release replaces it, and each backup is named. The record lists, for each path, the digests a
  * copy there may hold and still be the pull's own: what was last delivered and, from just before a replacement until
  * the next delivery finds it done, what replaces it. A first delivery records a digest only after the write or a
- * matching read. A failed first write cannot authorize replacing an independent file on the next pull. */
+ * matching read. A failed first write cannot authorize replacing an independent file on the next pull.
+ *
+ * The record also names the release, before its first file goes in. So when that release is taken back, even after a
+ * delivery that ended halfway, the files that only it had are removed, except those that someone edited since. */
 export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   privateRoot: string,
   home: string,
@@ -199,10 +223,26 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
           ? error
           : new HomeFilesError({ message: osErrorText(error) }),
     });
-  let known: Record<string, ReadonlyArray<string>> = {
-    ...(yield* io(() => readRecord(record))),
-  };
-  let saved = jsonText(sortedKeys(known));
+  const before = yield* io(() => readRecord(record));
+  let known: Record<string, ReadonlyArray<string>> = { ...before.files };
+  let release = before.release;
+  let saved = recordText(before);
+  const save = (files: Known) =>
+    io(() => {
+      const now = { files, release };
+      if (recordText(now) === saved) return;
+      writeRecord(record, now);
+      saved = recordText(now);
+    });
+  const next = options.release;
+  const takenBack =
+    next === undefined || release === undefined || release === next.commit
+      ? null
+      : yield* next.takenBack(release);
+  if (options.apply && next !== undefined && takenBack === null) {
+    release = next.commit;
+    yield* save(known);
+  }
   const sources =
     options.sources ?? (yield* io(() => homeSourceFiles(privateRoot)));
   const files = new Files(
@@ -243,9 +283,9 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
             ours.length === 0
               ? known
               : { ...known, [relative]: [...ours, digest(data)] };
-          yield* io(() => writeRecord(record, ahead));
+          yield* io(() => writeRecord(record, { files: ahead, release }));
           known = ahead;
-          saved = jsonText(sortedKeys(known));
+          saved = recordText({ files: known, release });
         }
         if (foreign) {
           edited.push([relative, yield* files.keep(destination, current)]);
@@ -277,14 +317,52 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
       left.push([relative, reason]);
     }
   }
-  if (options.apply && jsonText(sortedKeys(known)) !== saved) {
-    yield* Effect.try({
-      try: () => writeRecord(record, known),
-      catch: (error) =>
-        new HomeFilesError({
-          message: `${record}: the files are delivered, but their record could not be written: ${osErrorText(error)}`,
-        }),
-    });
+  const removed: Array<string> = [];
+  let allRemoved = true;
+  for (const relative of takenBack ?? []) {
+    const ours = known[relative] ?? [];
+    if (ours.length === 0) continue;
+    const destination = path.join(home, ...relative.split("/"));
+    const reason = yield* Effect.gen(function* () {
+      const kind = yield* io(() => lstatOrAbsent(destination));
+      if (kind !== undefined) {
+        const current =
+          kind.isSymbolicLink() || !kind.isFile()
+            ? null
+            : yield* contents(destination);
+        if (current === null || !ours.includes(digest(current))) {
+          return "was edited, and only the release that was taken back had it";
+        }
+        if (options.apply) yield* io(() => fs.rmSync(destination));
+        removed.push(relative);
+      }
+      const { [relative]: _gone, ...rest } = known;
+      known = rest;
+      return null;
+    }).pipe(
+      Effect.catch((error) => {
+        allRemoved = false;
+        return Effect.succeed(`could not be removed: ${error.message}`);
+      }),
+    );
+    if (reason !== null) left.push([relative, reason]);
   }
-  return { written, edited, left } satisfies Delivery;
+  // A file that couldn't be removed gets its next try from the next pull.
+  if (next !== undefined && allRemoved) release = next.commit;
+  if (options.apply) {
+    yield* save(known).pipe(
+      Effect.mapError(
+        ({ message }) =>
+          new HomeFilesError({
+            message: `${record}: the files are delivered, but their record could not be written: ${message}`,
+          }),
+      ),
+    );
+  }
+  return {
+    written,
+    edited,
+    left,
+    ...(removed.length === 0 ? {} : { removed }),
+  } satisfies Delivery;
 });

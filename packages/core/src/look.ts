@@ -6,7 +6,11 @@ import { Effect, Schema } from "effect";
 import { osErrorText, stateFolder } from "./portable.ts";
 import { decodeTrimmedText } from "./pull/ending.ts";
 import type { ReleaseCommits, Say } from "./pull/ending.ts";
-import { liveTested, missingTested } from "./pull/git-adapter.ts";
+import {
+  isAncestor,
+  missingTested,
+  originRelease,
+} from "./pull/git-adapter.ts";
 import type { GitOptions } from "./pull/git-adapter.ts";
 import { readPair } from "./pull/pair-wait.ts";
 import { SCHEDULE_LABEL } from "./schedule.ts";
@@ -85,8 +89,8 @@ export const look = Effect.fn("look")(function* (options: LookOptions) {
     timeoutSeconds: ANSWER_TIMEOUT_SECONDS,
   };
   const { privateRoot } = options;
-  const release = (tree: string) =>
-    liveTested(tree, gitOptions).pipe(
+  const release = (tree: string, side: keyof ReleaseCommits) =>
+    originRelease(tree, side, gitOptions).pipe(
       Effect.filterOrFail(
         (commit) => commit !== null,
         () => missingTested(tree),
@@ -94,18 +98,29 @@ export const look = Effect.fn("look")(function* (options: LookOptions) {
     );
   const newest: ReleaseCommits = yield* Effect.all(
     {
-      public: release(options.root),
+      public: release(options.root, "public"),
       private:
-        privateRoot === null ? Effect.succeed(null) : release(privateRoot),
+        privateRoot === null
+          ? Effect.succeed(null)
+          : release(privateRoot, "private"),
     },
     { concurrency: 2 },
   );
   const tried = path.join(state, "last-look.json");
-  for (const file of [path.join(state, "last-applied.json"), tried]) {
-    // A file that can't be read tells of no release, so the pull runs, and it names what is wrong with its receipt.
-    const known = yield* readPair(file).pipe(Effect.orElseSucceed(() => null));
-    if (same(newest, known)) return false;
-  }
+  // A file that can't be read tells of no release, so the pull runs, and it names what is wrong with its receipt.
+  const known = (file: string) =>
+    readPair(file).pipe(Effect.orElseSucceed(() => null));
+  const last = yield* known(tried);
+  if (same(newest, last)) return false;
+  // A release that was taken back before it installed has still moved the checkout, which the receipt doesn't tell.
+  const takenBack =
+    privateRoot !== null &&
+    newest.private !== null &&
+    typeof last?.private === "string" &&
+    last.private !== newest.private &&
+    (yield* isAncestor(privateRoot, newest.private, last.private, gitOptions));
+  const applied = yield* known(path.join(state, "last-applied.json"));
+  if (same(newest, applied) && !takenBack) return false;
   if ((yield* ask(options.job.isOn)).exitCode !== 0) return false;
   // A pull can have begun while origin answered.
   if (!lockFree(path.join(state, "pull.lock"))) return false;

@@ -16,8 +16,8 @@ const LOOK_SPEC: OptionSpec = {
   help: [
     "usage: dotfiles look [-h] [--root ROOT] [--private PRIVATE | --public-only]",
     "",
-    "Start the scheduled pull when origin/tested holds a release that this device neither has nor has tried. Does nothing",
-    "while a pull runs or while the schedule is stopped. `dotfiles schedule --install` runs this every two minutes.",
+    "Start the scheduled pull when origin names a release (tested, or a private live) that this device neither has nor has",
+    "tried. Does nothing while a pull runs or while the schedule is stopped. `dotfiles schedule --install` runs this every two minutes.",
     "",
     "options:",
     "  -h, --help         show this help message and exit",

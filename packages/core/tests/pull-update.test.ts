@@ -359,7 +359,7 @@ describe("update", () => {
     const localCommit = commit(p.private, "note", "unpushed local commit");
     const refused = await runPull(p, { apply: true, update: false });
     expect(refused.exitCode).toBe(3);
-    expect(refused.stop).toContain("HEAD must match origin/tested");
+    expect(refused.stop).toContain("HEAD must match the release on origin");
     expect(p.head(p.private)).toBe(localCommit);
   });
 

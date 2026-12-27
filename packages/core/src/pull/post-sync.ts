@@ -5,7 +5,12 @@ import { DateTime, Effect, Option, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { syncAgentBun } from "../agent-bun.ts";
 import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
-import { deliverHomeFiles, deliveryLines } from "../home-files.ts";
+import {
+  HOME_SOURCE,
+  HomeFilesError,
+  deliverHomeFiles,
+  deliveryLines,
+} from "../home-files.ts";
 import type { Delivery } from "../home-files.ts";
 import { POLICY_NOT_LOADED } from "../hook-reconciler.ts";
 import { profileHasCapability } from "../host-profile.ts";
@@ -23,6 +28,7 @@ import { Files, contents, isFile } from "../sync-files.ts";
 import { deliverWindowsHooks } from "../windows-hooks.ts";
 import { PullError, decodeTrimmedText, isoUtcMicros } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
+import { git, isAncestor } from "./git-adapter.ts";
 import { LOCK_WAIT_SECONDS } from "./lock-signals.ts";
 
 const AGENT_DELIVERY_SCRIPT = path.join("scripts", "deliver-agent.ts");
@@ -144,9 +150,38 @@ export const deliverAgent = Effect.fn("deliverAgent")(function* (
   } as const;
 });
 
+/** The home files that the release `from` has and the older release `to` lacks, or null when `from` wasn't taken back. */
+const takenBackFiles = Effect.fnUntraced(
+  function* (tree: string, from: string, to: string, options: PullOptions) {
+    const gitOptions = { env: options.env, git: options.git };
+    if (!(yield* isAncestor(tree, to, from, gitOptions))) return null;
+    const gone = yield* git(
+      tree,
+      [
+        "diff",
+        "--no-renames",
+        "--diff-filter=D",
+        "--name-only",
+        "-z",
+        from,
+        to,
+        "--",
+        HOME_SOURCE,
+      ],
+      gitOptions,
+    );
+    return gone
+      .split("\0")
+      .filter(Boolean)
+      .map((name) => name.slice(HOME_SOURCE.length + 1));
+  },
+  Effect.mapError(({ message }) => new HomeFilesError({ message })),
+);
+
 export const deliverHome = Effect.fn("deliverHome")(function* (
   options: PullOptions,
   state: string,
+  release: ReleaseCommits | null,
 ) {
   const privateRoot = options.privateRoot;
   if (
@@ -157,6 +192,7 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
   ) {
     return null;
   }
+  const commit = release?.private ?? null;
   const delivery: Delivery | string = yield* (
     options.platform === "win32"
       ? deliverWindowsHooks(privateRoot, options.home, state, {
@@ -164,6 +200,14 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
         })
       : deliverHomeFiles(privateRoot, options.home, state, {
           apply: options.apply,
+          release:
+            commit === null
+              ? undefined
+              : {
+                  commit,
+                  takenBack: (from) =>
+                    takenBackFiles(privateRoot, from, commit, options),
+                },
         })
   ).pipe(Effect.catch((error) => Effect.succeed(error.message)));
   if (typeof delivery === "string") {
@@ -181,19 +225,16 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
       line.startsWith("Home file left") ? options.say.err : options.say.out
     )(line);
   }
-  const left =
-    delivery.left.length > 0 || (!options.apply && delivery.written.length > 0);
+  const removed = delivery.removed?.length ?? 0;
+  const changes = delivery.written.length + removed;
+  const left = delivery.left.length > 0 || (!options.apply && changes > 0);
   return {
     outcome:
-      delivery.left.length > 0
-        ? "left"
-        : delivery.written.length > 0
-          ? "changes"
-          : "done",
-    detail: `${String(delivery.written.length)} written, ${String(delivery.left.length)} left`,
+      delivery.left.length > 0 ? "left" : changes > 0 ? "changes" : "done",
+    detail: `${String(delivery.written.length)} written, ${removed === 0 ? "" : `${String(removed)} removed, `}${String(delivery.left.length)} left`,
     left,
     attention: options.apply
-      ? deliveryLines({ ...delivery, written: [] }, true)
+      ? deliveryLines({ ...delivery, written: [], removed: [] }, true)
       : lines,
   } as const;
 });
