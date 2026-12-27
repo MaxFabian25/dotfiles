@@ -46,7 +46,7 @@ import {
   samePath,
   treeEntries,
 } from "./installed-image.ts";
-import type { Image } from "./installed-image.ts";
+import type { Image, ImageCacheOptions } from "./installed-image.ts";
 import {
   HELD_RETRIES,
   errorCodeOf,
@@ -330,6 +330,7 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
     accepted: (identity: string) => AcceptedRecord | null,
     approved: ApprovedHooks | null,
     leftAlone: (identity: string) => boolean,
+    imageCache?: ImageCacheOptions,
   ) {
     const mirrors: Array<Mirror> = [];
     const differences: Array<Difference> = [];
@@ -416,7 +417,7 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
               return;
             }
             const acceptedImage = record?.image ?? null;
-            const actual = image(target);
+            const actual = image(target, null, "toml", imageCache);
             if (!same(actual, acceptedImage)) {
               const made = copied(roots, profile, plugin.subject);
               const native = nativeTree(
@@ -428,7 +429,7 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
               const references: Array<unknown> =
                 acceptedImage !== null ? [acceptedImage] : [];
               if (native !== null) {
-                references.push(image(native));
+                references.push(image(native, null, "toml", imageCache));
               }
               if (made !== null && made.path === target) {
                 references.push(made.image);
@@ -445,7 +446,9 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
                 replaced.push(record.backup);
               }
               references.push(
-                ...replaced.filter(isDirectory).map((folder) => image(folder)),
+                ...replaced
+                  .filter(isDirectory)
+                  .map((folder) => image(folder, null, "toml", imageCache)),
               );
               if (!same(actual, ABSENT) && !knownCopy(actual, references)) {
                 return yield* new ConcurrentEditError({
@@ -456,7 +459,7 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
               // An edit to an install that is left alone stays there, so there is no accepted copy to share.
               if (
                 leftAlone(plugin.subject) &&
-                !same(image(canonical), acceptedImage)
+                !same(image(canonical, null, "toml", imageCache), acceptedImage)
               ) {
                 return;
               }
@@ -471,7 +474,8 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
                 target,
                 before: actual,
                 superseded: others.map(
-                  (other) => [other, image(other)] as const,
+                  (other) =>
+                    [other, image(other, null, "toml", imageCache)] as const,
                 ),
                 config,
               });

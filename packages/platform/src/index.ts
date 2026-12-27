@@ -13,8 +13,15 @@ export { CdpClient, CdpError } from "./cdp-client.ts";
 export type { CdpSession, CdpSessionOptions } from "./cdp-client.ts";
 export { CommandRunError, CommandRunner } from "./command-runner.ts";
 export type { CommandRequest, CommandResult } from "./command-runner.ts";
-export { DigestCache, DigestCacheError } from "./digest-cache.ts";
+export {
+  DEFAULT_FULL_AUDIT_INTERVAL_MS,
+  DIGEST_CACHE_SCHEMA_VERSION,
+  DigestCache,
+  DigestCacheError,
+  digestCachePath,
+} from "./digest-cache.ts";
 export type {
+  FileDigestCache,
   FileDigestEntry,
   HashedFileResult,
   SnapshotOptions,

@@ -155,7 +155,8 @@ describe("pull steps", () => {
         'const runtime = path.join(lib, "runtime", "bun.exe");',
         "fs.mkdirSync(path.dirname(runtime), { recursive: true });",
         'fs.mkdirSync(path.join(lib, "current"), { recursive: true });',
-        "try { fs.linkSync(process.execPath, runtime); } catch { fs.copyFileSync(process.execPath, runtime); }",
+        // A hard link would change the running Bun's ctime, which tests that run beside this one compare.
+        "fs.copyFileSync(process.execPath, runtime);",
         'fs.writeFileSync(path.join(lib, "runtime", "bunfig.toml"), "# empty\\n");',
         'fs.writeFileSync(path.join(lib, "current", "agent.js"), "console.log(JSON.stringify({ok:true,securityGuardChecked:true}));\\n");',
         'console.log(JSON.stringify({ digest: "1234567890abcdef" }));',
@@ -919,15 +920,271 @@ console.log("approved " + trust.success.approvedKeys.join());
       }
     });
 
-    test("a repeat clears the prior pass before starting the check, even if the script crashes", async () => {
+    test("a repeat skips the check when release and tools are unchanged, and renews last-tool-check.json", async () => {
       const p = pair();
-      const crash = path.join(p.root, "crash");
-      const seen = path.join(p.root, "seen");
+      const runs = path.join(p.root, "runs");
       commitRelease(
         p.private,
         SCRIPT,
         [
           'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          findings({ summary: "2 of 2 work, in 0.1 s", broken: [] }),
+        ].join("\n"),
+      );
+      const installed = {
+        public: p.head(p.public),
+        private: p.head(p.private),
+      };
+      const healthy = { ...installed, broken: [], unclear: [] };
+      const first = await runPull(p, { apply: true });
+      expect(first.exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
+      const prior = readCheck(p);
+      expect(prior).toEqual({ ...healthy, at: dig(prior, "at") });
+      const receipt = fs.readFileSync(p.receipt);
+
+      // Repeat with unchanged release and tools: script does not run again,
+      // last-tool-check.json keeps its exact 5-key shape and advances `at`.
+      await Bun.sleep(5);
+      const heard = listener();
+      const second = await runPull(p, { apply: true, heard });
+      expect(second.exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
+      expect(second.steps.at(-1)).toMatchObject({
+        step: "installed-tools",
+        outcome: "skipped",
+      });
+      expect(
+        heard.out.some((line) =>
+          line.startsWith("Installed tools check skipped: "),
+        ),
+      ).toBe(true);
+      const renewed = readCheck(p);
+      expect(renewed).toEqual({ ...healthy, at: dig(renewed, "at") });
+      expect(String(dig(renewed, "at")) > String(dig(prior, "at"))).toBe(true);
+      expect(fs.readFileSync(p.receipt)).toEqual(receipt);
+    });
+
+    test("a repeat re-runs when nested mise install binaries, hidden files, shims, or symlink targets change in place", async () => {
+      const p = pair();
+      const runs = path.join(p.root, "runs");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          findings({ summary: "ok", broken: [] }),
+        ].join("\n"),
+      );
+
+      // Seed nested mise install binary, hidden files, shims, and symlinked binary before first pass.
+      const miseInstalls = path.join(
+        p.home,
+        ".local",
+        "share",
+        "mise",
+        "installs",
+      );
+      const nestedBinDir = path.join(miseInstalls, "tool", "1.0", "bin");
+      const miseShims = path.join(p.home, ".local", "share", "mise", "shims");
+      const localBin = path.join(p.home, ".local", "bin");
+      const externalDir = path.join(p.root, "external");
+      fs.mkdirSync(nestedBinDir, { recursive: true });
+      fs.mkdirSync(miseShims, { recursive: true });
+      fs.mkdirSync(localBin, { recursive: true });
+      fs.mkdirSync(externalDir, { recursive: true });
+
+      const nestedBin = path.join(nestedBinDir, "tool");
+      const hiddenManifest = path.join(miseInstalls, ".mise-installs.toml");
+      const nestedHidden = path.join(miseInstalls, "tool", "1.0", ".meta");
+      const shimHidden = path.join(miseShims, ".shim-meta");
+      const externalTarget = path.join(externalDir, "real-bin");
+      const localLink = path.join(localBin, "linked-tool");
+      fs.writeFileSync(nestedBin, "bin-v1", "utf8");
+      fs.writeFileSync(hiddenManifest, "v1\n", "utf8");
+      fs.writeFileSync(nestedHidden, "m1\n", "utf8");
+      fs.writeFileSync(shimHidden, "s1\n", "utf8");
+      fs.writeFileSync(externalTarget, "ext-v1", "utf8");
+      if (process.platform !== "win32") {
+        fs.symlinkSync(externalTarget, localLink);
+      }
+
+      const runCount = () =>
+        fs.readFileSync(runs, "utf8").trim().split("\n").length;
+
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(1);
+
+      // Unchanged repeat skips.
+      const skipped = await runPull(p, { apply: true });
+      expect(skipped.exitCode).toBe(0);
+      expect(runCount()).toBe(1);
+      expect(skipped.steps.at(-1)).toMatchObject({
+        step: "installed-tools",
+        outcome: "skipped",
+      });
+
+      // 1. Same-size in-place edit of nested binary under mise/installs/tool/1.0/bin/tool without changing parent dirs.
+      fs.writeFileSync(nestedBin, "bin-v2", "utf8");
+      const afterNestedEdit = await runPull(p, { apply: true });
+      expect(afterNestedEdit.exitCode).toBe(0);
+      expect(runCount()).toBe(2);
+      expect(afterNestedEdit.steps.at(-1)).toMatchObject({
+        step: "installed-tools",
+        outcome: "done",
+      });
+
+      // 2. Same-size in-place edit of top-level hidden file under mise/installs.
+      fs.writeFileSync(hiddenManifest, "v2\n", "utf8");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(3);
+
+      // 3. Same-size in-place edit of nested hidden file under mise/installs/tool/1.0/.meta.
+      fs.writeFileSync(nestedHidden, "m2\n", "utf8");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(4);
+
+      // 4. Same-size in-place edit of hidden entry under mise/shims.
+      fs.writeFileSync(shimHidden, "s2\n", "utf8");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(5);
+
+      // 5. Same-size in-place edit of symlink target referenced from ~/.local/bin.
+      if (process.platform !== "win32") {
+        fs.writeFileSync(externalTarget, "ext-v2", "utf8");
+        expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+        expect(runCount()).toBe(6);
+      }
+
+      // 6. Nested file added under ~/.local/bin subdirectory.
+      const nestedLocalDir = path.join(localBin, "sub");
+      fs.mkdirSync(nestedLocalDir, { recursive: true });
+      fs.writeFileSync(path.join(nestedLocalDir, "helper"), "h1", "utf8");
+      const expectedAfterSub = process.platform !== "win32" ? 7 : 6;
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(expectedAfterSub);
+
+      // Another unchanged repeat skips again.
+      const skippedAgain = await runPull(p, { apply: true });
+      expect(skippedAgain.exitCode).toBe(0);
+      expect(runCount()).toBe(expectedAfterSub);
+      expect(skippedAgain.steps.at(-1)).toMatchObject({
+        step: "installed-tools",
+        outcome: "skipped",
+      });
+    });
+
+    test("a repeat re-runs when a tool that updates itself between releases changes", async () => {
+      const p = pair();
+      const runs = path.join(p.root, "runs");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          findings({ summary: "ok", broken: [] }),
+        ].join("\n"),
+      );
+      const systemRoot = path.join(p.root, "system");
+      const app = path.join(p.root, "Browser.app", "Contents");
+      const write = (file: string, text: string) => {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text, "utf8");
+      };
+      const proxy = path.join(p.home, ".local/share/cliproxyapi");
+      const ardia = path.join(systemRoot, "usr/lib/ardia/ardia-launch");
+      const packages = path.join(systemRoot, "var/lib/pacman/local");
+      write(ardia, "v1");
+      write(path.join(packages, "git-1", "desc"), "git");
+      write(path.join(proxy, "bin/1.0/cliproxyapi"), "v1");
+      write(path.join(app, "MacOS/Browser"), "stub");
+      write(path.join(app, "Info.plist"), "v1");
+      write(
+        path.join(p.home, ".agent-browser/config.json"),
+        JSON.stringify({ executablePath: path.join(app, "MacOS/Browser") }),
+      );
+
+      const checkRan = async () => {
+        const before = fs.existsSync(runs) ? fs.statSync(runs).size : 0;
+        const ending = await runPull(p, { apply: true, systemRoot });
+        expect(ending.exitCode).toBe(0);
+        return fs.statSync(runs).size > before;
+      };
+      expect(await checkRan()).toBe(true);
+      expect(await checkRan()).toBe(false);
+
+      const updates: ReadonlyArray<readonly [string, () => void]> = [
+        ["Ardia", () => write(ardia, "v2")],
+        [
+          "the account proxy",
+          () => write(path.join(proxy, "bin/1.1/cliproxyapi"), "v2"),
+        ],
+        ["a system package", () => fs.mkdirSync(path.join(packages, "curl-2"))],
+        ["the macOS browser", () => write(path.join(app, "Info.plist"), "v2")],
+      ];
+      for (const [tool, update] of updates) {
+        update();
+        expect([tool, await checkRan()]).toEqual([tool, true]);
+        expect([tool, await checkRan()]).toEqual([tool, false]);
+      }
+
+      // The proxy's log is no tool.
+      write(path.join(proxy, "logs/main.log"), "line");
+      expect(await checkRan()).toBe(false);
+    });
+
+    test("a skip lasts at most a day after the last real check", async () => {
+      const p = pair();
+      const runs = path.join(p.root, "runs");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          findings({ summary: "ok", broken: [] }),
+        ].join("\n"),
+      );
+      const stateFile = path.join(p.state, "tool-check-state.json");
+      const checkRanAt = async (checkedAt: string) => {
+        const saved: unknown = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+        fs.writeFileSync(
+          stateFile,
+          JSON.stringify(Object.assign({}, saved, { checkedAt })),
+        );
+        const before = fs.statSync(runs).size;
+        expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+        return fs.statSync(runs).size > before;
+      };
+      const minutesAgo = (minutes: number) =>
+        new Date(Date.now() - minutes * 60_000).toISOString();
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+
+      const almostADay = minutesAgo(24 * 60 - 5);
+      expect(await checkRanAt(almostADay)).toBe(false);
+      // A skip that renewed this date would put off the next real check for ever.
+      expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toMatchObject({
+        checkedAt: almostADay,
+      });
+      expect(await checkRanAt(minutesAgo(24 * 60 + 1))).toBe(true);
+      expect(await checkRanAt(minutesAgo(-60))).toBe(true);
+      expect(await checkRanAt("no date")).toBe(true);
+    });
+
+    test("a repeat re-runs when a tool, sync, release, state file, or --full-audit changes, and clears prior pass before starting", async () => {
+      const p = pair();
+      const crash = path.join(p.root, "crash");
+      const seen = path.join(p.root, "seen");
+      const runs = path.join(p.root, "runs");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
           `if (fs.existsSync(${JSON.stringify(crash)})) {`,
           `  fs.copyFileSync(${JSON.stringify(checkFile(p))}, ${JSON.stringify(seen)});`,
           '  console.error("checker unavailable");',
@@ -942,9 +1199,12 @@ console.log("approved " + trust.success.approvedKeys.join());
       };
       const healthy = { ...installed, broken: [], unclear: [] };
       expect((await runPull(p, { apply: true })).exitCode).toBe(0);
-      const prior = readCheck(p);
-      expect(prior).toEqual({ ...healthy, at: dig(prior, "at") });
       const receipt = fs.readFileSync(p.receipt);
+
+      // 1. A tool binary added/changed under ~/.local/bin triggers a re-run and clears prior pass before crashing.
+      const binDir = path.join(p.home, ".local", "bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, "demo-tool"), "#!/bin/sh\n", "utf8");
       fs.writeFileSync(crash, "");
       expect((await runPull(p, { apply: true })).exitCode).toBe(1);
       const incomplete = readCheck(p);
@@ -957,12 +1217,107 @@ console.log("approved " + trust.success.approvedKeys.join());
       });
       expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toEqual(incomplete);
       expect(fs.readFileSync(p.receipt)).toEqual(receipt);
+
+      // 2. Recovery passes and stores fresh state; next unchanged pull skips.
       fs.rmSync(crash);
       expect((await runPull(p, { apply: true })).exitCode).toBe(0);
       const recovered = readCheck(p);
       const finished = dig(recovered, "at");
       expect(finished).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u);
       expect(recovered).toEqual({ ...healthy, at: finished });
+      const runCountAfterRecovery = fs
+        .readFileSync(runs, "utf8")
+        .trim()
+        .split("\n").length;
+
+      // 3. --full-audit forces the tool check to run even when unchanged.
+      expect(
+        (await runPull(p, { apply: true, fullAudit: true })).exitCode,
+      ).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n").length).toBe(
+        runCountAfterRecovery + 1,
+      );
+
+      // 4. Damaged or older-schema tool-check-state.json forces a re-run.
+      const stateFile = path.join(p.state, "tool-check-state.json");
+      fs.writeFileSync(stateFile, "{corrupt", "utf8");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n").length).toBe(
+        runCountAfterRecovery + 2,
+      );
+
+      fs.writeFileSync(
+        stateFile,
+        JSON.stringify({
+          schema: 0,
+          ...installed,
+          toolsDigest: "sha256:old",
+          checkedAt: String(finished),
+        }),
+        "utf8",
+      );
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n").length).toBe(
+        runCountAfterRecovery + 3,
+      );
+
+      // 5. A sync that applied changes forces a re-run even on the same release.
+      const appliedSync = {
+        layer: Layer.succeed(
+          SyncStep,
+          SyncStep.of({
+            run: () => Effect.succeed({ status: 0, applied: true }),
+          }),
+        ),
+      };
+      expect(
+        (await runPull(p, { apply: true, sync: appliedSync.layer })).exitCode,
+      ).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n").length).toBe(
+        runCountAfterRecovery + 4,
+      );
+    });
+
+    test("an unclear tool result is never treated as a clean pass to skip on the next pull", async () => {
+      const p = pair();
+      const runs = path.join(p.root, "runs");
+      const unclearFlag = path.join(p.root, "unclear");
+      fs.writeFileSync(unclearFlag, "");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          `const unclear = fs.existsSync(${JSON.stringify(unclearFlag)}) ? ["browser: too busy"] : [];`,
+          `console.log(JSON.stringify({ summary: "1 of 2 work, in 0.1 s", broken: [], unclear }));`,
+        ].join("\n"),
+      );
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(2);
+
+      // Even when tool-check-state.json already exists from a prior pass, an unclear last-tool-check.json must re-run.
+      fs.rmSync(unclearFlag);
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(3);
+      const currentCheck = readCheck(p);
+      fs.writeFileSync(
+        checkFile(p),
+        `${JSON.stringify(
+          {
+            public: dig(currentCheck, "public"),
+            private: dig(currentCheck, "private"),
+            at: dig(currentCheck, "at"),
+            broken: [],
+            unclear: ["browser: too busy"],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(4);
     });
 
     test("a check whose result cannot be recorded stops the pull and names its file", async () => {

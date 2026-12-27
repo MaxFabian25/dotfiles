@@ -3,9 +3,11 @@
 // sync.py --check printed for the same description and home (both compared byte for byte on
 // 2026-11-30); only the device line, which names the machine, is matched loosely.
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { digestCachePath } from "@dotfiles/platform";
 import { STEPS } from "../src/index.ts";
 import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
 import { commit, dig, gitIn, repository } from "./pull-fixtures.ts";
@@ -150,6 +152,49 @@ agents = true
       fs.readFileSync(path.join(d.publicRoot, "lock.toml"), "utf8"),
     ).not.toContain("loose");
     expect(d.command("lock", ["--json"]).code).toBe(2);
+  },
+  CHILD_RUNS,
+);
+
+test(
+  "sync and drift leave the checksum store of an older release usable",
+  () => {
+    // The layout before DIGEST_CACHE_SCHEMA_VERSION 2, and how a release from then adds a row.
+    const columns = "path, size, mtime_ns, ctime_ns, ino, sha256, cached_at_ns";
+    const olderWrite = (db: Database, name: string) =>
+      db.run(
+        `INSERT INTO file_digests (${columns}) VALUES (?, '1', '1', '1', '1', '1', '1')`,
+        [name],
+      );
+    for (const [name, ...flags] of [
+      ["sync", "--check"],
+      ["sync", "--candidate"],
+      ["drift"],
+    ] as const) {
+      const d = device();
+      const state = path.join(d.home, ".local", "state", "dotfiles");
+      const older = path.join(state, "digest-cache.sqlite");
+      fs.mkdirSync(state, { recursive: true });
+      const before = new Database(older);
+      before.run(
+        `CREATE TABLE file_digests (${columns.replaceAll(",", " TEXT NOT NULL,")} TEXT NOT NULL)`,
+      );
+      olderWrite(before, "before");
+      before.close();
+
+      // Windows finds the home through USERPROFILE.
+      d.command(name, flags, { USERPROFILE: d.home });
+
+      const after = new Database(older);
+      olderWrite(after, "after");
+      const rows = after
+        .query("SELECT path FROM file_digests ORDER BY rowid")
+        .values();
+      after.close();
+      expect(rows).toEqual([["before"], ["after"]]);
+      // The command did open a store: its own.
+      expect(fs.existsSync(digestCachePath(state))).toBe(true);
+    }
   },
   CHILD_RUNS,
 );

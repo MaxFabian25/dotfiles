@@ -239,6 +239,9 @@ export const pull = (options: PullOptions) =>
           stage = "sync";
           failingStep = "sync";
           let left = false;
+          let pullChanged = false;
+          let agentBundleDigest: string | null = null;
+          let hooksReconcileDetail: string | null = null;
           let publicDepsFailed = false;
           if (options.apply) {
             // A sync that wrote the mise config and stopped before its tools installed leaves Codex's launcher asking
@@ -275,6 +278,7 @@ export const pull = (options: PullOptions) =>
                 });
               }
               publicDepsFailed = publicDeps.outcome === "failed";
+              if (publicDeps.outcome === "done") pullChanged = true;
               left = publicDeps.left || left;
             }
             const clientRecordBefore = yield* refreshClientRecord(sources);
@@ -284,6 +288,7 @@ export const pull = (options: PullOptions) =>
                 clientRecordBefore.outcome,
                 clientRecordBefore.detail,
               );
+              if (clientRecordBefore.detail !== undefined) pullChanged = true;
             }
           }
           const activeProfile =
@@ -320,11 +325,19 @@ export const pull = (options: PullOptions) =>
             state,
             apply: options.apply,
             notes: options.notes,
+            ...(options.fullAudit === true ? { fullAudit: true } : {}),
             timeoutSeconds: SYNC_TIMEOUT_SECONDS,
             stdout: options.syncStdout,
           });
           yield* finishPhase;
           const { status } = syncEnding;
+          if (
+            syncEnding.applied === true ||
+            (syncEnding.timings !== undefined &&
+              (syncEnding.timings.applyMs ?? 0) > 0)
+          ) {
+            pullChanged = true;
+          }
           record("sync", SYNC_OUTCOMES[status], STATUS_NAMES[status]);
           let privateDepsFailed = false;
           let agentFailed = false;
@@ -356,6 +369,7 @@ export const pull = (options: PullOptions) =>
                   });
                 }
                 privateDepsFailed = privateDeps.outcome === "failed";
+                if (privateDeps.outcome === "done") pullChanged = true;
                 left = privateDeps.left || left;
               }
             }
@@ -372,6 +386,7 @@ export const pull = (options: PullOptions) =>
                   });
                 }
                 agentFailed = agent.outcome === "failed";
+                agentBundleDigest = agent.detail ?? null;
                 left = agent.left || left;
               }
             }
@@ -387,6 +402,7 @@ export const pull = (options: PullOptions) =>
                 });
               }
               homeFailed = home.outcome === "failed";
+              if (home.outcome === "changes") pullChanged = true;
               left = home.left || left;
             }
             if (!homeFailed && sources.privateRoot !== null) {
@@ -401,6 +417,12 @@ export const pull = (options: PullOptions) =>
                   });
                 }
                 agentBunFailed = agentBun.outcome === "failed";
+                if (
+                  agentBun.outcome === "done" &&
+                  agentBun.detail !== "up to date"
+                ) {
+                  pullChanged = true;
+                }
                 left = agentBun.left || left;
               }
             }
@@ -416,6 +438,7 @@ export const pull = (options: PullOptions) =>
                   });
                 }
                 hooksFailed = hooks.outcome === "failed";
+                hooksReconcileDetail = hooks.detail ?? null;
                 left = hooks.left || left;
               }
             }
@@ -435,6 +458,7 @@ export const pull = (options: PullOptions) =>
                 });
               }
               mcpFailed = servers.outcome === "failed";
+              if (servers.outcome === "changes") pullChanged = true;
               left = servers.left || left;
             }
           }
@@ -471,6 +495,7 @@ export const pull = (options: PullOptions) =>
                   });
                 }
                 clientRecordFailed = clientRecordAfter.outcome === "failed";
+                if (clientRecordAfter.detail !== undefined) pullChanged = true;
                 left = clientRecordAfter.left || left;
               }
             }
@@ -513,10 +538,19 @@ export const pull = (options: PullOptions) =>
           ) {
             yield* enterPhase("finalizeMs");
             stage = "finalize";
-            // A repeat keeps the original installation date. Retire its old pass
-            // before publishing the installation, even if the checker never starts.
+            // A repeat keeps the original installation date. When the tool check
+            // will run, retire its old pass before publishing the installation,
+            // even if the checker never starts.
             const check = installedCheckFor(sources, release);
-            if (check !== null) {
+            const skipDecision =
+              check === null
+                ? null
+                : yield* check.canSkip({
+                    changed: pullChanged,
+                    agentBundleDigest,
+                    hooksReconcileDetail,
+                  });
+            if (check !== null && skipDecision !== null && !skipDecision.skip) {
               failingStep = "installed-tools";
               yield* check.record(null);
             }
@@ -550,12 +584,27 @@ export const pull = (options: PullOptions) =>
               "done",
               `${String(swept.removed.length)} removed`,
             );
+            if (check !== null && skipDecision !== null && skipDecision.skip) {
+              failingStep = "installed-tools";
+              // Renew `at` in last-tool-check.json while preserving its exact passing shape,
+              // so install monitors still see every finished pull without re-running Chrome.
+              yield* check.record({ summary: "", broken: [], unclear: [] });
+              const detail = `release and tools unchanged since ${skipDecision.checkedAt}`;
+              yield* options.say.out(
+                `Installed tools check skipped: ${detail}`,
+              );
+              record("installed-tools", "skipped", detail);
+            }
             yield* finishPhase;
             // After the receipt, because a broken tool does not undo the installation.
-            if (check !== null) {
+            if (check !== null && skipDecision !== null && !skipDecision.skip) {
               yield* enterPhase("installedCheckMs");
               failingStep = "installed-tools";
-              const tools = yield* checkInstalledTools(sources, check);
+              const tools = yield* checkInstalledTools(
+                sources,
+                check,
+                skipDecision.toolsDigest,
+              );
               record("installed-tools", tools.outcome, tools.detail);
               for (const detail of tools.attention) {
                 attention.push({

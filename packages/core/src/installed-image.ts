@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { FileDigestCache } from "@dotfiles/platform";
 import { Schema } from "effect";
 import { ConfigurationError, readFields } from "./configuration.ts";
 import type { FieldEntry, FieldPath } from "./configuration.ts";
@@ -87,9 +88,9 @@ export function isMissing(value: unknown): boolean {
   );
 }
 
-function lstatOrNull(target: string): fs.Stats | null {
+function lstatOrNull(target: string): fs.BigIntStats | null {
   try {
-    return fs.lstatSync(target);
+    return fs.lstatSync(target, { bigint: true });
   } catch (error) {
     if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") {
       return null;
@@ -183,7 +184,37 @@ function shadowHomeHint(target: string): string {
     : "";
 }
 
-function fileEntry(target: string): { kind: "file"; sha256: string } {
+export interface ImageCacheOptions {
+  readonly cache: FileDigestCache;
+  readonly full?: boolean | undefined;
+  readonly nowNs: bigint;
+}
+
+function fileEntry(
+  target: string,
+  stat?: fs.BigIntStats,
+  cacheOptions?: ImageCacheOptions,
+): { kind: "file"; sha256: string } {
+  if (cacheOptions !== undefined && stat !== undefined) {
+    if (cacheOptions.full !== true) {
+      const hit = cacheOptions.cache.lookupCachedSync(
+        target,
+        stat,
+        cacheOptions.nowNs,
+      );
+      if (hit !== null) {
+        return { kind: "file", sha256: `sha256:${hit}` };
+      }
+    }
+    const digest = bytesDigest(fs.readFileSync(target));
+    cacheOptions.cache.recordCachedSync(
+      target,
+      stat,
+      digest.slice("sha256:".length),
+      cacheOptions.nowNs,
+    );
+    return { kind: "file", sha256: digest };
+  }
   return { kind: "file", sha256: bytesDigest(fs.readFileSync(target)) };
 }
 
@@ -207,16 +238,22 @@ function compareParts(a: string, b: string): number {
   return left.length - right.length;
 }
 
+interface WalkedEntry {
+  readonly relative: string;
+  readonly full: string;
+  readonly stat: fs.BigIntStats;
+}
+
 // Every entry below root as POSIX relative paths, in pathlib's sorted rglob order. Links are listed,
 // never followed.
-function walk(root: string, codexVersion: boolean): ReadonlyArray<string> {
-  const found: Array<string> = [];
+function walk(root: string, codexVersion: boolean): ReadonlyArray<WalkedEntry> {
+  const found: Array<WalkedEntry> = [];
   const visit = (folder: string, prefix: string) => {
     for (const name of fs.readdirSync(folder)) {
       const relative = prefix === "" ? name : `${prefix}/${name}`;
-      found.push(relative);
       const full = path.join(folder, name);
-      const stat = fs.lstatSync(full);
+      const stat = fs.lstatSync(full, { bigint: true });
+      found.push({ relative, full, stat });
       // The native installer deletes the entire version. Do not descend into
       // independent trees, or let a Python cache hide ordinary work from it.
       if (
@@ -237,7 +274,7 @@ function walk(root: string, codexVersion: boolean): ReadonlyArray<string> {
     }
   };
   visit(root, "");
-  return found.sort(compareParts);
+  return found.sort((a, b) => compareParts(a.relative, b.relative));
 }
 
 // JSON config reads retain large integers as bigint. An integer can be an exact
@@ -358,6 +395,7 @@ export function image(
   target: string,
   fields?: ReadonlyArray<FieldPath> | null,
   syntax: FieldSyntax = "toml",
+  cacheOptions?: ImageCacheOptions,
 ): Image {
   if (isOldPluginLink(target)) {
     return ABSENT;
@@ -376,7 +414,7 @@ export function image(
     return ABSENT;
   }
   if (stat.isFile()) {
-    return fileEntry(target);
+    return fileEntry(target, stat, cacheOptions);
   }
   if (!stat.isDirectory()) {
     throw new ConcurrentEditError({
@@ -384,24 +422,29 @@ export function image(
       step: STEPS.moveAside(target),
     });
   }
-  return treeImage(target, false);
+  return treeImage(target, false, cacheOptions);
 }
 
-export function codexVersionImage(target: string): Image {
+export function codexVersionImage(
+  target: string,
+  cacheOptions?: ImageCacheOptions,
+): Image {
   if (!fs.lstatSync(target).isDirectory()) {
     throw new ConcurrentEditError({
       problem: `Unverified plugin cache entry preserved: ${target}`,
       step: STEPS.moveAside(target),
     });
   }
-  return treeImage(target, true);
+  return treeImage(target, true, cacheOptions);
 }
 
-function treeImage(target: string, codexVersion: boolean): Image {
+function treeImage(
+  target: string,
+  codexVersion: boolean,
+  cacheOptions?: ImageCacheOptions,
+): Image {
   const entries: Record<string, TreeEntry> = {};
-  for (const relative of walk(target, codexVersion)) {
-    const full = path.join(target, ...relative.split("/"));
-    const entry = fs.lstatSync(full);
+  for (const { relative, full, stat: entry } of walk(target, codexVersion)) {
     if (entry.isSymbolicLink()) {
       throw new ConcurrentEditError({
         problem: `Refusing a linked tree entry: ${full}`,
@@ -417,7 +460,7 @@ function treeImage(target: string, codexVersion: boolean): Image {
     if (entry.isDirectory()) {
       entries[relative] = { kind: "directory" };
     } else if (entry.isFile()) {
-      entries[relative] = fileEntry(full);
+      entries[relative] = fileEntry(full, entry, cacheOptions);
     } else {
       throw new ConcurrentEditError({
         problem: `Unsupported installed entry: ${full}`,
@@ -430,16 +473,19 @@ function treeImage(target: string, codexVersion: boolean): Image {
 
 // A Claude plugin cache folder without the session leases and orphan time Claude Code writes there
 // while a sync reads it.
-export function claudeCacheImage(target: string): Image {
+export function claudeCacheImage(
+  target: string,
+  cacheOptions?: ImageCacheOptions,
+): Image {
   if (isLinked(target) || !isDirectory(target)) {
-    return image(target);
+    return image(target, null, "toml", cacheOptions);
   }
   const entries: Record<string, TreeEntry> = {};
   for (const name of fs.readdirSync(target).sort(compareParts)) {
     if (CLAUDE_RUNTIME_MARKERS.has(name)) {
       continue;
     }
-    const child = image(path.join(target, name));
+    const child = image(path.join(target, name), null, "toml", cacheOptions);
     if (name === PYTHON_CACHE) {
       continue;
     }

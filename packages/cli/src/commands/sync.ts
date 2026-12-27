@@ -41,7 +41,7 @@ import type {
   SyncEnding,
   SyncPhaseTimings,
 } from "@dotfiles/core";
-import { DigestCache, HostInfo } from "@dotfiles/platform";
+import { DigestCache, digestCachePath, HostInfo } from "@dotfiles/platform";
 import { Cause, Console, Effect, Predicate, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { parseStandardOptions } from "../options.ts";
@@ -128,10 +128,11 @@ const SYNC_SPEC: OptionSpec = {
     "--candidate",
     "--json",
     "--notes",
+    "--full-audit",
     "--public-only",
   ],
   help: [
-    "usage: dotfiles sync [-h] [--public SETUP] [--private SETUP | --public-only] [--profile PROFILE] [--apply | --check | --candidate] [--json] [--notes] [--install-root DIR] [--ending FILE]",
+    "usage: dotfiles sync [-h] [--public SETUP] [--private SETUP | --public-only] [--profile PROFILE] [--apply | --check | --candidate] [--json] [--notes] [--full-audit] [--install-root DIR] [--ending FILE]",
     "",
     "Plan or reconcile installed skills, plugins, rules and tools.",
     "",
@@ -146,6 +147,7 @@ const SYNC_SPEC: OptionSpec = {
     "  --candidate         rehearse candidate changes without applying",
     "  --json              emit JSON output",
     "  --notes             list notes in full",
+    "  --full-audit        re-read and hash every installed file instead of using the digest cache",
     "  --install-root DIR  target engine checkout (requires --ending; cannot be combined with --candidate)",
     "  --ending FILE       write JSON sync ending report to FILE",
   ].join("\n"),
@@ -185,6 +187,7 @@ export const runSync = Effect.fn("runSync")(function* (
   }
   const jsonOutput = booleans.has("--json");
   const showNotes = booleans.has("--notes");
+  const explicitFullAudit = booleans.has("--full-audit");
   const ending = values.get("--ending");
   const profileArg = values.get("--profile");
 
@@ -201,10 +204,12 @@ export const runSync = Effect.fn("runSync")(function* (
     plan: Plan | undefined;
     initialTimings: PlanTimings | undefined;
     applyTimings: ApplyTimings | undefined;
+    applied: boolean | undefined;
   } = {
     plan: undefined,
     initialTimings: undefined,
     applyTimings: undefined,
+    applied: undefined,
   };
   const backups: Array<string> = [];
   let backupsSaid = 0;
@@ -292,13 +297,19 @@ export const runSync = Effect.fn("runSync")(function* (
     const device = deviceForProfile(detected, profile);
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
-    const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");
+    const cacheDbPath = digestCachePath(hostEnv.stateDir);
     const projected = setupForPlatform(setup, device.platform, { profile });
     const plan = yield* Effect.gen(function* () {
       const cache = yield* DigestCache;
+      const fullAudit =
+        explicitFullAudit || (!candidate && (yield* cache.isFullAuditDue()));
+      const initialTreeOptions = {
+        treeOptions: { cache, snapshotOptions: { full: fullAudit } },
+        profile,
+      };
       const treeOptions = { treeOptions: { cache }, profile };
       let current: Plan = yield* planSync(setup, device, {
-        ...treeOptions,
+        ...initialTreeOptions,
         allowUncommitted: candidate,
       });
       assessment.plan = current;
@@ -360,6 +371,7 @@ export const runSync = Effect.fn("runSync")(function* (
         );
         if ("stop" in applied) return applied;
         assessment.applyTimings = applied.timings;
+        assessment.applied = applied.applied;
         current = applied.plan;
         assessment.plan = current;
         if (applied.backup !== null) {
@@ -368,6 +380,10 @@ export const runSync = Effect.fn("runSync")(function* (
         for (const held of applied.held) {
           yield* Console.error(held.notice);
         }
+      }
+      yield* cache.flush;
+      if (fullAudit && !candidate && planExitCode(current) !== 3) {
+        yield* cache.recordFullAudit;
       }
       return current;
     }).pipe(Effect.provide(DigestCache.makeLayer(cacheDbPath)));
@@ -454,6 +470,9 @@ export const runSync = Effect.fn("runSync")(function* (
             ],
           },
         }),
+    ...(assessment.applied !== undefined
+      ? { applied: assessment.applied }
+      : {}),
     ...(timings !== undefined ? { timings } : {}),
   };
   return yield* Effect.try({

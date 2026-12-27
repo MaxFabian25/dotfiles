@@ -79,6 +79,7 @@ const decodeLiveTimeRecorded = Schema.decodeSync(
 const SyncEndingSchema = Schema.Struct({
   status: Status,
   stop: Schema.optional(Schema.String),
+  applied: Schema.optional(Schema.Boolean),
   report: Schema.optional(
     Schema.Struct({
       managedChanges: RunCount,

@@ -3,7 +3,11 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { decodeJson, encodeCanonicalJson } from "@dotfiles/platform";
-import type { DigestCache, SnapshotOptions } from "@dotfiles/platform";
+import type {
+  DigestCache,
+  FileDigestCache,
+  SnapshotOptions,
+} from "@dotfiles/platform";
 import { Data, Effect, Schema } from "effect";
 import { STEPS, stopText } from "./stop-steps.ts";
 import { which } from "./which.ts";
@@ -423,11 +427,21 @@ export function countsInTree(relative: string): boolean {
   );
 }
 
+interface CollectedTreeFile {
+  readonly relative: string;
+  readonly fullPath: string;
+  readonly stat?: fs.BigIntStats | undefined;
+}
+
+function statBigInt(targetPath: string): fs.BigIntStats {
+  return fs.statSync(targetPath, { bigint: true });
+}
+
 function collectTreeFiles(
   root: string,
-): ReadonlyArray<{ readonly relative: string; readonly fullPath: string }> {
-  const out: Array<{ readonly relative: string; readonly fullPath: string }> =
-    [];
+  includeStat = false,
+): ReadonlyArray<CollectedTreeFile> {
+  const out: Array<CollectedTreeFile> = [];
   if (!fs.existsSync(root)) {
     return out;
   }
@@ -453,9 +467,13 @@ function collectTreeFiles(
         relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`;
       if (entry.isSymbolicLink()) {
         try {
-          const targetStat = fs.statSync(fullPath);
+          const targetStat = statBigInt(fullPath);
           if (targetStat.isFile() && entry.name !== ".orphaned_at") {
-            out.push({ relative, fullPath });
+            out.push(
+              includeStat
+                ? { relative, fullPath, stat: targetStat }
+                : { relative, fullPath },
+            );
           }
         } catch {
           // Broken symlink: skipped like Python Path.is_file()
@@ -465,7 +483,11 @@ function collectTreeFiles(
       if (entry.isDirectory()) {
         visit(fullPath, relative);
       } else if (entry.isFile() && entry.name !== ".orphaned_at") {
-        out.push({ relative, fullPath });
+        out.push(
+          includeStat
+            ? { relative, fullPath, stat: statBigInt(fullPath) }
+            : { relative, fullPath },
+        );
       }
     }
   };
@@ -798,17 +820,54 @@ export class DeviceRoots {
     return computeTreeDigest(this, rootDir, options);
   }
 
-  treeDigestSync(rootDir: string): Digest {
+  treeDigestSync(
+    rootDir: string,
+    cacheOptions?: {
+      readonly cache: FileDigestCache;
+      readonly full?: boolean | undefined;
+      readonly nowNs: bigint;
+    },
+  ): Digest {
     const resolvedRoot = path.resolve(rootDir);
-    const files = collectTreeFiles(resolvedRoot);
+    const files = collectTreeFiles(resolvedRoot, cacheOptions !== undefined);
     const digests: Record<string, string> = {};
     for (const file of files) {
-      const raw = fs.readFileSync(file.fullPath);
-      const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
       const isGen = GENERATED.some(
         ([anchor, pattern]) =>
           anchor === "tree" && matchesPattern(file.relative, pattern),
       );
+      if (!isGen && cacheOptions !== undefined && file.stat !== undefined) {
+        if (cacheOptions.full !== true) {
+          const hit = cacheOptions.cache.lookupCachedSync(
+            file.fullPath,
+            file.stat,
+            cacheOptions.nowNs,
+          );
+          if (hit !== null) {
+            digests[file.relative] = hit;
+            continue;
+          }
+        }
+        const raw = fs.readFileSync(file.fullPath);
+        const bytes = new Uint8Array(
+          raw.buffer,
+          raw.byteOffset,
+          raw.byteLength,
+        );
+        const hasher = new Bun.CryptoHasher("sha256");
+        hasher.update(bytes);
+        const hex = hasher.digest("hex");
+        cacheOptions.cache.recordCachedSync(
+          file.fullPath,
+          file.stat,
+          hex,
+          cacheOptions.nowNs,
+        );
+        digests[file.relative] = hex;
+        continue;
+      }
+      const raw = fs.readFileSync(file.fullPath);
+      const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
       const finalBytes = isGen
         ? this.neutralFileBytes(file.relative, bytes)
         : bytes;

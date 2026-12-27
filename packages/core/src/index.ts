@@ -102,7 +102,7 @@ export {
   same,
   samePath,
 } from "./installed-image.ts";
-export type { Binding, Image } from "./installed-image.ts";
+export type { Binding, Image, ImageCacheOptions } from "./installed-image.ts";
 export {
   applyMirrors,
   inspectProfilePlugins,

@@ -1,7 +1,13 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
-import { decodeJson, runTree, writeAtomicFileSync } from "@dotfiles/platform";
+import {
+  DEFAULT_FULL_AUDIT_INTERVAL_MS,
+  decodeJson,
+  runTree,
+  writeAtomicFileSync,
+} from "@dotfiles/platform";
 import { isWorkspacePolicyError, safeText } from "@dotfiles/platform/codex";
-import { DateTime, Effect, Option, Result, Schema } from "effect";
+import { Clock, DateTime, Effect, Option, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { syncAgentBun } from "../agent-bun.ts";
 import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
@@ -16,7 +22,14 @@ import type { Delivery, TakenBackFile } from "../home-files.ts";
 import { POLICY_NOT_LOADED } from "../hook-reconciler.ts";
 import { profileHasCapability } from "../host-profile.ts";
 import type { HostProfile } from "../host-profile.ts";
-import { isPlainRecord, nativeCliEnvironment } from "../host-state.ts";
+import {
+  bytesDigest,
+  compareCodeUnits,
+  errorCode,
+  isPlainRecord,
+  nativeCliEnvironment,
+  stringifyCanonicalJson,
+} from "../host-state.ts";
 import {
   osErrorText,
   stateFolder,
@@ -26,6 +39,7 @@ import {
 } from "../portable.ts";
 import { findShadowed } from "../shadowed-tools.ts";
 import { Files, contents, isFile } from "../sync-files.ts";
+import { which } from "../which.ts";
 import { deliverWindowsHooks } from "../windows-hooks.ts";
 import { PullError, decodeTrimmedText, isoUtcMicros } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
@@ -705,6 +719,338 @@ const decodeInstalledCheckOutput = Schema.decodeUnknownResult(
   { onExcessProperty: "error" },
 );
 
+const PassedToolCheck = Schema.Struct({
+  public: Schema.String,
+  private: Schema.String,
+  at: Schema.String,
+  broken: Schema.Array(Schema.String),
+  unclear: Schema.Array(Schema.String),
+});
+const decodePassedToolCheck = Schema.decodeUnknownOption(
+  Schema.fromJsonString(PassedToolCheck),
+  { onExcessProperty: "error" },
+);
+
+/** A real check runs at least this often, like the full read of all files, because a stopped proxy or a lost macOS
+ * permission changes no file. */
+const TOOL_CHECK_MAX_AGE_MS = DEFAULT_FULL_AUDIT_INTERVAL_MS;
+const TOOL_CHECK_STATE_SCHEMA = 1;
+const ToolCheckState = Schema.Struct({
+  schema: Schema.Literal(TOOL_CHECK_STATE_SCHEMA),
+  public: Schema.String,
+  private: Schema.String,
+  toolsDigest: Schema.String,
+  checkedAt: Schema.String,
+});
+const decodeToolCheckState = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ToolCheckState),
+  { onExcessProperty: "error" },
+);
+
+export interface ToolCheckSkipContext {
+  readonly changed: boolean;
+  readonly agentBundleDigest: string | null;
+  readonly hooksReconcileDetail: string | null;
+}
+
+const FINGERPRINT_PATH_TOOLS = [
+  "git",
+  "codex",
+  "claude",
+  "mise",
+  "agent-browser",
+  "cua-driver",
+] as const;
+
+const isMissingEntry = (error: unknown): boolean => {
+  const code = errorCode(error);
+  return code === "ENOENT" || code === "ENOTDIR";
+};
+
+const isBrokenSymlinkTarget = (error: unknown): boolean => {
+  const code = errorCode(error);
+  return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+};
+
+function statTag(stat: fs.BigIntStats): string {
+  return `${stat.size.toString()}:${stat.ino.toString()}:${stat.dev.toString()}:${stat.mode.toString()}:${stat.mtimeNs.toString()}:${stat.ctimeNs.toString()}`;
+}
+
+const tryFs = <A>(fn: () => A) =>
+  Effect.try({
+    try: fn,
+    catch: (error) =>
+      isMissingEntry(error)
+        ? ("absent" as const)
+        : new PullError({ message: osErrorText(error) }),
+  });
+
+const readEntryStamp = Effect.fnUntraced(function* (
+  target: string,
+): Effect.fn.Return<unknown, PullError> {
+  const lstat = yield* tryFs(() => fs.lstatSync(target, { bigint: true })).pipe(
+    Effect.catchIf(
+      (error): error is "absent" => error === "absent",
+      () => Effect.succeed(null),
+    ),
+  );
+  if (lstat === null) return "absent";
+  if (!lstat.isSymbolicLink()) return statTag(lstat);
+  const link = yield* Effect.try({
+    try: () => fs.readlinkSync(target),
+    catch: (error) => new PullError({ message: osErrorText(error) }),
+  });
+  return yield* Effect.try({
+    try: () => {
+      const real = fs.realpathSync(target);
+      const stat = fs.statSync(real, { bigint: true });
+      return {
+        lstat: statTag(lstat),
+        link,
+        resolved: real,
+        target: statTag(stat),
+      };
+    },
+    catch: (error) =>
+      isBrokenSymlinkTarget(error)
+        ? ("broken" as const)
+        : new PullError({ message: osErrorText(error) }),
+  }).pipe(
+    Effect.catchIf(
+      (error): error is "broken" => error === "broken",
+      () => Effect.succeed({ lstat: statTag(lstat), link, target: "broken" }),
+    ),
+  );
+});
+
+const readSmallFileDigest = Effect.fnUntraced(function* (
+  target: string,
+): Effect.fn.Return<string, PullError> {
+  return yield* tryFs(() => {
+    const data = fs.readFileSync(target);
+    return bytesDigest(
+      new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+    );
+  }).pipe(
+    Effect.catchIf(
+      (error): error is "absent" => error === "absent",
+      () => Effect.succeed("absent"),
+    ),
+  );
+});
+
+/** Recursively stamps every file, symlink, and directory under `folder` (including hidden entries) without following directory symlinks. */
+const readTreeStamps = Effect.fnUntraced(function* (
+  folder: string,
+): Effect.fn.Return<string, PullError> {
+  const outcome = yield* tryFs(() => {
+    const rootStat = fs.lstatSync(folder, { bigint: true });
+    if (!rootStat.isDirectory()) {
+      return { ok: true as const, value: `non-dir:${statTag(rootStat)}` };
+    }
+    const hasher = new Bun.CryptoHasher("sha256");
+    const stack: Array<readonly [string, string]> = [[folder, ""]];
+    while (stack.length > 0) {
+      const top = stack.pop();
+      if (top === undefined) break;
+      const [dir, relPrefix] = top;
+      let entries: Array<fs.Dirent>;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (error) {
+        if (relPrefix !== "" && isMissingEntry(error)) {
+          continue;
+        }
+        return { ok: false as const, error };
+      }
+      entries.sort((a, b) => compareCodeUnits(a.name, b.name));
+      const subdirs: Array<readonly [string, string]> = [];
+      for (const entry of entries) {
+        const child = path.join(dir, entry.name);
+        const rel =
+          relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`;
+        let lstat: fs.BigIntStats;
+        try {
+          lstat = fs.lstatSync(child, { bigint: true });
+        } catch (error) {
+          if (isMissingEntry(error)) {
+            continue;
+          }
+          return { ok: false as const, error };
+        }
+        if (lstat.isSymbolicLink()) {
+          let link: string;
+          try {
+            link = fs.readlinkSync(child);
+          } catch (error) {
+            if (isMissingEntry(error)) {
+              continue;
+            }
+            return { ok: false as const, error };
+          }
+          let targetDesc = "broken";
+          try {
+            const real = fs.realpathSync(child);
+            const targetStat = fs.statSync(real, { bigint: true });
+            targetDesc = `${real}\0${statTag(targetStat)}`;
+          } catch (error) {
+            if (!isBrokenSymlinkTarget(error)) {
+              return { ok: false as const, error };
+            }
+          }
+          hasher.update(
+            `L\0${rel}\0${statTag(lstat)}\0${link}\0${targetDesc}\n`,
+          );
+          continue;
+        }
+        if (lstat.isDirectory()) {
+          hasher.update(`D\0${rel}\n`);
+          subdirs.push([child, rel]);
+          continue;
+        }
+        hasher.update(`F\0${rel}\0${statTag(lstat)}\n`);
+      }
+      for (let i = subdirs.length - 1; i >= 0; i -= 1) {
+        const sub = subdirs[i];
+        if (sub !== undefined) stack.push(sub);
+      }
+    }
+    return { ok: true as const, value: `sha256:${hasher.digest("hex")}` };
+  }).pipe(
+    Effect.catchIf(
+      (error): error is "absent" => error === "absent",
+      () => Effect.succeed({ ok: true as const, value: "absent" }),
+    ),
+  );
+  if (!outcome.ok) {
+    return yield* new PullError({ message: osErrorText(outcome.error) });
+  }
+  return outcome.value;
+});
+
+const readBrowserExecutableStamp = Effect.fnUntraced(function* (
+  home: string,
+): Effect.fn.Return<unknown, PullError> {
+  const configPath = path.join(home, ".agent-browser", "config.json");
+  const raw = yield* tryFs(() => fs.readFileSync(configPath, "utf8")).pipe(
+    Effect.catchIf(
+      (error): error is "absent" => error === "absent",
+      () => Effect.succeed(null),
+    ),
+  );
+  if (raw === null) return "absent";
+  const parsed = yield* Effect.try({
+    try: () => decodeJson(raw),
+    catch: (error) => new PullError({ message: osErrorText(error) }),
+  }).pipe(Effect.orElseSucceed(() => null));
+  if (parsed === null) return "unreadable";
+  const executablePath =
+    isPlainRecord(parsed) && typeof parsed["executablePath"] === "string"
+      ? parsed["executablePath"]
+      : null;
+  if (executablePath === null || executablePath.length === 0) {
+    return "unset";
+  }
+  return {
+    path: executablePath,
+    stamp: yield* readEntryStamp(executablePath),
+    // A macOS app keeps its version here, two folders above its program.
+    appInfo: yield* readEntryStamp(
+      path.join(path.dirname(executablePath), "..", "Info.plist"),
+    ),
+  };
+});
+
+/** Fingerprint of the installed tools and their wrappers/configs. Returns null on unexpected read error (fail closed).
+ * It can't see everything that the check tests, such as a stopped proxy, so TOOL_CHECK_MAX_AGE_MS limits each skip. */
+export const installedToolsFingerprint = Effect.fnUntraced(function* (
+  options: PullOptions,
+  state: string,
+  context: ToolCheckSkipContext,
+) {
+  return yield* Effect.gen(function* () {
+    const { home, systemRoot = "/" } = options;
+    const pathTools: Record<string, unknown> = {};
+    for (const tool of FINGERPRINT_PATH_TOOLS) {
+      const found = which(tool, {
+        env: options.env,
+        includeCurrentDirectory: false,
+      });
+      pathTools[tool] =
+        found === null
+          ? "absent"
+          : { path: found, stamp: yield* readEntryStamp(found) };
+    }
+    const snapshot = {
+      bun: {
+        path: process.execPath,
+        stamp: yield* readEntryStamp(process.execPath),
+      },
+      pathTools,
+      browser: yield* readBrowserExecutableStamp(home),
+      miseConfig: yield* readSmallFileDigest(
+        path.join(home, ".config", "mise", "config.toml"),
+      ),
+      miseLocalConfig: yield* readSmallFileDigest(
+        path.join(home, ".config", "mise", "config.local.toml"),
+      ),
+      miseInstalled: yield* readSmallFileDigest(
+        path.join(state, "mise-installed.sha256"),
+      ),
+      miseInstalls: yield* readTreeStamps(
+        path.join(home, ".local", "share", "mise", "installs"),
+      ),
+      miseShims: yield* readTreeStamps(
+        path.join(home, ".local", "share", "mise", "shims"),
+      ),
+      localBin: yield* readTreeStamps(path.join(home, ".local", "bin")),
+      // These update themselves between releases. Only `bin` of the proxy, because
+      // its sign-ins and logs beside it change all the time.
+      ardia: yield* readTreeStamps(path.join(systemRoot, "usr/lib/ardia")),
+      accountProxy: yield* readTreeStamps(
+        path.join(home, ".local", "share", "cliproxyapi", "bin"),
+      ),
+      // Pacman adds or removes a folder here with every package that it changes,
+      // which covers git, bash, curl and the libraries.
+      systemPackages: yield* readEntryStamp(
+        path.join(systemRoot, "var/lib/pacman/local"),
+      ),
+      bunLockPublic: yield* readSmallFileDigest(
+        path.join(state, "bun-lock-public.sha256"),
+      ),
+      bunLockPrivate: yield* readSmallFileDigest(
+        path.join(state, "bun-lock-private.sha256"),
+      ),
+      configs: {
+        claudeSettings: yield* readEntryStamp(
+          path.join(home, ".claude", "settings.json"),
+        ),
+        codexHooks: yield* readEntryStamp(
+          path.join(home, ".codex", "hooks.json"),
+        ),
+        codexConfig: yield* readEntryStamp(
+          path.join(home, ".codex", "config.toml"),
+        ),
+        agentBrowserConfig: yield* readEntryStamp(
+          path.join(home, ".agent-browser", "config.json"),
+        ),
+        agentBunLock: yield* readEntryStamp(
+          path.join(home, ".config", "agent-bun", "bun.lock"),
+        ),
+        bashEnv: yield* readEntryStamp(
+          path.join(home, ".config", "agent-env", "bash-env"),
+        ),
+      },
+      agentBundle: context.agentBundleDigest,
+      hooksReconcile: context.hooksReconcileDetail,
+    };
+    return yield* Effect.try({
+      try: () => bytesDigest(stringifyCanonicalJson(snapshot)),
+      catch: (error) => new PullError({ message: osErrorText(error) }),
+    });
+  }).pipe(Effect.orElseSucceed(() => null));
+});
+
 export function installedCheckFor(
   options: PullOptions,
   release: ReleaseCommits,
@@ -721,9 +1067,11 @@ export function installedCheckFor(
   if (!isFile(script)) {
     return null;
   }
+  const state = stateFolder(options.home);
   // A checker can write installed-check.json before failing. Only the pull
   // publishes a result after the process has exited.
-  const file = path.join(stateFolder(options.home), "last-tool-check.json");
+  const file = path.join(state, "last-tool-check.json");
+  const stateFile = path.join(state, "tool-check-state.json");
   const record = Effect.fnUntraced(function* (
     findings: typeof InstalledCheckOutput.Type | null,
   ) {
@@ -745,6 +1093,91 @@ export function installedCheckFor(
       catch: (error) =>
         new PullError({ message: `${file}: ${osErrorText(error)}` }),
     });
+    return at;
+  });
+  const saveState = Effect.fnUntraced(function* (
+    toolsDigest: string | null,
+    checkedAt: string,
+  ) {
+    if (toolsDigest === null || release.private === null) {
+      return;
+    }
+    const payload: typeof ToolCheckState.Type = {
+      schema: TOOL_CHECK_STATE_SCHEMA,
+      public: release.public,
+      private: release.private,
+      toolsDigest,
+      checkedAt,
+    };
+    yield* Effect.try({
+      try: () =>
+        writeAtomicFileSync(stateFile, `${jsonText(payload, 2)}\n`, {
+          mode: 0o600,
+          runRename: (publish) => whileHeld(publish),
+        }),
+      catch: (error) => new PullError({ message: osErrorText(error) }),
+    }).pipe(Effect.ignore);
+  });
+  const clearState = () =>
+    Effect.try({
+      try: () => {
+        fs.rmSync(stateFile, { force: true });
+      },
+      catch: (error) => new PullError({ message: osErrorText(error) }),
+    }).pipe(Effect.ignore);
+  const canSkip = Effect.fnUntraced(function* (context: ToolCheckSkipContext) {
+    const toolsDigest = yield* installedToolsFingerprint(
+      options,
+      state,
+      context,
+    );
+    if (
+      options.fullAudit === true ||
+      context.changed ||
+      toolsDigest === null ||
+      release.private === null
+    ) {
+      return { skip: false as const, toolsDigest };
+    }
+    const priorBytes = yield* contents(file).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const stateBytes = yield* contents(stateFile).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (priorBytes === null || stateBytes === null) {
+      return { skip: false as const, toolsDigest };
+    }
+    const prior = decodePassedToolCheck(utf8(priorBytes));
+    const saved = decodeToolCheckState(utf8(stateBytes));
+    if (Option.isNone(prior) || Option.isNone(saved)) {
+      return { skip: false as const, toolsDigest };
+    }
+    const checkedMs = Option.map(
+      DateTime.make(saved.value.checkedAt),
+      DateTime.toEpochMillis,
+    );
+    const ageMs =
+      (yield* Clock.currentTimeMillis) -
+      Option.getOrElse(checkedMs, () => Number.NaN);
+    if (
+      ageMs >= 0 &&
+      ageMs < TOOL_CHECK_MAX_AGE_MS &&
+      prior.value.public === release.public &&
+      prior.value.private === release.private &&
+      prior.value.broken.length === 0 &&
+      prior.value.unclear.length === 0 &&
+      saved.value.public === release.public &&
+      saved.value.private === release.private &&
+      saved.value.toolsDigest === toolsDigest
+    ) {
+      return {
+        skip: true as const,
+        checkedAt: saved.value.checkedAt,
+        toolsDigest,
+      };
+    }
+    return { skip: false as const, toolsDigest };
   });
   return {
     cwd: privateRoot,
@@ -757,12 +1190,16 @@ export function installedCheckFor(
       release.private,
     ],
     record,
+    saveState,
+    clearState,
+    canSkip,
   };
 }
 
 export const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
   options: PullOptions,
   check: NonNullable<ReturnType<typeof installedCheckFor>>,
+  toolsDigest: string | null = null,
 ) {
   const timeoutSeconds =
     options.installedCheckTimeoutSeconds ?? INSTALLED_CHECK_TIMEOUT_SECONDS;
@@ -789,8 +1226,14 @@ export const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
   } else {
     const found = decodeInstalledCheckOutput(decodeTrimmedText(result.stdout));
     if (result.exitCode === 0 && Result.isSuccess(found)) {
-      yield* check.record(found.success);
+      const checkedAt = yield* check.record(found.success);
       const { summary, broken } = found.success;
+      const unclear = found.success.unclear ?? [];
+      if (broken.length === 0 && unclear.length === 0) {
+        yield* check.saveState(toolsDigest, checkedAt);
+      } else {
+        yield* check.clearState();
+      }
       yield* options.say.out(`Installed tools checked: ${summary}`);
       for (const line of broken) {
         yield* options.say.err(`Installed tool broken: ${line}`);
@@ -811,6 +1254,7 @@ export const checkInstalledTools = Effect.fn("checkInstalledTools")(function* (
       decodeTrimmedText(result.stderr) ||
       `exited ${String(result.exitCode)} without findings`;
   }
+  yield* check.clearState();
   yield* options.say.err(`Installed tools not checked: ${unchecked}`);
   return {
     outcome: "failed",
