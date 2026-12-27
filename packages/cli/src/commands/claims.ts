@@ -47,22 +47,23 @@ const CLAIMS_SPEC: OptionSpec = {
 const shellQuoted = (text: string) =>
   `'${text.replaceAll("'", String.raw`'\''`)}'`;
 
-/** Says what to type when `take` or `release` came without `--who`, and who holds the claim now. */
+/**
+ * Says what to type when `take` or `release` came without `--who`, and who holds the claim now.
+ * It names only the addition, because a retyped command could lose `--dir` and act on another store.
+ */
 const explainMissingWho = Effect.fnUntraced(function* (
   sub: "take" | "release",
   claimsDir: string,
   name: string,
 ) {
-  const command = (who: string) =>
-    `claims ${sub} ${name} --who ${shellQuoted(who)}`;
   const active = yield* listActiveClaims(claimsDir);
   const holder = active.find((claim) => claim.name === name)?.record;
   yield* Console.error(
-    `claims ${sub} requires --who, so that nobody uses another agent's claim by mistake. Type: ${command("YOUR THREAD TITLE OR ID")}`,
+    `claims ${sub} requires --who, so that nobody uses another agent's claim by mistake. Type the same command again with this at its end: --who 'YOUR THREAD TITLE OR ID'`,
   );
   if (holder !== undefined) {
     yield* Console.error(
-      `Claim ${name} is held by ${holder.who} until ${holder.until}. Only if that is you, type: ${command(holder.who)}`,
+      `Claim ${name} is held by ${holder.who} until ${holder.until}. Only if that is you, type this at the end instead: --who ${shellQuoted(holder.who)}`,
     );
   }
   return 2;
