@@ -1,11 +1,19 @@
 // The version folders that an update replaces, for the Codex sessions that began before it.
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
 import { Effect } from "effect";
 import {
   OldPlugins,
+  codexOutranks,
   linuxCodexProcesses,
   macCodexProcesses,
 } from "../src/codex-host/old-plugins.ts";
@@ -1340,3 +1348,572 @@ ${String(process.pid)} Tue Dec 22 20:38:40 2026     /opt/bun
     ).toThrow("ps left out the process that asked");
   });
 });
+
+describe("codexOutranks", () => {
+  test("accepts semver and build-metadata upgrades, rejects downgrades and non-semver", () => {
+    expect(
+      codexOutranks(
+        "4.13.21+notes.20261226T132549Z.bbb",
+        "4.13.20+notes.20261226T120647Z.aaa",
+      ),
+    ).toBe(true);
+    expect(codexOutranks("4.10.0+notes.2", "4.9.0+notes.1")).toBe(true);
+    expect(
+      codexOutranks(
+        "4.13.21+notes.20261226T130000Z.bbb",
+        "4.13.21+notes.20261226T120000Z.aaa",
+      ),
+    ).toBe(true);
+    expect(codexOutranks("4.13.21+notes.20261226T130000Z.bbb", "4.13.21")).toBe(
+      true,
+    );
+    expect(codexOutranks("2.0.0", "1.0.0")).toBe(true);
+
+    expect(
+      codexOutranks(
+        "4.13.20+notes.20261226T120647Z.aaa",
+        "4.13.21+notes.20261226T132549Z.bbb",
+      ),
+    ).toBe(false);
+    expect(codexOutranks("4.13.21", "4.13.21+notes.20261226T130000Z.bbb")).toBe(
+      false,
+    );
+    expect(codexOutranks("2.0.0", "2.0.0")).toBe(false);
+    expect(codexOutranks("1.0.0", "local")).toBe(false);
+    expect(codexOutranks("1.0.0", "1.0.0-alpha.1")).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform === "win32")(
+  "a hook-bearing plugin folder that an update replaces",
+  () => {
+    const hookFile = JSON.stringify({
+      hooks: {
+        SessionStart: [
+          { hooks: [{ type: "command", command: "true", timeout: 5 }] },
+        ],
+      },
+    });
+
+    function releaseHooked(f: Fixture, version: string, tag = version): void {
+      reviseKit(
+        f,
+        {
+          "ordinary.txt": `release ${tag}\n`,
+          "hooks/hooks.json": hookFile,
+        },
+        version,
+      );
+    }
+
+    function expectRealDir(where: string): void {
+      const stat = fs.lstatSync(where, { throwIfNoEntry: false });
+      expect(stat?.isDirectory()).toBe(true);
+      expect(stat?.isSymbolicLink()).toBe(false);
+    }
+
+    function expectSymlink(where: string): void {
+      const stat = fs.lstatSync(where, { throwIfNoEntry: false });
+      expect(stat?.isSymbolicLink()).toBe(true);
+    }
+
+    function entryHashOf(where: string): string {
+      return new Bun.CryptoHasher("sha256").update(where).digest("hex");
+    }
+
+    test("stays a real directory across upgrades in ~/.codex and retires per session", async () => {
+      setSystemTime(new Date("2026-12-26T12:00:00Z"));
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const firstPath = installed(f) ?? "";
+      const first = listing(firstPath);
+      f.codexProcesses = ["10:1"];
+
+      setSystemTime(new Date("2026-12-26T12:05:00Z"));
+      releaseHooked(f, "2.0.0");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstPath);
+      expect(lost(first)).toEqual([]);
+      expect(path.basename(installed(f) ?? "")).toStartWith("2.0.0");
+
+      const fourDaysAgo = new Date("2026-12-22T12:00:00Z");
+      const now = new Date("2026-12-26T12:05:00Z");
+      for (const name of store(f)) {
+        fs.utimesSync(
+          path.join(
+            f.roots.codexHome,
+            "dotfiles",
+            "old-plugins",
+            name,
+            "kept.json",
+          ),
+          fourDaysAgo,
+          fourDaysAgo,
+        );
+      }
+      expect(await update(f)).toBe(0);
+      expect(f.warnings).toHaveLength(1);
+      expect(f.warnings[0]).toMatch(
+        /^Old Codex plugin folders take .* MB and are up to 4 days old\. They go once these Codex processes have ended: PID 10 \(codex\)$/,
+      );
+      f.warnings.length = 0;
+      for (const name of store(f)) {
+        fs.utimesSync(
+          path.join(
+            f.roots.codexHome,
+            "dotfiles",
+            "old-plugins",
+            name,
+            "kept.json",
+          ),
+          now,
+          now,
+        );
+      }
+
+      const secondPath = installed(f) ?? "";
+      const second = listing(secondPath);
+      f.codexProcesses = ["10:1", "20:2"];
+      setSystemTime(new Date("2026-12-26T12:10:00Z"));
+      releaseHooked(f, "3.0.0");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstPath);
+      expectRealDir(secondPath);
+      expect([...lost(first), ...lost(second)]).toEqual([]);
+
+      f.codexProcesses = ["20:2"];
+      expect(await update(f)).toBe(0);
+      expect(lost(first)).toEqual([...first.keys()]);
+      expect(fs.existsSync(firstPath)).toBe(false);
+      expectRealDir(secondPath);
+
+      f.codexProcesses = [];
+      oldPlugins(f).sweep([
+        {
+          loaded: installed(f) ?? "",
+          complete: () => false,
+          known: () => true,
+        },
+      ]);
+      expectRealDir(secondPath);
+
+      expect(await update(f)).toBe(0);
+      expect(lost(second)).toEqual([...second.keys()]);
+      expect(store(f)).toEqual([]);
+      expect(folders(f)).toEqual([installed(f) ?? ""]);
+      expect(f.warnings).toEqual([]);
+    });
+
+    test("comes back as a real directory after an update was killed once Codex deleted it", async () => {
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const firstPath = installed(f) ?? "";
+      const session = listing(firstPath);
+      f.codexProcesses = ["10:1"];
+      releaseHooked(f, "2.0.0");
+      const script = write(
+        path.join(f.bin, "killed-hooked.ts"),
+        `import * as fs from "node:fs";
+import * as path from "node:path";
+import { DeviceRoots } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/index.ts"))};
+import { OldPlugins } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/codex-host/old-plugins.ts"))};
+const [home, engine, plugin, source] = process.argv.slice(2);
+new OldPlugins(DeviceRoots.current({ home, engine, env: {} }), { warn: console.error, processes: () => new Map([["10:1", { program: "codex", started: null }]]) }).replacing([plugin], () => {
+  for (const name of fs.readdirSync(plugin)) fs.rmSync(path.join(plugin, name), { recursive: true });
+  fs.cpSync(source, path.join(plugin, "2.0.0"), { recursive: true });
+  process.kill(process.pid, "SIGKILL");
+});
+`,
+      );
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          script,
+          f.roots.home,
+          f.roots.engine,
+          kitFolder(f),
+          f.kitSource,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect([child.signalCode, child.stderr.toString()]).toEqual([
+        "SIGKILL",
+        "",
+      ]);
+      expect(lost(session)).toEqual([...session.keys()]);
+
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstPath);
+      expect(lost(session)).toEqual([]);
+      expect(path.basename(installed(f) ?? "")).toStartWith("2.0.0");
+    });
+
+    test("falls back to a symlink on downgrade so Codex still loads the lower version", async () => {
+      const f = fixture();
+      releaseHooked(f, "2.0.0");
+      await sync(f);
+      const beforePath = installed(f) ?? "";
+      const session = listing(beforePath);
+      f.codexProcesses = ["10:1"];
+
+      releaseHooked(f, "1.0.0");
+      expect(await update(f)).toBe(0);
+      expectSymlink(beforePath);
+      expect(lost(session)).toEqual([]);
+      expect(path.basename(installed(f) ?? "")).toStartWith("1.0.0");
+
+      f.codexProcesses = [];
+      expect(await update(f)).toBe(0);
+      expect(lost(session)).toEqual([...session.keys()]);
+      expect(store(f)).toEqual([]);
+    });
+
+    test("stays a real directory in an account home on version and content upgrades, retires cleanly, and preserves edits", async () => {
+      const f = fixture();
+      releaseHooked(f, "4.13.20");
+      await sync(f);
+      const profile = path.join(f.roots.home, "accounts", "pool", "home");
+      const cache = path.join(profile, "plugins", "cache", "personal", "kit");
+      write(
+        path.join(profile, "config.toml"),
+        '[plugins."kit@personal"]\nenabled = true\n',
+      );
+      const accepted = installed(f) ?? "";
+      const firstMirror = path.join(cache, path.basename(accepted));
+      fs.cpSync(accepted, firstMirror, { recursive: true });
+      f.setup = {
+        ...f.setup,
+        accountHomes: { linux: ["accounts/*/home"] },
+      };
+
+      const firstSession = listing(firstMirror);
+      f.codexProcesses = ["10:1"];
+
+      releaseHooked(f, "4.13.21");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstMirror);
+      expect(lost(firstSession)).toEqual([]);
+
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstMirror);
+
+      const secondMirror = path.join(cache, path.basename(installed(f) ?? ""));
+      const secondSession = listing(secondMirror);
+      f.codexProcesses = ["10:1", "20:2"];
+      releaseHooked(f, "4.13.21", "4.13.21-b");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstMirror);
+      expectRealDir(secondMirror);
+      expect([...lost(firstSession), ...lost(secondSession)]).toEqual([]);
+
+      f.codexProcesses = ["20:2"];
+      expect(await update(f)).toBe(0);
+      expect(fs.existsSync(firstMirror)).toBe(false);
+      expectRealDir(secondMirror);
+
+      write(path.join(secondMirror, "ordinary.txt"), "local edit\n");
+      f.codexProcesses = [];
+      expect(await update(f)).toBe(0);
+      expectRealDir(secondMirror);
+      expect(read(path.join(secondMirror, "ordinary.txt"))).toBe(
+        "local edit\n",
+      );
+      expect(f.warnings).toContain(
+        `Old plugin folder left in place, because it doesn't hold what a sync put there: ${secondMirror}`,
+      );
+    });
+
+    test("keeps the sole remaining restored directory in an account home if the newer version disappears", async () => {
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const profile = path.join(f.roots.home, "accounts", "pool", "home");
+      const cache = path.join(profile, "plugins", "cache", "personal", "kit");
+      write(
+        path.join(profile, "config.toml"),
+        '[plugins."kit@personal"]\nenabled = true\n',
+      );
+      const accepted = installed(f) ?? "";
+      const firstMirror = path.join(cache, path.basename(accepted));
+      fs.cpSync(accepted, firstMirror, { recursive: true });
+      f.setup = {
+        ...f.setup,
+        accountHomes: { linux: ["accounts/*/home"] },
+      };
+
+      f.codexProcesses = ["10:1"];
+      releaseHooked(f, "2.0.0");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstMirror);
+
+      const secondMirror = path.join(cache, path.basename(installed(f) ?? ""));
+      fs.rmSync(secondMirror, { recursive: true });
+      f.codexProcesses = [];
+      oldPlugins(f).sweep([]);
+      expectRealDir(firstMirror);
+    });
+
+    test("cross-device EXDEV retirement preserves a concurrent edit, retires clean folders, strands edits if path is taken, and recovers leftovers", async () => {
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const firstPath = installed(f) ?? "";
+      f.codexProcesses = ["10:1"];
+
+      releaseHooked(f, "2.0.0");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstPath);
+
+      const oldStore = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+      const entryHash = entryHashOf(firstPath);
+      const realRename = fs.renameSync;
+
+      let injected = false;
+      const concurrentSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (
+            String(from) === firstPath &&
+            String(to) === path.join(oldStore, `.old-${entryHash}`)
+          ) {
+            injected = true;
+            write(path.join(firstPath, "ordinary.txt"), "concurrent edit\n");
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        f.codexProcesses = [];
+        expect(await update(f)).toBe(0);
+      } finally {
+        concurrentSpy.mockRestore();
+      }
+      expect(injected).toBe(true);
+      expectRealDir(firstPath);
+      expect(read(path.join(firstPath, "ordinary.txt"))).toBe(
+        "concurrent edit\n",
+      );
+      expect(
+        JSON.parse(read(path.join(oldStore, entryHash, "kept.json"))),
+      ).toMatchObject({ left: true });
+      expect(f.warnings).toContain(
+        `Old plugin folder left in place, because it doesn't hold what a sync put there: ${firstPath}`,
+      );
+      expect(
+        fs
+          .readdirSync(path.dirname(firstPath))
+          .filter((name) => name.startsWith(".old-")),
+      ).toEqual([]);
+
+      const takenFixture = fixture();
+      releaseHooked(takenFixture, "1.0.0");
+      await sync(takenFixture);
+      const takenPath = installed(takenFixture) ?? "";
+      takenFixture.codexProcesses = ["10:1"];
+      releaseHooked(takenFixture, "2.0.0");
+      expect(await update(takenFixture)).toBe(0);
+      const takenStore = path.join(
+        takenFixture.roots.codexHome,
+        "dotfiles",
+        "old-plugins",
+      );
+      const takenHash = entryHashOf(takenPath);
+      const takenAside = path.join(
+        path.dirname(takenPath),
+        `.old-${takenHash}`,
+      );
+      const takenSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          const fromText = String(from);
+          const toText = String(to);
+          if (
+            fromText === takenPath &&
+            toText === path.join(takenStore, `.old-${takenHash}`)
+          ) {
+            write(path.join(takenPath, "ordinary.txt"), "stranded edit\n");
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          if (fromText === takenAside && toText === takenPath) {
+            write(path.join(takenPath, "blocker.txt"), "taken\n");
+            throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+          }
+          if (
+            fromText === takenAside &&
+            path.basename(toText).startsWith("edited-")
+          ) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        takenFixture.codexProcesses = [];
+        oldPlugins(takenFixture).sweep([
+          {
+            loaded: installed(takenFixture) ?? "",
+            complete: () => true,
+            known: () => true,
+          },
+        ]);
+      } finally {
+        takenSpy.mockRestore();
+      }
+      const stranded = store(takenFixture).find((name) =>
+        name.startsWith("edited-"),
+      );
+      expect(stranded).toBeDefined();
+      expect(read(path.join(takenStore, stranded ?? "", "ordinary.txt"))).toBe(
+        "stranded edit\n",
+      );
+      expect(fs.existsSync(takenAside)).toBe(false);
+
+      const cleanFixture = fixture();
+      releaseHooked(cleanFixture, "1.0.0");
+      await sync(cleanFixture);
+      const cleanPath = installed(cleanFixture) ?? "";
+      cleanFixture.codexProcesses = ["10:1"];
+      releaseHooked(cleanFixture, "2.0.0");
+      expect(await update(cleanFixture)).toBe(0);
+      const cleanStore = path.join(
+        cleanFixture.roots.codexHome,
+        "dotfiles",
+        "old-plugins",
+      );
+      const cleanHash = entryHashOf(cleanPath);
+      const cleanSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (
+            String(from) === cleanPath &&
+            String(to) === path.join(cleanStore, `.old-${cleanHash}`)
+          ) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        cleanFixture.codexProcesses = [];
+        expect(await update(cleanFixture)).toBe(0);
+      } finally {
+        cleanSpy.mockRestore();
+      }
+      expect(fs.existsSync(cleanPath)).toBe(false);
+      expect(store(cleanFixture)).toEqual([]);
+      expect(
+        fs
+          .readdirSync(path.dirname(cleanPath))
+          .filter((name) => name.startsWith(".")),
+      ).toEqual([]);
+
+      const crashFixture = fixture();
+      releaseHooked(crashFixture, "1.0.0");
+      await sync(crashFixture);
+      const crashPath = installed(crashFixture) ?? "";
+      crashFixture.codexProcesses = ["10:1"];
+      releaseHooked(crashFixture, "2.0.0");
+      expect(await update(crashFixture)).toBe(0);
+      const crashHash = entryHashOf(crashPath);
+      const crashAside = path.join(
+        path.dirname(crashPath),
+        `.old-${crashHash}`,
+      );
+      const orphanRestore = path.join(
+        path.dirname(crashPath),
+        ".restore-abcd1234",
+      );
+      write(path.join(crashPath, "ordinary.txt"), "crash edit\n");
+      fs.renameSync(crashPath, crashAside);
+      fs.mkdirSync(orphanRestore, { recursive: true });
+      oldPlugins(crashFixture).sweep([]);
+      expectRealDir(crashPath);
+      expect(read(path.join(crashPath, "ordinary.txt"))).toBe("crash edit\n");
+      expect(fs.existsSync(crashAside)).toBe(false);
+      expect(fs.existsSync(orphanRestore)).toBe(false);
+    });
+
+    test("cross-device EXDEV restore moves via staged copy, falls back to symlink on failure, and cleans up interrupted copy removal", async () => {
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const firstPath = installed(f) ?? "";
+      const first = listing(firstPath);
+      f.codexProcesses = ["10:1"];
+
+      const realRename = fs.renameSync;
+      let exdevRestored = false;
+      const exdevSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (
+            String(from).endsWith(`${path.sep}tree`) &&
+            String(to) === firstPath &&
+            !String(from).includes(".restore-")
+          ) {
+            exdevRestored = true;
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        releaseHooked(f, "2.0.0");
+        expect(await update(f)).toBe(0);
+      } finally {
+        exdevSpy.mockRestore();
+      }
+      expect(exdevRestored).toBe(true);
+      expectRealDir(firstPath);
+      expect(lost(first)).toEqual([]);
+
+      const oldStore = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+      const entryHash = entryHashOf(firstPath);
+      const leftoverTree = path.join(oldStore, entryHash, "tree");
+      fs.cpSync(firstPath, leftoverTree, { recursive: true });
+      oldPlugins(f).sweep([]);
+      expect(fs.existsSync(leftoverTree)).toBe(false);
+      expectRealDir(firstPath);
+      expect(store(f)).toContain(entryHash);
+
+      const failFixture = fixture();
+      releaseHooked(failFixture, "1.0.0");
+      await sync(failFixture);
+      const failPath = installed(failFixture) ?? "";
+      failFixture.codexProcesses = ["10:1"];
+      const failSpy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (
+          String(to) === failPath &&
+          String(from).endsWith(`${path.sep}tree`)
+        ) {
+          if (String(from).includes(".restore-")) {
+            throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+          }
+          throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+        }
+        return realRename(from, to);
+      });
+      try {
+        releaseHooked(failFixture, "2.0.0");
+        expect(await update(failFixture)).toBe(0);
+      } finally {
+        failSpy.mockRestore();
+      }
+      expectSymlink(failPath);
+      const failHash = entryHashOf(failPath);
+      expect(
+        JSON.parse(
+          read(
+            path.join(
+              failFixture.roots.codexHome,
+              "dotfiles",
+              "old-plugins",
+              failHash,
+              "kept.json",
+            ),
+          ),
+        ),
+      ).not.toHaveProperty("restored");
+    });
+  },
+);

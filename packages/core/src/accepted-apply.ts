@@ -53,6 +53,7 @@ import {
   fieldsImageOf,
   image,
   imageDigest,
+  isDirectory,
   isFile,
   isLinked,
   isMissing,
@@ -1980,7 +1981,17 @@ export class AcceptedApply {
           step: STEPS.moveAside(loaded),
         });
       }
-      retained = [[loaded, output]];
+      retained = [
+        [loaded, output],
+        ...(key.host === "codex"
+          ? prepared.retained.filter(
+              ([where]) =>
+                !samePath(where, loaded) &&
+                !isLinked(where) &&
+                isDirectory(where),
+            )
+          : []),
+      ];
     }
     const record =
       key.host === "claude" ? this.claudeRecord(artifact, loaded) : null;
