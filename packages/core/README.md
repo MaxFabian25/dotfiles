@@ -134,9 +134,11 @@ uses. The desktop app or an app server that stays open therefore holds its folde
 
 - **New content under the same version:** the old folder stays where it is.
 - **A new version, or a new copy in an account home:** `codex plugin add`, or the sync itself, takes the old folders away.
-  If Codex runs, the sync first copies each one into its record. Once the new version is in place, it puts a link to the
-  copy at each path that is gone. Codex loads versions from folders alone, so a new session gets the new version even when
-  the old name sorts higher. The [decision record](../../docs/adr/0002-new-version-folder-per-build.md) holds the probe.
+  If Codex runs, the sync first copies each one into its record. Once the new version is in place, a plugin with
+  `hooks/hooks.json` gets its old copy back as a real directory whenever the new folder outranks it in Codex's cache
+  picker, because Codex's hook verifier rejects a symlinked plugin root (`plugin root is not a directory`). For plugins
+  without hooks, and for downgrades or non-semver versions where Codex would pick or delete an old folder, the sync puts
+  a link to the copy at each path that is gone. The [decision record](../../docs/adr/0002-new-version-folder-per-build.md) holds the probes.
 
 Each `sync --apply` looks at the old folders before it applies the plan and again after it. A plugin has its turn once
 its receipt and Codex name the same folder and that folder is whole, so an update that was killed keeps both. A folder
