@@ -1075,6 +1075,104 @@ console.log("approved " + trust.success.approvedKeys.join());
       });
     });
 
+    test("a repeat re-runs when a tool that updates itself between releases changes", async () => {
+      const p = pair();
+      const runs = path.join(p.root, "runs");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          findings({ summary: "ok", broken: [] }),
+        ].join("\n"),
+      );
+      const systemRoot = path.join(p.root, "system");
+      const app = path.join(p.root, "Browser.app", "Contents");
+      const write = (file: string, text: string) => {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text, "utf8");
+      };
+      const proxy = path.join(p.home, ".local/share/cliproxyapi");
+      const ardia = path.join(systemRoot, "usr/lib/ardia/ardia-launch");
+      const packages = path.join(systemRoot, "var/lib/pacman/local");
+      write(ardia, "v1");
+      write(path.join(packages, "git-1", "desc"), "git");
+      write(path.join(proxy, "bin/1.0/cliproxyapi"), "v1");
+      write(path.join(app, "MacOS/Browser"), "stub");
+      write(path.join(app, "Info.plist"), "v1");
+      write(
+        path.join(p.home, ".agent-browser/config.json"),
+        JSON.stringify({ executablePath: path.join(app, "MacOS/Browser") }),
+      );
+
+      const checkRan = async () => {
+        const before = fs.existsSync(runs) ? fs.statSync(runs).size : 0;
+        const ending = await runPull(p, { apply: true, systemRoot });
+        expect(ending.exitCode).toBe(0);
+        return fs.statSync(runs).size > before;
+      };
+      expect(await checkRan()).toBe(true);
+      expect(await checkRan()).toBe(false);
+
+      const updates: ReadonlyArray<readonly [string, () => void]> = [
+        ["Ardia", () => write(ardia, "v2")],
+        [
+          "the account proxy",
+          () => write(path.join(proxy, "bin/1.1/cliproxyapi"), "v2"),
+        ],
+        ["a system package", () => fs.mkdirSync(path.join(packages, "curl-2"))],
+        ["the macOS browser", () => write(path.join(app, "Info.plist"), "v2")],
+      ];
+      for (const [tool, update] of updates) {
+        update();
+        expect([tool, await checkRan()]).toEqual([tool, true]);
+        expect([tool, await checkRan()]).toEqual([tool, false]);
+      }
+
+      // The proxy's log is no tool.
+      write(path.join(proxy, "logs/main.log"), "line");
+      expect(await checkRan()).toBe(false);
+    });
+
+    test("a skip lasts at most a day after the last real check", async () => {
+      const p = pair();
+      const runs = path.join(p.root, "runs");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          findings({ summary: "ok", broken: [] }),
+        ].join("\n"),
+      );
+      const stateFile = path.join(p.state, "tool-check-state.json");
+      const checkRanAt = async (checkedAt: string) => {
+        const saved: unknown = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+        fs.writeFileSync(
+          stateFile,
+          JSON.stringify(Object.assign({}, saved, { checkedAt })),
+        );
+        const before = fs.statSync(runs).size;
+        expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+        return fs.statSync(runs).size > before;
+      };
+      const minutesAgo = (minutes: number) =>
+        new Date(Date.now() - minutes * 60_000).toISOString();
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+
+      const almostADay = minutesAgo(24 * 60 - 5);
+      expect(await checkRanAt(almostADay)).toBe(false);
+      // A skip that renewed this date would put off the next real check for ever.
+      expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toMatchObject({
+        checkedAt: almostADay,
+      });
+      expect(await checkRanAt(minutesAgo(24 * 60 + 1))).toBe(true);
+      expect(await checkRanAt(minutesAgo(-60))).toBe(true);
+      expect(await checkRanAt("no date")).toBe(true);
+    });
+
     test("a repeat re-runs when a tool, sync, release, state file, or --full-audit changes, and clears prior pass before starting", async () => {
       const p = pair();
       const crash = path.join(p.root, "crash");

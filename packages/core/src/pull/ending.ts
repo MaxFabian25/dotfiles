@@ -134,6 +134,8 @@ export interface PullOptions {
   readonly installDepsCommand?: ReadonlyArray<string> | undefined;
   readonly installDepsTimeoutSeconds?: number | undefined;
   readonly machineStarted?: (() => number | null) | undefined;
+  /** The folder that stands for `/` when the pull looks at system packages. Tests set it. */
+  readonly systemRoot?: string | undefined;
   readonly loginShell?: string | undefined;
   readonly lockPollMs?: number | undefined;
   readonly mcpLockPauseMs?: number | undefined;

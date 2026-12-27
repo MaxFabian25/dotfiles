@@ -1,8 +1,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { decodeJson, runTree, writeAtomicFileSync } from "@dotfiles/platform";
+import {
+  DEFAULT_FULL_AUDIT_INTERVAL_MS,
+  decodeJson,
+  runTree,
+  writeAtomicFileSync,
+} from "@dotfiles/platform";
 import { isWorkspacePolicyError, safeText } from "@dotfiles/platform/codex";
-import { DateTime, Effect, Option, Result, Schema } from "effect";
+import { Clock, DateTime, Effect, Option, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { syncAgentBun } from "../agent-bun.ts";
 import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
@@ -726,6 +731,9 @@ const decodePassedToolCheck = Schema.decodeUnknownOption(
   { onExcessProperty: "error" },
 );
 
+/** A real check runs at least this often, like the full read of all files, because a stopped proxy or a lost macOS
+ * permission changes no file. */
+const TOOL_CHECK_MAX_AGE_MS = DEFAULT_FULL_AUDIT_INTERVAL_MS;
 const TOOL_CHECK_STATE_SCHEMA = 1;
 const ToolCheckState = Schema.Struct({
   schema: Schema.Literal(TOOL_CHECK_STATE_SCHEMA),
@@ -946,17 +954,22 @@ const readBrowserExecutableStamp = Effect.fnUntraced(function* (
   return {
     path: executablePath,
     stamp: yield* readEntryStamp(executablePath),
+    // A macOS app keeps its version here, two folders above its program.
+    appInfo: yield* readEntryStamp(
+      path.join(path.dirname(executablePath), "..", "Info.plist"),
+    ),
   };
 });
 
-/** Fingerprint of the installed tools and their wrappers/configs. Returns null on unexpected read error (fail closed). */
+/** Fingerprint of the installed tools and their wrappers/configs. Returns null on unexpected read error (fail closed).
+ * It can't see everything that the check tests, such as a stopped proxy, so TOOL_CHECK_MAX_AGE_MS limits each skip. */
 export const installedToolsFingerprint = Effect.fnUntraced(function* (
   options: PullOptions,
   state: string,
   context: ToolCheckSkipContext,
 ) {
   return yield* Effect.gen(function* () {
-    const { home } = options;
+    const { home, systemRoot = "/" } = options;
     const pathTools: Record<string, unknown> = {};
     for (const tool of FINGERPRINT_PATH_TOOLS) {
       const found = which(tool, {
@@ -991,6 +1004,17 @@ export const installedToolsFingerprint = Effect.fnUntraced(function* (
         path.join(home, ".local", "share", "mise", "shims"),
       ),
       localBin: yield* readTreeStamps(path.join(home, ".local", "bin")),
+      // These update themselves between releases. Only `bin` of the proxy, because
+      // its sign-ins and logs beside it change all the time.
+      ardia: yield* readTreeStamps(path.join(systemRoot, "usr/lib/ardia")),
+      accountProxy: yield* readTreeStamps(
+        path.join(home, ".local", "share", "cliproxyapi", "bin"),
+      ),
+      // Pacman adds or removes a folder here with every package that it changes,
+      // which covers git, bash, curl and the libraries.
+      systemPackages: yield* readEntryStamp(
+        path.join(systemRoot, "var/lib/pacman/local"),
+      ),
       bunLockPublic: yield* readSmallFileDigest(
         path.join(state, "bun-lock-public.sha256"),
       ),
@@ -1129,7 +1153,16 @@ export function installedCheckFor(
     if (Option.isNone(prior) || Option.isNone(saved)) {
       return { skip: false as const, toolsDigest };
     }
+    const checkedMs = Option.map(
+      DateTime.make(saved.value.checkedAt),
+      DateTime.toEpochMillis,
+    );
+    const ageMs =
+      (yield* Clock.currentTimeMillis) -
+      Option.getOrElse(checkedMs, () => Number.NaN);
     if (
+      ageMs >= 0 &&
+      ageMs < TOOL_CHECK_MAX_AGE_MS &&
       prior.value.public === release.public &&
       prior.value.private === release.private &&
       prior.value.broken.length === 0 &&
