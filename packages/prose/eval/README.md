@@ -52,8 +52,8 @@ Keep each comparison's plan and results in the work directory too. A label names
 bun run-writers.ts maps-v4 club-map opus-1,opus-2,gpt --candidate ../plugin
 ```
 
-Seats named `opus-*` run `claude -p` with Opus at high effort; any other seat, such as `gpt`, runs
-`codex exec` with GPT-6.3 Astra at max effort. Each task and seat is one run, so this example starts
+Seats named `opus-*` run `claude -p` with Opus at medium effort; any other seat, such as `gpt`, runs
+`codex exec` with GPT-6.3 Astra at xhigh effort. Each task and seat is one run, so this example starts
 three. Up to three run at a time; change that with `--parallel`. `--done FILE` writes the results
 to FILE when every run has ended, for a waiter. Leave out `--candidate` to run the installed Prose.
 

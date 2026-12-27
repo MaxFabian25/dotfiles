@@ -76,12 +76,12 @@ import {
 import type { Py, PyDict } from "./python-compat.ts";
 
 export const CLAUDE_BASE = [
-  "claude", "-p", "--model", "claude-opus-5-6", "--effort", "high", "--permission-mode", "bypassPermissions",
+  "claude", "-p", "--model", "claude-opus-5-6", "--effort", "medium", "--permission-mode", "bypassPermissions",
   "--no-session-persistence", "--disallowedTools", "WebFetch", "WebSearch", "--output-format", "stream-json",
   "--verbose",
 ] as const; // prettier-ignore
 export const CODEX_BASE = [
-  "codex", "exec", "-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="max"', "-c", 'web_search="disabled"',
+  "codex", "exec", "-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="xhigh"', "-c", 'web_search="disabled"',
   "-c", "notify=[]", "--skip-git-repo-check",
 ] as const; // prettier-ignore
 // The installed Prose, turned off when a candidate runs. Codex wants the key unquoted.
