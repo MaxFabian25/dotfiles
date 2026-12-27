@@ -36,9 +36,8 @@ export interface GitOptions {
 const stop = (problem: string, step: string) =>
   new PullError({ message: stopText({ problem, step }) });
 
-/** git -C root args, as the engine runs it, with its stdout as text. A failure names the checkout, git's reason and
- * what to do. */
-export const git = Effect.fn("git")(function* (
+/** git -C root args, as the engine runs it, with its raw stdout bytes. */
+export const gitBytes = Effect.fn("gitBytes")(function* (
   root: string,
   args: ReadonlyArray<string>,
   options: GitOptions,
@@ -73,9 +72,21 @@ export const git = Effect.fn("git")(function* (
   if (result.exitCode !== 0) {
     return yield* failed("failed", decodeTrimmedText(result.stderr));
   }
+  return result.stdout;
+});
+
+/** git -C root args, as the engine runs it, with its stdout as text. A failure names the checkout, git's reason and
+ * what to do. */
+export const git = Effect.fn("git")(function* (
+  root: string,
+  args: ReadonlyArray<string>,
+  options: GitOptions,
+) {
+  const verb = args[0] ?? "";
+  const stdout = yield* gitBytes(root, args, options);
   return yield* Effect.try({
     try: () => {
-      const output = utf8(result.stdout);
+      const output = utf8(stdout);
       return args.includes("-z")
         ? output
         : output.replaceAll("\r\n", "\n").replaceAll("\r", "\n").trim();

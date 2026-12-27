@@ -119,7 +119,7 @@ export function homeSourceFiles(privateRoot: string): Record<string, string> {
   return Object.fromEntries(found.sort(([a], [b]) => compareCodeUnits(a, b)));
 }
 
-function digest(data: Uint8Array): string {
+export function digestBytes(data: Uint8Array): string {
   return crypto.createHash("sha256").update(data).digest("hex");
 }
 
@@ -184,6 +184,12 @@ function executable(file: string): boolean {
   }
 }
 
+export interface TakenBackFile {
+  readonly path: string;
+  /** SHA-256 hex digest of the blob in the taken-back release, or null if not a regular file blob. */
+  readonly digest: string | null;
+}
+
 export interface DeliverOptions {
   readonly apply: boolean;
   /** Path under home to source file, in place of the private checkout's home files. */
@@ -194,7 +200,7 @@ export interface DeliverOptions {
         /** The paths under home that only the release `from` has, when it was taken back for this one, and otherwise null. */
         readonly takenBack: (
           from: string,
-        ) => Effect.Effect<ReadonlyArray<string> | null, HomeFilesError>;
+        ) => Effect.Effect<ReadonlyArray<TakenBackFile> | null, HomeFilesError>;
       }
     | undefined;
 }
@@ -265,7 +271,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
       const foreign =
         current !== null &&
         !sameBytes(current, data) &&
-        !ours.includes(digest(current));
+        !ours.includes(digestBytes(current));
       if (foreign && ours.length === 0) {
         return UNDELIVERED;
       }
@@ -273,16 +279,17 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
         sameBytes(current, data) &&
         executable(destination) === wantExecutable
       ) {
-        known[relative] = [digest(data)];
+        known[relative] = [digestBytes(data)];
         return null;
       }
       if (options.apply) {
-        if (!ours.includes(digest(data))) {
+        const nextDigest = digestBytes(data);
+        if (!ours.includes(nextDigest)) {
           // Verify that the record is writable even on a first delivery, without claiming the path.
           const ahead =
             ours.length === 0
               ? known
-              : { ...known, [relative]: [...ours, digest(data)] };
+              : { ...known, [relative]: [...ours, nextDigest] };
           yield* io(() => writeRecord(record, { files: ahead, release }));
           known = ahead;
           saved = recordText({ files: known, release });
@@ -296,7 +303,11 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
             fs.chmodSync(destination, wantExecutable ? 0o755 : 0o644),
           );
         }
-        known[relative] = [digest(data)];
+        known[relative] = [nextDigest];
+        if (ours.length === 0) {
+          // Persist first delivery immediately so a kill during a later file still leaves this path tracked.
+          yield* save(known);
+        }
       } else if (foreign) {
         edited.push([relative, null]);
       }
@@ -319,9 +330,9 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   }
   const removed: Array<string> = [];
   let allRemoved = true;
-  for (const relative of takenBack ?? []) {
+  for (const { path: relative, digest: expected } of takenBack ?? []) {
     const ours = known[relative] ?? [];
-    if (ours.length === 0) continue;
+    if (ours.length === 0 && expected === null) continue;
     const destination = path.join(home, ...relative.split("/"));
     const reason = yield* Effect.gen(function* () {
       const kind = yield* io(() => lstatOrAbsent(destination));
@@ -330,14 +341,23 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
           kind.isSymbolicLink() || !kind.isFile()
             ? null
             : yield* contents(destination);
-        if (current === null || !ours.includes(digest(current))) {
+        const currentDigest = current === null ? null : digestBytes(current);
+        const matched =
+          currentDigest !== null &&
+          (ours.includes(currentDigest) ||
+            (expected !== null && currentDigest === expected));
+        if (!matched) {
+          // Unrecorded differing files may be independent local files (or edits after a killed write); leave them untouched.
+          if (ours.length === 0) return null;
           return "was edited, and only the release that was taken back had it";
         }
         if (options.apply) yield* io(() => fs.rmSync(destination));
         removed.push(relative);
       }
-      const { [relative]: _gone, ...rest } = known;
-      known = rest;
+      if (ours.length > 0) {
+        const { [relative]: _gone, ...rest } = known;
+        known = rest;
+      }
       return null;
     }).pipe(
       Effect.catch((error) => {

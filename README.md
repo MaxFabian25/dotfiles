@@ -306,12 +306,12 @@ Delete `live` on GitHub to go back to `tested` alone.
 setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`, and last for a
 sibling `private/setup`, which is how a release worktree is laid out.
 `--public-only` skips both. Once a pull has verified the commits, it checks out temporary copies of
-those `origin/tested` revisions for the preview or installation. If you edit a file or run `git pull` in the meantime, the installer
+the selected `origin/tested` or private `origin/live` revisions for the preview or installation. If you edit a file or run `git pull` in the meantime, the installer
 keeps reading the files named by the receipt. Each copy uses the original checkout's `node_modules`
 directory so that installed dependencies remain available after the pull removes the copies. The hosts
 still find their plugin builds in the original public checkout.
 
-`pull --apply` requires each checkout to be clean, on `main`, and either at `origin/tested` or cleanly ahead of it on `origin/main`.
+`pull --apply` requires each checkout to be clean, on `main`, and either at the selected release or cleanly ahead of it on `origin/main`.
 When installing both repositories, a pull checks the private release on the server before and after it reads
 the public release. The private commit must be the same both times. This also applies without `--update`,
 when the pull checks the two releases online but leaves the checkouts in place. If the releases have changed,

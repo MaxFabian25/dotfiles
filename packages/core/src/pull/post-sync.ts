@@ -10,8 +10,9 @@ import {
   HomeFilesError,
   deliverHomeFiles,
   deliveryLines,
+  digestBytes,
 } from "../home-files.ts";
-import type { Delivery } from "../home-files.ts";
+import type { Delivery, TakenBackFile } from "../home-files.ts";
 import { POLICY_NOT_LOADED } from "../hook-reconciler.ts";
 import { profileHasCapability } from "../host-profile.ts";
 import type { HostProfile } from "../host-profile.ts";
@@ -28,7 +29,7 @@ import { Files, contents, isFile } from "../sync-files.ts";
 import { deliverWindowsHooks } from "../windows-hooks.ts";
 import { PullError, decodeTrimmedText, isoUtcMicros } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
-import { git, isAncestor } from "./git-adapter.ts";
+import { git, gitBytes, isAncestor } from "./git-adapter.ts";
 import { LOCK_WAIT_SECONDS } from "./lock-signals.ts";
 
 const AGENT_DELIVERY_SCRIPT = path.join("scripts", "deliver-agent.ts");
@@ -150,18 +151,20 @@ export const deliverAgent = Effect.fn("deliverAgent")(function* (
   } as const;
 });
 
-/** The home files that the release `from` has and the older release `to` lacks, or null when `from` wasn't taken back. */
+/** The home files that the release `from` has and the older release `to` lacks, with each regular blob's SHA-256 digest,
+ * or null when `from` wasn't taken back. */
 const takenBackFiles = Effect.fnUntraced(
   function* (tree: string, from: string, to: string, options: PullOptions) {
     const gitOptions = { env: options.env, git: options.git };
     if (!(yield* isAncestor(tree, to, from, gitOptions))) return null;
-    const gone = yield* git(
+    const raw = yield* git(
       tree,
       [
         "diff",
+        "--raw",
         "--no-renames",
         "--diff-filter=D",
-        "--name-only",
+        "--no-abbrev",
         "-z",
         from,
         to,
@@ -170,10 +173,24 @@ const takenBackFiles = Effect.fnUntraced(
       ],
       gitOptions,
     );
-    return gone
-      .split("\0")
-      .filter(Boolean)
-      .map((name) => name.slice(HOME_SOURCE.length + 1));
+    const parts = raw.split("\0");
+    const files: Array<TakenBackFile> = [];
+    for (let index = 0; index + 1 < parts.length; index += 2) {
+      const meta = parts[index] ?? "";
+      const name = parts[index + 1] ?? "";
+      if (!name.startsWith(`${HOME_SOURCE}/`)) continue;
+      const match = /^:(\d{6}) \d{6} ([0-9a-f]{40,}) /u.exec(meta);
+      const oldMode = match?.[1];
+      const oldOid = match?.[2];
+      const digest =
+        oldOid !== undefined && (oldMode === "100644" || oldMode === "100755")
+          ? digestBytes(
+              yield* gitBytes(tree, ["cat-file", "blob", oldOid], gitOptions),
+            )
+          : null;
+      files.push({ path: name.slice(HOME_SOURCE.length + 1), digest });
+    }
+    return files;
   },
   Effect.mapError(({ message }) => new HomeFilesError({ message })),
 );

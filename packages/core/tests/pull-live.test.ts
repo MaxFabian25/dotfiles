@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { HOME_SOURCE } from "../src/index.ts";
+import { Schema } from "effect";
+import { HOME_RECORD, HOME_SOURCE } from "../src/index.ts";
 import {
   commit,
   fakeGit,
@@ -47,6 +48,17 @@ const readHome = (p: Pair, name: string) =>
   fs.existsSync(inHome(p, name))
     ? fs.readFileSync(inHome(p, name), "utf8")
     : null;
+const HomeRecord = Schema.Struct({
+  files: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  release: Schema.optional(Schema.String),
+});
+const decodeHomeRecord = Schema.decodeUnknownSync(
+  Schema.fromJsonString(HomeRecord),
+  { onExcessProperty: "error" },
+);
+const readHomeRecord = (p: Pair) =>
+  decodeHomeRecord(fs.readFileSync(path.join(p.state, HOME_RECORD), "utf8"));
+
 const receiptOf = (p: Pair): unknown =>
   JSON.parse(fs.readFileSync(p.receipt, "utf8"));
 
@@ -135,6 +147,68 @@ describe("the live branch", () => {
     expect(readHome(p, ".config/tool/extra")).toBe("only here");
     expect((await apply(p)).ending.exitCode).toBe(0);
     expect(readHome(p, ".config/tool/extra")).toBeNull();
+  });
+
+  test("removes an unrecorded home file after a killed first write, and preserves it if edited or independent", async () => {
+    const { p, tested } = await device();
+    const early = goLive(p, EARLY);
+    await apply(p);
+    // Simulate SIGKILL after writing `.config/tool/extra` and before its digest reached home-files.json.
+    const recordPath = path.join(p.state, HOME_RECORD);
+    const saved = readHomeRecord(p);
+    expect(saved.release).toBe(early);
+    const { [".config/tool/extra"]: _dropped, ...rest } = saved.files;
+    fs.writeFileSync(
+      recordPath,
+      `${JSON.stringify({ files: rest, release: saved.release }, null, 2)}\n`,
+    );
+
+    p.setLive(tested);
+    const preview = await apply(p, { apply: false });
+    expect(preview.ending.exitCode).toBe(1);
+    expect(preview.out).toContain("Home file to remove");
+    expect(readHome(p, ".config/tool/extra")).toBe("only here");
+
+    const back = await apply(p);
+    expect(back.ending.exitCode).toBe(0);
+    expect(readHome(p, ".config/tool/extra")).toBeNull();
+    expect(readHomeRecord(p).release).toBe(tested);
+
+    // Same killed write, but the user edited the unrecorded file before rollback: preserve it.
+    const again = goLive(p, { note: "early again" });
+    await apply(p);
+    const editedRecord = readHomeRecord(p);
+    expect(editedRecord.release).toBe(again);
+    const { [".config/tool/extra"]: _droppedAgain, ...restAgain } =
+      editedRecord.files;
+    fs.writeFileSync(
+      recordPath,
+      `${JSON.stringify({ files: restAgain, release: editedRecord.release }, null, 2)}\n`,
+    );
+    fs.writeFileSync(inHome(p, ".config/tool/extra"), "my edit after kill");
+
+    p.setLive(tested);
+    const preserved = await apply(p);
+    expect(preserved.ending.exitCode).toBe(0);
+    expect(readHome(p, ".config/tool/extra")).toBe("my edit after kill");
+  });
+
+  test("leaves an independent pre-existing file untouched on rollback without a warning", async () => {
+    const { p, tested } = await device();
+    fs.mkdirSync(path.dirname(inHome(p, ".config/tool/extra")), {
+      recursive: true,
+    });
+    fs.writeFileSync(inHome(p, ".config/tool/extra"), "mine beforehand");
+    goLive(p, EARLY);
+    const blocked = await apply(p);
+    expect(blocked.ending.exitCode).toBe(1);
+    expect(readHome(p, ".config/tool/extra")).toBe("mine beforehand");
+
+    p.setLive(tested);
+    const back = await apply(p);
+    expect(back.ending.exitCode).toBe(0);
+    expect(back.err).not.toContain("extra");
+    expect(readHome(p, ".config/tool/extra")).toBe("mine beforehand");
   });
 
   test("keeps a home file that somebody edited since, says so once, and keeps every file that the older release had", async () => {
