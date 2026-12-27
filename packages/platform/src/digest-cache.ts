@@ -6,8 +6,17 @@ import { Clock, Context, Effect, Layer, Schema } from "effect";
 import { encodeCanonicalJson } from "./canonical-json.ts";
 import type { CanonicalJsonError } from "./canonical-json.ts";
 
+/** Raise this with every change of the tables. It is part of the file's name. */
 export const DIGEST_CACHE_SCHEMA_VERSION = 2;
 export const DEFAULT_FULL_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/** Each layout has a file of its own, because an older release or another worktree on the same machine can't write to
+ * a newer layout, and its pull then stops. Version 1 used `digest-cache.sqlite`. */
+export const digestCachePath = (stateDir: string): string =>
+  path.join(
+    stateDir,
+    `digest-cache-v${String(DIGEST_CACHE_SCHEMA_VERSION)}.sqlite`,
+  );
 
 export class DigestCacheError extends Schema.TaggedError<
   DigestCacheError,
@@ -145,7 +154,11 @@ function isCacheSchemaValid(db: Database): boolean {
       .all()
       .map((col) => col.name),
   );
-  if (REQUIRED_DIGEST_COLUMNS.some((col) => !digestCols.has(col))) {
+  // One column more stops every new row when it needs a value.
+  if (
+    digestCols.size !== REQUIRED_DIGEST_COLUMNS.length ||
+    REQUIRED_DIGEST_COLUMNS.some((col) => !digestCols.has(col))
+  ) {
     return false;
   }
   const metaCols = new Set(

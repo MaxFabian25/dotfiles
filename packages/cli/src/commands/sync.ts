@@ -41,7 +41,7 @@ import type {
   SyncEnding,
   SyncPhaseTimings,
 } from "@dotfiles/core";
-import { DigestCache, HostInfo } from "@dotfiles/platform";
+import { DigestCache, digestCachePath, HostInfo } from "@dotfiles/platform";
 import { Cause, Console, Effect, Predicate, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { parseStandardOptions } from "../options.ts";
@@ -297,7 +297,7 @@ export const runSync = Effect.fn("runSync")(function* (
     const device = deviceForProfile(detected, profile);
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
-    const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");
+    const cacheDbPath = digestCachePath(hostEnv.stateDir);
     const projected = setupForPlatform(setup, device.platform, { profile });
     const plan = yield* Effect.gen(function* () {
       const cache = yield* DigestCache;

@@ -18,6 +18,7 @@ export {
   DIGEST_CACHE_SCHEMA_VERSION,
   DigestCache,
   DigestCacheError,
+  digestCachePath,
 } from "./digest-cache.ts";
 export type {
   FileDigestCache,

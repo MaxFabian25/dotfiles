@@ -15,7 +15,7 @@ import {
   resolveHostProfile,
   resolveRoots,
 } from "@dotfiles/core";
-import { DigestCache, HostInfo } from "@dotfiles/platform";
+import { DigestCache, digestCachePath, HostInfo } from "@dotfiles/platform";
 import { Cause, Console, Effect } from "effect";
 import { parseStandardOptions } from "../options.ts";
 import type { OptionSpec } from "../options.ts";
@@ -120,7 +120,7 @@ export const runDrift = Effect.fn("runDrift")(function* (
     const device = deviceForProfile(detected, profile);
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
-    const cacheDbPath = path.join(hostEnv.stateDir, "digest-cache.sqlite");
+    const cacheDbPath = digestCachePath(hostEnv.stateDir);
 
     const diff = yield* Effect.gen(function* () {
       const cache = yield* DigestCache;

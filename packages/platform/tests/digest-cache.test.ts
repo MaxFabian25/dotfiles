@@ -333,6 +333,18 @@ describe("DigestCache (bigint statSync + 2s NTFS racy-git guard)", () => {
           expect(fromDowngradedVersion.cacheMisses).toBe(1);
           expect(fromDowngradedVersion.entries[0]?.sha256).toBe(truthDigest);
 
+          // 3c. This version's number, but a column that it doesn't fill: resets the DB, because no row could be added.
+          const extended = new Database(dbPath);
+          extended.run(
+            "ALTER TABLE file_digests ADD COLUMN extra TEXT NOT NULL DEFAULT ''",
+          );
+          extended.close();
+          const fromExtended = yield* snapshotOnce();
+          expect(fromExtended.cacheMisses).toBe(1);
+          expect(fromExtended.entries[0]?.sha256).toBe(truthDigest);
+          const warmAfterExtended = yield* snapshotOnce();
+          expect(warmAfterExtended.cacheHits).toBe(1);
+
           // 4. Corrupt row inside a valid current-version DB (non-hex sha256): treated as miss.
           const poisoned = new Database(dbPath);
           poisoned
