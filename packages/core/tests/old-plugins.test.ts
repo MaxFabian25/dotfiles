@@ -1,5 +1,12 @@
 // The version folders that an update replaces, for the Codex sessions that began before it.
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProcessLock } from "@dotfiles/platform";
@@ -1410,6 +1417,10 @@ describe.skipIf(process.platform === "win32")(
       expect(stat?.isSymbolicLink()).toBe(true);
     }
 
+    function entryHashOf(where: string): string {
+      return new Bun.CryptoHasher("sha256").update(where).digest("hex");
+    }
+
     test("stays a real directory across upgrades in ~/.codex and retires per session", async () => {
       setSystemTime(new Date("2026-12-26T12:00:00Z"));
       const f = fixture();
@@ -1643,6 +1654,266 @@ new OldPlugins(DeviceRoots.current({ home, engine, env: {} }), { warn: console.e
       f.codexProcesses = [];
       oldPlugins(f).sweep([]);
       expectRealDir(firstMirror);
+    });
+
+    test("cross-device EXDEV retirement preserves a concurrent edit, retires clean folders, strands edits if path is taken, and recovers leftovers", async () => {
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const firstPath = installed(f) ?? "";
+      f.codexProcesses = ["10:1"];
+
+      releaseHooked(f, "2.0.0");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstPath);
+
+      const oldStore = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+      const entryHash = entryHashOf(firstPath);
+      const realRename = fs.renameSync;
+
+      let injected = false;
+      const concurrentSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (
+            String(from) === firstPath &&
+            String(to) === path.join(oldStore, `.old-${entryHash}`)
+          ) {
+            injected = true;
+            write(path.join(firstPath, "ordinary.txt"), "concurrent edit\n");
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        f.codexProcesses = [];
+        expect(await update(f)).toBe(0);
+      } finally {
+        concurrentSpy.mockRestore();
+      }
+      expect(injected).toBe(true);
+      expectRealDir(firstPath);
+      expect(read(path.join(firstPath, "ordinary.txt"))).toBe(
+        "concurrent edit\n",
+      );
+      expect(
+        JSON.parse(read(path.join(oldStore, entryHash, "kept.json"))),
+      ).toMatchObject({ left: true });
+      expect(f.warnings).toContain(
+        `Old plugin folder left in place, because it doesn't hold what a sync put there: ${firstPath}`,
+      );
+      expect(
+        fs
+          .readdirSync(path.dirname(firstPath))
+          .filter((name) => name.startsWith(".old-")),
+      ).toEqual([]);
+
+      const takenFixture = fixture();
+      releaseHooked(takenFixture, "1.0.0");
+      await sync(takenFixture);
+      const takenPath = installed(takenFixture) ?? "";
+      takenFixture.codexProcesses = ["10:1"];
+      releaseHooked(takenFixture, "2.0.0");
+      expect(await update(takenFixture)).toBe(0);
+      const takenStore = path.join(
+        takenFixture.roots.codexHome,
+        "dotfiles",
+        "old-plugins",
+      );
+      const takenHash = entryHashOf(takenPath);
+      const takenAside = path.join(
+        path.dirname(takenPath),
+        `.old-${takenHash}`,
+      );
+      const takenSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          const fromText = String(from);
+          const toText = String(to);
+          if (
+            fromText === takenPath &&
+            toText === path.join(takenStore, `.old-${takenHash}`)
+          ) {
+            write(path.join(takenPath, "ordinary.txt"), "stranded edit\n");
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          if (fromText === takenAside && toText === takenPath) {
+            write(path.join(takenPath, "blocker.txt"), "taken\n");
+            throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+          }
+          if (
+            fromText === takenAside &&
+            path.basename(toText).startsWith("edited-")
+          ) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        takenFixture.codexProcesses = [];
+        oldPlugins(takenFixture).sweep([
+          {
+            loaded: installed(takenFixture) ?? "",
+            complete: () => true,
+            known: () => true,
+          },
+        ]);
+      } finally {
+        takenSpy.mockRestore();
+      }
+      const stranded = store(takenFixture).find((name) =>
+        name.startsWith("edited-"),
+      );
+      expect(stranded).toBeDefined();
+      expect(read(path.join(takenStore, stranded ?? "", "ordinary.txt"))).toBe(
+        "stranded edit\n",
+      );
+      expect(fs.existsSync(takenAside)).toBe(false);
+
+      const cleanFixture = fixture();
+      releaseHooked(cleanFixture, "1.0.0");
+      await sync(cleanFixture);
+      const cleanPath = installed(cleanFixture) ?? "";
+      cleanFixture.codexProcesses = ["10:1"];
+      releaseHooked(cleanFixture, "2.0.0");
+      expect(await update(cleanFixture)).toBe(0);
+      const cleanStore = path.join(
+        cleanFixture.roots.codexHome,
+        "dotfiles",
+        "old-plugins",
+      );
+      const cleanHash = entryHashOf(cleanPath);
+      const cleanSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (
+            String(from) === cleanPath &&
+            String(to) === path.join(cleanStore, `.old-${cleanHash}`)
+          ) {
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        cleanFixture.codexProcesses = [];
+        expect(await update(cleanFixture)).toBe(0);
+      } finally {
+        cleanSpy.mockRestore();
+      }
+      expect(fs.existsSync(cleanPath)).toBe(false);
+      expect(store(cleanFixture)).toEqual([]);
+      expect(
+        fs
+          .readdirSync(path.dirname(cleanPath))
+          .filter((name) => name.startsWith(".")),
+      ).toEqual([]);
+
+      const crashFixture = fixture();
+      releaseHooked(crashFixture, "1.0.0");
+      await sync(crashFixture);
+      const crashPath = installed(crashFixture) ?? "";
+      crashFixture.codexProcesses = ["10:1"];
+      releaseHooked(crashFixture, "2.0.0");
+      expect(await update(crashFixture)).toBe(0);
+      const crashHash = entryHashOf(crashPath);
+      const crashAside = path.join(
+        path.dirname(crashPath),
+        `.old-${crashHash}`,
+      );
+      const orphanRestore = path.join(
+        path.dirname(crashPath),
+        ".restore-abcd1234",
+      );
+      write(path.join(crashPath, "ordinary.txt"), "crash edit\n");
+      fs.renameSync(crashPath, crashAside);
+      fs.mkdirSync(orphanRestore, { recursive: true });
+      oldPlugins(crashFixture).sweep([]);
+      expectRealDir(crashPath);
+      expect(read(path.join(crashPath, "ordinary.txt"))).toBe("crash edit\n");
+      expect(fs.existsSync(crashAside)).toBe(false);
+      expect(fs.existsSync(orphanRestore)).toBe(false);
+    });
+
+    test("cross-device EXDEV restore moves via staged copy, falls back to symlink on failure, and cleans up interrupted copy removal", async () => {
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const firstPath = installed(f) ?? "";
+      const first = listing(firstPath);
+      f.codexProcesses = ["10:1"];
+
+      const realRename = fs.renameSync;
+      let exdevRestored = false;
+      const exdevSpy = spyOn(fs, "renameSync").mockImplementation(
+        (from, to) => {
+          if (
+            String(from).endsWith(`${path.sep}tree`) &&
+            String(to) === firstPath &&
+            !String(from).includes(".restore-")
+          ) {
+            exdevRestored = true;
+            throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+          }
+          return realRename(from, to);
+        },
+      );
+      try {
+        releaseHooked(f, "2.0.0");
+        expect(await update(f)).toBe(0);
+      } finally {
+        exdevSpy.mockRestore();
+      }
+      expect(exdevRestored).toBe(true);
+      expectRealDir(firstPath);
+      expect(lost(first)).toEqual([]);
+
+      const oldStore = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+      const entryHash = entryHashOf(firstPath);
+      const leftoverTree = path.join(oldStore, entryHash, "tree");
+      fs.cpSync(firstPath, leftoverTree, { recursive: true });
+      oldPlugins(f).sweep([]);
+      expect(fs.existsSync(leftoverTree)).toBe(false);
+      expectRealDir(firstPath);
+      expect(store(f)).toContain(entryHash);
+
+      const failFixture = fixture();
+      releaseHooked(failFixture, "1.0.0");
+      await sync(failFixture);
+      const failPath = installed(failFixture) ?? "";
+      failFixture.codexProcesses = ["10:1"];
+      const failSpy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (
+          String(to) === failPath &&
+          String(from).endsWith(`${path.sep}tree`)
+        ) {
+          if (String(from).includes(".restore-")) {
+            throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+          }
+          throw Object.assign(new Error("EXDEV"), { code: "EXDEV" });
+        }
+        return realRename(from, to);
+      });
+      try {
+        releaseHooked(failFixture, "2.0.0");
+        expect(await update(failFixture)).toBe(0);
+      } finally {
+        failSpy.mockRestore();
+      }
+      expectSymlink(failPath);
+      const failHash = entryHashOf(failPath);
+      expect(
+        JSON.parse(
+          read(
+            path.join(
+              failFixture.roots.codexHome,
+              "dotfiles",
+              "old-plugins",
+              failHash,
+              "kept.json",
+            ),
+          ),
+        ),
+      ).not.toHaveProperty("restored");
     });
   },
 );

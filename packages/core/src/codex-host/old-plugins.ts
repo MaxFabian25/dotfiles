@@ -165,6 +165,7 @@ export interface LoadedPlugin {
 // took out of the cache and couldn't put back.
 const ENTRY = /^[0-9a-f]{64}$/u;
 const LEFTOVER = /^\.(?:new-[a-z0-9_]{8}|(?:gone|old)-[0-9a-f]{64})$/u;
+const CACHE_LEFTOVER = /^\.(?:old-[0-9a-f]{64}|restore-[a-z0-9_]{8})$/u;
 const STRANDED = /^edited-[0-9a-f]{64}-\d+$/u;
 
 function isFolder(where: string): boolean {
@@ -340,9 +341,8 @@ export class OldPlugins {
    * any more. */
   sweep(plugins: ReadonlyArray<LoadedPlugin> = []): void {
     if (process.platform === "win32") return;
-    for (const name of subfolders(this.store)) {
-      if (!LEFTOVER.test(name)) continue;
-      const folder = path.join(this.store, name);
+    for (const folder of this.leftovers()) {
+      const name = path.basename(folder);
       const entry = path.join(this.store, name.slice(".old-".length));
       // Its record goes only once the folder was compared, so this one can hold an edit.
       if (name.startsWith(".old-") && fs.existsSync(entry)) {
@@ -371,6 +371,17 @@ export class OldPlugins {
         `Old plugin folders not measured: ${failureText(error)}`,
       );
     }
+  }
+
+  private leftovers(): ReadonlyArray<string> {
+    const inStore = subfolders(this.store)
+      .filter((name) => LEFTOVER.test(name))
+      .map((name) => path.join(this.store, name));
+    const inCaches = this.cached().filter(
+      (folder) =>
+        isFolder(folder) && CACHE_LEFTOVER.test(path.basename(folder)),
+    );
+    return [...inStore, ...inCaches];
   }
 
   /** One warning for each subject, because a sync looks at the old folders more than once. */
@@ -585,6 +596,15 @@ export class OldPlugins {
         let kept: Kept = read;
         if (!wanted(kept.path)) continue;
         let copied = isDirectory(tree);
+        if (
+          copied &&
+          kept.restored !== undefined &&
+          isFolder(kept.path) &&
+          digestOf(kept.path) === kept.restored
+        ) {
+          this.remove(tree);
+          copied = false;
+        }
         const plugin = plugins.find(
           ({ loaded }) => path.dirname(loaded) === path.dirname(kept.path),
         );
@@ -675,33 +695,16 @@ export class OldPlugins {
         : plugin !== null && plugin.known(kept.path);
     if (verified) {
       // Moved out in one step, so that Codex sees all of the folder or none.
-      const gone = path.join(this.store, `.old-${path.basename(entry)}`);
-      this.remove(gone);
-      try {
-        fs.renameSync(kept.path, gone);
-      } catch (error) {
-        if (errorCodeOf(error) !== "EXDEV") {
-          this.warnOnce(
-            entry,
-            `Old plugin folder left as it is: ${entry}: ${failureText(error)}`,
-          );
-          return;
-        }
-        this.remove(kept.path);
-        if (!isFolder(kept.path)) {
-          this.passOn(kept.path);
-          this.discard(entry);
-        }
-        return;
-      }
-      if (before !== null && digestOf(gone) === before) {
+      const moved = this.isolateForRetire(kept.path, entry);
+      if (moved === null) return;
+      if (before !== null && digestOf(moved) === before) {
         this.passOn(kept.path);
         this.discard(entry);
-        this.remove(gone);
+        this.remove(moved);
         return;
       }
       // An edit was saved since the check.
-      this.putBack(gone, kept.path);
+      this.putBack(moved, kept.path);
     }
     if (kept.left) return;
     this.write(entry, { ...kept, processes: [], left: true });
@@ -710,33 +713,80 @@ export class OldPlugins {
     );
   }
 
-  private moveBack(tree: string, target: string, digest: string): boolean {
-    if (isLinked(target)) this.remove(target);
+  private isolateForRetire(target: string, entry: string): string | null {
+    const tag = `.old-${path.basename(entry)}`;
+    const gone = path.join(this.store, tag);
+    this.remove(gone);
     try {
-      fs.renameSync(tree, target);
-      return true;
+      fs.renameSync(target, gone);
+      return gone;
     } catch (error) {
       if (errorCodeOf(error) !== "EXDEV") {
-        this.link(target, tree);
-        return false;
+        this.warnOnce(
+          entry,
+          `Old plugin folder left as it is: ${entry}: ${failureText(error)}`,
+        );
+        return null;
       }
     }
-    const work = stagingFolder(".restore-", path.dirname(target));
+    const aside = path.join(path.dirname(target), tag);
+    if (isFolder(aside) || isLinked(aside)) {
+      this.warnOnce(
+        entry,
+        `Old plugin folder left as it is: ${entry}: ${aside} already exists`,
+      );
+      return null;
+    }
+    try {
+      fs.renameSync(target, aside);
+      return aside;
+    } catch (error) {
+      this.warnOnce(
+        entry,
+        `Old plugin folder left as it is: ${entry}: ${failureText(error)}`,
+      );
+      return null;
+    }
+  }
+
+  private moveTree(
+    from: string,
+    to: string,
+    expectedDigest: string | null,
+    prefix: string,
+  ): boolean {
+    try {
+      fs.renameSync(from, to);
+      return true;
+    } catch (error) {
+      if (errorCodeOf(error) !== "EXDEV") return false;
+    }
+    const expected = expectedDigest ?? digestOf(from);
+    if (expected === null) return false;
+    const work = stagingFolder(prefix, path.dirname(to));
     const staged = path.join(work, "tree");
     let moved = false;
     try {
-      copyTree(tree, staged);
-      if (digestOf(staged) === digest) {
-        fs.renameSync(staged, target);
+      copyTree(from, staged);
+      if (digestOf(staged) === expected) {
+        fs.renameSync(staged, to);
         moved = true;
       }
+    } catch {
+      return false;
     } finally {
       this.remove(work);
     }
     if (moved) {
-      this.remove(tree);
+      this.remove(from);
       return true;
     }
+    return false;
+  }
+
+  private moveBack(tree: string, target: string, digest: string): boolean {
+    if (isLinked(target)) this.remove(target);
+    if (this.moveTree(tree, target, digest, ".restore-")) return true;
     this.link(target, tree);
     return false;
   }
@@ -756,19 +806,20 @@ export class OldPlugins {
   /** Move a folder back that left the cache, or keep it under a name of its own where its place is taken or gone. The next
    * sweep names that one. */
   private putBack(folder: string, version: string | undefined): void {
-    try {
-      if (version !== undefined) {
-        fs.renameSync(folder, version);
-        return;
-      }
-    } catch {
-      // Kept below.
+    if (
+      version !== undefined &&
+      this.moveTree(folder, version, null, ".restore-")
+    ) {
+      return;
     }
     const id = path.basename(folder).slice(".old-".length);
-    fs.renameSync(
-      folder,
-      path.join(this.store, `edited-${id}-${String(Date.now())}`),
+    const stranded = path.join(
+      this.store,
+      `edited-${id}-${String(Date.now())}`,
     );
+    if (!this.moveTree(folder, stranded, null, ".new-")) {
+      this.warnOnce(folder, `Old plugin folder left as it is: ${folder}`);
+    }
   }
 
   private running(): ReadonlyMap<string, CodexProcess> | null {
