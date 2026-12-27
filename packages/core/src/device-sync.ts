@@ -60,6 +60,16 @@ import { backupDirectory, failureText } from "./sync-files.ts";
 import { HostApply } from "./sync-hosts.ts";
 import type { RuntimeInstaller } from "./sync-hosts.ts";
 
+export interface PlanTimings {
+  readonly totalMs: number;
+  readonly hostReadsMs: Readonly<Partial<Record<Host, number>>>;
+  readonly diffMs: number;
+  readonly inspectMs: number;
+  readonly codexRuntimeMs?: number | undefined;
+  readonly profilePluginsMs: number;
+  readonly profileHooksMs?: number | undefined;
+}
+
 export interface Plan {
   readonly result: DiffResult;
   readonly observations: Readonly<Partial<Record<Host, Observation>>>;
@@ -77,7 +87,11 @@ export interface Plan {
   // The globs of the host profile and of this platform's device list.
   readonly accountHomes: ReadonlyArray<string>;
   readonly profileMirrors: ReadonlyArray<Mirror>;
+  readonly timings: PlanTimings;
 }
+
+const elapsedMs = (started: number, now: number): number =>
+  Math.max(0, Math.round(now - started));
 
 // 0 in step, 1 managed changes remain, 2 blocked, 3 a source could not be read.
 export function planExitCode(plan: Plan): 0 | 1 | 2 | 3 {
@@ -167,6 +181,7 @@ export const planSync = Effect.fn("planSync")(function* (
   device: DeviceInfo,
   options?: PlanOptions,
 ) {
+  const planStarted = yield* Clock.currentTimeMillis;
   const configured = options?.configurations ?? true;
   const activeProfile =
     options?.profile ?? defaultHostProfile(device.platform, device.wsl);
@@ -176,6 +191,7 @@ export const planSync = Effect.fn("planSync")(function* (
   });
   const projects = new Map<Host, FactSet>();
   const observations: Partial<Record<Host, Observation>> = {};
+  const hostReadsMs: Partial<Record<Host, number>> = {};
   for (const state of device.hosts) {
     const facts =
       state.host === "codex"
@@ -183,6 +199,7 @@ export const planSync = Effect.fn("planSync")(function* (
         : projectClaude(projected);
     projects.set(state.host, facts);
     const given = options?.observations?.[state.host];
+    const hostStarted = yield* Clock.currentTimeMillis;
     observations[state.host] =
       given ??
       (state.host === "codex"
@@ -198,7 +215,12 @@ export const planSync = Effect.fn("planSync")(function* (
             requestOf(facts),
             options?.treeOptions,
           ));
+    hostReadsMs[state.host] = elapsedMs(
+      hostStarted,
+      yield* Clock.currentTimeMillis,
+    );
   }
+  const diffStarted = yield* Clock.currentTimeMillis;
   const diff = yield* diffSetup(setup, device, {
     observations,
     treeOptions: options?.treeOptions,
@@ -206,15 +228,20 @@ export const planSync = Effect.fn("planSync")(function* (
     machine: options?.runtimeMachine,
     allowUncommitted: options?.allowUncommitted,
   });
+  const diffMs = elapsedMs(diffStarted, yield* Clock.currentTimeMillis);
   const owner = new AcceptedInstallations(projected, device, options);
   const validate: RuntimeValidator =
     options?.validate ??
     ((configurations, roots) =>
       validateRuntime(configurations, roots, { proposed: false }));
+  const inspectStarted = yield* Clock.currentTimeMillis;
   const inspected = yield* owner.inspect(observations, validate);
+  const inspectMs = elapsedMs(inspectStarted, yield* Clock.currentTimeMillis);
   let owned: Array<Difference> = [...inspected.differences];
   const codexObservation = observations.codex;
+  let codexRuntimeMs: number | undefined;
   if (codexObservation !== undefined) {
+    const runtimeStarted = yield* Clock.currentTimeMillis;
     owned.push(
       ...(yield* inspectCodexRuntime(
         projected.runtime,
@@ -225,6 +252,7 @@ export const planSync = Effect.fn("planSync")(function* (
         activeProfile,
       )),
     );
+    codexRuntimeMs = elapsedMs(runtimeStarted, yield* Clock.currentTimeMillis);
   }
   const codexCli = device.hosts.find((state) => state.host === "codex")?.cli;
   const approved =
@@ -233,19 +261,41 @@ export const planSync = Effect.fn("planSync")(function* (
       : codexCli !== undefined
         ? (home: string) => readApprovedHooks(codexCli, device.roots.home, home)
         : null;
+  let profileHooksTotalMs = 0;
+  let profileHooksInvoked = false;
+  const timedApproved =
+    approved === null
+      ? null
+      : (home: string) =>
+          Effect.gen(function* () {
+            profileHooksInvoked = true;
+            const hookStarted = yield* Clock.currentTimeMillis;
+            return yield* approved(home).pipe(
+              Effect.ensuring(
+                Effect.map(Clock.currentTimeMillis, (now) => {
+                  profileHooksTotalMs += elapsedMs(hookStarted, now);
+                }),
+              ),
+            );
+          });
   const accountHomes = [
     ...new Set([
       ...(options?.profile?.accountHomes ?? []),
       ...(setup.accountHomes[device.deviceList] ?? []),
     ]),
   ];
+  const profilePluginsStarted = yield* Clock.currentTimeMillis;
   const profile = yield* inspectProfilePlugins(
     projected,
     device.roots,
     accountHomes,
     (identity) => owner.accepted(identity),
-    approved,
+    timedApproved,
     codexPluginLeftAlone(codexObservation),
+  );
+  const profilePluginsMs = elapsedMs(
+    profilePluginsStarted,
+    yield* Clock.currentTimeMillis,
   );
   owned.push(...profile.differences);
   const stale = staleEntries(setup);
@@ -313,6 +363,15 @@ export const planSync = Effect.fn("planSync")(function* (
   };
   const unmanaged = unmanagedAll.filter((d) => !known.has(d));
   const unmanagedSet = new Set(unmanaged);
+  const timings: PlanTimings = {
+    totalMs: elapsedMs(planStarted, yield* Clock.currentTimeMillis),
+    hostReadsMs,
+    diffMs,
+    inspectMs,
+    ...(codexRuntimeMs !== undefined ? { codexRuntimeMs } : {}),
+    profilePluginsMs,
+    ...(profileHooksInvoked ? { profileHooksMs: profileHooksTotalMs } : {}),
+  };
   return {
     result,
     observations,
@@ -324,6 +383,7 @@ export const planSync = Effect.fn("planSync")(function* (
     expected: [...known],
     accountHomes,
     profileMirrors: profile.mirrors,
+    timings,
   } satisfies Plan;
 });
 
@@ -416,6 +476,16 @@ function moveEditedCopies(
   }
 }
 
+export interface ApplyTimings {
+  readonly totalMs: number;
+  readonly sweepMs: number;
+  readonly recheckMs: number;
+  readonly backupMs?: number | undefined;
+  readonly prepareMs: number;
+  readonly applyMs: number;
+  readonly verifyMs: number;
+}
+
 export interface ApplyResult {
   // The plan made again after the apply.
   readonly plan: Plan;
@@ -423,6 +493,7 @@ export interface ApplyResult {
   readonly backup: string | null;
   // The moves Windows refused, which the next sync tries again.
   readonly held: ReadonlyArray<HeldMoveError>;
+  readonly timings: ApplyTimings;
 }
 
 export interface ApplySyncOptions extends PlanOptions {
@@ -502,6 +573,8 @@ export const applySync = Effect.fn("applySync")(function* (
   current: Plan,
   options?: ApplySyncOptions,
 ) {
+  const applyTotalStarted = yield* Clock.currentTimeMillis;
+  let sweepMs = 0;
   const lockPath = path.join(device.roots.codexHome, "dotfiles", "sync.lock");
   const lock = yield* ProcessLock;
   const holder = {
@@ -538,6 +611,7 @@ export const applySync = Effect.fn("applySync")(function* (
     const owner = new AcceptedInstallations(projected, device, {
       configurations: false,
     });
+    const preSweepStarted = yield* Clock.currentTimeMillis;
     yield* lock
       .withLock(lockPath, sweep(new AcceptedApply(owner), current), holder)
       // The next sync looks at the folders. One with changes stops at the same lock below, and says so.
@@ -545,6 +619,7 @@ export const applySync = Effect.fn("applySync")(function* (
         Effect.catchTag("LockHeldError", () => Effect.void),
         notSwept,
       );
+    sweepMs += elapsedMs(preSweepStarted, yield* Clock.currentTimeMillis);
   }
   if (
     current.blocked.length > 0 &&
@@ -554,7 +629,19 @@ export const applySync = Effect.fn("applySync")(function* (
     return yield* blockedSync();
   }
   if (current.changes.length === 0 && current.blocked.length === 0) {
-    return { plan: current, backup: null, held: [] } satisfies ApplyResult;
+    return {
+      plan: current,
+      backup: null,
+      held: [],
+      timings: {
+        totalMs: elapsedMs(applyTotalStarted, yield* Clock.currentTimeMillis),
+        sweepMs,
+        recheckMs: 0,
+        prepareMs: 0,
+        applyMs: 0,
+        verifyMs: 0,
+      },
+    } satisfies ApplyResult;
   }
   const configurations = options?.configurations ?? current.configurations;
   if (configurations !== current.configurations) {
@@ -568,7 +655,9 @@ export const applySync = Effect.fn("applySync")(function* (
     observations: options?.observe?.(),
   });
   const apply = Effect.fnUntraced(function* (writes: AcceptedApply) {
+    const recheckStarted = yield* Clock.currentTimeMillis;
     const checked = yield* planSync(setup, device, planOptions());
+    const recheckMs = elapsedMs(recheckStarted, yield* Clock.currentTimeMillis);
     const before = reviewed(current).map(differenceKey);
     const now = reviewed(checked).map(differenceKey);
     if (
@@ -587,6 +676,8 @@ export const applySync = Effect.fn("applySync")(function* (
       options?.builder ??
       new PackageBuilder(setup, device.roots, device.roots.engine);
     let ready = checked;
+    let backupMs: number | undefined;
+    const backupStarted = yield* Clock.currentTimeMillis;
     const edits = options?.backupEdits
       ? yield* backupCandidates(checked, writes, builder)
       : [];
@@ -603,6 +694,7 @@ export const applySync = Effect.fn("applySync")(function* (
           }),
       });
       ready = yield* planSync(setup, device, planOptions());
+      backupMs = elapsedMs(backupStarted, yield* Clock.currentTimeMillis);
       if (ready.blocked.length > 0) {
         return yield* new SyncApplyError({
           message: `Sync is blocked after backing up edits: ${ready.blocked.map((d) => d.detail).join("; ")}`,
@@ -621,15 +713,32 @@ export const applySync = Effect.fn("applySync")(function* (
     const validate: RuntimeValidator =
       options?.validateProposed ??
       ((items, roots) => validateRuntime(items, roots, { proposed: true }));
+    const prepareStarted = yield* Clock.currentTimeMillis;
     yield* operation.prepare(validate);
+    const prepareMs = elapsedMs(prepareStarted, yield* Clock.currentTimeMillis);
+    const runStarted = yield* Clock.currentTimeMillis;
     yield* operation.run();
+    const applyMs = elapsedMs(runStarted, yield* Clock.currentTimeMillis);
+    const verifyStarted = yield* Clock.currentTimeMillis;
     const after = yield* planSync(setup, device, planOptions());
+    const verifyMs = elapsedMs(verifyStarted, yield* Clock.currentTimeMillis);
+    const postSweepStarted = yield* Clock.currentTimeMillis;
     yield* sweep(writes, after);
+    sweepMs += elapsedMs(postSweepStarted, yield* Clock.currentTimeMillis);
     const backup = operation.files.backup;
     return {
       plan: after,
       backup: fs.existsSync(backup) ? backup : null,
       held: [...operation.held],
+      timings: {
+        totalMs: elapsedMs(applyTotalStarted, yield* Clock.currentTimeMillis),
+        sweepMs,
+        recheckMs,
+        ...(backupMs !== undefined ? { backupMs } : {}),
+        prepareMs,
+        applyMs,
+        verifyMs,
+      },
     } satisfies ApplyResult;
   });
   const body = Effect.acquireUseRelease(

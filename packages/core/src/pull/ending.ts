@@ -144,6 +144,7 @@ export interface PullOptions {
     ((targetDir: string) => Effect.Effect<void, AgentBunError>) | undefined;
   readonly agentBunInstallCommand?: ReadonlyArray<string> | undefined;
   readonly agentBunTimeoutMs?: number | undefined;
+  readonly maxPullHistory?: number | undefined;
 }
 
 export const RUN_STATUSES = [

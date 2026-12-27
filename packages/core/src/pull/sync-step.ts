@@ -36,6 +36,17 @@ export interface SyncRequest {
   readonly stdout: TreeOutput;
 }
 
+export const SyncPhaseTimings = Schema.Struct({
+  planMs: RunCount,
+  hostReadsMs: Schema.Record(Schema.String, RunCount),
+  profileHooksMs: Schema.optional(RunCount),
+  recheckMs: Schema.optional(RunCount),
+  prepareMs: Schema.optional(RunCount),
+  applyMs: Schema.optional(RunCount),
+  verifyMs: Schema.optional(RunCount),
+});
+export type SyncPhaseTimings = typeof SyncPhaseTimings.Type;
+
 const SyncEnding = Schema.Struct({
   status: Status,
   stop: Schema.optional(Schema.String),
@@ -47,6 +58,7 @@ const SyncEnding = Schema.Struct({
       attention: Schema.Array(PullAttention),
     }),
   ),
+  timings: Schema.optional(SyncPhaseTimings),
 });
 export type SyncEnding = typeof SyncEnding.Type;
 // oxlint-disable-next-line anti-slop/require-excess-property-error -- A self-updating pull can read additive fields from a newer sync.
