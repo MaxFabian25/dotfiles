@@ -22,7 +22,8 @@ const CLAIMS_HELP = [
   "  -h, --help         show this help message and exit",
   "  --dir DIR          override claims directory",
   "  --name NAME        claim name (or positional argument)",
-  "  --who OWNER        owner identifier (default: dotfiles-cli)",
+  "  --who OWNER        who holds the claim, such as a thread's title or ID;",
+  "                     take and release need it, with the same text in both",
   "  --hours HOURS      lease duration in hours",
   "  --note TEXT        optional claim note",
   "  --timeout SECONDS  wait timeout in seconds (default: 300)",
@@ -42,6 +43,30 @@ const CLAIMS_SPEC: OptionSpec = {
   allowPositionals: true,
   help: CLAIMS_HELP,
 };
+
+const shellQuoted = (text: string) =>
+  `'${text.replaceAll("'", String.raw`'\''`)}'`;
+
+/** Says what to type when `take` or `release` came without `--who`, and who holds the claim now. */
+const explainMissingWho = Effect.fnUntraced(function* (
+  sub: "take" | "release",
+  claimsDir: string,
+  name: string,
+) {
+  const command = (who: string) =>
+    `claims ${sub} ${name} --who ${shellQuoted(who)}`;
+  const active = yield* listActiveClaims(claimsDir);
+  const holder = active.find((claim) => claim.name === name)?.record;
+  yield* Console.error(
+    `claims ${sub} requires --who, so that nobody uses another agent's claim by mistake. Type: ${command("YOUR THREAD TITLE OR ID")}`,
+  );
+  if (holder !== undefined) {
+    yield* Console.error(
+      `Claim ${name} is held by ${holder.who} until ${holder.until}. Only if that is you, type: ${command(holder.who)}`,
+    );
+  }
+  return 2;
+});
 
 export const runClaims = Effect.fn("runClaims")(function* (
   args: ReadonlyArray<string>,
@@ -63,7 +88,7 @@ export const runClaims = Effect.fn("runClaims")(function* (
   const dirOverride = parsedRes.parsed.values.get("--dir");
   const nameFlag =
     parsedRes.parsed.values.get("--name") ?? parsedRes.parsed.positionals[0];
-  const whoFlag = parsedRes.parsed.values.get("--who") ?? "dotfiles-cli";
+  const whoFlag = parsedRes.parsed.values.get("--who") ?? "";
   const hoursRaw = parsedRes.parsed.values.get("--hours");
   const note = parsedRes.parsed.values.get("--note");
   const timeoutRaw = parsedRes.parsed.values.get("--timeout");
@@ -84,6 +109,9 @@ export const runClaims = Effect.fn("runClaims")(function* (
         yield* Console.error("claims take requires a claim name");
         return 2;
       }
+      if (whoFlag.trim() === "") {
+        return yield* explainMissingWho(sub, claimsDir, nameFlag);
+      }
       const hours =
         hoursRaw !== undefined ? Number.parseFloat(hoursRaw) : undefined;
       const record = yield* takeClaim({
@@ -100,6 +128,9 @@ export const runClaims = Effect.fn("runClaims")(function* (
       if (nameFlag === undefined) {
         yield* Console.error("claims release requires a claim name");
         return 2;
+      }
+      if (whoFlag.trim() === "") {
+        return yield* explainMissingWho(sub, claimsDir, nameFlag);
       }
       const released = yield* releaseClaim(claimsDir, nameFlag, whoFlag);
       yield* Console.log(jsonText({ released }));
