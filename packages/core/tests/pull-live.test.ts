@@ -211,6 +211,50 @@ describe("the live branch", () => {
     expect(readHome(p, ".config/tool/extra")).toBe("mine beforehand");
   });
 
+  test.skipIf(process.platform === "win32")(
+    "removes unrecorded symlinked home files after a killed first write, and preserves edited ones",
+    async () => {
+      const { p, tested } = await device();
+      const targetFile = path.join(p.privateOrigin, "shared/target.txt");
+      fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+      fs.writeFileSync(targetFile, "linked payload");
+      const homeRoot = path.join(p.privateOrigin, HOME_SOURCE, ".config/tool");
+      fs.mkdirSync(homeRoot, { recursive: true });
+      fs.symlinkSync(
+        "../../../../../shared/target.txt",
+        path.join(homeRoot, "cross"),
+      );
+      fs.symlinkSync("cross", path.join(homeRoot, "chained"));
+      gitIn(p.privateOrigin, "add", "-A");
+      gitIn(p.privateOrigin, "commit", "-qm", "symlink home files");
+      const early = p.head(p.privateOrigin);
+      p.setLive(early);
+      expect((await apply(p)).ending.exitCode).toBe(0);
+      expect(readHome(p, ".config/tool/cross")).toBe("linked payload");
+      expect(readHome(p, ".config/tool/chained")).toBe("linked payload");
+
+      const recordPath = path.join(p.state, HOME_RECORD);
+      const saved = readHomeRecord(p);
+      const {
+        [".config/tool/cross"]: _c,
+        [".config/tool/chained"]: _ch,
+        ...rest
+      } = saved.files;
+      fs.writeFileSync(
+        recordPath,
+        `${JSON.stringify({ files: rest, release: saved.release }, null, 2)}\n`,
+      );
+      fs.writeFileSync(inHome(p, ".config/tool/chained"), "edited after kill");
+
+      p.setLive(tested);
+      const back = await apply(p);
+      expect(back.ending.exitCode).toBe(0);
+      expect(readHome(p, ".config/tool/cross")).toBeNull();
+      expect(readHome(p, ".config/tool/chained")).toBe("edited after kill");
+      expect(readHomeRecord(p).release).toBe(tested);
+    },
+  );
+
   test("keeps a home file that somebody edited since, says so once, and keeps every file that the older release had", async () => {
     const { p, tested } = await device();
     fs.writeFileSync(inHome(p, "mine"), "mine");

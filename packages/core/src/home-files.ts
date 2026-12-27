@@ -186,7 +186,7 @@ function executable(file: string): boolean {
 
 export interface TakenBackFile {
   readonly path: string;
-  /** SHA-256 hex digest of the blob in the taken-back release, or null if not a regular file blob. */
+  /** SHA-256 hex digest of the file delivered by the taken-back release (following in-repo symlinks), or null if it does not resolve to a regular file blob. */
   readonly digest: string | null;
 }
 
