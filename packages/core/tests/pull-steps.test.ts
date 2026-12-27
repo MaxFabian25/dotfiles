@@ -919,15 +919,63 @@ console.log("approved " + trust.success.approvedKeys.join());
       }
     });
 
-    test("a repeat clears the prior pass before starting the check, even if the script crashes", async () => {
+    test("a repeat skips the check when release and tools are unchanged, and renews last-tool-check.json", async () => {
       const p = pair();
-      const crash = path.join(p.root, "crash");
-      const seen = path.join(p.root, "seen");
+      const runs = path.join(p.root, "runs");
       commitRelease(
         p.private,
         SCRIPT,
         [
           'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          findings({ summary: "2 of 2 work, in 0.1 s", broken: [] }),
+        ].join("\n"),
+      );
+      const installed = {
+        public: p.head(p.public),
+        private: p.head(p.private),
+      };
+      const healthy = { ...installed, broken: [], unclear: [] };
+      const first = await runPull(p, { apply: true });
+      expect(first.exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
+      const prior = readCheck(p);
+      expect(prior).toEqual({ ...healthy, at: dig(prior, "at") });
+      const receipt = fs.readFileSync(p.receipt);
+
+      // Repeat with unchanged release and tools: script does not run again,
+      // last-tool-check.json keeps its exact 5-key shape and advances `at`.
+      await Bun.sleep(5);
+      const heard = listener();
+      const second = await runPull(p, { apply: true, heard });
+      expect(second.exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
+      expect(second.steps.at(-1)).toMatchObject({
+        step: "installed-tools",
+        outcome: "skipped",
+      });
+      expect(
+        heard.out.some((line) =>
+          line.startsWith("Installed tools check skipped: "),
+        ),
+      ).toBe(true);
+      const renewed = readCheck(p);
+      expect(renewed).toEqual({ ...healthy, at: dig(renewed, "at") });
+      expect(String(dig(renewed, "at")) >= String(dig(prior, "at"))).toBe(true);
+      expect(fs.readFileSync(p.receipt)).toEqual(receipt);
+    });
+
+    test("a repeat re-runs when a tool, sync, release, state file, or --full-audit changes, and clears prior pass before starting", async () => {
+      const p = pair();
+      const crash = path.join(p.root, "crash");
+      const seen = path.join(p.root, "seen");
+      const runs = path.join(p.root, "runs");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
           `if (fs.existsSync(${JSON.stringify(crash)})) {`,
           `  fs.copyFileSync(${JSON.stringify(checkFile(p))}, ${JSON.stringify(seen)});`,
           '  console.error("checker unavailable");',
@@ -942,9 +990,12 @@ console.log("approved " + trust.success.approvedKeys.join());
       };
       const healthy = { ...installed, broken: [], unclear: [] };
       expect((await runPull(p, { apply: true })).exitCode).toBe(0);
-      const prior = readCheck(p);
-      expect(prior).toEqual({ ...healthy, at: dig(prior, "at") });
       const receipt = fs.readFileSync(p.receipt);
+
+      // 1. A tool binary added/changed under ~/.local/bin triggers a re-run and clears prior pass before crashing.
+      const binDir = path.join(p.home, ".local", "bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, "demo-tool"), "#!/bin/sh\n", "utf8");
       fs.writeFileSync(crash, "");
       expect((await runPull(p, { apply: true })).exitCode).toBe(1);
       const incomplete = readCheck(p);
@@ -957,12 +1008,107 @@ console.log("approved " + trust.success.approvedKeys.join());
       });
       expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toEqual(incomplete);
       expect(fs.readFileSync(p.receipt)).toEqual(receipt);
+
+      // 2. Recovery passes and stores fresh state; next unchanged pull skips.
       fs.rmSync(crash);
       expect((await runPull(p, { apply: true })).exitCode).toBe(0);
       const recovered = readCheck(p);
       const finished = dig(recovered, "at");
       expect(finished).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u);
       expect(recovered).toEqual({ ...healthy, at: finished });
+      const runCountAfterRecovery = fs
+        .readFileSync(runs, "utf8")
+        .trim()
+        .split("\n").length;
+
+      // 3. --full-audit forces the tool check to run even when unchanged.
+      expect(
+        (await runPull(p, { apply: true, fullAudit: true })).exitCode,
+      ).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n").length).toBe(
+        runCountAfterRecovery + 1,
+      );
+
+      // 4. Damaged or older-schema tool-check-state.json forces a re-run.
+      const stateFile = path.join(p.state, "tool-check-state.json");
+      fs.writeFileSync(stateFile, "{corrupt", "utf8");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n").length).toBe(
+        runCountAfterRecovery + 2,
+      );
+
+      fs.writeFileSync(
+        stateFile,
+        JSON.stringify({
+          schema: 0,
+          ...installed,
+          toolsDigest: "sha256:old",
+          checkedAt: String(finished),
+        }),
+        "utf8",
+      );
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n").length).toBe(
+        runCountAfterRecovery + 3,
+      );
+
+      // 5. A sync that applied changes forces a re-run even on the same release.
+      const appliedSync = {
+        layer: Layer.succeed(
+          SyncStep,
+          SyncStep.of({
+            run: () => Effect.succeed({ status: 0, applied: true }),
+          }),
+        ),
+      };
+      expect(
+        (await runPull(p, { apply: true, sync: appliedSync.layer })).exitCode,
+      ).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n").length).toBe(
+        runCountAfterRecovery + 4,
+      );
+    });
+
+    test("an unclear tool result is never treated as a clean pass to skip on the next pull", async () => {
+      const p = pair();
+      const runs = path.join(p.root, "runs");
+      const unclearFlag = path.join(p.root, "unclear");
+      fs.writeFileSync(unclearFlag, "");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          `const unclear = fs.existsSync(${JSON.stringify(unclearFlag)}) ? ["browser: too busy"] : [];`,
+          `console.log(JSON.stringify({ summary: "1 of 2 work, in 0.1 s", broken: [], unclear }));`,
+        ].join("\n"),
+      );
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(2);
+
+      // Even when tool-check-state.json already exists from a prior pass, an unclear last-tool-check.json must re-run.
+      fs.rmSync(unclearFlag);
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(3);
+      const currentCheck = readCheck(p);
+      fs.writeFileSync(
+        checkFile(p),
+        `${JSON.stringify(
+          {
+            public: dig(currentCheck, "public"),
+            private: dig(currentCheck, "private"),
+            at: dig(currentCheck, "at"),
+            broken: [],
+            unclear: ["browser: too busy"],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(4);
     });
 
     test("a check whose result cannot be recorded stops the pull and names its file", async () => {

@@ -110,6 +110,7 @@ export interface PullOptions {
   readonly update: boolean;
   readonly apply: boolean;
   readonly notes: boolean;
+  readonly fullAudit?: boolean | undefined;
   readonly waitSeconds: number;
   readonly home: string;
   readonly platform: NodeJS.Platform;

@@ -31,6 +31,7 @@ export interface SyncRequest {
   readonly state: string;
   readonly apply: boolean;
   readonly notes: boolean;
+  readonly fullAudit?: boolean | undefined;
   readonly timeoutSeconds: number;
   /** Where the sync's own report goes. */
   readonly stdout: TreeOutput;
@@ -50,6 +51,7 @@ export type SyncPhaseTimings = typeof SyncPhaseTimings.Type;
 const SyncEnding = Schema.Struct({
   status: Status,
   stop: Schema.optional(Schema.String),
+  applied: Schema.optional(Schema.Boolean),
   report: Schema.optional(
     Schema.Struct({
       managedChanges: RunCount,
@@ -147,6 +149,7 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
       : ["--private", path.join(request.privateRoot, "setup")]),
     ...(request.profile !== undefined ? ["--profile", request.profile] : []),
     ...(request.notes ? ["--notes"] : []),
+    ...(request.fullAudit === true ? ["--full-audit"] : []),
     "--ending",
     ending,
   ];

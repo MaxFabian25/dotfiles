@@ -505,6 +505,7 @@ function bundleState(
   roots: DeviceRoots,
   paths: BundlePaths,
   receipt: Receipt,
+  fullAudit = false,
 ): State {
   const link = linked(paths);
   if (link !== undefined) {
@@ -539,7 +540,10 @@ function bundleState(
       place,
     });
   }
-  const { manifest, stamps } = survey(paths.bundle, known(copies));
+  const { manifest, stamps } = survey(
+    paths.bundle,
+    fullAudit ? new Map() : known(copies),
+  );
   const tree = digest(manifest);
   const version =
     copies.find((copy) => copy.tree === tree)?.version ??
@@ -566,6 +570,7 @@ function readBundle(
   roots: DeviceRoots,
   paths: BundlePaths,
   machine: string,
+  fullAudit = false,
 ): { readonly receipt: Receipt; readonly state: State } {
   if (machine !== "x86_64") {
     throw new CodexRuntimeError({
@@ -573,7 +578,10 @@ function readBundle(
     });
   }
   const receipt = readReceipt(roots, paths.record);
-  return { receipt, state: bundleState(pin, roots, paths, receipt) };
+  return {
+    receipt,
+    state: bundleState(pin, roots, paths, receipt, fullAudit),
+  };
 }
 
 // The failures Python's inspect turns into INCOMPLETE: its own ValueErrors and any OSError, which Node
@@ -633,6 +641,7 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
   machine: string = os.machine(),
   unknown: ReadonlyArray<Unknown> = [],
   profile?: HostProfile,
+  fullAudit: boolean = false,
 ): Effect.fn.Return<ReadonlyArray<Difference>> {
   if (pin === null) {
     return [];
@@ -650,7 +659,7 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
   });
   const paths = bundlePaths(roots);
   const read = yield* Effect.result(
-    attempt(() => readBundle(pin, roots, paths, machine)),
+    attempt(() => readBundle(pin, roots, paths, machine, fullAudit)),
   );
   if (Result.isFailure(read)) {
     return [

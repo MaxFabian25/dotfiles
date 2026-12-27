@@ -48,6 +48,7 @@ import type {
   Surface,
 } from "./host-state.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
+import type { ImageCacheOptions } from "./installed-image.ts";
 import { lockHeldText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
 import { comparisonKey } from "./canonical-intent.ts";
@@ -229,7 +230,19 @@ export const planSync = Effect.fn("planSync")(function* (
     allowUncommitted: options?.allowUncommitted,
   });
   const diffMs = elapsedMs(diffStarted, yield* Clock.currentTimeMillis);
-  const owner = new AcceptedInstallations(projected, device, options);
+  const fullAudit = options?.treeOptions?.snapshotOptions?.full === true;
+  const imageCache: ImageCacheOptions | undefined =
+    options?.treeOptions?.cache !== undefined
+      ? {
+          cache: options.treeOptions.cache,
+          full: fullAudit,
+          nowNs: yield* Clock.currentTimeNanos,
+        }
+      : options?.imageCache;
+  const owner = new AcceptedInstallations(projected, device, {
+    ...options,
+    imageCache,
+  });
   const validate: RuntimeValidator =
     options?.validate ??
     ((configurations, roots) =>
@@ -250,6 +263,7 @@ export const planSync = Effect.fn("planSync")(function* (
         options?.runtimeMachine,
         codexObservation.unknown,
         activeProfile,
+        fullAudit,
       )),
     );
     codexRuntimeMs = elapsedMs(runtimeStarted, yield* Clock.currentTimeMillis);
@@ -292,7 +306,11 @@ export const planSync = Effect.fn("planSync")(function* (
     (identity) => owner.accepted(identity),
     timedApproved,
     codexPluginLeftAlone(codexObservation),
+    imageCache,
   );
+  if (options?.treeOptions?.cache !== undefined) {
+    yield* options.treeOptions.cache.flush;
+  }
   const profilePluginsMs = elapsedMs(
     profilePluginsStarted,
     yield* Clock.currentTimeMillis,
@@ -489,6 +507,8 @@ export interface ApplyTimings {
 export interface ApplyResult {
   // The plan made again after the apply.
   readonly plan: Plan;
+  // Whether this apply actually ran changes (false when already in step).
+  readonly applied: boolean;
   // The run's backup folder, when it kept anything there.
   readonly backup: string | null;
   // The moves Windows refused, which the next sync tries again.
@@ -631,6 +651,7 @@ export const applySync = Effect.fn("applySync")(function* (
   if (current.changes.length === 0 && current.blocked.length === 0) {
     return {
       plan: current,
+      applied: false,
       backup: null,
       held: [],
       timings: {
@@ -728,6 +749,7 @@ export const applySync = Effect.fn("applySync")(function* (
     const backup = operation.files.backup;
     return {
       plan: after,
+      applied: true,
       backup: fs.existsSync(backup) ? backup : null,
       held: [...operation.held],
       timings: {

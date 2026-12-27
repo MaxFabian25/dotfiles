@@ -72,7 +72,11 @@ import {
   treeEntries,
   unownedEntry,
 } from "./installed-image.ts";
-import type { FieldSyntax, Image } from "./installed-image.ts";
+import type {
+  FieldSyntax,
+  Image,
+  ImageCacheOptions,
+} from "./installed-image.ts";
 import { barredStep, isGone } from "./host-observation.ts";
 import { stringifyJson } from "./json-io.ts";
 import { STEPS, stopText, withStep } from "./stop-steps.ts";
@@ -273,6 +277,7 @@ export type Read = (target: string) => unknown;
 export interface AcceptedInstallationsOptions {
   readonly configurations?: boolean | undefined;
   readonly profile?: HostProfile | undefined;
+  readonly imageCache?: ImageCacheOptions | undefined;
 }
 
 // The receipts of what this device accepted, and the plan's questions about each artifact. Only reads.
@@ -285,6 +290,7 @@ export class AcceptedInstallations {
   readonly configurations: ReadonlyArray<ConfigurationItem>;
   readonly opencode: ProjectionPlan | null;
   readonly antigravity: ProjectionPlan | null;
+  readonly imageCache: ImageCacheOptions | undefined;
 
   // setup is already projected for the device's platform.
   constructor(
@@ -295,6 +301,7 @@ export class AcceptedInstallations {
     this.setup = setup;
     this.device = device;
     this.roots = device.roots;
+    this.imageCache = options?.imageCache;
     this.directory = path.join(this.roots.codexHome, "dotfiles", "accepted");
     const configured = options?.configurations ?? true;
     let configurations: Array<ConfigurationItem> = [];
@@ -412,7 +419,8 @@ export class AcceptedInstallations {
       if (artifact.kind === "directory") {
         const isRefused = (place: string) =>
           !isGone(place) &&
-          this.roots.treeDigestSync(place) !== digestOf(artifact.expected);
+          this.roots.treeDigestSync(place, this.imageCache) !==
+            digestOf(artifact.expected);
         return [...new Set([current, destination])].filter(isRefused);
       }
       this.assessWith(artifact, null);
@@ -1047,7 +1055,7 @@ export class AcceptedInstallations {
       return null;
     }
     try {
-      const held = claudeCacheImage(accepted.path);
+      const held = claudeCacheImage(accepted.path, this.imageCache);
       return isMissing(held) || same(held, accepted.image)
         ? null
         : accepted.path;
@@ -1060,12 +1068,13 @@ export class AcceptedInstallations {
   read(artifact: Artifact, target?: string): Image {
     const where = target ?? artifact.current;
     if (isClaudeCache(artifact)) {
-      return claudeCacheImage(where);
+      return claudeCacheImage(where, this.imageCache);
     }
     return image(
       where,
       artifact.fields?.map(([fieldPath]) => fieldPath) ?? null,
       artifact.syntax,
+      this.imageCache,
     );
   }
 
@@ -1517,7 +1526,7 @@ export class AcceptedInstallations {
         "Point the personal catalog at the adapted build, with its folder's name as its version",
       );
     }
-    const actual = image(source.path);
+    const actual = image(source.path, null, "toml", this.imageCache);
     if (isMissing(actual)) {
       return assessed(
         "changed",
@@ -1601,7 +1610,7 @@ export class AcceptedInstallations {
         // the accepted image of the release with its install overlay.
         if (
           artifact.loaded !== null &&
-          this.roots.treeDigestSync(artifact.loaded) !==
+          this.roots.treeDigestSync(artifact.loaded, this.imageCache) !==
             digestOf(artifact.expected)
         ) {
           return edited(
@@ -1641,15 +1650,16 @@ export class AcceptedInstallations {
     }
     const actual =
       accepted.delivery === "directory"
-        ? image(accepted.path)
-        : claudeCacheImage(accepted.path);
+        ? image(accepted.path, null, "toml", this.imageCache)
+        : claudeCacheImage(accepted.path, this.imageCache);
     const isDestination = samePath(accepted.path, artifact.destination);
     if (
       !isMissing(actual) &&
       !same(actual, accepted.image) &&
       !(
         isDestination &&
-        this.roots.treeDigestSync(accepted.path) === digestOf(artifact.expected)
+        this.roots.treeDigestSync(accepted.path, this.imageCache) ===
+          digestOf(artifact.expected)
       )
     ) {
       throw new ConcurrentEditError({
@@ -1705,7 +1715,7 @@ export class AcceptedInstallations {
       if (accepted !== null && !isMissing(actual)) {
         if (
           !same(actual, accepted.image) &&
-          this.roots.treeDigestSync(artifact.current) !==
+          this.roots.treeDigestSync(artifact.current, this.imageCache) !==
             digestOf(artifact.expected)
         ) {
           throw new ConcurrentEditError({
