@@ -66,8 +66,10 @@ export {
 export type {
   ApplyResult,
   ApplySyncOptions,
+  ApplyTimings,
   Plan,
   PlanOptions,
+  PlanTimings,
 } from "./device-sync.ts";
 export {
   HostApply,
@@ -598,6 +600,7 @@ export {
   Status,
   StatusName,
   StepRecord,
+  SyncPhaseTimings,
   SyncStep,
   SyncStepError,
   update,
@@ -611,6 +614,13 @@ export type {
   SyncEnding,
   SyncRequest,
 } from "./pull.ts";
+export {
+  appendPullHistory,
+  MAX_PULL_HISTORY,
+  PullHistoryError,
+  PullHistoryRecord,
+  PullPhases,
+} from "./pull-history.ts";
 export { look, LookError, pullJob } from "./look.ts";
 export type { LookOptions } from "./look.ts";
 export { isPullRunId, PullRunId, PullRunReceipt } from "./pull-runs.ts";

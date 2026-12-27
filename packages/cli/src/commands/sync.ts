@@ -34,7 +34,13 @@ import {
   validateRuntime,
   withStep,
 } from "@dotfiles/core";
-import type { Plan, SyncEnding } from "@dotfiles/core";
+import type {
+  ApplyTimings,
+  Plan,
+  PlanTimings,
+  SyncEnding,
+  SyncPhaseTimings,
+} from "@dotfiles/core";
 import { DigestCache, HostInfo } from "@dotfiles/platform";
 import { Cause, Console, Effect, Predicate, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
@@ -191,7 +197,15 @@ export const runSync = Effect.fn("runSync")(function* (
     );
     return 2;
   }
-  const assessment: { plan: Plan | undefined } = { plan: undefined };
+  const assessment: {
+    plan: Plan | undefined;
+    initialTimings: PlanTimings | undefined;
+    applyTimings: ApplyTimings | undefined;
+  } = {
+    plan: undefined,
+    initialTimings: undefined,
+    applyTimings: undefined,
+  };
   const backups: Array<string> = [];
   let backupsSaid = 0;
   const sayBackups = Effect.suspend(() => {
@@ -288,6 +302,7 @@ export const runSync = Effect.fn("runSync")(function* (
         allowUncommitted: candidate,
       });
       assessment.plan = current;
+      assessment.initialTimings = current.timings;
       if (candidate) {
         // The apply step, which a candidate never reaches, validates changed settings and checks each
         // file against the copy it last accepted, and a pull stops there too.
@@ -344,6 +359,7 @@ export const runSync = Effect.fn("runSync")(function* (
           ),
         );
         if ("stop" in applied) return applied;
+        assessment.applyTimings = applied.timings;
         current = applied.plan;
         assessment.plan = current;
         if (applied.backup !== null) {
@@ -381,8 +397,36 @@ export const runSync = Effect.fn("runSync")(function* (
   if (!("stop" in result) && plan !== undefined && plan.blocked.length > 0) {
     yield* sayChange("");
   }
-  const report: SyncEnding =
-    plan === undefined
+  const hostReadsMs: Record<string, number> = {};
+  if (assessment.initialTimings !== undefined) {
+    for (const [host, ms] of Object.entries(
+      assessment.initialTimings.hostReadsMs,
+    )) {
+      if (ms !== undefined) {
+        hostReadsMs[host] = ms;
+      }
+    }
+  }
+  const timings: SyncPhaseTimings | undefined =
+    assessment.initialTimings === undefined
+      ? undefined
+      : {
+          planMs: assessment.initialTimings.totalMs,
+          hostReadsMs,
+          ...(assessment.initialTimings.profileHooksMs !== undefined
+            ? { profileHooksMs: assessment.initialTimings.profileHooksMs }
+            : {}),
+          ...(assessment.applyTimings !== undefined
+            ? {
+                recheckMs: assessment.applyTimings.recheckMs,
+                prepareMs: assessment.applyTimings.prepareMs,
+                applyMs: assessment.applyTimings.applyMs,
+                verifyMs: assessment.applyTimings.verifyMs,
+              }
+            : {}),
+        };
+  const report: SyncEnding = {
+    ...(plan === undefined
       ? result
       : {
           ...result,
@@ -409,7 +453,9 @@ export const runSync = Effect.fn("runSync")(function* (
               })),
             ],
           },
-        };
+        }),
+    ...(timings !== undefined ? { timings } : {}),
+  };
   return yield* Effect.try({
     try: () => {
       fs.writeFileSync(ending, jsonText(report));

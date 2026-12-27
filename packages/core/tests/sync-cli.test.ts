@@ -568,7 +568,9 @@ test.skipIf(process.platform === "win32")(
     expect(run.stdout).not.toContain("What blocks this machine");
     expectStopLine(run, `Sync stopped: ${stop}`);
     // The counts from before the stop would say that nothing blocks.
-    expect(record).toEqual({ status: 3, stop });
+    expect(record).toMatchObject({ status: 3, stop });
+    expect(dig(record, "report")).toBeUndefined();
+    expect(dig(record, "timings", "planMs")).toBeGreaterThanOrEqual(0);
   },
   CHILD_RUNS,
 );

@@ -10,6 +10,8 @@ import {
 import { installTools } from "./mise-tools.ts";
 import { machineStarted, sweepOldBuilds } from "./old-builds.ts";
 import { stateFolder } from "./portable.ts";
+import { appendPullHistory } from "./pull-history.ts";
+import type { PullHistoryRecord, PullPhases } from "./pull-history.ts";
 import { writePullRun } from "./pull-runs.ts";
 import type { FinishedPull, PullAttention, RunningPull } from "./pull-runs.ts";
 import { syncBunDeps } from "./pull/bun-deps.ts";
@@ -76,6 +78,7 @@ export {
 } from "./pull/lock-signals.ts";
 export {
   SYNC_TIMEOUT_SECONDS,
+  SyncPhaseTimings,
   SyncStep,
   SyncStepError,
 } from "./pull/sync-step.ts";
@@ -91,12 +94,45 @@ export type { SyncEnding, SyncRequest } from "./pull/sync-step.ts";
  * scripts/check-installed.ts). Never fails: a stop is an ending with status 3 that names its reason. */
 export const pull = (options: PullOptions) =>
   Effect.gen(function* () {
+    const startedAt = yield* DateTime.now;
     const steps: Array<StepRecord> = [];
     const attention: Array<PullAttention> = [];
     let stage: FinishedPull["stage"] = "fetch";
     let failingStep = "fetch";
     let running: RunningPull | undefined;
     let syncEnding: SyncEnding | undefined;
+    let receiptWritten = false;
+    let knownRelease: ReleaseCommits | null = null;
+    type TimedPhase =
+      | "lockMs"
+      | "fetchMs"
+      | "cleanMs"
+      | "prepareMs"
+      | "syncMs"
+      | "postSyncMs"
+      | "toolsMs"
+      | "finalizeMs"
+      | "installedCheckMs";
+    const phases: Partial<Record<TimedPhase, number>> = {};
+    let activePhase: {
+      readonly name: TimedPhase;
+      readonly started: number;
+    } | null = null;
+    const finishPhase = Effect.suspend(() => {
+      const current = activePhase;
+      if (current === null) {
+        return Effect.void;
+      }
+      activePhase = null;
+      return Effect.map(Clock.currentTimeMillis, (now) => {
+        phases[current.name] = Math.max(0, Math.round(now - current.started));
+      });
+    });
+    const enterPhase = (name: TimedPhase) =>
+      Effect.gen(function* () {
+        yield* finishPhase;
+        activePhase = { name, started: yield* Clock.currentTimeMillis };
+      });
     const record = (
       step: string,
       outcome: StepRecord["outcome"],
@@ -150,6 +186,7 @@ export const pull = (options: PullOptions) =>
       yield* refuseLinkedAgentHomes(options.env).pipe(
         Effect.mapError((error) => new PullError({ message: error.message })),
       );
+      yield* enterPhase("lockMs");
       return yield* withPullLock(
         path.join(state, "pull.lock"),
         options.waitSeconds,
@@ -159,9 +196,11 @@ export const pull = (options: PullOptions) =>
           say: options.say,
         },
         Effect.gen(function* () {
+          yield* finishPhase;
           record("lock", "done");
           let selected: ReleaseCommits | undefined;
           if (options.update) {
+            yield* enterPhase("fetchMs");
             const updated = yield* update(options.root, options.privateRoot, {
               ...gitOptions,
               wait: (newest, heads) =>
@@ -178,12 +217,16 @@ export const pull = (options: PullOptions) =>
               notes.length > 0 ? notes.join("; ") : undefined,
             );
           }
+          yield* enterPhase("cleanMs");
           yield* clean(options.root, options.privateRoot, gitOptions);
           record("clean", "done");
           const release =
             options.apply || running !== undefined || selected !== undefined
               ? yield* releaseCommits(options, gitOptions, selected)
               : null;
+          if (release !== null) {
+            knownRelease = release;
+          }
           if (running !== undefined && release !== null) {
             running = { ...running, ...release };
             yield* writePullRun(state, running, "replace");
@@ -192,6 +235,7 @@ export const pull = (options: PullOptions) =>
             (options.apply || selected !== undefined) && release !== null
               ? yield* releaseSources(options, release, state, gitOptions)
               : options;
+          yield* enterPhase("prepareMs");
           stage = "sync";
           failingStep = "sync";
           let left = false;
@@ -264,6 +308,7 @@ export const pull = (options: PullOptions) =>
                     error instanceof Error ? error.message : String(error),
                 }),
             }));
+          yield* enterPhase("syncMs");
           const sync = yield* SyncStep;
           syncEnding = yield* sync.run({
             installRoot: options.root,
@@ -278,6 +323,7 @@ export const pull = (options: PullOptions) =>
             timeoutSeconds: SYNC_TIMEOUT_SECONDS,
             stdout: options.syncStdout,
           });
+          yield* finishPhase;
           const { status } = syncEnding;
           record("sync", SYNC_OUTCOMES[status], STATUS_NAMES[status]);
           let privateDepsFailed = false;
@@ -287,6 +333,7 @@ export const pull = (options: PullOptions) =>
           let hooksFailed = false;
           let mcpFailed = false;
           if (status === 0 || status === 1) {
+            yield* enterPhase("postSyncMs");
             if (sources.privateRoot !== null && options.privateRoot !== null) {
               const privateDeps = yield* syncBunDeps(
                 sources.privateRoot,
@@ -391,8 +438,10 @@ export const pull = (options: PullOptions) =>
               left = servers.left || left;
             }
           }
+          yield* finishPhase;
           let clientRecordFailed = false;
           if ((status === 0 || status === 1) && options.apply) {
+            yield* enterPhase("toolsMs");
             stage = "tools";
             failingStep = "tools";
             yield* install(options.home, state);
@@ -426,6 +475,7 @@ export const pull = (options: PullOptions) =>
               }
             }
           }
+          yield* finishPhase;
           const depsFailed = publicDepsFailed || privateDepsFailed;
           const postSyncFailures = [
             ...(depsFailed ? ["Bun dependency sync"] : []),
@@ -461,6 +511,7 @@ export const pull = (options: PullOptions) =>
             options.apply &&
             release !== null
           ) {
+            yield* enterPhase("finalizeMs");
             stage = "finalize";
             // A repeat keeps the original installation date. Retire its old pass
             // before publishing the installation, even if the checker never starts.
@@ -471,6 +522,7 @@ export const pull = (options: PullOptions) =>
             }
             failingStep = "receipt";
             yield* writeAppliedReceipt(state, release);
+            receiptWritten = true;
             record("receipt", "done");
             failingStep = "old-builds";
             const roots = DeviceRoots.current({
@@ -498,8 +550,10 @@ export const pull = (options: PullOptions) =>
               "done",
               `${String(swept.removed.length)} removed`,
             );
+            yield* finishPhase;
             // After the receipt, because a broken tool does not undo the installation.
             if (check !== null) {
+              yield* enterPhase("installedCheckMs");
               failingStep = "installed-tools";
               const tools = yield* checkInstalledTools(sources, check);
               record("installed-tools", tools.outcome, tools.detail);
@@ -511,6 +565,7 @@ export const pull = (options: PullOptions) =>
                 });
               }
               left = tools.left || left;
+              yield* finishPhase;
             }
           }
           // 1 from an applying pull says that a managed file/server still differs or a post-sync step failed.
@@ -527,7 +582,7 @@ export const pull = (options: PullOptions) =>
             status: RUN_STATUSES[exit],
           };
         }).pipe(Effect.scoped),
-      );
+      ).pipe(Effect.ensuring(finishPhase));
     }).pipe(
       Effect.catch((error) =>
         stop(
@@ -550,10 +605,47 @@ export const pull = (options: PullOptions) =>
     return yield* interruptOnStopSignals(run).pipe(
       Effect.onExit(
         Effect.fnUntraced(function* (exit) {
+          yield* finishPhase;
+          const outcome = outcomeFromExit(exit);
+          const finishedAt = DateTime.formatIso(yield* DateTime.now);
+          if (options.apply) {
+            const syncTimings = syncEnding?.timings;
+            const pullPhases: PullPhases = {
+              ...phases,
+              ...(syncTimings !== undefined
+                ? { hostReadsMs: syncTimings.hostReadsMs }
+                : {}),
+              ...(syncTimings?.profileHooksMs !== undefined
+                ? { profileHooksMs: syncTimings.profileHooksMs }
+                : {}),
+              ...(syncTimings?.applyMs !== undefined
+                ? { applyMs: syncTimings.applyMs }
+                : {}),
+            };
+            const historyRecord: PullHistoryRecord = {
+              start: DateTime.formatIso(startedAt),
+              end: finishedAt,
+              installed: receiptWritten,
+              ...(knownRelease !== null ? { public: knownRelease.public } : {}),
+              ...(knownRelease?.private !== undefined &&
+              knownRelease.private !== null
+                ? { private: knownRelease.private }
+                : {}),
+              status: outcome.status,
+              exitCode: outcome.exitCode,
+              phases: pullPhases,
+            };
+            yield* appendPullHistory(state, historyRecord, {
+              maxRecords: options.maxPullHistory,
+            }).pipe(
+              Effect.catch((error) =>
+                options.say.err(`Pull record not written: ${error.message}`),
+              ),
+            );
+          }
           if (running === undefined) {
             return;
           }
-          const outcome = outcomeFromExit(exit);
           const report = syncEnding?.report;
           const reason = outcome.stop ?? syncEnding?.stop;
           const observed = syncEnding?.status;
@@ -569,7 +661,7 @@ export const pull = (options: PullOptions) =>
               ...running,
               status: outcome.status,
               exitCode: outcome.exitCode,
-              finishedAt: DateTime.formatIso(yield* DateTime.now),
+              finishedAt,
               stage,
               configApplied: options.apply && observed === 0,
               toolsInstalled: steps.some(
