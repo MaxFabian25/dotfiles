@@ -47,10 +47,10 @@ export const DESCRIPTION = `Read web pages in the user's own Chrome through cua-
 Opens one Chrome window of its own in the given profile, loads each URL through that window's address
 bar, and prints each page's text, or saves it under --out. It reads only the page, never the tab strip or
 the rest of the browser, prints each table row on one line, and with --expand first opens collapsed FAQ
-answers. It skips a page whose address bar shows another site, such as a sign-in redirect. It stops at a
-bot check, closes only its own window, and ends its cua-driver session. Requires the user's own Chrome
-running, except on a Hyprland desktop as below, and cua-driver on PATH. A Chrome that automation started, such
-as agent-browser's, is never used. On WSL, pass --cua cua-driver.exe to drive Chrome on the Windows desktop.
+answers. It skips a page whose address bar shows another site, and says "signed out" for a page that sent it to a
+sign-in page. It stops at a bot check, closes only its own window, and ends its cua-driver session. Requires the
+user's own Chrome running, except on a Hyprland desktop as below, and cua-driver on PATH. A Chrome that automation
+started, such as agent-browser's, is never used. On WSL, pass --cua cua-driver.exe to drive Chrome on the Windows desktop.
 It reads each page again every 2 seconds until its text stops growing or --wait seconds pass. It exits 3 when it
 stops, such as when cua-driver refuses a click, 4 at a bot check, 5 when it skipped a page, and 6 when a page
 showed no text within --wait.
@@ -463,6 +463,8 @@ export interface Desktop {
     ...args: ReadonlyArray<string>
   ) => Effect.Effect<string, ReadPageError, ReadPageSystem>;
   windows: Effect.Effect<Map<number, Client>, ReadPageError, ReadPageSystem>;
+  // Fails when the running Hyprland refuses one of WINDOW_COMMANDS, and changes no window.
+  checkCommands: Effect.Effect<void, ReadPageError, ReadPageSystem>;
   open: (
     profile: string,
     url: string,
@@ -519,6 +521,16 @@ const clientsOf = (output: string): Option.Option<Map<number, Client>> => {
     });
   }
   return Option.some(clients);
+};
+
+// Every command on a window, as the Lua that `hyprctl dispatch` takes, by window address.
+const WINDOW_COMMANDS = {
+  keepRendering: (address: string) =>
+    `hl.dsp.window.set_prop({ window = "address:${address}", prop = "render_unfocused", value = "1" })`,
+  close: (address: string) =>
+    `hl.dsp.window.close({ window = "address:${address}" })`,
+  moveTo: (address: string, workspace: string) =>
+    `hl.dsp.window.move({ workspace = "${workspace}", follow = false, window = "address:${address}" })`,
 };
 
 // shlex.quote
@@ -607,6 +619,28 @@ export const hyprland = (
       }
       return clients.value;
     }),
+    // A Hyprland update can change these commands, and a refused one leaves the window open. Each of them only
+    // builds a command here, and Hyprland 0.57.2 builds none for an unknown name or for a move it can't read.
+    checkCommands: Effect.suspend(() =>
+      desktop.hyprctl(
+        "eval",
+        [
+          WINDOW_COMMANDS.keepRendering("0x0"),
+          WINDOW_COMMANDS.close("0x0"),
+          WINDOW_COMMANDS.moveTo("0x0", "1"),
+        ]
+          .map((command) => `assert(${command})`)
+          .join("\n"),
+      ),
+    ).pipe(
+      Effect.asVoid,
+      Effect.mapError(
+        (error) =>
+          new ReadPageError({
+            message: `this Hyprland refuses a window command of read_page, so no page was opened: ${error.message}`,
+          }),
+      ),
+    ),
     // Open url in a new Chrome window on the hidden workspace and return (window, Chrome's pid). A window rule
     // for Chrome's class, on only until the window appears and at most a minute, keeps it off the user's screen
     // and focus and lets it render there; Chrome on a hidden workspace without it shows the page no tree. The
@@ -658,23 +692,22 @@ export const hyprland = (
               // Without this, a run's later windows stopped loading once the rule went off and read 0
               // characters or a header only, in 4 of 4 runs on the Omarchy laptop on 14 November 2026; with
               // it they read in full in 4 of 4.
-              const address = `address:${client.address}`;
               const set = yield* Effect.result(
                 desktop.hyprctl(
                   "dispatch",
-                  `hl.dsp.window.set_prop({ window = "${address}", prop = "render_unfocused", value = "1" })`,
+                  WINDOW_COMMANDS.keepRendering(client.address),
                 ),
               );
               if (Result.isFailure(set)) {
                 const closing = yield* Effect.result(
                   desktop.hyprctl(
                     "dispatch",
-                    `hl.dsp.window.close({ window = "${address}" })`,
+                    WINDOW_COMMANDS.close(client.address),
                   ),
                 );
                 if (Result.isFailure(closing)) {
                   return yield* fail(
-                    `${set.failure.message}; closing window ${address} also failed: ${closing.failure.message}; ask the user to close it`,
+                    `${set.failure.message}; closing window address:${client.address} also failed: ${closing.failure.message}; ask the user to close it`,
                   );
                 }
                 return yield* set.failure;
@@ -810,7 +843,7 @@ export const hyprland = (
         }
         yield* desktop.hyprctl(
           "dispatch",
-          `hl.dsp.window.close({ window = "address:${client.address}" })`,
+          WINDOW_COMMANDS.close(client.address),
         );
       }),
     // Move an unverified window off the hidden workspace onto the active workspace instead of closing it.
@@ -832,8 +865,7 @@ export const hyprland = (
         }
         yield* desktop.hyprctl(
           "dispatch",
-          "movetoworkspacesilent",
-          `${pyStr(workspace)},address:${client.address}`,
+          WINDOW_COMMANDS.moveTo(client.address, pyStr(workspace)),
         );
       }),
   };
@@ -1207,6 +1239,27 @@ export const sameSite = (wanted: string, shown: string) => {
     a !== "" &&
     b !== "" &&
     (a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`))
+  );
+};
+
+const SIGN_IN =
+  /(?:^|[./_-])(?:sign-?in|(?:service|interactive)?log-?in|sso|oauth2?|authorize)(?:[./_-]|$)/i;
+
+// Whether the wanted page sent its visitor to sign in. Such a sign-in page names the wanted site in its query, to
+// return there, such as Google's `continue=`. That also tells it apart from a sign-in page in a window of the user's.
+export const isSignInFor = (wanted: string, shown: string) => {
+  const page = (url: string) =>
+    URL.parse(url.includes("://") ? url : `https://${url}`);
+  const signIn = (url: URL | null) =>
+    url !== null && SIGN_IN.test(`${url.hostname}${url.pathname}`);
+  const found = page(shown);
+  return (
+    found !== null &&
+    signIn(found) &&
+    !signIn(page(wanted)) &&
+    [...found.searchParams.values()].some(
+      (value) => /^https?:\/\//i.test(value) && sameSite(wanted, value),
+    )
   );
 };
 
@@ -1615,6 +1668,12 @@ export const main = (argv: ReadonlyArray<string>) =>
           }
           if (previous !== null && previousOwned) {
             yield* desktop.close(pid, previous);
+          } else if (previous !== null) {
+            yield* desktop.returnToActive(pid, previous);
+            yield* stdio.err(
+              `read_page moved window ${pyHex(previous)} to the active workspace, because it never ` +
+                "showed an address.\n",
+            );
           }
         } else if (window === null) {
           window = yield* parts.openWindow(driver, pid ?? 0, profile, url);
@@ -1669,6 +1728,14 @@ export const main = (argv: ReadonlyArray<string>) =>
             `Stopped at a bot check on ${url}; tell the user.\n`,
           );
           return 4;
+        }
+        if (isSignInFor(url, shown)) {
+          windowOwned = true;
+          yield* stdio.err(
+            `Skipped ${url}: signed out; the window shows a sign-in page at ${host(shown)}.\n`,
+          );
+          skipped = true;
+          continue;
         }
         if (!sameSite(url, shown)) {
           const why =
@@ -1740,6 +1807,7 @@ export const main = (argv: ReadonlyArray<string>) =>
       }
       return yield* found.withLock(
         Effect.gen(function* () {
+          yield* found.checkCommands;
           serve = yield* parts.daemon(cua, found);
           driver.socket = serve.socket;
           pid = yield* parts.chrome(driver, found);
