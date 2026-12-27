@@ -570,7 +570,7 @@ function readBundle(
   roots: DeviceRoots,
   paths: BundlePaths,
   machine: string,
-  fullAudit = false,
+  fullAudit: boolean,
 ): { readonly receipt: Receipt; readonly state: State } {
   if (machine !== "x86_64") {
     throw new CodexRuntimeError({

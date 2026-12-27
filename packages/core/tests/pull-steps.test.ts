@@ -961,8 +961,118 @@ console.log("approved " + trust.success.approvedKeys.join());
       ).toBe(true);
       const renewed = readCheck(p);
       expect(renewed).toEqual({ ...healthy, at: dig(renewed, "at") });
-      expect(String(dig(renewed, "at")) >= String(dig(prior, "at"))).toBe(true);
+      expect(String(dig(renewed, "at")) > String(dig(prior, "at"))).toBe(true);
       expect(fs.readFileSync(p.receipt)).toEqual(receipt);
+    });
+
+    test("a repeat re-runs when nested mise install binaries, hidden files, shims, or symlink targets change in place", async () => {
+      const p = pair();
+      const runs = path.join(p.root, "runs");
+      commitRelease(
+        p.private,
+        SCRIPT,
+        [
+          'import * as fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+          findings({ summary: "ok", broken: [] }),
+        ].join("\n"),
+      );
+
+      // Seed nested mise install binary, hidden files, shims, and symlinked binary before first pass.
+      const miseInstalls = path.join(
+        p.home,
+        ".local",
+        "share",
+        "mise",
+        "installs",
+      );
+      const nestedBinDir = path.join(miseInstalls, "tool", "1.0", "bin");
+      const miseShims = path.join(p.home, ".local", "share", "mise", "shims");
+      const localBin = path.join(p.home, ".local", "bin");
+      const externalDir = path.join(p.root, "external");
+      fs.mkdirSync(nestedBinDir, { recursive: true });
+      fs.mkdirSync(miseShims, { recursive: true });
+      fs.mkdirSync(localBin, { recursive: true });
+      fs.mkdirSync(externalDir, { recursive: true });
+
+      const nestedBin = path.join(nestedBinDir, "tool");
+      const hiddenManifest = path.join(miseInstalls, ".mise-installs.toml");
+      const nestedHidden = path.join(miseInstalls, "tool", "1.0", ".meta");
+      const shimHidden = path.join(miseShims, ".shim-meta");
+      const externalTarget = path.join(externalDir, "real-bin");
+      const localLink = path.join(localBin, "linked-tool");
+      fs.writeFileSync(nestedBin, "bin-v1", "utf8");
+      fs.writeFileSync(hiddenManifest, "v1\n", "utf8");
+      fs.writeFileSync(nestedHidden, "m1\n", "utf8");
+      fs.writeFileSync(shimHidden, "s1\n", "utf8");
+      fs.writeFileSync(externalTarget, "ext-v1", "utf8");
+      if (process.platform !== "win32") {
+        fs.symlinkSync(externalTarget, localLink);
+      }
+
+      const runCount = () =>
+        fs.readFileSync(runs, "utf8").trim().split("\n").length;
+
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(1);
+
+      // Unchanged repeat skips.
+      const skipped = await runPull(p, { apply: true });
+      expect(skipped.exitCode).toBe(0);
+      expect(runCount()).toBe(1);
+      expect(skipped.steps.at(-1)).toMatchObject({
+        step: "installed-tools",
+        outcome: "skipped",
+      });
+
+      // 1. Same-size in-place edit of nested binary under mise/installs/tool/1.0/bin/tool without changing parent dirs.
+      fs.writeFileSync(nestedBin, "bin-v2", "utf8");
+      const afterNestedEdit = await runPull(p, { apply: true });
+      expect(afterNestedEdit.exitCode).toBe(0);
+      expect(runCount()).toBe(2);
+      expect(afterNestedEdit.steps.at(-1)).toMatchObject({
+        step: "installed-tools",
+        outcome: "done",
+      });
+
+      // 2. Same-size in-place edit of top-level hidden file under mise/installs.
+      fs.writeFileSync(hiddenManifest, "v2\n", "utf8");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(3);
+
+      // 3. Same-size in-place edit of nested hidden file under mise/installs/tool/1.0/.meta.
+      fs.writeFileSync(nestedHidden, "m2\n", "utf8");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(4);
+
+      // 4. Same-size in-place edit of hidden entry under mise/shims.
+      fs.writeFileSync(shimHidden, "s2\n", "utf8");
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(5);
+
+      // 5. Same-size in-place edit of symlink target referenced from ~/.local/bin.
+      if (process.platform !== "win32") {
+        fs.writeFileSync(externalTarget, "ext-v2", "utf8");
+        expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+        expect(runCount()).toBe(6);
+      }
+
+      // 6. Nested file added under ~/.local/bin subdirectory.
+      const nestedLocalDir = path.join(localBin, "sub");
+      fs.mkdirSync(nestedLocalDir, { recursive: true });
+      fs.writeFileSync(path.join(nestedLocalDir, "helper"), "h1", "utf8");
+      const expectedAfterSub = process.platform !== "win32" ? 7 : 6;
+      expect((await runPull(p, { apply: true })).exitCode).toBe(0);
+      expect(runCount()).toBe(expectedAfterSub);
+
+      // Another unchanged repeat skips again.
+      const skippedAgain = await runPull(p, { apply: true });
+      expect(skippedAgain.exitCode).toBe(0);
+      expect(runCount()).toBe(expectedAfterSub);
+      expect(skippedAgain.steps.at(-1)).toMatchObject({
+        step: "installed-tools",
+        outcome: "skipped",
+      });
     });
 
     test("a repeat re-runs when a tool, sync, release, state file, or --full-audit changes, and clears prior pass before starting", async () => {

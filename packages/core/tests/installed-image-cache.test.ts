@@ -110,6 +110,25 @@ describe("installed-image and DeviceRoots.treeDigestSync with DigestCache", () =
               expect(roots.treeDigestSync(pluginDir, opts)).toBe(uncachedTree);
               expect(counted.counts()).toEqual({ hits: 2, misses: 0 });
 
+              // Symlinked file inside a tree digested by DeviceRoots.treeDigestSync populates and hits cache.
+              if (process.platform !== "win32") {
+                const symlinkTree = path.join(dir, "symlink-tree");
+                fs.mkdirSync(symlinkTree, { recursive: true });
+                fs.symlinkSync(fileA, path.join(symlinkTree, "linked.json"));
+                const expectedSymTree = roots.treeDigestSync(symlinkTree);
+                counted.reset();
+                expect(roots.treeDigestSync(symlinkTree, opts)).toBe(
+                  expectedSymTree,
+                );
+                expect(counted.counts()).toEqual({ hits: 0, misses: 1 });
+                yield* rawCache.flush;
+                counted.reset();
+                expect(roots.treeDigestSync(symlinkTree, opts)).toBe(
+                  expectedSymTree,
+                );
+                expect(counted.counts()).toEqual({ hits: 1, misses: 0 });
+              }
+
               // Full audit forces fresh reads for every file.
               counted.reset();
               expect(

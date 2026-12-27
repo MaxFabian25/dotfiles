@@ -759,8 +759,13 @@ const isMissingEntry = (error: unknown): boolean => {
   return code === "ENOENT" || code === "ENOTDIR";
 };
 
+const isBrokenSymlinkTarget = (error: unknown): boolean => {
+  const code = errorCode(error);
+  return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+};
+
 function statTag(stat: fs.BigIntStats): string {
-  return `${stat.size.toString()}:${stat.ino.toString()}:${stat.dev.toString()}:${stat.mtimeNs.toString()}:${stat.ctimeNs.toString()}`;
+  return `${stat.size.toString()}:${stat.ino.toString()}:${stat.dev.toString()}:${stat.mode.toString()}:${stat.mtimeNs.toString()}:${stat.ctimeNs.toString()}`;
 }
 
 const tryFs = <A>(fn: () => A) =>
@@ -787,22 +792,27 @@ const readEntryStamp = Effect.fnUntraced(function* (
     try: () => fs.readlinkSync(target),
     catch: (error) => new PullError({ message: osErrorText(error) }),
   });
-  const resolved = yield* tryFs(() => {
-    const real = fs.realpathSync(target);
-    const stat = fs.statSync(real, { bigint: true });
-    return {
-      lstat: statTag(lstat),
-      link,
-      resolved: real,
-      target: statTag(stat),
-    };
+  return yield* Effect.try({
+    try: () => {
+      const real = fs.realpathSync(target);
+      const stat = fs.statSync(real, { bigint: true });
+      return {
+        lstat: statTag(lstat),
+        link,
+        resolved: real,
+        target: statTag(stat),
+      };
+    },
+    catch: (error) =>
+      isBrokenSymlinkTarget(error)
+        ? ("broken" as const)
+        : new PullError({ message: osErrorText(error) }),
   }).pipe(
     Effect.catchIf(
-      (error): error is "absent" => error === "absent",
+      (error): error is "broken" => error === "broken",
       () => Effect.succeed({ lstat: statTag(lstat), link, target: "broken" }),
     ),
   );
-  return resolved;
 });
 
 const readSmallFileDigest = Effect.fnUntraced(function* (
@@ -821,46 +831,93 @@ const readSmallFileDigest = Effect.fnUntraced(function* (
   );
 });
 
-const readDirectoryStamps = Effect.fnUntraced(function* (
+/** Recursively stamps every file, symlink, and directory under `folder` (including hidden entries) without following directory symlinks. */
+const readTreeStamps = Effect.fnUntraced(function* (
   folder: string,
-  depth: 1 | 2,
-): Effect.fn.Return<
-  ReadonlyArray<readonly [string, unknown]> | "absent",
-  PullError
-> {
-  const names = yield* tryFs(() =>
-    fs.readdirSync(folder).sort(compareCodeUnits),
-  ).pipe(
+): Effect.fn.Return<string, PullError> {
+  const outcome = yield* tryFs(() => {
+    const rootStat = fs.lstatSync(folder, { bigint: true });
+    if (!rootStat.isDirectory()) {
+      return { ok: true as const, value: `non-dir:${statTag(rootStat)}` };
+    }
+    const hasher = new Bun.CryptoHasher("sha256");
+    const stack: Array<readonly [string, string]> = [[folder, ""]];
+    while (stack.length > 0) {
+      const top = stack.pop();
+      if (top === undefined) break;
+      const [dir, relPrefix] = top;
+      let entries: Array<fs.Dirent>;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (error) {
+        if (relPrefix !== "" && isMissingEntry(error)) {
+          continue;
+        }
+        return { ok: false as const, error };
+      }
+      entries.sort((a, b) => compareCodeUnits(a.name, b.name));
+      const subdirs: Array<readonly [string, string]> = [];
+      for (const entry of entries) {
+        const child = path.join(dir, entry.name);
+        const rel =
+          relPrefix === "" ? entry.name : `${relPrefix}/${entry.name}`;
+        let lstat: fs.BigIntStats;
+        try {
+          lstat = fs.lstatSync(child, { bigint: true });
+        } catch (error) {
+          if (isMissingEntry(error)) {
+            continue;
+          }
+          return { ok: false as const, error };
+        }
+        if (lstat.isSymbolicLink()) {
+          let link: string;
+          try {
+            link = fs.readlinkSync(child);
+          } catch (error) {
+            if (isMissingEntry(error)) {
+              continue;
+            }
+            return { ok: false as const, error };
+          }
+          let targetDesc = "broken";
+          try {
+            const real = fs.realpathSync(child);
+            const targetStat = fs.statSync(real, { bigint: true });
+            targetDesc = `${real}\0${statTag(targetStat)}`;
+          } catch (error) {
+            if (!isBrokenSymlinkTarget(error)) {
+              return { ok: false as const, error };
+            }
+          }
+          hasher.update(
+            `L\0${rel}\0${statTag(lstat)}\0${link}\0${targetDesc}\n`,
+          );
+          continue;
+        }
+        if (lstat.isDirectory()) {
+          hasher.update(`D\0${rel}\n`);
+          subdirs.push([child, rel]);
+          continue;
+        }
+        hasher.update(`F\0${rel}\0${statTag(lstat)}\n`);
+      }
+      for (let i = subdirs.length - 1; i >= 0; i -= 1) {
+        const sub = subdirs[i];
+        if (sub !== undefined) stack.push(sub);
+      }
+    }
+    return { ok: true as const, value: `sha256:${hasher.digest("hex")}` };
+  }).pipe(
     Effect.catchIf(
       (error): error is "absent" => error === "absent",
-      () => Effect.succeed(null),
+      () => Effect.succeed({ ok: true as const, value: "absent" }),
     ),
   );
-  if (names === null) return "absent";
-  const out: Array<readonly [string, unknown]> = [];
-  for (const name of names) {
-    if (name.startsWith(".")) continue;
-    const child = path.join(folder, name);
-    if (depth === 1) {
-      out.push([name, yield* readEntryStamp(child)]);
-      continue;
-    }
-    const childStat = yield* tryFs(() =>
-      fs.lstatSync(child, { bigint: true }),
-    ).pipe(
-      Effect.catchIf(
-        (error): error is "absent" => error === "absent",
-        () => Effect.succeed(null),
-      ),
-    );
-    if (childStat === null) continue;
-    if (!childStat.isDirectory()) {
-      out.push([name, statTag(childStat)]);
-      continue;
-    }
-    out.push([name, yield* readDirectoryStamps(child, 1)]);
+  if (!outcome.ok) {
+    return yield* new PullError({ message: osErrorText(outcome.error) });
   }
-  return out;
+  return outcome.value;
 });
 
 const readBrowserExecutableStamp = Effect.fnUntraced(function* (
@@ -886,7 +943,10 @@ const readBrowserExecutableStamp = Effect.fnUntraced(function* (
   if (executablePath === null || executablePath.length === 0) {
     return "unset";
   }
-  return { path: executablePath, stamp: yield* readEntryStamp(executablePath) };
+  return {
+    path: executablePath,
+    stamp: yield* readEntryStamp(executablePath),
+  };
 });
 
 /** Fingerprint of the installed tools and their wrappers/configs. Returns null on unexpected read error (fail closed). */
@@ -924,15 +984,13 @@ export const installedToolsFingerprint = Effect.fnUntraced(function* (
       miseInstalled: yield* readSmallFileDigest(
         path.join(state, "mise-installed.sha256"),
       ),
-      miseInstalls: yield* readDirectoryStamps(
+      miseInstalls: yield* readTreeStamps(
         path.join(home, ".local", "share", "mise", "installs"),
-        2,
       ),
-      miseShims: yield* readDirectoryStamps(
+      miseShims: yield* readTreeStamps(
         path.join(home, ".local", "share", "mise", "shims"),
-        1,
       ),
-      localBin: yield* readDirectoryStamps(path.join(home, ".local", "bin"), 1),
+      localBin: yield* readTreeStamps(path.join(home, ".local", "bin")),
       bunLockPublic: yield* readSmallFileDigest(
         path.join(state, "bun-lock-public.sha256"),
       ),

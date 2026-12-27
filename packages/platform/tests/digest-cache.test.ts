@@ -74,9 +74,20 @@ describe("DigestCache (bigint statSync + 2s NTFS racy-git guard)", () => {
               expect(hashedWarm.get(fileA)?.cacheHit).toBe(true);
               expect(hashedWarm.get(fileB)?.cacheHit).toBe(true);
               fs.writeFileSync(fileA, "hello-changed-again", "utf8");
+              const statAfterHashEdit = fs.lstatSync(fileA, { bigint: true });
+              yield* TestClock.setTime(
+                Number(statAfterHashEdit.ctimeNs / 1_000_000n) + 5_000,
+              );
               const hashedAfterEdit = yield* cache.hashFiles([fileA, fileB]);
               expect(hashedAfterEdit.get(fileA)?.cacheHit).toBe(false);
               expect(hashedAfterEdit.get(fileB)?.cacheHit).toBe(true);
+              // Second hashFiles call serves the freshly hashed fileA from cache.
+              const hashedWarmAgain = yield* cache.hashFiles([fileA, fileB]);
+              expect(hashedWarmAgain.get(fileA)?.cacheHit).toBe(true);
+              expect(hashedWarmAgain.get(fileA)?.sha256).toBe(
+                hashedAfterEdit.get(fileA)?.sha256,
+              );
+              expect(hashedWarmAgain.get(fileB)?.cacheHit).toBe(true);
               const hashedFull = yield* cache.hashFiles([fileB], {
                 full: true,
               });
@@ -338,24 +349,28 @@ describe("DigestCache (bigint statSync + 2s NTFS racy-git guard)", () => {
     }
   });
 
-  test("tracks daily full audit cadence, prunes deleted rows on recordFullAudit, and supports sync lookup/record", async () => {
+  test("tracks daily full audit cadence, prunes deleted and non-file rows on recordFullAudit, and supports sync lookup/record", async () => {
     const dir = makeTempDir("dotfiles-digest-audit-");
     try {
+      expect(DEFAULT_FULL_AUDIT_INTERVAL_MS).toBe(86_400_000);
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
             const dbPath = path.join(dir, "cache.sqlite");
             const liveFile = path.join(dir, "live.txt");
             const goneFile = path.join(dir, "gone.txt");
+            const symlinkedFile = path.join(dir, "becomes-dangling-link.txt");
             fs.writeFileSync(liveFile, "keep", "utf8");
             fs.writeFileSync(goneFile, "drop", "utf8");
+            fs.writeFileSync(symlinkedFile, "replace", "utf8");
             const statLive = fs.lstatSync(liveFile, { bigint: true });
             const statGone = fs.lstatSync(goneFile, { bigint: true });
+            const statLink = fs.lstatSync(symlinkedFile, { bigint: true });
             const baseMs =
               Number(
-                (statLive.ctimeNs > statGone.ctimeNs
-                  ? statLive.ctimeNs
-                  : statGone.ctimeNs) / 1_000_000n,
+                [statLive.ctimeNs, statGone.ctimeNs, statLink.ctimeNs].reduce(
+                  (a, b) => (a > b ? a : b),
+                ) / 1_000_000n,
               ) + 5_000;
 
             const run = Effect.gen(function* () {
@@ -374,15 +389,52 @@ describe("DigestCache (bigint statSync + 2s NTFS racy-git guard)", () => {
               const goneHex = new Bun.CryptoHasher("sha256")
                 .update("drop")
                 .digest("hex");
+              const linkHex = new Bun.CryptoHasher("sha256")
+                .update("replace")
+                .digest("hex");
               cache.recordCachedSync(liveFile, statLive, liveHex, nowNs);
               cache.recordCachedSync(goneFile, statGone, goneHex, nowNs);
+              cache.recordCachedSync(symlinkedFile, statLink, linkHex, nowNs);
               yield* cache.flush;
               expect(cache.lookupCachedSync(liveFile, statLive, nowNs)).toBe(
                 liveHex,
               );
 
-              // Delete goneFile and record a full audit: dead row should be pruned.
+              // Sub-millisecond racy boundary: a cached file with non-zero sub-ms nanoseconds
+              // rounds up to the next millisecond so cached_at = floorMs + 2001 must NOT be trusted.
+              const subMsFile = path.join(dir, "subms.txt");
+              const floorMs = 1_700_000_000_000n;
+              const subMsNs = floorMs * 1_000_000n + 500_000n;
+              const subMsStat: fs.BigIntStats = {
+                ...statLive,
+                mtimeNs: subMsNs,
+                ctimeNs: subMsNs,
+              };
+              const boundaryCachedAtNs = (floorMs + 2_001n) * 1_000_000n;
+              cache.recordCachedSync(
+                subMsFile,
+                subMsStat,
+                liveHex,
+                boundaryCachedAtNs,
+              );
+              yield* cache.flush;
+              expect(
+                cache.lookupCachedSync(
+                  subMsFile,
+                  subMsStat,
+                  (floorMs + 5_000n) * 1_000_000n,
+                ),
+              ).toBeNull();
+
+              // Delete goneFile and replace symlinkedFile with a dangling symlink (or dir on Windows):
+              // recordFullAudit must prune both non-file/missing paths.
               fs.rmSync(goneFile);
+              fs.rmSync(symlinkedFile);
+              if (process.platform === "win32") {
+                fs.mkdirSync(symlinkedFile);
+              } else {
+                fs.symlinkSync(path.join(dir, "missing-target"), symlinkedFile);
+              }
               yield* cache.recordFullAudit;
               expect(yield* cache.isFullAuditDue()).toBe(false);
 
@@ -404,7 +456,7 @@ describe("DigestCache (bigint statSync + 2s NTFS racy-git guard)", () => {
 
             yield* run;
 
-            // Verify goneFile was pruned from SQLite while liveFile remains.
+            // Verify goneFile, subMsFile, and symlinkedFile were pruned while liveFile remains.
             const inspectDb = new Database(dbPath, { readonly: true });
             const rows = inspectDb
               .query<{ readonly path: string }, []>(
@@ -413,6 +465,42 @@ describe("DigestCache (bigint statSync + 2s NTFS racy-git guard)", () => {
               .all();
             inspectDb.close();
             expect(rows.map((r) => r.path)).toEqual([path.resolve(liveFile)]);
+          }),
+        ),
+      );
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  test("falls back cleanly to read-through hashing when cache path cannot be opened", async () => {
+    const dir = makeTempDir("dotfiles-digest-unwritable-");
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const tree = path.join(dir, "tree");
+            const unwritableDbPath = path.join(dir, "db-is-a-directory");
+            fs.mkdirSync(tree, { recursive: true });
+            fs.mkdirSync(unwritableDbPath, { recursive: true });
+            const fileA = path.join(tree, "a.txt");
+            fs.writeFileSync(fileA, "fallback", "utf8");
+            const expectedHex = new Bun.CryptoHasher("sha256")
+              .update("fallback")
+              .digest("hex");
+
+            const run = Effect.gen(function* () {
+              const cache = yield* DigestCache;
+              expect(yield* cache.isFullAuditDue()).toBe(true);
+              const snap = yield* cache.snapshotTree(tree);
+              expect(snap.cacheHits).toBe(0);
+              expect(snap.cacheMisses).toBe(1);
+              expect(snap.entries[0]?.sha256).toBe(expectedHex);
+              yield* cache.recordFullAudit;
+              yield* cache.flush;
+            }).pipe(Effect.provide(DigestCache.makeLayer(unwritableDbPath)));
+
+            yield* run;
           }),
         ),
       );

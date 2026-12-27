@@ -358,68 +358,90 @@ export class DigestCache extends Context.Service<
         Effect.gen(function* () {
           const db = yield* openCacheDbEffect(dbPath);
           const pendingSyncUpserts: Array<PendingUpsert> = [];
-          const selectStmt =
-            db?.query<CacheRow, [string]>(
-              "SELECT size, mtime_ns, ctime_ns, ino, dev, sha256, cached_at_ns FROM file_digests WHERE path = ?1",
-            ) ?? null;
-          const upsertStmt =
-            db?.query<
-              void,
-              [string, string, string, string, string, string, string, string]
-            >(
-              `INSERT INTO file_digests (path, size, mtime_ns, ctime_ns, ino, dev, sha256, cached_at_ns)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-               ON CONFLICT(path) DO UPDATE SET
-                 size = excluded.size,
-                 mtime_ns = excluded.mtime_ns,
-                 ctime_ns = excluded.ctime_ns,
-                 ino = excluded.ino,
-                 dev = excluded.dev,
-                 sha256 = excluded.sha256,
-                 cached_at_ns = excluded.cached_at_ns`,
-            ) ?? null;
-          const upsertBatch =
-            db !== null && upsertStmt !== null
-              ? db.transaction((rows: ReadonlyArray<PendingUpsert>) => {
-                  for (const row of rows) {
-                    upsertStmt.run(
-                      row.fullPath,
-                      row.size,
-                      row.mtimeNs,
-                      row.ctimeNs,
-                      row.ino,
-                      row.dev,
-                      row.sha256,
-                      row.cachedAtNs,
-                    );
-                  }
-                })
-              : null;
-          const selectMetaStmt =
-            db?.query<{ readonly value: string }, [string]>(
-              "SELECT value FROM cache_meta WHERE key = ?1",
-            ) ?? null;
-          const upsertMetaStmt =
-            db?.query<void, [string, string]>(
-              `INSERT INTO cache_meta (key, value) VALUES (?1, ?2)
-               ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-            ) ?? null;
-          const selectPathsStmt =
-            db?.query<{ readonly path: string }, []>(
-              "SELECT path FROM file_digests",
-            ) ?? null;
-          const deletePathStmt =
-            db?.query<void, [string]>(
-              "DELETE FROM file_digests WHERE path = ?1",
-            ) ?? null;
-          const deletePathsBatch =
-            db !== null && deletePathStmt !== null
-              ? db.transaction((dead: ReadonlyArray<string>) => {
-                  for (const deadPath of dead) {
-                    deletePathStmt.run(deadPath);
-                  }
-                })
-              : null;
+          const prepared =
+            db === null
+              ? null
+              : (() => {
+                  const selectStmt = db.query<CacheRow, [string]>(
+                    "SELECT size, mtime_ns, ctime_ns, ino, dev, sha256, cached_at_ns FROM file_digests WHERE path = ?1",
+                  );
+                  const upsertStmt = db.query<
+                    void,
+                    [
+                      string,
+                      string,
+                      string,
+                      string,
+                      string,
+                      string,
+                      string,
+                      string,
+                    ]
+                  >(
+                    `INSERT INTO file_digests (path, size, mtime_ns, ctime_ns, ino, dev, sha256, cached_at_ns)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(path) DO UPDATE SET
+                       size = excluded.size,
+                       mtime_ns = excluded.mtime_ns,
+                       ctime_ns = excluded.ctime_ns,
+                       ino = excluded.ino,
+                       dev = excluded.dev,
+                       sha256 = excluded.sha256,
+                       cached_at_ns = excluded.cached_at_ns`,
+                  );
+                  const upsertBatch = db.transaction(
+                    (rows: ReadonlyArray<PendingUpsert>) => {
+                      for (const row of rows) {
+                        upsertStmt.run(
+                          row.fullPath,
+                          row.size,
+                          row.mtimeNs,
+                          row.ctimeNs,
+                          row.ino,
+                          row.dev,
+                          row.sha256,
+                          row.cachedAtNs,
+                        );
+                      }
+                    },
+                  );
+                  const selectMetaStmt = db.query<
+                    { readonly value: string },
+                    [string]
+                  >("SELECT value FROM cache_meta WHERE key = ?1");
+                  const upsertMetaStmt = db.query<void, [string, string]>(
+                    `INSERT INTO cache_meta (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+                  );
+                  const selectPathsStmt = db.query<
+                    { readonly path: string },
+                    []
+                  >("SELECT path FROM file_digests");
+                  const deletePathStmt = db.query<void, [string]>(
+                    "DELETE FROM file_digests WHERE path = ?1",
+                  );
+                  const deletePathsBatch = db.transaction(
+                    (dead: ReadonlyArray<string>) => {
+                      for (const deadPath of dead) {
+                        deletePathStmt.run(deadPath);
+                      }
+                    },
+                  );
+                  return {
+                    selectStmt,
+                    upsertBatch,
+                    selectMetaStmt,
+                    upsertMetaStmt,
+                    selectPathsStmt,
+                    deletePathsBatch,
+                  };
+                })();
+          const selectStmt = prepared?.selectStmt ?? null;
+          const upsertBatch = prepared?.upsertBatch ?? null;
+          const selectMetaStmt = prepared?.selectMetaStmt ?? null;
+          const upsertMetaStmt = prepared?.upsertMetaStmt ?? null;
+          const selectPathsStmt = prepared?.selectPathsStmt ?? null;
+          const deletePathsBatch = prepared?.deletePathsBatch ?? null;
 
           const flushPendingSync = (): void => {
             if (pendingSyncUpserts.length === 0) {
@@ -848,11 +870,10 @@ export class DigestCache extends Context.Service<
                   ) {
                     const dead: Array<string> = [];
                     for (const row of handle.selectPathsStmt.all()) {
-                      if (
-                        fs.lstatSync(row.path, {
-                          throwIfNoEntry: false,
-                        }) === undefined
-                      ) {
+                      const stat = fs.lstatSync(row.path, {
+                        throwIfNoEntry: false,
+                      });
+                      if (stat === undefined || !stat.isFile()) {
                         dead.push(row.path);
                       }
                     }
