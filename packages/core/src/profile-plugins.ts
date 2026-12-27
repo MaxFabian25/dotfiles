@@ -123,10 +123,24 @@ function receiptPath(
   );
 }
 
+/** A replacement that a sync began. Its receipt says so until the new copy is in place. */
+interface Replacing {
+  // Where the home's copies go.
+  readonly backup: string;
+  // The folder in the home where the new copy is staged.
+  readonly work: string;
+}
+
 interface CopyRecord {
   readonly path: string;
   readonly image: unknown;
+  readonly replacing: Replacing | null;
 }
+
+// The names of the folders in a plugin's cache where a copy is staged, and where one waits on its way to another file
+// system.
+const STAGED = ".sync-";
+const MOVING = ".move-";
 
 // The image sync last copied into this home for this plugin, if any.
 function copied(
@@ -151,10 +165,27 @@ function copied(
       step: STEPS.moveAside(file),
     });
   }
+  const { backup, work } = table(record, "replacing");
   return {
     path: typeof record["path"] === "string" ? record["path"] : "",
     image: record["image"],
+    replacing:
+      typeof backup === "string" && typeof work === "string"
+        ? { backup, work }
+        : null,
   };
+}
+
+// Whether a sync took the home's copies of a plugin away and was killed before it put the new one there. Without a copy
+// that it moved, somebody else took them, as an uninstall does.
+function takenAway(made: CopyRecord | null, plugin: string): boolean {
+  if (made === null || made.replacing === null) return false;
+  const { backup } = made.replacing;
+  return (
+    (isDirectory(backup) &&
+      namesIn(backup).some((name) => name !== "moved.json")) ||
+    namesIn(plugin).some((name) => name.startsWith(MOVING))
+  );
 }
 
 interface ManagedPlugin {
@@ -277,9 +308,12 @@ function knownCopy(actual: Image, references: ReadonlyArray<unknown>): boolean {
   );
 }
 
+function namesIn(folder: string): ReadonlyArray<string> {
+  return fs.readdirSync(folder);
+}
+
 function listed(folder: string, except: string): ReadonlyArray<string> {
-  return fs
-    .readdirSync(folder)
+  return namesIn(folder)
     .filter((name) => !name.startsWith("."))
     .map((name) => path.join(folder, name))
     .filter((entry) => !samePath(entry, except))
@@ -464,7 +498,11 @@ export const inspectProfilePlugins = Effect.fn("inspectProfilePlugins")(
                 return;
               }
               const others = listed(path.dirname(target), target);
-              if (same(actual, ABSENT) && others.length === 0) {
+              if (
+                same(actual, ABSENT) &&
+                others.length === 0 &&
+                !takenAway(made, path.dirname(target))
+              ) {
                 return;
               }
               mirrors.push({
@@ -611,7 +649,7 @@ function moveCopy(
       throw error;
     }
     const work = stagingFolder(
-      `.move-${path.basename(from)}-`,
+      `${MOVING}${path.basename(from)}-`,
       path.dirname(from),
     );
     const aside = path.join(work, "copy");
@@ -661,7 +699,13 @@ function moveCopy(
   }
 }
 
-function saveMirror(roots: DeviceRoots, mirror: Mirror, copied: unknown): void {
+function saveMirror(
+  roots: DeviceRoots,
+  mirror: Mirror,
+  made: Pick<CopyRecord, "path" | "image"> & {
+    readonly replacing?: Replacing;
+  },
+): void {
   const target = receiptPath(roots, mirror.profile, mirror.subject);
   const folder = path.dirname(target);
   fs.mkdirSync(path.dirname(folder), { recursive: true });
@@ -670,13 +714,20 @@ function saveMirror(roots: DeviceRoots, mirror: Mirror, copied: unknown): void {
     schema: 1,
     profile: mirror.profile,
     subject: mirror.subject,
-    path: mirror.target,
-    image: copied,
+    ...made,
   });
   writeAtomicFileSync(target, `${data}\n`, {
     mode: 0o600,
     runRename: (publish) => whileHeld(publish),
   });
+}
+
+function removeWork(folder: string, warn: (line: string) => void): void {
+  try {
+    fs.rmSync(folder, { recursive: true, force: true });
+  } catch (error) {
+    warn(`Work folder left in place: ${folder}: ${failureText(error)}`);
+  }
 }
 
 export interface MirrorWriter {
@@ -708,8 +759,17 @@ export function applyMirrors(
         step: STEPS.pullAgain(),
       });
     }
+    const earlier = copied(roots, mirror.profile, mirror.subject);
+    const killed = earlier?.replacing ?? null;
+    if (
+      killed !== null &&
+      samePath(path.dirname(killed.work), path.dirname(mirror.target)) &&
+      path.basename(killed.work).startsWith(STAGED)
+    ) {
+      removeWork(killed.work, warn);
+    }
     const work = stagingFolder(
-      `.sync-${path.basename(mirror.target)}-`,
+      `${STAGED}${path.basename(mirror.target)}-`,
       path.dirname(mirror.target),
     );
     try {
@@ -748,6 +808,17 @@ export function applyMirrors(
           textModeLines(`${jsonText(names, 2)}\n`),
         );
       };
+      const isEmpty = !copies.some(([from]) => exists(from));
+      // What the receipt says of the copy that is still there stays, for a stop before the first move. Where a killed sync
+      // took every copy, its backup stays the proof of that, in case this sync is stopped too.
+      saveMirror(roots, mirror, {
+        path: earlier?.path ?? "",
+        image: earlier?.image ?? null,
+        replacing: {
+          backup: isEmpty && killed !== null ? killed.backup : backup,
+          work,
+        },
+      });
       try {
         if (isOldPluginLink(mirror.target)) fs.unlinkSync(mirror.target);
         for (const [from, planned] of copies) {
@@ -799,7 +870,7 @@ export function applyMirrors(
         throw error;
       }
     } finally {
-      fs.rmSync(work, { recursive: true, force: true });
+      removeWork(work, warn);
     }
     if (!same(image(mirror.target), record.image)) {
       throw new ConcurrentEditError({
@@ -807,7 +878,7 @@ export function applyMirrors(
         step: STEPS.moveAside(mirror.target),
       });
     }
-    saveMirror(roots, mirror, record.image);
+    saveMirror(roots, mirror, { path: mirror.target, image: record.image });
     files.changed.push(mirror.target);
   }
 }

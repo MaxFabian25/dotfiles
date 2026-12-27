@@ -122,7 +122,16 @@ const PLUGINS_OF_CODEX: Readonly<Record<string, State>> = {
       edit(codexKit(f));
       write(path.join(kitFolder(f), "0.0.1/x"), "Mine.\n");
     },
-    says: "Unverified cached version preserved",
+    says: null,
+  },
+  "that loads a version folder that no receipt names": {
+    make: (f) => {
+      write(
+        path.join(kitFolder(f), "9.0.0/skills/one/SKILL.md"),
+        read(path.join(codexKit(f), "skills/one/SKILL.md")),
+      );
+    },
+    says: "9.0.0",
   },
   "whose older version folder holds node_modules": {
     make: (f) => {

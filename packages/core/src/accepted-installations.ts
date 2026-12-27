@@ -404,7 +404,8 @@ export class AcceptedInstallations {
     const { current, destination } = artifact;
     try {
       if (artifact.kind === "plugin" && artifact.key?.host === "codex") {
-        // As verifiedVersions of accepted-apply.ts: only the loaded folder and the one to write may hold the release.
+        // As checkedVersions of accepted-apply.ts: only the loaded folder and the one to write may hold the release. An
+        // older one is named too, because Codex loads it once the one after it has been moved away.
         const folder = path.dirname(destination);
         const mayBeRelease = (place: string) =>
           (samePath(place, current) || samePath(place, destination)) &&

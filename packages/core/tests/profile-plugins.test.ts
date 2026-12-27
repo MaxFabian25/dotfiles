@@ -1144,6 +1144,115 @@ describe("applyMirrors", () => {
       expect(warnings).toEqual([
         `Account home copy left in the sync backup: ${saved}, from ${old}: ${deniedText(saved)}`,
       ]);
+      // The home has no copy because of this sync, so the next one puts it there.
+      const { mirrors: again } = await kit.inspect();
+      applyTo(kit, again, { backup: "second-backup" });
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+      expect(image(saved)).toEqual(before);
+      expect(await kit.inspect()).toEqual(NOTHING);
+    }));
+
+  // What is on disk when a process is killed right before the rename that when picks.
+  async function killedBefore(
+    kit: Fixture,
+    when: (source: string) => boolean,
+    backup?: string,
+  ): Promise<void> {
+    const { mirrors } = await kit.inspect();
+    expect(mirrors).toHaveLength(1);
+    const killed = `${kit.home}-killed`;
+    const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
+      if (!fs.existsSync(killed) && when(String(source))) {
+        fs.cpSync(kit.home, killed, {
+          recursive: true,
+          verbatimSymlinks: true,
+        });
+      }
+      realRename(source, target);
+    });
+    try {
+      applyTo(kit, mirrors, backup === undefined ? {} : { backup });
+    } finally {
+      spy.mockRestore();
+    }
+    fs.rmSync(kit.home, { recursive: true });
+    fs.renameSync(killed, kit.home);
+  }
+  const placing = (source: string) => path.basename(source) === "staged";
+
+  test.each([
+    ["a killed sync", false],
+    ["two killed syncs in a row", true],
+  ])(
+    "the next sync puts the copy in a home that %s left without any",
+    (_name, again) =>
+      withKit("off", async (kit) => {
+        const old = kit.install("1.0.0");
+        const before = image(old);
+        await killedBefore(kit, placing);
+        if (again) await killedBefore(kit, placing, "backup-between");
+        expect(
+          names(kit.cache).filter((name) => !name.startsWith(".")),
+        ).toEqual([]);
+
+        const { mirrors, differences } = await kit.inspect();
+        expect(differences.map(({ kind }) => kind)).toEqual(["tree"]);
+        applyTo(kit, mirrors, { backup: "second-backup" });
+        expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+        expect(names(kit.cache)).toEqual([VERSION]);
+        expect(image(path.join(kit.home, SAVED, "1.0.0"))).toEqual(before);
+        expect(await kit.inspect()).toEqual(NOTHING);
+
+        // Uninstalled after that, it stays so.
+        fs.rmSync(kit.target, { recursive: true });
+        expect(await kit.inspect()).toEqual(NOTHING);
+      }),
+  );
+
+  test("the next sync puts the copy in a home whose old one a killed sync had moved aside for a backup on another disk", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      await killedBefore(kit, (source) => source === old);
+      const aside = path.join(kit.cache, ".move-1.0.0-abcdefgh", "copy");
+      fs.mkdirSync(path.dirname(aside));
+      fs.renameSync(old, aside);
+      const before = image(aside);
+
+      const { mirrors } = await kit.inspect();
+      applyTo(kit, mirrors, { backup: "second-backup" });
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+      // It can be the only whole copy.
+      expect(image(aside)).toEqual(before);
+      expect(await kit.inspect()).toEqual(NOTHING);
+    }));
+
+  test("a home whose plugin the user uninstalled gets none, also after a sync that was killed before it took the copy", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      await killedBefore(kit, (source) => source === old);
+      expect(fs.existsSync(old)).toBe(true);
+      fs.rmSync(old, { recursive: true });
+      expect(await kit.inspect()).toEqual(NOTHING);
+    }));
+
+  test("a home whose plugin the user uninstalled gets none, also after a sync that failed and put the copy back", () =>
+    withKit("off", async (kit) => {
+      const old = kit.install("1.0.0");
+      const { mirrors } = await kit.inspect();
+      const { restore } = refusingRenames(placing);
+      try {
+        expect(() => applyTo(kit, mirrors)).toThrow();
+      } finally {
+        restore();
+      }
+      expect(fs.existsSync(old)).toBe(true);
+      fs.rmSync(old, { recursive: true });
+      expect(await kit.inspect()).toEqual(NOTHING);
+    }));
+
+  test("a home that never had the plugin gets none", () =>
+    withKit("off", async (kit) => {
+      fs.mkdirSync(kit.cache, { recursive: true });
       expect(await kit.inspect()).toEqual(NOTHING);
     }));
 
