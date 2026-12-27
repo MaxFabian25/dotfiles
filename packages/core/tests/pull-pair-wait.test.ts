@@ -110,6 +110,25 @@ describe("a paired change of which only the public half is tested", () => {
     expect(after.out).not.toContain("waits for its private half");
   });
 
+  test("lets go of a private release that was taken back, and keeps the public one", async () => {
+    const { p, installed, publicHalf } = await halfway();
+    p.setTested(p.privateOrigin, installed.private);
+    const early = commit(p.privateOrigin, "note", "breaks something");
+    p.setLive(early);
+    gitIn(p.publicOrigin, "reset", "-q", "--hard", installed.public);
+    expect((await pullAgain(p)).heads.private).toBe(early);
+
+    gitIn(p.publicOrigin, "reset", "-q", "--hard", publicHalf);
+    p.setLive(installed.private);
+    const back = await pullAgain(p);
+    expect(back.ending).toMatchObject({ exitCode: 0, stop: null });
+    expect(back.heads).toEqual(installed);
+    expect(receiptOf(p)).toMatchObject(installed);
+    expect(back.out).toContain(
+      `waits for its private half, whose locks do not match yet: interfaces; this pull installs public ${installed.public.slice(0, 7)} and private ${installed.private.slice(0, 7)}`,
+    );
+  });
+
   test("installs a public release that needs no private change at once", async () => {
     const { p, installed } = await halfway();
     commit(p.publicOrigin, "setup/pin", "1");

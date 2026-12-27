@@ -329,7 +329,7 @@ export const pull = (options: PullOptions) =>
               }
             }
             // Before the tools, so that a failed install holds back no home file.
-            const home = yield* deliverHome(sources, state);
+            const home = yield* deliverHome(sources, state, release);
             if (home !== null) {
               record("home-files", home.outcome, home.detail);
               for (const detail of home.attention) {

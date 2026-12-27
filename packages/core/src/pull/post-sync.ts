@@ -5,8 +5,14 @@ import { DateTime, Effect, Option, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { syncAgentBun } from "../agent-bun.ts";
 import { mcpLines, reconcileMcpServers } from "../cua-mcp.ts";
-import { deliverHomeFiles, deliveryLines } from "../home-files.ts";
-import type { Delivery } from "../home-files.ts";
+import {
+  HOME_SOURCE,
+  HomeFilesError,
+  deliverHomeFiles,
+  deliveryLines,
+  digestBytes,
+} from "../home-files.ts";
+import type { Delivery, TakenBackFile } from "../home-files.ts";
 import { POLICY_NOT_LOADED } from "../hook-reconciler.ts";
 import { profileHasCapability } from "../host-profile.ts";
 import type { HostProfile } from "../host-profile.ts";
@@ -23,6 +29,8 @@ import { Files, contents, isFile } from "../sync-files.ts";
 import { deliverWindowsHooks } from "../windows-hooks.ts";
 import { PullError, decodeTrimmedText, isoUtcMicros } from "./ending.ts";
 import type { PullOptions, ReleaseCommits } from "./ending.ts";
+import { git, gitBytes, isAncestor } from "./git-adapter.ts";
+import type { GitOptions } from "./git-adapter.ts";
 import { LOCK_WAIT_SECONDS } from "./lock-signals.ts";
 
 const AGENT_DELIVERY_SCRIPT = path.join("scripts", "deliver-agent.ts");
@@ -144,9 +152,216 @@ export const deliverAgent = Effect.fn("deliverAgent")(function* (
   } as const;
 });
 
+const MAX_SYMLINK_DEPTH = 40;
+
+/** Resolve a relative symlink target from `fromPath` inside the repository tree, or null if it escapes or names a directory. */
+function resolveRepoLink(fromPath: string, target: string): string | null {
+  if (
+    target === "" ||
+    target.startsWith("/") ||
+    target.endsWith("/") ||
+    target.includes("\0")
+  ) {
+    return null;
+  }
+  const dir = path.posix.dirname(fromPath);
+  const joined = dir === "." ? target : `${dir}/${target}`;
+  const normalized = path.posix.normalize(joined);
+  if (
+    normalized === "" ||
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.startsWith("../")
+  ) {
+    return null;
+  }
+  return normalized;
+}
+
+function parseTreeEntries(raw: string) {
+  const found = new Map<
+    string,
+    { readonly mode: string; readonly type: string; readonly oid: string }
+  >();
+  for (const record of raw.split("\0")) {
+    if (record === "") continue;
+    const tab = record.indexOf("\t");
+    if (tab === -1) continue;
+    const match = /^(\d{6}) (\w+) ([0-9a-f]{40,})$/u.exec(record.slice(0, tab));
+    if (
+      match?.[1] === undefined ||
+      match[2] === undefined ||
+      match[3] === undefined
+    ) {
+      continue;
+    }
+    found.set(record.slice(tab + 1), {
+      mode: match[1],
+      type: match[2],
+      oid: match[3],
+    });
+  }
+  return found;
+}
+
+function decodeLinkTarget(bytes: Uint8Array): string | null {
+  try {
+    return utf8(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** SHA-256 hex digest of the file delivered for `initialPath` at `commit` (following in-repo symlinks), or null. */
+const takenBackBlobDigest = Effect.fnUntraced(function* (
+  tree: string,
+  commit: string,
+  initialPath: string,
+  initialMode: string,
+  initialOid: string,
+  gitOptions: GitOptions,
+) {
+  let filePath = initialPath;
+  let mode = initialMode;
+  let oid = initialOid;
+  let hops = 0;
+  const readLinkTarget = Effect.fnUntraced(function* (linkOid: string) {
+    const bytes = yield* gitBytes(
+      tree,
+      ["cat-file", "blob", linkOid],
+      gitOptions,
+    );
+    return decodeLinkTarget(bytes);
+  });
+  while (hops <= MAX_SYMLINK_DEPTH) {
+    if (mode === "100644" || mode === "100755") {
+      return digestBytes(
+        yield* gitBytes(tree, ["cat-file", "blob", oid], gitOptions),
+      );
+    }
+    if (mode !== "120000" || hops >= MAX_SYMLINK_DEPTH) return null;
+    hops += 1;
+    const target = yield* readLinkTarget(oid);
+    if (target === null) return null;
+    let candidate = resolveRepoLink(filePath, target);
+    if (candidate === null) return null;
+    let resolved = false;
+    while (!resolved) {
+      const entries = parseTreeEntries(
+        yield* git(
+          tree,
+          [
+            "ls-tree",
+            "--full-tree",
+            "-z",
+            commit,
+            "--",
+            `:(literal)${candidate}`,
+          ],
+          gitOptions,
+        ),
+      );
+      const exact = entries.get(candidate);
+      if (exact !== undefined) {
+        if (exact.type !== "blob") return null;
+        filePath = candidate;
+        mode = exact.mode;
+        oid = exact.oid;
+        resolved = true;
+        break;
+      }
+      const segments = candidate.split("/");
+      if (segments.length <= 1 || hops >= MAX_SYMLINK_DEPTH) return null;
+      const prefixes = segments
+        .slice(0, -1)
+        .map((_, idx) => segments.slice(0, idx + 1).join("/"));
+      const parentEntries = parseTreeEntries(
+        yield* git(
+          tree,
+          [
+            "ls-tree",
+            "--full-tree",
+            "-z",
+            commit,
+            "--",
+            ...prefixes.map((prefix) => `:(literal)${prefix}`),
+          ],
+          gitOptions,
+        ),
+      );
+      const linkPrefix = prefixes.find((prefix) => {
+        const entry = parentEntries.get(prefix);
+        return entry?.type === "blob" && entry.mode === "120000";
+      });
+      if (linkPrefix === undefined) return null;
+      const linkEntry = parentEntries.get(linkPrefix);
+      if (linkEntry === undefined) return null;
+      hops += 1;
+      const dirTarget = yield* readLinkTarget(linkEntry.oid);
+      if (dirTarget === null || dirTarget === "" || dirTarget.startsWith("/")) {
+        return null;
+      }
+      const suffix = candidate.slice(linkPrefix.length + 1);
+      candidate = resolveRepoLink(linkPrefix, `${dirTarget}/${suffix}`);
+      if (candidate === null) return null;
+    }
+  }
+  return null;
+});
+
+/** The home files that the release `from` has and the older release `to` lacks, with each delivered file's SHA-256
+ * digest (following in-repo symlinks), or null when `from` wasn't taken back. */
+const takenBackFiles = Effect.fnUntraced(
+  function* (tree: string, from: string, to: string, options: PullOptions) {
+    const gitOptions = { env: options.env, git: options.git };
+    if (!(yield* isAncestor(tree, to, from, gitOptions))) return null;
+    const raw = yield* git(
+      tree,
+      [
+        "diff",
+        "--raw",
+        "--no-renames",
+        "--diff-filter=D",
+        "--no-abbrev",
+        "-z",
+        from,
+        to,
+        "--",
+        HOME_SOURCE,
+      ],
+      gitOptions,
+    );
+    const parts = raw.split("\0");
+    const files: Array<TakenBackFile> = [];
+    for (let index = 0; index + 1 < parts.length; index += 2) {
+      const meta = parts[index] ?? "";
+      const name = parts[index + 1] ?? "";
+      if (!name.startsWith(`${HOME_SOURCE}/`)) continue;
+      const match = /^:(\d{6}) \d{6} ([0-9a-f]{40,}) /u.exec(meta);
+      const oldMode = match?.[1];
+      const oldOid = match?.[2];
+      const digest =
+        oldOid !== undefined && oldMode !== undefined
+          ? yield* takenBackBlobDigest(
+              tree,
+              from,
+              name,
+              oldMode,
+              oldOid,
+              gitOptions,
+            )
+          : null;
+      files.push({ path: name.slice(HOME_SOURCE.length + 1), digest });
+    }
+    return files;
+  },
+  Effect.mapError(({ message }) => new HomeFilesError({ message })),
+);
+
 export const deliverHome = Effect.fn("deliverHome")(function* (
   options: PullOptions,
   state: string,
+  release: ReleaseCommits | null,
 ) {
   const privateRoot = options.privateRoot;
   if (
@@ -157,6 +372,7 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
   ) {
     return null;
   }
+  const commit = release?.private ?? null;
   const delivery: Delivery | string = yield* (
     options.platform === "win32"
       ? deliverWindowsHooks(privateRoot, options.home, state, {
@@ -164,6 +380,14 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
         })
       : deliverHomeFiles(privateRoot, options.home, state, {
           apply: options.apply,
+          release:
+            commit === null
+              ? undefined
+              : {
+                  commit,
+                  takenBack: (from) =>
+                    takenBackFiles(privateRoot, from, commit, options),
+                },
         })
   ).pipe(Effect.catch((error) => Effect.succeed(error.message)));
   if (typeof delivery === "string") {
@@ -181,19 +405,16 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
       line.startsWith("Home file left") ? options.say.err : options.say.out
     )(line);
   }
-  const left =
-    delivery.left.length > 0 || (!options.apply && delivery.written.length > 0);
+  const removed = delivery.removed?.length ?? 0;
+  const changes = delivery.written.length + removed;
+  const left = delivery.left.length > 0 || (!options.apply && changes > 0);
   return {
     outcome:
-      delivery.left.length > 0
-        ? "left"
-        : delivery.written.length > 0
-          ? "changes"
-          : "done",
-    detail: `${String(delivery.written.length)} written, ${String(delivery.left.length)} left`,
+      delivery.left.length > 0 ? "left" : changes > 0 ? "changes" : "done",
+    detail: `${String(delivery.written.length)} written, ${removed === 0 ? "" : `${String(removed)} removed, `}${String(delivery.left.length)} left`,
     left,
     attention: options.apply
-      ? deliveryLines({ ...delivery, written: [] }, true)
+      ? deliveryLines({ ...delivery, written: [], removed: [] }, true)
       : lines,
   } as const;
 });

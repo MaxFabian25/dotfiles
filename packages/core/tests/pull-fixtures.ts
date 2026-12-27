@@ -252,13 +252,21 @@ export class Pair {
 
   /** Point an origin's tested branch at one commit, or remove it. */
   setTested(origin: string, at: string | null): void {
+    this.setBranch(origin, "tested", at);
+  }
+
+  /** Point the private origin's live branch at one commit, or remove it. */
+  setLive(at: string | null): void {
+    this.setBranch(this.privateOrigin, "live", at);
+  }
+
+  setBranch(origin: string, branch: string, at: string | null): void {
+    const ref = `refs/heads/${branch}`;
     gitIn(
       origin,
       "update-ref",
       "--no-deref",
-      ...(at === null
-        ? ["-d", "refs/heads/tested"]
-        : ["refs/heads/tested", at]),
+      ...(at === null ? ["-d", ref] : [ref, at]),
     );
   }
 
