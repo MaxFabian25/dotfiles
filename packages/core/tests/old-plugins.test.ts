@@ -6,6 +6,7 @@ import { ProcessLock } from "@dotfiles/platform";
 import { Effect } from "effect";
 import {
   OldPlugins,
+  codexOutranks,
   linuxCodexProcesses,
   macCodexProcesses,
 } from "../src/codex-host/old-plugins.ts";
@@ -1340,3 +1341,308 @@ ${String(process.pid)} Tue Dec 22 20:38:40 2026     /opt/bun
     ).toThrow("ps left out the process that asked");
   });
 });
+
+describe("codexOutranks", () => {
+  test("accepts semver and build-metadata upgrades, rejects downgrades and non-semver", () => {
+    expect(
+      codexOutranks(
+        "4.13.21+notes.20261226T132549Z.bbb",
+        "4.13.20+notes.20261226T120647Z.aaa",
+      ),
+    ).toBe(true);
+    expect(codexOutranks("4.10.0+notes.2", "4.9.0+notes.1")).toBe(true);
+    expect(
+      codexOutranks(
+        "4.13.21+notes.20261226T130000Z.bbb",
+        "4.13.21+notes.20261226T120000Z.aaa",
+      ),
+    ).toBe(true);
+    expect(codexOutranks("4.13.21+notes.20261226T130000Z.bbb", "4.13.21")).toBe(
+      true,
+    );
+    expect(codexOutranks("2.0.0", "1.0.0")).toBe(true);
+
+    expect(
+      codexOutranks(
+        "4.13.20+notes.20261226T120647Z.aaa",
+        "4.13.21+notes.20261226T132549Z.bbb",
+      ),
+    ).toBe(false);
+    expect(codexOutranks("4.13.21", "4.13.21+notes.20261226T130000Z.bbb")).toBe(
+      false,
+    );
+    expect(codexOutranks("2.0.0", "2.0.0")).toBe(false);
+    expect(codexOutranks("1.0.0", "local")).toBe(false);
+    expect(codexOutranks("1.0.0", "1.0.0-alpha.1")).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform === "win32")(
+  "a hook-bearing plugin folder that an update replaces",
+  () => {
+    const hookFile = JSON.stringify({
+      hooks: {
+        SessionStart: [
+          { hooks: [{ type: "command", command: "true", timeout: 5 }] },
+        ],
+      },
+    });
+
+    function releaseHooked(f: Fixture, version: string, tag = version): void {
+      reviseKit(
+        f,
+        {
+          "ordinary.txt": `release ${tag}\n`,
+          "hooks/hooks.json": hookFile,
+        },
+        version,
+      );
+    }
+
+    function expectRealDir(where: string): void {
+      const stat = fs.lstatSync(where, { throwIfNoEntry: false });
+      expect(stat?.isDirectory()).toBe(true);
+      expect(stat?.isSymbolicLink()).toBe(false);
+    }
+
+    function expectSymlink(where: string): void {
+      const stat = fs.lstatSync(where, { throwIfNoEntry: false });
+      expect(stat?.isSymbolicLink()).toBe(true);
+    }
+
+    test("stays a real directory across upgrades in ~/.codex and retires per session", async () => {
+      setSystemTime(new Date("2026-12-26T12:00:00Z"));
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const firstPath = installed(f) ?? "";
+      const first = listing(firstPath);
+      f.codexProcesses = ["10:1"];
+
+      setSystemTime(new Date("2026-12-26T12:05:00Z"));
+      releaseHooked(f, "2.0.0");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstPath);
+      expect(lost(first)).toEqual([]);
+      expect(path.basename(installed(f) ?? "")).toStartWith("2.0.0");
+
+      const fourDaysAgo = new Date("2026-12-22T12:00:00Z");
+      const now = new Date("2026-12-26T12:05:00Z");
+      for (const name of store(f)) {
+        fs.utimesSync(
+          path.join(
+            f.roots.codexHome,
+            "dotfiles",
+            "old-plugins",
+            name,
+            "kept.json",
+          ),
+          fourDaysAgo,
+          fourDaysAgo,
+        );
+      }
+      expect(await update(f)).toBe(0);
+      expect(f.warnings).toHaveLength(1);
+      expect(f.warnings[0]).toMatch(
+        /^Old Codex plugin folders take .* MB and are up to 4 days old\. They go once these Codex processes have ended: PID 10 \(codex\)$/,
+      );
+      f.warnings.length = 0;
+      for (const name of store(f)) {
+        fs.utimesSync(
+          path.join(
+            f.roots.codexHome,
+            "dotfiles",
+            "old-plugins",
+            name,
+            "kept.json",
+          ),
+          now,
+          now,
+        );
+      }
+
+      const secondPath = installed(f) ?? "";
+      const second = listing(secondPath);
+      f.codexProcesses = ["10:1", "20:2"];
+      setSystemTime(new Date("2026-12-26T12:10:00Z"));
+      releaseHooked(f, "3.0.0");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstPath);
+      expectRealDir(secondPath);
+      expect([...lost(first), ...lost(second)]).toEqual([]);
+
+      f.codexProcesses = ["20:2"];
+      expect(await update(f)).toBe(0);
+      expect(lost(first)).toEqual([...first.keys()]);
+      expect(fs.existsSync(firstPath)).toBe(false);
+      expectRealDir(secondPath);
+
+      f.codexProcesses = [];
+      oldPlugins(f).sweep([
+        {
+          loaded: installed(f) ?? "",
+          complete: () => false,
+          known: () => true,
+        },
+      ]);
+      expectRealDir(secondPath);
+
+      expect(await update(f)).toBe(0);
+      expect(lost(second)).toEqual([...second.keys()]);
+      expect(store(f)).toEqual([]);
+      expect(folders(f)).toEqual([installed(f) ?? ""]);
+      expect(f.warnings).toEqual([]);
+    });
+
+    test("comes back as a real directory after an update was killed once Codex deleted it", async () => {
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const firstPath = installed(f) ?? "";
+      const session = listing(firstPath);
+      f.codexProcesses = ["10:1"];
+      releaseHooked(f, "2.0.0");
+      const script = write(
+        path.join(f.bin, "killed-hooked.ts"),
+        `import * as fs from "node:fs";
+import * as path from "node:path";
+import { DeviceRoots } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/index.ts"))};
+import { OldPlugins } from ${JSON.stringify(path.resolve(import.meta.dir, "../src/codex-host/old-plugins.ts"))};
+const [home, engine, plugin, source] = process.argv.slice(2);
+new OldPlugins(DeviceRoots.current({ home, engine, env: {} }), { warn: console.error, processes: () => new Map([["10:1", { program: "codex", started: null }]]) }).replacing([plugin], () => {
+  for (const name of fs.readdirSync(plugin)) fs.rmSync(path.join(plugin, name), { recursive: true });
+  fs.cpSync(source, path.join(plugin, "2.0.0"), { recursive: true });
+  process.kill(process.pid, "SIGKILL");
+});
+`,
+      );
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          script,
+          f.roots.home,
+          f.roots.engine,
+          kitFolder(f),
+          f.kitSource,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect([child.signalCode, child.stderr.toString()]).toEqual([
+        "SIGKILL",
+        "",
+      ]);
+      expect(lost(session)).toEqual([...session.keys()]);
+
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstPath);
+      expect(lost(session)).toEqual([]);
+      expect(path.basename(installed(f) ?? "")).toStartWith("2.0.0");
+    });
+
+    test("falls back to a symlink on downgrade so Codex still loads the lower version", async () => {
+      const f = fixture();
+      releaseHooked(f, "2.0.0");
+      await sync(f);
+      const beforePath = installed(f) ?? "";
+      const session = listing(beforePath);
+      f.codexProcesses = ["10:1"];
+
+      releaseHooked(f, "1.0.0");
+      expect(await update(f)).toBe(0);
+      expectSymlink(beforePath);
+      expect(lost(session)).toEqual([]);
+      expect(path.basename(installed(f) ?? "")).toStartWith("1.0.0");
+
+      f.codexProcesses = [];
+      expect(await update(f)).toBe(0);
+      expect(lost(session)).toEqual([...session.keys()]);
+      expect(store(f)).toEqual([]);
+    });
+
+    test("stays a real directory in an account home on version and content upgrades, retires cleanly, and preserves edits", async () => {
+      const f = fixture();
+      releaseHooked(f, "4.13.20");
+      await sync(f);
+      const profile = path.join(f.roots.home, "accounts", "pool", "home");
+      const cache = path.join(profile, "plugins", "cache", "personal", "kit");
+      write(
+        path.join(profile, "config.toml"),
+        '[plugins."kit@personal"]\nenabled = true\n',
+      );
+      const accepted = installed(f) ?? "";
+      const firstMirror = path.join(cache, path.basename(accepted));
+      fs.cpSync(accepted, firstMirror, { recursive: true });
+      f.setup = {
+        ...f.setup,
+        accountHomes: { linux: ["accounts/*/home"] },
+      };
+
+      const firstSession = listing(firstMirror);
+      f.codexProcesses = ["10:1"];
+
+      releaseHooked(f, "4.13.21");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstMirror);
+      expect(lost(firstSession)).toEqual([]);
+
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstMirror);
+
+      const secondMirror = path.join(cache, path.basename(installed(f) ?? ""));
+      const secondSession = listing(secondMirror);
+      f.codexProcesses = ["10:1", "20:2"];
+      releaseHooked(f, "4.13.21", "4.13.21-b");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstMirror);
+      expectRealDir(secondMirror);
+      expect([...lost(firstSession), ...lost(secondSession)]).toEqual([]);
+
+      f.codexProcesses = ["20:2"];
+      expect(await update(f)).toBe(0);
+      expect(fs.existsSync(firstMirror)).toBe(false);
+      expectRealDir(secondMirror);
+
+      write(path.join(secondMirror, "ordinary.txt"), "local edit\n");
+      f.codexProcesses = [];
+      expect(await update(f)).toBe(0);
+      expectRealDir(secondMirror);
+      expect(read(path.join(secondMirror, "ordinary.txt"))).toBe(
+        "local edit\n",
+      );
+      expect(f.warnings).toContain(
+        `Old plugin folder left in place, because it doesn't hold what a sync put there: ${secondMirror}`,
+      );
+    });
+
+    test("keeps the sole remaining restored directory in an account home if the newer version disappears", async () => {
+      const f = fixture();
+      releaseHooked(f, "1.0.0");
+      await sync(f);
+      const profile = path.join(f.roots.home, "accounts", "pool", "home");
+      const cache = path.join(profile, "plugins", "cache", "personal", "kit");
+      write(
+        path.join(profile, "config.toml"),
+        '[plugins."kit@personal"]\nenabled = true\n',
+      );
+      const accepted = installed(f) ?? "";
+      const firstMirror = path.join(cache, path.basename(accepted));
+      fs.cpSync(accepted, firstMirror, { recursive: true });
+      f.setup = {
+        ...f.setup,
+        accountHomes: { linux: ["accounts/*/home"] },
+      };
+
+      f.codexProcesses = ["10:1"];
+      releaseHooked(f, "2.0.0");
+      expect(await update(f)).toBe(0);
+      expectRealDir(firstMirror);
+
+      const secondMirror = path.join(cache, path.basename(installed(f) ?? ""));
+      fs.rmSync(secondMirror, { recursive: true });
+      f.codexProcesses = [];
+      oldPlugins(f).sweep([]);
+      expectRealDir(firstMirror);
+    });
+  },
+);
