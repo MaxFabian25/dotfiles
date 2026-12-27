@@ -16,7 +16,7 @@ import {
 } from "../src/codex-client.ts";
 import type { CodexSessionOptions } from "../src/codex-client.ts";
 import { decodeJson } from "../src/index.ts";
-import { withTempDirEffect } from "../testing/fixtures.ts";
+import { isolatedGitEnv, withTempDirEffect } from "../testing/fixtures.ts";
 
 const spawner = BunChildProcessSpawner.layer.pipe(
   Layer.provide(Layer.merge(BunFileSystem.layer, BunPath.layer)),
@@ -414,5 +414,85 @@ describe("codexSession", () => {
         const pid = Number(yield* fileText(path.join(dir, "pid")));
         expect(alive(pid)).toBe(false);
       }),
+    ));
+
+  test("blocks Git transports in the child environment, even when the caller allows them", () =>
+    run(
+      `  const ls = Bun.spawnSync(["git", "ls-remote", msg.params.bare, "HEAD"], { stdout: "pipe", stderr: "pipe" });
+  const rev = Bun.spawnSync(["git", "-C", msg.params.work, "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" });
+  const keys = Object.keys(process.env).filter((key) => key.toUpperCase() === "GIT_ALLOW_PROTOCOL");
+  say({
+    id: msg.id,
+    result: {
+      lsCode: ls.exitCode,
+      lsErr: ls.stderr.toString(),
+      revCode: rev.exitCode,
+      keys,
+      allowProtocol: process.env["GIT_ALLOW_PROTOCOL"] ?? "",
+      callerEnv: process.env["CALLER_ENV"] ?? "",
+    },
+  });`,
+      (options, dir) =>
+        Effect.gen(function* () {
+          const work = path.join(dir, "work");
+          const bare = path.join(dir, "bare.git");
+          fs.mkdirSync(work, { recursive: true });
+          fs.writeFileSync(path.join(work, "a.txt"), "hello\n");
+          const gitEnv = isolatedGitEnv({
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          });
+          for (const args of [
+            ["init", "-b", "main"],
+            ["add", "."],
+            ["commit", "-m", "init"],
+          ]) {
+            const res = Bun.spawnSync(["git", ...args], {
+              cwd: work,
+              env: gitEnv,
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            expect(res.exitCode).toBe(0);
+          }
+          expect(
+            Bun.spawnSync(["git", "clone", "--bare", work, bare], {
+              cwd: dir,
+              env: gitEnv,
+              stdout: "pipe",
+              stderr: "pipe",
+            }).exitCode,
+          ).toBe(0);
+
+          const codex = yield* codexSession({
+            ...options,
+            env: {
+              ...options.env,
+              CALLER_ENV: "kept",
+              GIT_ALLOW_PROTOCOL: "file:http:https:ssh",
+              git_allow_protocol: "file:http:https:ssh",
+            },
+          });
+          const result = yield* codex.ask({
+            method: "check-git",
+            params: { bare, work },
+            answer: Schema.Struct({
+              lsCode: Schema.Finite,
+              lsErr: Schema.String,
+              revCode: Schema.Finite,
+              keys: Schema.Array(Schema.String),
+              allowProtocol: Schema.String,
+              callerEnv: Schema.String,
+            }),
+          });
+          expect(result.lsCode).not.toBe(0);
+          expect(result.lsErr).toContain("not allowed");
+          expect(result.revCode).toBe(0);
+          expect(result.keys).toEqual(["GIT_ALLOW_PROTOCOL"]);
+          expect(result.allowProtocol).not.toBe("");
+          expect(result.callerEnv).toBe("kept");
+        }).pipe(Effect.scoped),
     ));
 });

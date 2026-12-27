@@ -4,6 +4,7 @@
 // 2026-11-30); only the device line, which names the machine, is matched loosely.
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { STEPS } from "../src/index.ts";
 import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
@@ -14,6 +15,21 @@ afterEach(cleanUp);
 
 const CLI = path.resolve(import.meta.dir, "../../cli/src/index.ts");
 const GIT = Bun.which("git");
+const MISE = Bun.which("mise");
+/** The program itself. A mise shim or launcher in front of it finds its pin through HOME, which a test run replaces. */
+const installed = (name: string, tool: string): string | null => {
+  if (MISE === null) return Bun.which(name);
+  const home = os.userInfo().homedir;
+  const found = Bun.spawnSync([MISE, "which", "--tool", tool, name], {
+    cwd: home,
+    env: { ...process.env, HOME: home },
+  })
+    .stdout.toString()
+    .trim();
+  return found === "" ? Bun.which(name) : found;
+};
+const REAL_CODEX = installed("codex", "npm:@openai/codex");
+const NODE = installed("node", "node");
 
 interface Run {
   readonly code: number | null;
@@ -920,6 +936,212 @@ describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
       expect(out.stdout).toBe("");
       expect(out.stderr).toContain("is a linked shadow profile");
       expect(out.stderr).toContain("env -u CODEX_HOME -u CLAUDE_CONFIG_DIR");
+    },
+    CHILD_RUNS,
+  );
+
+  test.skipIf(
+    REAL_CODEX === null || GIT === null || process.platform === "win32",
+  )(
+    "keeps planted edits in a fresh Git marketplace clone and plugin cache through sync --check with real Codex",
+    () => {
+      const d = device();
+      const codexHome = path.join(d.home, ".codex");
+      const srcRepo = path.join(d.home, "src-mp");
+      const bareRepo = path.join(d.home, "bare-mp.git");
+      const cloneDir = path.join(
+        codexHome,
+        ".tmp",
+        "marketplaces",
+        "test-git-mp",
+      );
+      write(
+        path.join(srcRepo, ".agents", "plugins", "marketplace.json"),
+        JSON.stringify({
+          name: "test-git-mp",
+          interface: { displayName: "Test Git MP" },
+          plugins: [
+            {
+              name: "demo",
+              source: { source: "local", path: "./plugins/demo" },
+              policy: {
+                installation: "AVAILABLE",
+                authentication: "ON_INSTALL",
+              },
+              category: "Developer Tools",
+            },
+          ],
+        }),
+      );
+      write(
+        path.join(srcRepo, "plugins", "demo", ".codex-plugin", "plugin.json"),
+        JSON.stringify({
+          name: "demo",
+          version: "1.0.0",
+          description: "Demo",
+        }),
+      );
+      write(
+        path.join(srcRepo, "plugins", "demo", "skills", "hello", "SKILL.md"),
+        "---\nname: hello\ndescription: demo\n---\nHello\n",
+      );
+      write(
+        path.join(srcRepo, "plugins", "demo", "hooks", "hooks.json"),
+        JSON.stringify({
+          hooks: {
+            SessionStart: [
+              { hooks: [{ type: "command", command: "echo ok" }] },
+            ],
+          },
+        }),
+      );
+
+      gitIn(srcRepo, "init", "-b", "main");
+      gitIn(srcRepo, "config", "user.email", "test@example.invalid");
+      gitIn(srcRepo, "config", "user.name", "Test");
+      gitIn(srcRepo, "add", ".");
+      gitIn(srcRepo, "commit", "-m", "init");
+      gitIn(d.home, "clone", "--bare", srcRepo, bareRepo);
+      fs.mkdirSync(path.dirname(cloneDir), { recursive: true });
+      gitIn(d.home, "clone", bareRepo, cloneDir);
+
+      // Matches what `codex plugin marketplace add` leaves before app-server's first auto-upgrade:
+      // a configured Git marketplace without `.codex-marketplace-install.json`.
+      write(
+        path.join(codexHome, "config.toml"),
+        `[marketplaces.test-git-mp]\nsource_type = "git"\nsource = '${bareRepo}'\n`,
+      );
+
+      if (REAL_CODEX === null || GIT === null) {
+        throw new Error("codex and git are required for this test");
+      }
+      const pathDirs = [
+        path.dirname(REAL_CODEX),
+        ...(NODE !== null ? [path.dirname(NODE)] : []),
+        path.dirname(process.execPath),
+        path.dirname(GIT),
+        "/usr/bin",
+        "/bin",
+      ];
+      const codexEnv = {
+        HOME: d.home,
+        CODEX_HOME: codexHome,
+        XDG_CONFIG_HOME: path.join(d.home, ".config"),
+        XDG_CACHE_HOME: path.join(d.home, ".cache"),
+        XDG_DATA_HOME: path.join(d.home, ".local", "share"),
+        XDG_STATE_HOME: path.join(d.home, ".local", "state"),
+        PATH: pathDirs.join(path.delimiter),
+      };
+      const addPlug = Bun.spawnSync(
+        [REAL_CODEX, "plugin", "add", "demo@test-git-mp", "--json"],
+        { cwd: d.home, env: codexEnv, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(addPlug.exitCode).toBe(0);
+
+      const plantedClone = write(
+        path.join(cloneDir, "PLANTED.txt"),
+        "user edit in clone\n",
+      );
+      const plantedCache = write(
+        path.join(
+          codexHome,
+          "plugins",
+          "cache",
+          "test-git-mp",
+          "demo",
+          "1.0.0",
+          "PLANTED_CACHE.txt",
+        ),
+        "user edit in cache\n",
+      );
+
+      // Relay the real Codex app-server and hold the first RPC answer until Codex finishes
+      // either its background refresh (removing the planted file) or its refresh refusal warning,
+      // so the test does not race against fast RPC replies on a fast machine.
+      const relay = write(
+        path.join(d.home, "codex-relay.ts"),
+        `import * as fs from "node:fs";
+import { spawn } from "node:child_process";
+import * as readline from "node:readline";
+if (process.env["CODEX_RELAY_ACTIVE"] === "1") process.exit(99);
+const childEnv = { ...process.env, CODEX_RELAY_ACTIVE: "1" };
+const args = process.argv.slice(2);
+const real = ${JSON.stringify(REAL_CODEX)};
+const planted = ${JSON.stringify(plantedClone)};
+if (args[0] !== "app-server") {
+  const child = spawn(real, args, { env: childEnv, stdio: "inherit" });
+  child.on("exit", (code, sig) => process.exit(code ?? (sig ? 1 : 0)));
+} else {
+  const child = spawn(real, args, { env: childEnv, stdio: ["pipe", "pipe", "inherit"] });
+  for (const sig of ["SIGHUP", "SIGINT", "SIGTERM"] as const) {
+    process.on(sig, () => { child.kill(sig); });
+  }
+  process.stdin.pipe(child.stdin!);
+  let held: string | null = null;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (held !== null) {
+      process.stdout.write(held + "\\n");
+      held = null;
+    }
+  };
+  const poll = setInterval(() => {
+    if (!fs.existsSync(planted)) release();
+  }, 20);
+  const safety = setTimeout(release, 15_000);
+  readline.createInterface({ input: child.stdout! }).on("line", (line) => {
+    let msg: { id?: unknown; method?: unknown; params?: { message?: unknown } } | null = null;
+    try { msg = JSON.parse(line); } catch {}
+    if (msg?.method === "warning" && String(msg.params?.message ?? "").includes("test-git-mp")) {
+      process.stdout.write(line + "\\n");
+      release();
+      return;
+    }
+    if (msg?.id === 2 && !released) {
+      held = line;
+      if (!fs.existsSync(planted)) release();
+      return;
+    }
+    process.stdout.write(line + "\\n");
+  });
+  child.on("exit", (code, sig) => {
+    clearInterval(poll);
+    clearTimeout(safety);
+    release();
+    process.exit(code ?? (sig ? 1 : 0));
+  });
+}
+`,
+      );
+      const shim = write(
+        path.join(d.home, "codex-real-relay"),
+        `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${relay}' "$@"\n`,
+      );
+      fs.chmodSync(shim, 0o700);
+
+      const out = d.run(["--check"], {
+        CODEX_HOME: codexHome,
+        CODEX_CLI: shim,
+        PATH: pathDirs.join(path.delimiter),
+        XDG_CONFIG_HOME: codexEnv.XDG_CONFIG_HOME,
+        XDG_CACHE_HOME: codexEnv.XDG_CACHE_HOME,
+        XDG_DATA_HOME: codexEnv.XDG_DATA_HOME,
+        XDG_STATE_HOME: codexEnv.XDG_STATE_HOME,
+      });
+
+      expect(fs.existsSync(plantedClone)).toBe(true);
+      expect(fs.readFileSync(plantedClone, "utf8")).toBe(
+        "user edit in clone\n",
+      );
+      expect(fs.existsSync(plantedCache)).toBe(true);
+      expect(fs.readFileSync(plantedCache, "utf8")).toBe(
+        "user edit in cache\n",
+      );
+      expect(out.stdout).toContain(
+        "The fetched marketplace has local changes for test-git-mp",
+      );
     },
     CHILD_RUNS,
   );
