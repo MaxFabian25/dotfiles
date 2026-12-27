@@ -2355,6 +2355,11 @@ describe("sign-in pages", () => {
       "https://drive.google.com/",
       "https://accounts.google.com/ServiceLogin?continue=https://drive.google.com/",
     ],
+    // An address bar can leave out the scheme, while the query still holds one.
+    [
+      "drive.google.com",
+      "accounts.google.com/ServiceLogin?continue=https://drive.google.com/",
+    ],
   ])("%s sent to %s", (wanted, shown) => {
     expect(isSignInFor(wanted, shown)).toBe(true);
   });

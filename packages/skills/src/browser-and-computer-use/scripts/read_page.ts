@@ -1249,7 +1249,7 @@ const SIGN_IN =
 // return there, such as Google's `continue=`. That also tells it apart from a sign-in page in a window of the user's.
 export const isSignInFor = (wanted: string, shown: string) => {
   const page = (url: string) =>
-    URL.parse(url.includes("://") ? url : `https://${url}`);
+    URL.parse(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
   const signIn = (url: URL | null) =>
     url !== null && SIGN_IN.test(`${url.hostname}${url.pathname}`);
   const found = page(shown);
