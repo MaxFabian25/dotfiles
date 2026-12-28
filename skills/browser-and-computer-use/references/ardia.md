@@ -20,7 +20,7 @@ An account moves when the user signs in to it in Ardia. Look there first. When t
 
 ## Use it
 
-1. Load the `ardia` skill once per session. From another machine, `ardia skills get` prints it, with `--full` for the reference.
+1. Read the `ardia` skill once per session. `ardia skills get` prints it, also over SSH, with `--full` for the reference.
 2. Name one session per task, with a random suffix, and pass it every time: `ardia browse --session NAME open URL`. Without a name, each new shell and each `ssh` call starts a helper of its own.
 3. Work in tabs that your session opened. The user's own tabs stay as they are.
 4. End with `ardia browse --session NAME close`, also when the task fails. Done when `ardia browse session list` no longer shows NAME.
