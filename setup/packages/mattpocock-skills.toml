@@ -1,5 +1,5 @@
 public = true
-note = "Upstream's exported skills, except setup-matt-pocock-skills and diagnosing-bugs, which patched copies replace, plus three remaining skills the user chose on 2026-10-14 from upstream's in-progress and misc folders: ea (renamed upstream from chief-of-staff at 4cf254eb8 and followed on 2026-12-16), scaffold-exercises and setup-ts-deep-modules, explicit-only in both hosts (setup-pre-commit was removed upstream at 665a2d04a and dropped on 2026-12-15). On 2026-11-15 the user took out ask-matt, implement, pr, grill-me, handoff, wait-what and claude-handoff, which pstack or another kept skill covers, and made wizard explicit-only. On 2026-11-20 the user added software-factory as a manual design guide in both hosts. On 2026-12-08 the user selected perfect-docs from in-progress as model-invocable (upstream default) across Codex, Claude Code, Antigravity and OpenCode. On 2026-12-28 a review that the user asked for made perfect-docs, codebase-design, domain-modeling and prototype explicit-only until a look at real sessions in January 2027. Listed by path so other upstream additions stay out."
+note = "Upstream's exported skills, except setup-matt-pocock-skills and diagnosing-bugs, which patched copies replace, plus three remaining skills the user chose on 2026-10-14 from upstream's in-progress and misc folders: ea (renamed upstream from chief-of-staff at 4cf254eb8 and followed on 2026-12-16), scaffold-exercises and setup-ts-deep-modules, explicit-only in both hosts (setup-pre-commit was removed upstream at 665a2d04a and dropped on 2026-12-15). On 2026-11-15 the user took out ask-matt, implement, pr, grill-me, handoff, wait-what and claude-handoff, which pstack or another kept skill covers, and made wizard explicit-only. On 2026-11-20 the user added software-factory as a manual design guide in both hosts. On 2026-12-08 the user selected perfect-docs from in-progress as model-invocable (upstream default) across Codex, Claude Code, Antigravity and OpenCode. On 2026-12-28 the user kept perfect-docs, codebase-design, domain-modeling and prototype model-invocable, after a review had made them explicit-only for a few hours. Listed by path so other upstream additions stay out."
 
 [source]
 build = "generic"
@@ -43,14 +43,10 @@ claudeDevelopmentManifests = ["package.json", "package-lock.json"]
 on = ["retro"]
 explicit = [
   "code-review",
-  "codebase-design",
-  "domain-modeling",
   "ea",
   "grill-with-docs",
   "implement-spec",
   "improve-codebase-architecture",
-  "perfect-docs",
-  "prototype",
   "research",
   "scaffold-exercises",
   "setup-ts-deep-modules",
