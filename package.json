@@ -38,15 +38,15 @@
     "verify": "bun run verify:static && bun run test && bun run verify:faults"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.2.1",
-    "effect": "4.2.1"
+    "@effect/platform-bun": "4.2.2",
+    "effect": "4.2.2"
   },
   "devDependencies": {
     "@babel/parser": "8.1.9",
     "@babel/types": "8.1.8",
-    "@effect/vitest": "4.2.1",
+    "@effect/vitest": "4.2.2",
     "@types/bun": "1.5.0",
-    "effect-config": "github:MaxFabian25/effect-config#332177493f74795bdb8437d99eb8552a4043a905",
+    "effect-config": "github:MaxFabian25/effect-config#64730f57cdea436ca025b1f003ba4330bddd61a3",
     "exceljs": "4.4.0",
     "markdown-it": "15.2.1",
     "markdownlint-cli2": "0.25.0",

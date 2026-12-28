@@ -3,7 +3,7 @@ used here under the MIT licence.
 
 ================================================================================
 
-effect 4.2.1 (MIT)
+effect 4.2.2 (MIT)
 
 MIT License
 
