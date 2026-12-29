@@ -103,7 +103,12 @@ export function buildSkillPathPattern(target: string): RegExp {
   );
 }
 
-const IGNORED_ITEM_TYPES = new Set(["agent_message", "reasoning", "error"]);
+const IGNORED_ITEM_TYPES = new Set([
+  "agent_message",
+  "reasoning",
+  "error",
+  "todo_list",
+]);
 
 /**
  * Run `codex exec --ephemeral -s read-only --json` once for a single query and
@@ -166,6 +171,10 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
         }
         if (namesSkill.test(JSON.stringify(item))) {
           return Option.some<CodexTriggerEnd>("skill");
+        }
+        // A tool counts at its start and at its end, not at each sign of progress in between.
+        if (event["type"] === "item.updated") {
+          return Option.none<CodexTriggerEnd>();
         }
         tools += 1;
         return tools >= maxTools * 2

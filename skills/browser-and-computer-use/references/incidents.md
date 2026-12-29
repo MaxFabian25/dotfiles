@@ -14,6 +14,10 @@ On 7 November 2026 a Chrome whose profile sat deep in a project folder died with
 
 On 23 December 2026, with agent-browser 0.45.1 on macOS, a headless session on a throwaway `--profile` got commands without that flag. Chrome kept its process ID, the page, localStorage and session storage. Adding `--idle-timeout` kept them too. Adding `--user-agent` or `--args`, or passing another `--profile`, relaunched Chrome on `about:blank`; on the same profile a cookie with a lifetime and localStorage survived, and a session cookie did not. When the session's daemon was stopped, the next command without `--profile` started a browser that did not hold the profile's localStorage.
 
+## A page's own tool that times out
+
+On 29 December 2026, with agent-browser 0.45.1 on macOS, a tool on a local test page raised a counter and then took longer than its limit. `webmcp invoke` reported `timed_out` and exited 0, the counter stood at 1, and `batch --bail` ran the next step.
+
 ## Archive copies of a page behind a bot wall
 
 On 9 November 2026 an exact-URL Internet Archive address returned the page. On 11 November 2026 `https://archive.org/wayback/available?url=<url>` returned a dated copy with status 200 for 7 of 8 pages that refused curl and WebFetch.

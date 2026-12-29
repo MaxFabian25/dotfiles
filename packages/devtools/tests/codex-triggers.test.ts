@@ -196,6 +196,41 @@ describe("codex-triggers", () => {
     expect(await runStandIn(printsCode(lines))).toBe("skill");
   });
 
+  test("plan and progress events leave the full tool budget", async () => {
+    const plan = (type: string) =>
+      JSON.stringify({
+        type,
+        item: {
+          type: "todo_list",
+          items: [{ text: "Read prose/SKILL.md", completed: false }],
+        },
+      });
+    const command = (type: string, text: string) =>
+      JSON.stringify({
+        type,
+        item: { type: "command_execution", command: text },
+      });
+    const events = Array.from({ length: CODEX_TRIGGER_MAX_TOOLS - 1 }, () => [
+      command("item.started", "ls"),
+      command("item.updated", "ls"),
+      command("item.updated", "ls"),
+      command("item.completed", "ls"),
+      plan("item.updated"),
+    ]).flat();
+    const lines = [plan("item.started"), ...events, plan("item.completed")];
+    expect(await runStandIn(printsCode(lines))).toBe("result");
+    expect(
+      await runStandIn(
+        printsCode([...lines, command("item.started", "cat prose/SKILL.md")]),
+      ),
+    ).toBe("skill");
+    const oneMore = [
+      command("item.started", "ls"),
+      command("item.completed", "ls"),
+    ];
+    expect(await runStandIn(printsCode([...lines, ...oneMore]))).toBe("limit");
+  });
+
   test("a run that reaches the time limit is cut off", async () => {
     const started = Date.now();
     const found = await runStandIn(
