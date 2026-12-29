@@ -46,7 +46,7 @@
     "@babel/types": "8.1.8",
     "@effect/vitest": "4.2.2",
     "@types/bun": "1.5.0",
-    "effect-config": "github:MaxFabian25/effect-config#64730f57cdea436ca025b1f003ba4330bddd61a3",
+    "effect-config": "github:MaxFabian25/effect-config#2a4d750ab0195e2b89c7cbcd73928cebcd0e55de",
     "exceljs": "4.4.0",
     "markdown-it": "15.2.1",
     "markdownlint-cli2": "0.25.0",
