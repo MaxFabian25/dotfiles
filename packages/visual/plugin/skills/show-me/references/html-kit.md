@@ -141,6 +141,8 @@ Put each block in `blocks`. Choose the form by the evidence: dependencies, order
 }
 ```
 
+A chart takes up to six series, each in its own colour. Split a larger comparison into several charts. For a `waterfall`, see [the `ending` field](decisions-and-data.md#did-time-pass-or-is-a-measurement-missing).
+
 ### 5. `Playground` (controls, chained outputs and an optional chart driven by the controls)
 
 ```json
