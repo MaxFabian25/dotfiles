@@ -2,7 +2,7 @@
 // owns judged against the receipt of what this device accepted instead of against the lock alone.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ProcessLock } from "@dotfiles/platform";
+import { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Clock, Effect, Exit, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { AcceptedApply } from "./accepted-apply.ts";
@@ -48,7 +48,9 @@ import type {
   Observation,
   Surface,
 } from "./host-state.ts";
+import { UnreadError } from "./host-observation.ts";
 import type { TreeHashOptions } from "./host-observation.ts";
+import { PYTHON_CACHE } from "./installed-image.ts";
 import type { ImageCacheOptions } from "./installed-image.ts";
 import { lockHeldText } from "./portable.ts";
 import type { HeldRetries } from "./portable.ts";
@@ -439,6 +441,32 @@ function onlyUntrusted(plan: Plan): ReadonlySet<string> {
   );
 }
 
+/** Those of these Codex plugins about which the plan saw everything. It leaves Python's caches out, but Codex's trust
+ * covers them. */
+const wholeRelease = (
+  owner: AcceptedInstallations,
+  { observations }: Plan,
+  plugins: ReadonlySet<string>,
+): Effect.Effect<ReadonlySet<string>, UnreadError> =>
+  Effect.try({
+    try: () =>
+      new Set(
+        owner
+          .artifacts(observations)
+          .flatMap(({ kind, key, current }) =>
+            kind === "plugin" &&
+            key?.host === "codex" &&
+            plugins.has(key.subject) &&
+            !fs
+              .readdirSync(current, { recursive: true, encoding: "utf8" })
+              .some((name) => path.basename(name) === PYTHON_CACHE)
+              ? [key.subject]
+              : [],
+          ),
+      ),
+    catch: (error) => new UnreadError({ message: failureText(error) }),
+  });
+
 const blockedSync = () =>
   new SyncApplyError({
     message: stopText({
@@ -783,11 +811,26 @@ export const applySync = Effect.fn("applySync")(function* (
     const codexCli = device.hosts.find(({ host }) => host === "codex")?.cli;
     const untrusted = renewHooks ? onlyUntrusted(after) : new Set<string>();
     if (codexCli !== undefined && untrusted.size > 0) {
+      // Every byte is read here, because the digest cache goes by a file's size and times.
+      const released = Effect.gen(function* () {
+        after = yield* planSync(setup, device, {
+          ...planOptions(),
+          treeOptions: undefined,
+          imageCache: undefined,
+        });
+        return yield* wholeRelease(writes.owner, after, onlyUntrusted(after));
+      }).pipe(
+        Effect.mapError(
+          (error) => new UnreadError({ message: failureText(error) }),
+        ),
+        Effect.provideService(CommandRunner, yield* CommandRunner),
+      );
       const renewed = yield* renewHookTrust(
         codexCli,
         device.roots.home,
         device.roots.codexHome,
         untrusted,
+        released,
       ).pipe(
         // The rows stay in the plan and name the way out.
         Effect.catch(({ message }) => {

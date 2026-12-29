@@ -13,6 +13,7 @@ import {
 } from "../src/index.ts";
 import type { Observation, Plan } from "../src/index.ts";
 import type { Unknown } from "../src/host-state.ts";
+import type { ImageCacheOptions } from "../src/installed-image.ts";
 import {
   HOST_LAYERS,
   cleanUp,
@@ -35,7 +36,11 @@ const config = (f: Fixture) => path.join(f.roots.codexHome, "config.toml");
 /** What Codex would call the content of the installed plugin now. */
 function contentHash(f: Fixture): string {
   const root = installed(f);
-  if (root === null) return "none";
+  return root === null ? "none" : folderHash(root);
+}
+
+// The stand-in for Codex runs this function's text too, so it uses nothing but fs, path and Bun.
+function folderHash(root: string): string {
   const hasher = new Bun.CryptoHasher("sha256");
   for (const name of fs
     .readdirSync(root, { recursive: true, encoding: "utf8" })
@@ -112,6 +117,10 @@ function device(refuse = false): Fixture {
   const script = write(
     path.join(made.bin, "codex-hooks.ts"),
     `import * as fs from "node:fs";
+import * as path from "node:path";
+${folderHash.toString()}
+const editFile = ${JSON.stringify(path.join(made.bin, "edit-at-list.json"))};
+let lists = 0;
 if (process.argv[2] !== "app-server") {
   await import("./codex.js");
 } else {
@@ -127,6 +136,14 @@ if (process.argv[2] !== "app-server") {
       fs.writeFileSync(params.filePath, "[" + params.keyPath + "." + JSON.stringify(key) + "]\\ntrusted_hash = " + JSON.stringify(trusted_hash) + "\\n");
     }
     const hooks = method === "hooks/list" ? JSON.parse(fs.readFileSync(${JSON.stringify(hooksFile)}, "utf8")) : [];
+    if (method === "hooks/list" && fs.existsSync(editFile)) {
+      const { at, root, file, text } = JSON.parse(fs.readFileSync(editFile, "utf8"));
+      if (++lists === at) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), text);
+        for (const hook of hooks) Object.assign(hook, { trustStatus: "modified", currentHash: folderHash(root) });
+      }
+    }
     console.log(JSON.stringify({ id, result: method === "hooks/list" ? { data: [{ cwd: params.cwds[0], hooks, warnings: [], errors: [] }] } : {} }));
   }
 }
@@ -185,13 +202,14 @@ interface Meanwhile {
   readonly beside?: { readonly enabled: boolean; readonly trustStatus: string };
   /** Gets each folder whose edit moved to the backup. */
   readonly moved?: Array<string>;
+  readonly imageCache?: ImageCacheOptions;
 }
 
 /** One `sync --apply`, and the plan it ends with. */
 async function update(
   f: Fixture,
   renewHooks: boolean,
-  { looked, beside, moved }: Meanwhile = {},
+  { looked, beside, moved, imageCache }: Meanwhile = {},
 ): Promise<Plan> {
   const look = () => {
     const unknown = looked?.() ?? [];
@@ -203,6 +221,7 @@ async function update(
     approvedHooks: null,
     validate: noValidation,
     validateProposed: noValidation,
+    imageCache,
   };
   const { plan } = await Effect.runPromise(
     Effect.gen(function* () {
@@ -334,6 +353,110 @@ test("a plugin that differs from the release gets no trust", async () => {
   expect(waiting(after)).toContainEqual(["local-edit", "kit@personal"]);
   expect(trustedHash(f)).toBe(before);
   expect(f.warnings).not.toContain(RENEWED);
+});
+
+/** Has the stand-in for Codex change a file below root while it answers hooks/list for the given time, and answer with
+ * the hash of what it then finds. */
+function editAtList(
+  f: Fixture,
+  edit: {
+    readonly at: 1 | 2;
+    readonly file: string;
+    readonly root?: string;
+  },
+): void {
+  write(
+    path.join(f.bin, "edit-at-list.json"),
+    JSON.stringify({ root: installed(f), text: "race edit\n", ...edit }),
+  );
+}
+
+const holdsSecond = (f: Fixture) =>
+  read(path.join(installed(f) ?? "", "ordinary.txt")) === "second release\n";
+
+test.each([
+  ["a file as Codex first reads it", 1, "ordinary.txt"],
+  ["a file as Codex reads it again", 2, "ordinary.txt"],
+  ["a Python cache, which no plan reports", 1, "__pycache__/kit.pyc"],
+] as const)(
+  "an edit during the renewal gets no trust: %s",
+  async (_name, at, file) => {
+    const f = await settled();
+    const before = trustedHash(f);
+    release(f, "second release\n");
+    await update(f, true, {
+      looked: () => {
+        if (holdsSecond(f)) editAtList(f, { at, file });
+        return [];
+      },
+    });
+    expect(read(path.join(installed(f) ?? "", file))).toBe("race edit\n");
+    expect(trustedHash(f)).toBe(before);
+    expect(f.warnings).not.toContain(RENEWED);
+  },
+);
+
+test("a version folder that appears during the renewal gets no trust", async () => {
+  const f = await settled();
+  const before = trustedHash(f);
+  release(f, "second release\n");
+  let other = "";
+  await update(f, true, {
+    looked: () => {
+      if (other === "" && holdsSecond(f)) {
+        other = `${installed(f) ?? ""}zzz`;
+        editAtList(f, { at: 1, root: other, file: "ordinary.txt" });
+      }
+      return [];
+    },
+  });
+  expect(installed(f)).toBe(other);
+  expect(trustedHash(f)).toBe(before);
+});
+
+test("a trust that somebody withdraws during the renewal stays withdrawn", async () => {
+  const f = await settled();
+  release(f, "second release\n");
+  let looks = 0;
+  const after = await update(f, true, {
+    looked: () => {
+      if (holdsSecond(f) && ++looks === 2) fs.rmSync(config(f));
+      return [];
+    },
+  });
+  expect(looks).toBe(2);
+  expect(waiting(after)).toEqual(WAITING);
+  expect(trustedHash(f)).toBeUndefined();
+});
+
+test("an edit that the digest cache doesn't notice gets no trust", async () => {
+  const f = await settled();
+  const before = trustedHash(f);
+  release(f, "second release\n");
+  let cached = "";
+  const after = await update(f, true, {
+    looked: () => {
+      if (holdsSecond(f)) {
+        cached = path.join(installed(f) ?? "", "ordinary.txt");
+        editAtList(f, { at: 1, file: "ordinary.txt" });
+      }
+      return [];
+    },
+    imageCache: {
+      nowNs: 0n,
+      cache: {
+        lookupCachedSync: (file) =>
+          file === cached
+            ? new Bun.CryptoHasher("sha256")
+                .update("second release\n")
+                .digest("hex")
+            : null,
+        recordCachedSync: () => {},
+      },
+    },
+  });
+  expect(waiting(after)).toContainEqual(["local-edit", "kit@personal"]);
+  expect(trustedHash(f)).toBe(before);
 });
 
 test.each([

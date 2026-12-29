@@ -61,7 +61,8 @@ export type Image =
     };
 
 export const ABSENT: Image = { kind: "absent" };
-const PYTHON_CACHE = "__pycache__";
+/** The folders that an image leaves out. */
+export const PYTHON_CACHE = "__pycache__";
 export const CLAUDE_RUNTIME_MARKERS = new Set([".in_use", ".orphaned_at"]);
 
 export function same(left: unknown, right: unknown): boolean {

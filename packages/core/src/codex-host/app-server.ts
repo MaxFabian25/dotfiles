@@ -13,6 +13,7 @@ import type {
   CodexRequest,
 } from "@dotfiles/platform/codex";
 import { Effect, Schema } from "effect";
+import { comparisonKey } from "../canonical-intent.ts";
 import { withCodex } from "../codex-session.ts";
 import { UnreadError } from "../host-observation.ts";
 import { errorMessage, getStringProp, isPlainRecord } from "../host-state.ts";
@@ -138,48 +139,69 @@ export const readApprovedHooks = (
     ),
   );
 
+type HookTrust = { readonly trusted_hash: string };
+
+/** What to write to hooks.state for each of these plugins whose trust ended only because its content changed. */
+function endedTrust(
+  hooks: ReadonlyArray<PluginHook>,
+  plugins: ReadonlySet<string>,
+): ReadonlyMap<string, Readonly<Record<string, HookTrust>>> {
+  const ended = new Map<string, Readonly<Record<string, HookTrust>>>();
+  for (const plugin of plugins) {
+    const trust: Record<string, HookTrust> = {};
+    const own = hooks.filter(({ pluginId }) => pluginId === plugin);
+    const trustedBefore = own.every(
+      ({ key, enabled, trustStatus, currentHash }) => {
+        if (trustStatus === "modified" && currentHash) {
+          trust[key] = { trusted_hash: currentHash };
+          return enabled;
+        }
+        return enabled && trustStatus === "trusted";
+      },
+    );
+    if (trustedBefore && Object.keys(trust).length > 0) {
+      ended.set(plugin, trust);
+    }
+  }
+  return ended;
+}
+
 /** Renews Codex's trust in the hooks of these plugins, and returns the plugins it did that for. Codex drops the trust when
  * anything in a plugin changes, and then calls the hooks modified. A plugin with a hook that Codex never trusted, or that
- * somebody took the trust from or switched off, stays as it is, because that takes a person's decision. */
+ * somebody took the trust from or switched off, stays as it is, because that takes a person's decision.
+ *
+ * The hash to trust comes from Codex, which read the plugin at a moment of its own. released therefore looks at the plugins
+ * after that and returns those that are still the release's. A plugin whose hooks Codex then lists differently gets no
+ * trust. An edit after that look ends the trust again, because the hash is the release's. */
 export const renewHookTrust = (
   cli: ReadonlyArray<string>,
   home: string,
   codexHome: string,
   plugins: ReadonlySet<string>,
+  released: Effect.Effect<ReadonlySet<string>, UnreadError>,
 ): Effect.Effect<ReadonlyArray<string>, UnreadError> =>
   withHooks(cli, codexHome, (codex) =>
     Effect.gen(function* () {
-      const hooks = yield* listPluginHooks(codex, home);
-      const renewed = [...plugins].filter((plugin) => {
-        const own = hooks.filter(({ pluginId }) => pluginId === plugin);
-        return (
-          own.some(({ trustStatus }) => trustStatus === "modified") &&
-          own.every(
-            ({ enabled, trustStatus, currentHash }) =>
-              enabled &&
-              (trustStatus === "trusted" ||
-                (trustStatus === "modified" && Boolean(currentHash))),
-          )
-        );
-      });
-      const trust = hooks.flatMap(
-        ({ pluginId, key, trustStatus, currentHash }) =>
-          renewed.includes(pluginId) &&
-          trustStatus === "modified" &&
-          currentHash !== undefined
-            ? [[key, { trusted_hash: currentHash }] as const]
-            : [],
+      const listed = endedTrust(yield* listPluginHooks(codex, home), plugins);
+      if (listed.size === 0) return [];
+      const still = yield* released;
+      const again = endedTrust(yield* listPluginHooks(codex, home), still);
+      const renewed = [...listed].filter(
+        ([plugin, trust]) =>
+          comparisonKey(again.get(plugin)) === comparisonKey(trust),
       );
-      if (trust.length > 0) {
+      if (renewed.length > 0) {
         yield* codex.ask(
           configUpsert({
             filePath: path.join(codexHome, "config.toml"),
             keyPath: "hooks.state",
-            value: Object.fromEntries(trust),
+            value: Object.fromEntries(
+              renewed.flatMap(([, trust]) => Object.entries(trust)),
+            ),
           }),
         );
       }
-      return renewed;
+      return renewed.map(([plugin]) => plugin);
     }),
   );
 
