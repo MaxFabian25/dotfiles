@@ -129,10 +129,11 @@ const SYNC_SPEC: OptionSpec = {
     "--json",
     "--notes",
     "--full-audit",
+    "--renew-hooks",
     "--public-only",
   ],
   help: [
-    "usage: dotfiles sync [-h] [--public SETUP] [--private SETUP | --public-only] [--profile PROFILE] [--apply | --check | --candidate] [--json] [--notes] [--full-audit] [--install-root DIR] [--ending FILE]",
+    "usage: dotfiles sync [-h] [--public SETUP] [--private SETUP | --public-only] [--profile PROFILE] [--apply | --check | --candidate] [--json] [--notes] [--full-audit] [--renew-hooks] [--install-root DIR] [--ending FILE]",
     "",
     "Plan or reconcile installed skills, plugins, rules and tools.",
     "",
@@ -148,6 +149,7 @@ const SYNC_SPEC: OptionSpec = {
     "  --json              emit JSON output",
     "  --notes             list notes in full",
     "  --full-audit        re-read and hash every installed file instead of using the digest cache",
+    "  --renew-hooks       with --apply, renew Codex's trust in the hooks of each plugin installed as this release holds it",
     "  --install-root DIR  target engine checkout (requires --ending; cannot be combined with --candidate)",
     "  --ending FILE       write JSON sync ending report to FILE",
   ].join("\n"),
@@ -193,6 +195,11 @@ export const runSync = Effect.fn("runSync")(function* (
 
   const applying = booleans.has("--apply");
   const candidate = booleans.has("--candidate");
+  const renewHooks = booleans.has("--renew-hooks");
+  if (renewHooks && !applying) {
+    yield* Console.error("Sync stopped: --renew-hooks requires --apply");
+    return 2;
+  }
   const installRoot = values.get("--install-root");
   if (installRoot !== undefined && (candidate || ending === undefined)) {
     yield* Console.error(
@@ -354,6 +361,7 @@ export const runSync = Effect.fn("runSync")(function* (
             deviceRoots.home,
             stateFolder(deviceRoots.home),
           ),
+          renewHooks,
           command: ["dotfiles", ...args].join(" ").slice(0, 300),
         }).pipe(
           Effect.catchCause((cause) =>

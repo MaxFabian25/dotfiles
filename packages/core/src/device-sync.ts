@@ -20,6 +20,7 @@ import {
   observeCodex,
   projectCodex,
   readApprovedHooks,
+  renewHookTrust,
 } from "./codex-host.ts";
 import type { CodexProcesses } from "./codex-host.ts";
 import { observeClaude } from "./claude-host.ts";
@@ -411,6 +412,33 @@ export class SyncApplyError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SyncApplyError", { message: Schema.String }) {}
 
+/** The rows that stop an apply before it writes anything. With renewHooks, a hook that waits for Codex's trust isn't one,
+ * because the apply can renew that trust once the plugin is in place. */
+const stopping = (plan: Plan, renewHooks: boolean) =>
+  renewHooks
+    ? plan.blocked.filter(({ kind }) => kind !== "approval")
+    : plan.blocked;
+
+/** The Codex plugins that lack nothing but Codex's trust in their hooks. All their files are the release's, because the
+ * plan has no other row about them. */
+function onlyUntrusted(plan: Plan): ReadonlySet<string> {
+  const rows = plan.result.differences.filter(({ host }) => host !== "claude");
+  const others = rows.filter(({ kind }) => kind !== "approval");
+  return new Set(
+    rows.flatMap(({ kind, key }) => {
+      if (kind !== "approval" || key === null) return [];
+      const { subject } = key;
+      const doubtful = others.some((row) =>
+        row.kind === "incomplete"
+          ? verdictOf(row) === "attention" &&
+            (row.cause?.subjects?.has(subject) ?? true)
+          : row.key?.subject === subject,
+      );
+      return doubtful ? [] : [subject];
+    }),
+  );
+}
+
 const blockedSync = () =>
   new SyncApplyError({
     message: stopText({
@@ -424,9 +452,10 @@ const backupCandidates = Effect.fnUntraced(function* (
   checked: Plan,
   writes: AcceptedApply,
   builder: PackageBuilder,
+  blockers: ReadonlyArray<Difference>,
 ) {
   if (
-    checked.blocked.length === 0 &&
+    blockers.length === 0 &&
     !checked.changes.some(
       (d) => d.key?.surface === "tree" && d.kind === "changed",
     )
@@ -442,9 +471,7 @@ const backupCandidates = Effect.fnUntraced(function* (
       ({ artifact: { key } }) =>
         key === null || !isLeftAlone(checked.observations[key.host], key),
     );
-  const blocked = new Set(
-    checked.blocked.map(({ key }) => key && factKeyId(key)),
-  );
+  const blocked = new Set(blockers.map(({ key }) => key && factKeyId(key)));
   for (const { artifact, upgrade } of candidates) {
     if (
       !upgrade &&
@@ -520,6 +547,9 @@ export interface ApplySyncOptions extends PlanOptions {
   // Opt in to backing up edits by providing a destination for the move notices.
   // Callers that cannot report backups keep the read-only plan's blockers.
   readonly backupEdits?: (from: string, to: string) => void;
+  /** Renew Codex's trust in the hooks of each plugin that the apply installed exactly as the release holds it. Only for a
+   * release whose review covers its hooks, because Codex asks nobody then. */
+  readonly renewHooks?: boolean | undefined;
   readonly builder?: PackageBuilder | undefined;
   readonly installTools?: Effect.Effect<void, Error> | undefined;
   readonly installRuntime?: RuntimeInstaller | undefined;
@@ -641,10 +671,12 @@ export const applySync = Effect.fn("applySync")(function* (
       );
     sweepMs += elapsedMs(preSweepStarted, yield* Clock.currentTimeMillis);
   }
+  const renewHooks = options?.renewHooks === true;
+  const blockers = stopping(current, renewHooks);
   if (
-    current.blocked.length > 0 &&
+    blockers.length > 0 &&
     (options?.backupEdits === undefined ||
-      current.blocked.some((row) => row.kind !== "local-edit"))
+      blockers.some((row) => row.kind !== "local-edit"))
   ) {
     return yield* blockedSync();
   }
@@ -700,7 +732,12 @@ export const applySync = Effect.fn("applySync")(function* (
     let backupMs: number | undefined;
     const backupStarted = yield* Clock.currentTimeMillis;
     const edits = options?.backupEdits
-      ? yield* backupCandidates(checked, writes, builder)
+      ? yield* backupCandidates(
+          checked,
+          writes,
+          builder,
+          stopping(checked, renewHooks),
+        )
       : [];
     if (edits.length > 0) {
       const folder = path.join(
@@ -716,9 +753,10 @@ export const applySync = Effect.fn("applySync")(function* (
       });
       ready = yield* planSync(setup, device, planOptions());
       backupMs = elapsedMs(backupStarted, yield* Clock.currentTimeMillis);
-      if (ready.blocked.length > 0) {
+      const left = stopping(ready, renewHooks);
+      if (left.length > 0) {
         return yield* new SyncApplyError({
-          message: `Sync is blocked after backing up edits: ${ready.blocked.map((d) => d.detail).join("; ")}`,
+          message: `Sync is blocked after backing up edits: ${left.map((d) => d.detail).join("; ")}`,
         });
       }
     }
@@ -741,7 +779,29 @@ export const applySync = Effect.fn("applySync")(function* (
     yield* operation.run();
     const applyMs = elapsedMs(runStarted, yield* Clock.currentTimeMillis);
     const verifyStarted = yield* Clock.currentTimeMillis;
-    const after = yield* planSync(setup, device, planOptions());
+    let after = yield* planSync(setup, device, planOptions());
+    const codexCli = device.hosts.find(({ host }) => host === "codex")?.cli;
+    const untrusted = renewHooks ? onlyUntrusted(after) : new Set<string>();
+    if (codexCli !== undefined && untrusted.size > 0) {
+      const renewed = yield* renewHookTrust(
+        codexCli,
+        device.roots.home,
+        device.roots.codexHome,
+        untrusted,
+      ).pipe(
+        // The rows stay in the plan and name the way out.
+        Effect.catch(({ message }) => {
+          warn(`Codex's trust in plugin hooks not renewed: ${message}`);
+          return Effect.succeed([]);
+        }),
+      );
+      if (renewed.length > 0) {
+        warn(
+          `Codex trusts the hooks of ${renewed.join(", ")} again, as this release holds them`,
+        );
+        after = yield* planSync(setup, device, planOptions());
+      }
+    }
     const verifyMs = elapsedMs(verifyStarted, yield* Clock.currentTimeMillis);
     const postSweepStarted = yield* Clock.currentTimeMillis;
     yield* sweep(writes, after);

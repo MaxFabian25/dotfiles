@@ -1,11 +1,17 @@
 import * as path from "node:path";
 import {
   CodexRefused,
+  configUpsert,
   configuredNames,
   hooksList,
   safeText,
 } from "@dotfiles/platform/codex";
-import type { Codex, CodexGone, CodexRequest } from "@dotfiles/platform/codex";
+import type {
+  Codex,
+  CodexGone,
+  CodexHook,
+  CodexRequest,
+} from "@dotfiles/platform/codex";
 import { Effect, Schema } from "effect";
 import { withCodex } from "../codex-session.ts";
 import { UnreadError } from "../host-observation.ts";
@@ -30,12 +36,70 @@ const VALID_TRUST_STATUSES = new Set([
 
 const unread = (message: string) => new UnreadError({ message });
 
-/** The plugin hook keys Codex reports enabled and trusted for the Codex home codexHome, asked from home. */
-export const readApprovedHooks = (
-  cli: ReadonlyArray<string>,
+type PluginHook = CodexHook & { readonly pluginId: string };
+
+/** The plugin hooks that Codex lists when it's asked from home. */
+const listPluginHooks = (
+  codex: Codex,
   home: string,
+): Effect.Effect<
+  ReadonlyArray<PluginHook>,
+  UnreadError | CodexGone | CodexRefused
+> =>
+  Effect.gen(function* () {
+    const { data } = yield* codex.ask(hooksList([home]));
+    const [entry] = data;
+    if (
+      entry === undefined ||
+      data.length !== 1 ||
+      path.resolve(entry.cwd) !== path.resolve(home)
+    ) {
+      return yield* unread("hooks/list did not return the requested home");
+    }
+    const policy = entry.errors.find(({ workspacePolicy }) => workspacePolicy);
+    if (policy !== undefined) {
+      return yield* new UnreadError({
+        message: `Codex can't load its workspace's policy: ${policy.text}`,
+        online: true,
+      });
+    }
+    if (entry.errors.length > 0 || entry.warnings.length > 0) {
+      return yield* unread(
+        "hooks/list reported hook loading errors or warnings",
+      );
+    }
+    const keys = new Set<string>();
+    const found: Array<PluginHook> = [];
+    for (const hook of entry.hooks) {
+      if (keys.has(hook.key)) {
+        return yield* unread("hooks/list returned a duplicate hook key");
+      }
+      keys.add(hook.key);
+      if (!VALID_TRUST_STATUSES.has(hook.trustStatus)) {
+        return yield* unread("hooks/list returned an invalid hook state");
+      }
+      if (hook.source !== "plugin") {
+        continue;
+      }
+      const { pluginId } = hook;
+      if (!pluginId || !hook.key.startsWith(`${pluginId}:`)) {
+        return yield* unread(
+          "hooks/list returned an invalid plugin hook identity",
+        );
+      }
+      found.push({ ...hook, pluginId });
+    }
+    return found;
+  });
+
+/** Asks Codex about the hooks in the Codex home codexHome. */
+const withHooks = <A>(
+  cli: ReadonlyArray<string>,
   codexHome: string,
-): Effect.Effect<ReadonlySet<string>, UnreadError> =>
+  use: (
+    codex: Codex,
+  ) => Effect.Effect<A, UnreadError | CodexGone | CodexRefused>,
+): Effect.Effect<A, UnreadError> =>
   withCodex(
     {
       cli,
@@ -44,55 +108,7 @@ export const readApprovedHooks = (
       experimentalApi: true,
       limit: HOOKS_LIST_TIMEOUT_MS,
     },
-    (codex) =>
-      Effect.gen(function* () {
-        const { data } = yield* codex.ask(hooksList([home]));
-        const [entry] = data;
-        if (
-          entry === undefined ||
-          data.length !== 1 ||
-          path.resolve(entry.cwd) !== path.resolve(home)
-        ) {
-          return yield* unread("hooks/list did not return the requested home");
-        }
-        const policy = entry.errors.find(
-          ({ workspacePolicy }) => workspacePolicy,
-        );
-        if (policy !== undefined) {
-          return yield* new UnreadError({
-            message: `Codex can't load its workspace's policy: ${policy.text}`,
-            online: true,
-          });
-        }
-        if (entry.errors.length > 0 || entry.warnings.length > 0) {
-          return yield* unread(
-            "hooks/list reported hook loading errors or warnings",
-          );
-        }
-        const keys = new Set<string>();
-        const approved = new Set<string>();
-        for (const hook of entry.hooks) {
-          if (keys.has(hook.key)) {
-            return yield* unread("hooks/list returned a duplicate hook key");
-          }
-          keys.add(hook.key);
-          if (!VALID_TRUST_STATUSES.has(hook.trustStatus)) {
-            return yield* unread("hooks/list returned an invalid hook state");
-          }
-          if (hook.source !== "plugin") {
-            continue;
-          }
-          if (!hook.pluginId || !hook.key.startsWith(`${hook.pluginId}:`)) {
-            return yield* unread(
-              "hooks/list returned an invalid plugin hook identity",
-            );
-          }
-          if (hook.enabled && hook.trustStatus === "trusted") {
-            approved.add(hook.key);
-          }
-        }
-        return approved;
-      }),
+    use,
   ).pipe(
     Effect.mapError(
       (error) =>
@@ -101,6 +117,70 @@ export const readApprovedHooks = (
           online: error instanceof UnreadError && error.online === true,
         }),
     ),
+  );
+
+/** The plugin hook keys Codex reports enabled and trusted for the Codex home codexHome, asked from home. */
+export const readApprovedHooks = (
+  cli: ReadonlyArray<string>,
+  home: string,
+  codexHome: string,
+): Effect.Effect<ReadonlySet<string>, UnreadError> =>
+  withHooks(cli, codexHome, (codex) =>
+    listPluginHooks(codex, home).pipe(
+      Effect.map(
+        (hooks) =>
+          new Set(
+            hooks
+              .filter((hook) => hook.enabled && hook.trustStatus === "trusted")
+              .map(({ key }) => key),
+          ),
+      ),
+    ),
+  );
+
+/** Renews Codex's trust in the hooks of these plugins, and returns the plugins it did that for. Codex drops the trust when
+ * anything in a plugin changes, and then calls the hooks modified. A plugin with a hook that Codex never trusted, or that
+ * somebody took the trust from or switched off, stays as it is, because that takes a person's decision. */
+export const renewHookTrust = (
+  cli: ReadonlyArray<string>,
+  home: string,
+  codexHome: string,
+  plugins: ReadonlySet<string>,
+): Effect.Effect<ReadonlyArray<string>, UnreadError> =>
+  withHooks(cli, codexHome, (codex) =>
+    Effect.gen(function* () {
+      const hooks = yield* listPluginHooks(codex, home);
+      const renewed = [...plugins].filter((plugin) => {
+        const own = hooks.filter(({ pluginId }) => pluginId === plugin);
+        return (
+          own.some(({ trustStatus }) => trustStatus === "modified") &&
+          own.every(
+            ({ enabled, trustStatus, currentHash }) =>
+              enabled &&
+              (trustStatus === "trusted" ||
+                (trustStatus === "modified" && Boolean(currentHash))),
+          )
+        );
+      });
+      const trust = hooks.flatMap(
+        ({ pluginId, key, trustStatus, currentHash }) =>
+          renewed.includes(pluginId) &&
+          trustStatus === "modified" &&
+          currentHash !== undefined
+            ? [[key, { trusted_hash: currentHash }] as const]
+            : [],
+      );
+      if (trust.length > 0) {
+        yield* codex.ask(
+          configUpsert({
+            filePath: path.join(codexHome, "config.toml"),
+            keyPath: "hooks.state",
+            value: Object.fromEntries(trust),
+          }),
+        );
+      }
+      return renewed;
+    }),
   );
 
 const PluginsInstalled = Schema.Struct({

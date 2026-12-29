@@ -147,6 +147,8 @@ const runSyncSubprocess = Effect.fn("runSyncSubprocess")(function* (
     ...(request.privateRoot === null
       ? ["--public-only"]
       : ["--private", path.join(request.privateRoot, "setup")]),
+    // The owner's pair installs only what an independently reviewed pull request merged, its hooks included.
+    ...(request.apply && request.privateRoot !== null ? ["--renew-hooks"] : []),
     ...(request.profile !== undefined ? ["--profile", request.profile] : []),
     ...(request.notes ? ["--notes"] : []),
     ...(request.fullAudit === true ? ["--full-audit"] : []),

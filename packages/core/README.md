@@ -192,7 +192,8 @@ new copy is in place, the next sync finds the note and the moved copies, and put
 lacks the plugin because it never had it or because someone uninstalled it.
 
 A sync installs no plugin a home lacks, enables nothing, and leaves settings, credentials and roles alone. A plugin
-whose hooks are `trusted` blocks the sync until its hooks are approved in each home as well; a sync never approves them.
+whose hooks are `trusted` needs its hooks approved in each home as well. A sync never approves them there, also not with
+[`--renew-hooks`](../../README.md#inspect-a-device), unless the home's `config.toml` is a link to the one in `~/.codex`.
 
 ## What a comparison leaves out
 

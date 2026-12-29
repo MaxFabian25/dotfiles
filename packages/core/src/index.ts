@@ -130,6 +130,7 @@ export {
   pluginHookKeys,
   projectCodex,
   readApprovedHooks,
+  renewHookTrust,
 } from "./codex-host.ts";
 export {
   ALL_SKILL_ROOTS,

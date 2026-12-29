@@ -1,4 +1,4 @@
-export { readApprovedHooks } from "./codex-host/app-server.ts";
+export { readApprovedHooks, renewHookTrust } from "./codex-host/app-server.ts";
 export { findStrayApprovals, pluginHookKeys } from "./codex-host/hooks.ts";
 export { EVERY_SKILL } from "./codex-host/model.ts";
 export { observeCodex } from "./codex-host/observe.ts";
