@@ -39,8 +39,8 @@ interface Machine {
   readonly zig: Archive;
   /**
    * For Linux. Zig can take a glibc system for musl, and then the program asks for a loader that the system lacks. With
-   * a target, Zig's Clang would call the system's GNU ld. That links with Blood 0.0.25 too, but the wrapper names Zig's
-   * LLD, so that every computer links with the same version.
+   * a target, Zig's Clang would call the system's GNU ld. The wrapper names Zig's LLD instead, so that every computer
+   * links with the same version.
    */
   readonly target?: string;
 }
