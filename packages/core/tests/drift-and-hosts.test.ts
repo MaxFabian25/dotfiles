@@ -652,6 +652,19 @@ describe("host-state, projections, drift diff, and leaks --pre-push", () => {
             "utf8",
           );
 
+          for (const name of ["asked-on", "asked-off", "not-asked"]) {
+            const folder = path.join(roots.agentsHome, "skills", name);
+            fs.mkdirSync(folder, { recursive: true });
+            fs.writeFileSync(
+              path.join(folder, "SKILL.md"),
+              `---\nname: ${name}\n---\nbody\n`,
+            );
+            fs.appendFileSync(
+              path.join(roots.codexHome, "config.toml"),
+              `[[skills.config]]\nname = "${name}"\nenabled = ${String(name !== "asked-off")}\n`,
+            );
+          }
+
           const claudePluginDir = path.join(dir, "claude-cache", "demo");
           fs.mkdirSync(path.join(claudePluginDir, "skills", "beta"), {
             recursive: true,
@@ -750,13 +763,28 @@ process.exit(1);
             [process.execPath, fakeCodexScript],
             {
               trees: new Set(["demo@personal"]),
-              skills: new Set(["demo:alpha"]),
+              skills: new Set(["demo:alpha", "asked-on", "asked-off"]),
               everything: false,
-              disables: new Set(),
+              disables: new Set(["asked-off"]),
             },
           );
           expect(codexObs.version).toBe("codex-cli 1.2.3");
           expect(codexObs.unknown).toEqual([]);
+          // A row that the description asks for by name keeps that name, or a pull writes it and still finds it missing.
+          expect(
+            [...codexObs.facts.values()].flatMap(({ key, value }) =>
+              key.surface === "skill" && key.subject.includes("asked")
+                ? [[key.subject, value]]
+                : [],
+            ),
+          ).toEqual([
+            ["asked-on", FactValue.SkillMode({ mode: "on" })],
+            ["asked-off", FactValue.SkillMode({ mode: "off" })],
+            [
+              "{agents_home}/skills/not-asked/SKILL.md",
+              FactValue.SkillMode({ mode: "on" }),
+            ],
+          ]);
           expect(
             codexObs.facts.get(
               factKeyId({

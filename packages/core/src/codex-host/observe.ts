@@ -182,7 +182,9 @@ export const observeCodex = Effect.fn("observeCodex")(function* (
     const pluginName = colonIdx === -1 ? name : name.slice(0, colonIdx);
     const skillName = colonIdx === -1 ? "" : name.slice(colonIdx + 1);
     if (skillName === "") {
-      for (const subject of looseHomes.get(name) ?? [name]) {
+      // A row that the description asks for by name keeps the name, so that the two can match.
+      const homes = request.skills.has(name) ? undefined : looseHomes.get(name);
+      for (const subject of homes ?? [name]) {
         toggleSkill(subject, mode);
       }
     } else if (!listed) {

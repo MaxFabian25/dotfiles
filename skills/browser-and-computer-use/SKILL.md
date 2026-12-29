@@ -1,6 +1,6 @@
 ---
 name: browser-and-computer-use
-description: Drive browsers (`ardia`, `agent-browser`) and native apps (`cua-driver`) across Windows, WSL, Linux, and macOS. Load it before the `ardia` skill, which lacks the user's rules for their accounts. Use before telling the user you cannot reach or click something, giving click steps, or saying only they can act on a signed-in site; for web testing, local HTML width screenshots or image exports (even with an HTML preview tool), scripts you would write with Playwright, paywalled news, X post text, 403 or bot walls, the user's Ardia or Chrome, UI-only app values, or cleaning up installed tools.
+description: Drive browsers (`ardia`, `agent-browser`) and native apps (`cua-driver`) on any machine. Load it before the `ardia` skill, which lacks the user's rules for their accounts. Use before telling the user you cannot reach or click something, giving click steps, or saying only they can act on a signed-in site; for web testing, HTML screenshots or image exports (even with an HTML preview tool), Playwright scripts, paywalled news, X post text, 403 or bot walls, the user's Ardia or Chrome, UI-only app values, or cleaning up installed tools.
 ---
 
 # Browser and computer use

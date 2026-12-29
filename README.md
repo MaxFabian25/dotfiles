@@ -408,13 +408,16 @@ bun packages/devtools/src/skill-triggers.ts QUERIES.json OUT.json
 bun packages/devtools/src/codex-triggers.ts QUERIES.json OUT.json
 ```
 
-`skill-triggers.ts` counts a Claude Code run that reaches its tool or time limit before it uses the skill
-as cut off, apart from hits and misses. Repeat only those runs with a higher limit than the default of 5
-tool calls:
+Both tools count a run that reaches its tool or time limit before it uses the skill as cut off, apart from
+hits and misses. Repeat only those runs with a higher limit than the default of 5 tool calls:
 
 ```sh
 bun packages/devtools/src/skill-triggers.ts --rerun-cut-off OUT.json NEW.json --max-tools 10
+bun packages/devtools/src/codex-triggers.ts --rerun-cut-off OUT.json NEW.json --max-tools 10
 ```
+
+`codex-triggers.ts --summary OUT.json` prints the summary of saved results again. It also reads the
+results of earlier versions, which didn't record which runs were cut off, and gives no rate for them.
 
 A rerun measures the description that is installed at that moment, so repeat the runs before the
 description changes, and for a draft put `skill-draft.ts` in front again.

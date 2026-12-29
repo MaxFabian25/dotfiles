@@ -34,6 +34,7 @@ import {
   HIDDEN,
   hyprland,
   ignoredSignals,
+  isSignInFor,
   keyringRefusal,
   main,
   makeDriver,
@@ -1320,6 +1321,7 @@ const scriptedDesktop = (script: DesktopScript) => {
         steps.push(["lock"]);
         return body;
       }),
+    checkCommands: Effect.void,
     open: (profile, url) =>
       Effect.sync(() => {
         steps.push(["open", profile, url]);
@@ -2225,8 +2227,166 @@ describe("poll", () => {
     });
     await run(desktopOf().returnToActive(7, 0x20), { system });
     expect(runs.filter((argv) => argv[1] === "dispatch")).toEqual([
-      ["hyprctl", "dispatch", "movetoworkspacesilent", "3,address:0x20"],
+      [
+        "hyprctl",
+        "dispatch",
+        'hl.dsp.window.move({ workspace = "3", follow = false, window = "address:0x20" })',
+      ],
     ]);
+  });
+
+  // A run on a desktop whose Chrome shows these addresses, two for each page.
+  const readOn = async (
+    urls: ReadonlyArray<string>,
+    addresses: Array<string>,
+    opens: Array<readonly [number, number]> = [[0x20, 7]],
+  ) => {
+    const { desktop, called } = scriptedDesktop({ addresses, opens });
+    const result = await runMain(urls, {
+      findDesktop: Effect.succeed(desktop),
+      daemon: () => Effect.succeed(serving()),
+      stopDaemon: () => Effect.void,
+      chrome: () => Effect.succeed(7),
+      commandLine: () => Effect.succeed("/usr/bin/google-chrome"),
+      makeDriver: mainDriver({ tree_markdown: LINUX_TREE }).makeDriver,
+    });
+    return { ...result, called };
+  };
+
+  // The address Google's plan page led to on the Omarchy laptop on 27 December 2026, without its other parameters.
+  const GOOGLE_SIGN_IN =
+    "https://accounts.google.com/v3/signin/confirmidentifier?authuser=0&continue=https%3A%2F%2Fone.google.com%2Fsettings";
+
+  test("says signed out and closes its window at a sign-in page", async () => {
+    const result = await readOn(
+      ["https://one.google.com/settings"],
+      [GOOGLE_SIGN_IN],
+    );
+    expect(result.code).toBe(5);
+    expect(result.out).toBe("");
+    expect(result.err).toBe(
+      "Skipped https://one.google.com/settings: signed out; the window shows a sign-in page at accounts.google.com.\n",
+    );
+    expect(result.called("close")).toEqual([[7, 0x20]]);
+    expect(result.called("returnToActive")).toEqual([]);
+  });
+
+  test("reads on after a sign-in page", async () => {
+    const result = await readOn(
+      ["https://one.google.com/settings", "https://example.com/a"],
+      [GOOGLE_SIGN_IN, GOOGLE_SIGN_IN, "https://example.com/a"],
+      [
+        [0x20, 7],
+        [0x30, 7],
+      ],
+    );
+    expect(result.code).toBe(5);
+    expect(result.out).toContain("URL: https://example.com/a");
+    expect(result.called("close")).toEqual([
+      [7, 0x20],
+      [7, 0x30],
+    ]);
+  });
+
+  test("shows a window that had no address before it opens the next", async () => {
+    const result = await readOn(
+      ["https://example.com/a", "https://example.com/b"],
+      ["", "https://example.com/b"],
+      [
+        [0x20, 7],
+        [0x30, 7],
+      ],
+    );
+    expect(result.code).toBe(5);
+    expect(result.called("returnToActive")).toEqual([[7, 0x20]]);
+    expect(result.called("close")).toEqual([[7, 0x30]]);
+    expect(result.err).toContain("moved window 0x20 to the active workspace");
+  });
+
+  test("stops before it opens a window when hyprland refuses its commands", async () => {
+    const { desktop, called } = scriptedDesktop({});
+    const refusing: Desktop = {
+      ...desktop,
+      checkCommands: Effect.fail(new ReadPageError({ message: "refused" })),
+    };
+    const result = await runMain(["https://example.com/a"], {
+      findDesktop: Effect.succeed(refusing),
+      daemon: () => Effect.succeed(serving()),
+      stopDaemon: () => Effect.void,
+      chrome: () => Effect.succeed(7),
+      commandLine: () => Effect.succeed("/usr/bin/google-chrome"),
+      makeDriver: mainDriver({ tree_markdown: LINUX_TREE }).makeDriver,
+    });
+    expect([result.code, result.err]).toEqual([
+      3,
+      "read_page stopped: refused\n",
+    ]);
+    expect(called("open")).toEqual([]);
+  });
+
+  test("asks hyprland about every window command without running one", async () => {
+    const good = fakeHyprctl([[]]);
+    await run(desktopOf().checkCommands, { system: good.system });
+    expect(good.runs.map((argv) => argv[1])).toEqual(["eval"]);
+    const asked = good.runs[0]?.[2] ?? "";
+    for (const command of ["set_prop", "close", "move"]) {
+      expect(asked).toContain(`assert(hl.dsp.window.${command}({ `);
+    }
+    const bad = fakeHyprctl([[]], { assert: "error: bad argument #1" });
+    expect(
+      await failure(desktopOf().checkCommands, { system: bad.system }),
+    ).toBe(
+      "this Hyprland refuses a window command of read_page, so no page was opened: hyprctl eval: error: bad argument #1",
+    );
+  });
+});
+
+describe("sign-in pages", () => {
+  test.each([
+    [
+      "https://outlook.office.com/mail/",
+      "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=https%3A%2F%2Foutlook.office.com%2Fmail%2F",
+    ],
+    [
+      "https://www.ft.com/content/1",
+      "https://accounts.ft.com/login?location=https%3A%2F%2Fwww.ft.com%2Fcontent%2F1",
+    ],
+    [
+      "https://drive.google.com/",
+      "https://accounts.google.com/ServiceLogin?continue=https://drive.google.com/",
+    ],
+    // An address bar can leave out the scheme, while the query still holds one.
+    [
+      "drive.google.com",
+      "accounts.google.com/ServiceLogin?continue=https://drive.google.com/",
+    ],
+  ])("%s sent to %s", (wanted, shown) => {
+    expect(isSignInFor(wanted, shown)).toBe(true);
+  });
+
+  test.each([
+    // A user's own window, which this run did not cause.
+    ["https://ft.com/a", "https://mail.example.org/inbox"],
+    [
+      "https://ft.com/a",
+      "https://accounts.google.com/v3/signin/identifier?continue=https://mail.google.com/",
+    ],
+    ["https://ft.com/a", "https://accounts.google.com/v3/signin/identifier"],
+    // Another site that names the page, such as a share link.
+    ["https://ft.com/a", "https://example.org/share?url=https://ft.com/a"],
+    [
+      "https://ft.com/a",
+      "https://example.org/blogin-designs?url=https://ft.com/a",
+    ],
+    // The page asked for is the sign-in page itself.
+    [
+      "https://accounts.google.com/signin?continue=https://accounts.google.com/",
+      "https://accounts.google.com/signin?continue=https://accounts.google.com/",
+    ],
+    ["https://ft.com/a", ""],
+    ["https://ft.com/a", "chrome-error://chromewebdata/"],
+  ])("%s not sent to %s", (wanted, shown) => {
+    expect(isSignInFor(wanted, shown)).toBe(false);
   });
 });
 

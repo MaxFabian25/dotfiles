@@ -12,7 +12,7 @@ import {
 } from "./codex-triggers.ts";
 import {
   checkResultsPlace,
-  namedDescriptor,
+  replacesInput,
   writeResults,
 } from "./results-file.ts";
 import type { CliIo } from "./stream-lines.ts";
@@ -24,12 +24,13 @@ import {
   parseEvent,
   resolveClaudeCli,
   runTool,
-  sameFile,
   startChild,
   stopChild,
   stringifyUnknown,
   tempFolder,
 } from "./stream-lines.ts";
+import type { TriggerCounts } from "./trigger-counts.ts";
+import { cutOffNotes, formatCounts } from "./trigger-counts.ts";
 
 export const SKILL_TRIGGER_MAX_TOOLS = 5;
 export const SKILL_TRIGGER_TIMEOUT_MS = 180_000;
@@ -351,45 +352,28 @@ export const runSkillTriggerOnce = Effect.fn("runSkillTriggerOnce")(
   ),
 );
 
-const isUnknown = (settled: number, cutOff: number): boolean =>
-  settled === 0 && cutOff > 0;
-
-function formatCounts(hits: number, settled: number, cutOff: number): string {
-  return isUnknown(settled, cutOff)
-    ? `unknown, all ${String(cutOff)} cut off`
-    : `${String(hits)}/${String(settled)}, ${String(cutOff)} cut off`;
-}
-
 export function formatSkillTriggerSummary(
   measurement: SkillTriggerMeasurement,
 ): ReadonlyArray<string> {
   const lines = [`model: ${measurement.model}`];
-  const summaries = Object.entries(measurement.summary);
-  for (const [target, counts] of summaries) {
+  const all: Array<TriggerCounts> = [];
+  for (const [target, counts] of Object.entries(measurement.summary)) {
+    const positive = {
+      hits: counts.pos_hit,
+      settled: counts.pos_n,
+      cutOff: counts.pos_cut,
+    };
+    const negative = {
+      hits: counts.neg_hit,
+      settled: counts.neg_n,
+      cutOff: counts.neg_cut,
+    };
+    all.push(positive, negative);
     lines.push(
-      `${target}: should-trigger ${formatCounts(counts.pos_hit, counts.pos_n, counts.pos_cut)}; near-miss false triggers ${formatCounts(counts.neg_hit, counts.neg_n, counts.neg_cut)}`,
+      `${target}: should-trigger ${formatCounts(positive)}; near-miss false triggers ${formatCounts(negative)}`,
     );
   }
-  if (summaries.some(([, counts]) => counts.pos_cut + counts.neg_cut > 0)) {
-    lines.push(
-      "A run is cut off when it reaches the tool or time limit before it uses the skill. It is neither a hit nor a miss, so no rate counts it.",
-    );
-    if (
-      summaries.some(
-        ([, counts]) =>
-          isUnknown(counts.pos_n, counts.pos_cut) ||
-          isUnknown(counts.neg_n, counts.neg_cut),
-      )
-    ) {
-      lines.push(
-        "Unknown means that every run was cut off, so this measurement doesn't show whether the skill triggers. Don't read it as 0.",
-      );
-    }
-    lines.push(
-      "To repeat only the cut-off runs, run this tool with --rerun-cut-off OUT.json NEW.json. A higher --max-tools helps a run that reached the tool limit, but not one that reached the time limit.",
-    );
-  }
-  return lines;
+  return [...lines, ...cutOffNotes(all)];
 }
 
 const isSettled = (row: Pick<SkillTriggerRow, "triggered" | "end">): boolean =>
@@ -666,12 +650,7 @@ export const runSkillTriggersCli = Effect.fn("runSkillTriggersCli")(function* (
     io.stderr(`${parsed.error}\n`);
     return 2;
   }
-  if (
-    sameFile(
-      namedDescriptor(parsed.queriesPath) ?? parsed.queriesPath,
-      namedDescriptor(parsed.outPath) ?? parsed.outPath,
-    )
-  ) {
+  if (replacesInput(parsed.queriesPath, parsed.outPath)) {
     io.stderr(
       `${parsed.outPath} is the same file as ${parsed.queriesPath}, so the results would replace it. Name another file for the results.\n`,
     );

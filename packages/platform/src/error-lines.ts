@@ -73,14 +73,43 @@ const isPlace = (number: string, before: string): boolean =>
     /(?:^|\s)(?:code|column|error|line|signal|status) $/iu.test(before) ||
     (/^[1-5]\d\d$/u.test(number) && /(?:^|[\s(])$/u.test(before)));
 
+// Codex repeats a wrong value from its configuration in two forms. Its text can consist of words from the list above, so
+// it is hidden as a whole. After `string`, Rust escapes quotes and line breaks in the value. After `unknown variant` it
+// escapes nothing, so the value ends at the last backtick of its line that Codex's own words follow. A value without an
+// end was cut off, and everything after its start is hidden.
+const STRING_VALUE_RE = /\b(string )"(?:[^"\\\n]|\\.?)*"?/giu;
+const VARIANT_END = "`(?=, (?:expected|there are no variants))";
+const VARIANT_VALUE_RE = new RegExp(
+  `\\b(unknown variant )\`(?:[^]*?${VARIANT_END}(?:.*${VARIANT_END})?|[^]*)`,
+  "giu",
+);
+const hideValues = (text: string): string =>
+  text
+    .replace(VARIANT_VALUE_RE, `$1\`${HIDDEN}\``)
+    .replace(STRING_VALUE_RE, `$1"${HIDDEN}"`);
+
+/** The names of plugins, marketplaces and MCP servers in a configuration, and each plugin's `name@marketplace`. */
+export type ConfiguredNames = ReadonlySet<string>;
+const NO_NAMES: ConfiguredNames = new Set();
+
+// The two places in which Codex names a plugin or a server: a setting, such as `mcp_servers.NAME.url`, and the folder of
+// an installed plugin, `plugins/cache/MARKETPLACE/NAME`. The same word anywhere else can be a value.
+const NAME_PLACE_RE =
+  /(?:(?:^|[^\w-])(?:marketplaces|mcp_servers|plugins)\.["']?|[/\\]plugins[/\\]cache[/\\](?:[^/\\\s]+[/\\])?)$/u;
+const PLACE_WIDTH = 200;
+
 /** Codex's words with everything hidden that is not known to be harmless. Codex repeats values from its configuration,
  * such as a key in the wrong place, so what is safe is listed here and not what is secret. */
-export function safeText(text: string, width: number = LINE_WIDTH): string {
-  const line = text
-    // Escape sequences take room too, so more than the width is read.
-    .slice(0, 4 * width)
-    .replace(SEQUENCE_RE, "")
-    .replace(CONTROL_RE, " ")
+export function safeText(
+  text: string,
+  names: ConfiguredNames = NO_NAMES,
+  width: number = LINE_WIDTH,
+): string {
+  // Escape sequences take room too, so more than the width is read.
+  const read = text.slice(0, 4 * width);
+  const line = hideValues(
+    read.replace(SEQUENCE_RE, "").replace(CONTROL_RE, " "),
+  )
     .trim()
     .replace(TIMESTAMP_RE, "");
   const shown = line
@@ -90,19 +119,30 @@ export function safeText(text: string, width: number = LINE_WIDTH): string {
         .toLowerCase()
         .split(/[_-]/u)
         .every((part) => part === "" || WORDS.has(part)) ||
-      isPlace(word, whole.slice(Math.max(0, at - 24), at))
+      isPlace(word, whole.slice(Math.max(0, at - 24), at)) ||
+      (names.has(word) &&
+        NAME_PLACE_RE.test(whole.slice(Math.max(0, at - PLACE_WIDTH), at)))
         ? word
         : HIDDEN,
     )
     .replace(HIDDEN_RUN_RE, HIDDEN);
-  return line.length > width ? `${shown}...` : shown;
+  return line.length > width || read.length < text.length
+    ? `${shown}...`
+    : shown;
 }
 
 /** The last lines of a program's error output, each as safe text. */
-export const safeErrorLines = (bytes: Uint8Array): ReadonlyArray<string> =>
-  new TextDecoder()
-    .decode(bytes.subarray(-READ_BYTES))
+export const safeErrorLines = (
+  bytes: Uint8Array,
+  names: ConfiguredNames = NO_NAMES,
+): ReadonlyArray<string> =>
+  // A value can hold line breaks, so it is hidden before the lines are split.
+  hideValues(
+    new TextDecoder()
+      .decode(bytes.subarray(-READ_BYTES))
+      .replace(SEQUENCE_RE, ""),
+  )
     .split("\n")
-    .map((line) => safeText(line))
+    .map((line) => safeText(line, names))
     .filter((line) => line !== "")
     .slice(-KEPT_LINES);
