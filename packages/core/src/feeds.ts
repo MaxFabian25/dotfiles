@@ -1775,8 +1775,9 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
   return { scan, plan };
 });
 
+/** JSON leaves DEL as it is, and TOML allows it only escaped. */
 function tomlString(value: string): string {
-  return jsonText(value);
+  return jsonText(value).replaceAll("\u007f", String.raw`\u007F`);
 }
 
 function tomlStringArray(values: ReadonlyArray<string>): string {

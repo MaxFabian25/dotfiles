@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { AtomicFs, CommandRunError, CommandRunner } from "@dotfiles/platform";
 import { Effect, Layer } from "effect";
+import type { FeedManifest } from "../src/feeds.ts";
 import {
   auditFeeds,
   buildFeedPlan,
@@ -127,6 +128,29 @@ describe("feeds parser, validator, and triage helpers", () => {
     );
     expect(second.errors).toEqual([]);
     expect(second.manifest).toEqual(manifest);
+  });
+
+  test("escapes every control character that TOML forbids in a string", () => {
+    const controls = [...Array(0x20).keys(), 0x7f]
+      .map((code) => String.fromCodePoint(code))
+      .join("");
+    const manifest: FeedManifest = {
+      id: "example",
+      filePath: "/tmp/example.toml",
+      visibility: "public",
+      repository: "https://github.com/example/skills.git",
+      branch: null,
+      kind: "target",
+      license: null,
+      discoverSkills: false,
+      note: `start${controls}end`,
+      subscriptions: [],
+      rejections: [],
+    };
+    const rendered = renderFeedManifest(manifest);
+    // oxlint-disable-next-line no-control-regex -- these are the characters under test
+    expect(rendered.replaceAll("\n", "")).not.toMatch(/[\u0000-\u001f\u007f]/u);
+    expect(Bun.TOML.parse(rendered)).toMatchObject({ note: manifest.note });
   });
 
   test("rejects privacy violations, bad SHAs, traversal paths, and leading-dash git injection", () => {
