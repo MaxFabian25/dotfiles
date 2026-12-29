@@ -40,7 +40,7 @@ For elapsed time in a line, area or sparkline, use `xScale: "time"` with strictl
 
 Include an expected date with `null` when its measurement is missing. West has a gap on 2 December and a measured zero on 11 December. Check the marks and the table. In the trial, change the last day to 16 on-time deliveries out of 20. The rate reaches 80% and the earlier gap stays open.
 
-For an additive `waterfall`, use one complete series: an initial level followed by signed changes. To compare overlapping durations, use [`Requests`](requests.json) instead. Give every request a start and end from the same origin in `ms` or `s`.
+For an additive `waterfall`, use one complete series: an initial level followed by signed changes. The chart draws the ending itself, so keep the final balance out of the values. State it as `"ending": { "label": "Closing", "value": 127 }`, and the program refuses a balance that differs from the sum. To compare overlapping durations, use [`Requests`](requests.json) instead. Give every request a start and end from the same origin in `ms` or `s`.
 
 The page took the first 60 ms. Prices ran from 60 ms to 320 ms and Image from 140 ms to 400 ms. They overlapped for 180 ms, so the three requests totaled 580 ms of work in 400 ms. Timing alone does not establish a dependency.
 

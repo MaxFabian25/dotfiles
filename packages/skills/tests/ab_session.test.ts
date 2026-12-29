@@ -884,9 +884,13 @@ describe("closing", () => {
   unix(
     "without a /proc folder, as on macOS, ps names the daemon's session",
     async () => {
-      const child = Bun.spawn(["/bin/sleep", "30"], {
-        env: { AGENT_BROWSER_SESSION: "mine" },
-      });
+      // macOS hides the environment of its own programs, such as /bin/sleep, from ps.
+      const child = Bun.spawn(
+        [process.execPath, "-e", "await Bun.sleep(30000)"],
+        {
+          env: { AGENT_BROWSER_SESSION: "mine" },
+        },
+      );
       try {
         for (const name of ["mine", "theirs"]) {
           fs.writeFileSync(path.join(root, `${name}.pid`), String(child.pid));
