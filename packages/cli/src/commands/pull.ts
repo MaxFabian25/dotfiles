@@ -71,7 +71,7 @@ const PULL_SPEC: OptionSpec = {
     "  --update           fetch the release (origin/tested, or origin/live of the private repository), fast-forward clean trailing checkouts, keep checkouts already ahead on origin/main, and take the private one back when its release was taken back",
     "  --apply            install the release when each checkout is at or cleanly ahead of it on origin/main (use --update to fetch it)",
     "  --notes            list each of sync's notes in full instead of counting them",
-    "  --full-audit       re-read every installed file and re-run the installed-tools check",
+    "  --full-audit       re-read every installed file, deliver the agent bundle again and re-run the installed-tools check",
     "  --wait WAIT        seconds to wait for another pull on this machine before stopping",
     "  --json             write only the ending to stdout, as one JSON document",
     "  --run-id ID        write a receipt for this unique run under the device's dotfiles state folder",
