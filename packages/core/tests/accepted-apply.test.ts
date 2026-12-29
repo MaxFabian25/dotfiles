@@ -3564,7 +3564,13 @@ describe("applySync", () => {
     realRename(killed, f.dir);
   }
 
-  for (const first of [true, false]) {
+  for (const [killed, next] of [
+    ["a first install", "3.0.0"],
+    ["an update", "3.0.0"],
+    // These two install without `codex plugin add`.
+    ["new content of the same version", "3.0.0"],
+    ["new content of the same version", "1.0.0"],
+  ] as const) {
     for (const [stop, isStop] of [
       [
         "before the adapted copy is in place",
@@ -3577,16 +3583,20 @@ describe("applySync", () => {
           new AcceptedInstallations(f.setup, f.device).receiptPath(kitIdentity),
       ],
     ] as const) {
-      test(`a newer release follows ${first ? "a first install" : "an update"} that was killed ${stop}`, async () => {
+      test(`release ${next} follows ${killed} that was killed ${stop}`, async () => {
         const f = fixture();
-        if (!first) {
+        if (killed !== "a first install") {
           await sync(f);
-          reviseKit(f, { "ordinary.txt": "Killed release.\n" }, "2.0.0");
+          reviseKit(
+            f,
+            { "ordinary.txt": "Killed release.\n" },
+            killed === "an update" ? "2.0.0" : "1.0.0",
+          );
         }
         await killedBefore(f, (target) => isStop(f, target));
         expect(installed(f)).not.toBeNull();
 
-        reviseKit(f, { "ordinary.txt": "Newer release.\n" }, "3.0.0");
+        reviseKit(f, { "ordinary.txt": "Newer release.\n" }, next);
         const moved: Array<[string, string]> = [];
         const result = await applied(f, await plan(f), undefined, moved);
         expect(

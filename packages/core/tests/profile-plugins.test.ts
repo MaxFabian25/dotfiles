@@ -1155,14 +1155,14 @@ describe("applyMirrors", () => {
   // What is on disk when a process is killed right before the rename that when picks.
   async function killedBefore(
     kit: Fixture,
-    when: (source: string) => boolean,
+    when: (source: string, target: string) => boolean,
     backup?: string,
   ): Promise<void> {
     const { mirrors } = await kit.inspect();
     expect(mirrors).toHaveLength(1);
     const killed = `${kit.home}-killed`;
     const spy = spyOn(fs, "renameSync").mockImplementation((source, target) => {
-      if (!fs.existsSync(killed) && when(String(source))) {
+      if (!fs.existsSync(killed) && when(String(source), String(target))) {
         fs.cpSync(kit.home, killed, {
           recursive: true,
           verbatimSymlinks: true,
@@ -1247,6 +1247,60 @@ describe("applyMirrors", () => {
       }
       expect(fs.existsSync(old)).toBe(true);
       fs.rmSync(old, { recursive: true });
+      expect(await kit.inspect()).toEqual(NOTHING);
+    }));
+
+  test("a home whose plugin was deleted after a sync that was killed right after it placed the copy gets none", () =>
+    withKit("off", async (kit) => {
+      kit.install("1.0.0");
+      await killedBefore(
+        kit,
+        (_source, target) =>
+          path.extname(target) === ".json" && fs.existsSync(kit.target),
+      );
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
+      expect(await kit.inspect()).toEqual(NOTHING);
+      fs.rmSync(kit.target, { recursive: true });
+      expect(await kit.inspect()).toEqual(NOTHING);
+    }));
+
+  test("the next sync puts the copy in a home where the second killed sync was removing the first one's work folder", () =>
+    withKit("off", async (kit) => {
+      kit.install("1.0.0");
+      await killedBefore(kit, placing);
+      const { mirrors } = await kit.inspect();
+      const killed = `${kit.home}-killed`;
+      const realRemove = fs.rmSync;
+      const spy = spyOn(fs, "rmSync").mockImplementation((target, options) => {
+        const work = String(target);
+        if (
+          !fs.existsSync(killed) &&
+          path.basename(work).startsWith(".sync-")
+        ) {
+          fs.cpSync(kit.home, killed, {
+            recursive: true,
+            verbatimSymlinks: true,
+          });
+          // The kill comes after the copy in the work folder is gone and before the folder itself is.
+          realRemove(
+            path.join(killed, path.relative(kit.home, work), "staged"),
+            { recursive: true },
+          );
+        }
+        realRemove(target, options);
+      });
+      try {
+        applyTo(kit, mirrors, { backup: "backup-between" });
+      } finally {
+        spy.mockRestore();
+      }
+      fs.rmSync(kit.home, { recursive: true });
+      fs.renameSync(killed, kit.home);
+
+      const { mirrors: again } = await kit.inspect();
+      expect(again).toHaveLength(1);
+      applyTo(kit, again, { backup: "second-backup" });
+      expect<unknown>(image(kit.target)).toEqual(kit.record.image);
       expect(await kit.inspect()).toEqual(NOTHING);
     }));
 
