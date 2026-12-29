@@ -66,6 +66,8 @@ const INSTALLED_CHECK_TIMEOUT_SECONDS =
 
 const AgentDeliveryOutput = Schema.Struct({
   digest: Schema.String,
+  /** Whether the script built nothing, because the last delivery still holds. */
+  unchanged: Schema.optional(Schema.Boolean),
   hooks: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -104,7 +106,12 @@ export const deliverAgent = Effect.fn("deliverAgent")(function* (
   }
   env["HOME"] = options.home;
   const result = yield* runTree({
-    cmd: [process.execPath, "--no-env-file", script],
+    cmd: [
+      process.execPath,
+      "--no-env-file",
+      script,
+      ...(options.fullAudit === true ? ["--full-audit"] : []),
+    ],
     cwd: privateRoot,
     env,
     timeoutSeconds: AGENT_DELIVERY_TIMEOUT_SECONDS,
@@ -145,10 +152,11 @@ export const deliverAgent = Effect.fn("deliverAgent")(function* (
   }
   const decoded = decodeAgentDeliveryOutput(decodeTrimmedText(result.stdout));
   const detail = Result.isSuccess(decoded) ? decoded.success.digest : undefined;
+  const unchanged = Result.isSuccess(decoded) && decoded.success.unchanged;
   yield* options.say.out(
     detail === undefined
       ? "Agent bundle delivered"
-      : `Agent bundle delivered: ${detail}`,
+      : `Agent bundle ${unchanged === true ? "unchanged" : "delivered"}: ${detail}`,
   );
   const slower = Result.isSuccess(decoded)
     ? decoded.success.hooks?.slower

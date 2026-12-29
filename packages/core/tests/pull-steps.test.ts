@@ -133,6 +133,30 @@ describe("pull steps", () => {
     expect(await pullWith(null)).toEqual([]);
   });
 
+  test("a pull says when the agent bundle stayed as it was, and --full-audit asks for a full delivery", async () => {
+    const p = pair();
+    commitRelease(
+      p.private,
+      "scripts/deliver-agent.ts",
+      'const unchanged = !process.argv.includes("--full-audit");\nconsole.log(JSON.stringify({ digest: "abcdef", unchanged }));\n',
+    );
+    const pullWith = async (fullAudit: boolean) => {
+      const heard = listener();
+      const ending = await runPull(p, { apply: true, fullAudit, heard });
+      expect(ending.exitCode).toBe(0);
+      // The check of the installed tools compares this digest with the last one.
+      expect(ending.steps).toContainEqual({
+        step: "agent-bundle",
+        outcome: "done",
+        detail: "abcdef",
+      });
+      return heard.out.filter((line) => line.startsWith("Agent bundle"));
+    };
+
+    expect(await pullWith(false)).toEqual(["Agent bundle unchanged: abcdef"]);
+    expect(await pullWith(true)).toEqual(["Agent bundle delivered: abcdef"]);
+  });
+
   test("pull --apply delivers the agent bundle before Windows hook verification checks it", async () => {
     const p = pair();
     commitRelease(
