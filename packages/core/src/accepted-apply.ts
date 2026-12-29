@@ -2076,6 +2076,7 @@ export class AcceptedApply {
       folder = loaded;
       source = this.source(prepared, loaded);
     } else {
+      if (key.host === "codex") this.beginInstall(prepared);
       ({ folder, source } = this.writeFolder(prepared));
     }
     if (record !== null && !samePath(record.installPath, folder)) {

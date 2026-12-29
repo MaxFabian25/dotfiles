@@ -95,8 +95,8 @@ A rerun that finds the app loading a folder with the reviewed bytes writes no fo
 name carries the digest of the bytes it holds counts as the sync's own unedited output, so a sync that stopped
 before saving its receipt leaves a folder the next sync builds on, whatever release that sync brings. An edit
 changes the digest, and the sync never builds on an edited folder. On Codex the sync also notes in
-`~/.codex/dotfiles/installing`, before it runs `codex plugin add`, the digests of what it is about to install. The note
-goes once the receipt is saved. After a kill in between, the next sync knows those folders by it.
+`~/.codex/dotfiles/installing`, before it runs `codex plugin add` or writes a folder of its own, the digests of what it is
+about to install. The note goes once the receipt is saved. After a kill in between, the next sync knows those folders by it.
 
 The sync stages the new folder outside the plugin's folder and moves it into place with one rename, so an app sees all of
 it or none. When Windows refuses that rename, the app keeps the folder it loads, which is the unadapted upstream release when the same sync installed a new
@@ -189,7 +189,8 @@ cache that is linked to `~/.codex`, as on Windows, is already up to date.
 
 Before a sync moves a home's old copies to its backup, it notes that in the home's copy receipt. If it is killed before the
 new copy is in place, the next sync finds the note and the moved copies, and puts the new copy there. A home without both
-lacks the plugin because it never had it or because someone uninstalled it.
+lacks the plugin because it never had it or because someone uninstalled it. If the kill came right after the new copy was
+placed, its empty work folder shows that, and the sync also respects an uninstall that follows.
 
 A sync installs no plugin a home lacks, enables nothing, and leaves settings, credentials and roles alone. A plugin
 whose hooks are `trusted` blocks the sync until its hooks are approved in each home as well; a sync never approves them.

@@ -180,7 +180,9 @@ function copied(
 // that it moved, somebody else took them, as an uninstall does.
 function takenAway(made: CopyRecord | null, plugin: string): boolean {
   if (made === null || made.replacing === null) return false;
-  const { backup } = made.replacing;
+  const { backup, work } = made.replacing;
+  // The copy left its work folder, so it was in place, and somebody else took it since.
+  if (isDirectory(work) && !exists(path.join(work, "staged"))) return false;
   return (
     (isDirectory(backup) &&
       namesIn(backup).some((name) => name !== "moved.json")) ||
@@ -761,13 +763,6 @@ export function applyMirrors(
     }
     const earlier = copied(roots, mirror.profile, mirror.subject);
     const killed = earlier?.replacing ?? null;
-    if (
-      killed !== null &&
-      samePath(path.dirname(killed.work), path.dirname(mirror.target)) &&
-      path.basename(killed.work).startsWith(STAGED)
-    ) {
-      removeWork(killed.work, warn);
-    }
     const work = stagingFolder(
       `${STAGED}${path.basename(mirror.target)}-`,
       path.dirname(mirror.target),
@@ -819,6 +814,14 @@ export function applyMirrors(
           work,
         },
       });
+      // Only now, because a receipt that names a work folder without its copy says that the copy is in place.
+      if (
+        killed !== null &&
+        samePath(path.dirname(killed.work), path.dirname(mirror.target)) &&
+        path.basename(killed.work).startsWith(STAGED)
+      ) {
+        removeWork(killed.work, warn);
+      }
       try {
         if (isOldPluginLink(mirror.target)) fs.unlinkSync(mirror.target);
         for (const [from, planned] of copies) {
@@ -869,16 +872,17 @@ export function applyMirrors(
         }
         throw error;
       }
+      if (!same(image(mirror.target), record.image)) {
+        throw new ConcurrentEditError({
+          problem: `Account home copy failed verification: ${mirror.target}`,
+          step: STEPS.moveAside(mirror.target),
+        });
+      }
+      // Before the work folder goes, whose missing copy is the proof that the new one was placed.
+      saveMirror(roots, mirror, { path: mirror.target, image: record.image });
     } finally {
       removeWork(work, warn);
     }
-    if (!same(image(mirror.target), record.image)) {
-      throw new ConcurrentEditError({
-        problem: `Account home copy failed verification: ${mirror.target}`,
-        step: STEPS.moveAside(mirror.target),
-      });
-    }
-    saveMirror(roots, mirror, { path: mirror.target, image: record.image });
     files.changed.push(mirror.target);
   }
 }
