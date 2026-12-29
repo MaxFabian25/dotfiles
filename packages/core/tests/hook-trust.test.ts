@@ -183,13 +183,15 @@ interface Meanwhile {
   /** Runs before each look at the device, and returns what Codex couldn't read then. */
   readonly looked?: () => ReadonlyArray<Unknown>;
   readonly beside?: { readonly enabled: boolean; readonly trustStatus: string };
+  /** Gets each folder whose edit moved to the backup. */
+  readonly moved?: Array<string>;
 }
 
 /** One `sync --apply`, and the plan it ends with. */
 async function update(
   f: Fixture,
   renewHooks: boolean,
-  { looked, beside }: Meanwhile = {},
+  { looked, beside, moved }: Meanwhile = {},
 ): Promise<Plan> {
   const look = () => {
     const unknown = looked?.() ?? [];
@@ -212,7 +214,9 @@ async function update(
         ...options,
         renewHooks,
         observe: look,
-        backupEdits: () => {},
+        backupEdits: (from) => {
+          moved?.push(from);
+        },
         codexProcesses: () => new Map(),
         warn: (line) => {
           f.warnings.push(line);
@@ -270,6 +274,36 @@ test("hooks that an earlier update left waiting don't stop the next release, whi
   expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).toBe(
     "third release\n",
   );
+  expect(trustedHash(f)).toBe(contentHash(f));
+});
+
+test("beside waiting hooks, an edit still gets its backup and any other blocker still stops the update", async () => {
+  const f = await settled();
+  release(f, "second release\n");
+  await update(f, false);
+  const before = trustedHash(f);
+  release(f, "third release\n");
+  reviseLoose(f, "A newer loose skill.\n");
+  write(path.join(f.loose, "SKILL.md"), "My loose skill.\n");
+  const failed: Unknown = {
+    source: "codex",
+    reason: "a file did not open",
+    surfaces: new Set(["agent"]),
+    subjects: null,
+    missingTree: null,
+    online: false,
+  };
+  await expect(update(f, true, { looked: () => [failed] })).rejects.toThrow(
+    "Sync is blocked",
+  );
+  expect(trustedHash(f)).toBe(before);
+  expect(read(path.join(f.loose, "SKILL.md"))).toBe("My loose skill.\n");
+
+  const moved: Array<string> = [];
+  const after = await update(f, true, { moved });
+  expect(planExitCode(after)).toBe(0);
+  expect(moved).toEqual([f.loose]);
+  expect(read(path.join(f.loose, "SKILL.md"))).toBe("A newer loose skill.\n");
   expect(trustedHash(f)).toBe(contentHash(f));
 });
 
