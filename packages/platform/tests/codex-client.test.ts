@@ -266,6 +266,91 @@ describe("codexSession", () => {
         }).pipe(Effect.scoped),
     ));
 
+  test("names the plugin and the server at fault, and shows no value of the settings", () =>
+    run(
+      `  const text = \`\${process.env["CODEX_HOME"]}/plugins/cache/acme/beta-tools/1.2.0/hooks/hooks.json: invalid type: string "open secret window", expected a map in \\\`mcp_servers.linear.http_headers\\\`\`;
+  if (msg.method === "hooks/list") {
+    say({ id: msg.id, result: { data: [{ cwd: "/w", hooks: [], warnings: [text], errors: [{ path: "/w", message: text }] }] } });
+  } else if (msg.method === "skills/list") {
+    say({ id: msg.id, error: { code: -32603, message: text } });
+  } else {
+    process.stderr.write("Error: " + text + "\\n");
+    process.exit(1);
+  }`,
+      (options, dir) =>
+        Effect.gen(function* () {
+          fs.writeFileSync(
+            path.join(dir, "config.toml"),
+            `[plugins."beta-tools@acme"]
+enabled = true
+[mcp_servers.linear]
+http_headers = "open secret window"
+`,
+          );
+          const codex = yield* codexSession({ ...options, home: dir });
+          const { data } = yield* codex.ask(hooksList(["/w"]));
+          const refusal = yield* Effect.flip(codex.ask(skillsList(["/w"])));
+          const end = yield* Effect.flip(codex.ask(echo("other")));
+          const texts = [
+            data[0]?.warnings[0],
+            data[0]?.errors[0]?.text,
+            refusal.message,
+            end.message,
+          ];
+          for (const text of texts) {
+            expect(text).toContain("/acme/beta-tools/***/hooks/hooks.json");
+            expect(text).toContain('string "***", expected a map');
+            expect(text).toContain("mcp_servers.linear.http_headers");
+          }
+          expect(JSON.stringify([data, refusal, end])).not.toMatch(
+            /open|secret|window/u,
+          );
+        }).pipe(Effect.scoped),
+    ));
+
+  test.each([
+    ["[mcp_servers.linear]\nurl = 1\n", "mcp_servers.linear.url"],
+    ["[mcp_servers.linear\n", "mcp_servers.***.url"],
+    ['mcp_servers = "linear"\n', "mcp_servers.***.url"],
+    [null, "mcp_servers.***.url"],
+  ])(
+    "takes the names from the home in the environment, and none from a file that it can't read: %#",
+    (config, reason) =>
+      run(
+        `  say({ id: msg.id, error: { code: 1, message: "mcp_servers.linear.url" } });`,
+        (options, dir) =>
+          Effect.gen(function* () {
+            if (config !== null) {
+              fs.writeFileSync(path.join(dir, "config.toml"), config);
+            }
+            const codex = yield* codexSession({
+              ...options,
+              env: { ...options.env, CODEX_HOME: dir },
+            });
+            const refusal = yield* Effect.flip(codex.ask(echo("config/read")));
+            expect(refusal).toMatchObject({ reason });
+          }).pipe(Effect.scoped),
+      ),
+  );
+
+  test("a refusal keeps up to 4,000 characters, because callers look for phrases in it", () =>
+    run(
+      `  const message = "error ".repeat(660) + "plugin not found";
+  say({ id: msg.id, error: { code: 1, message: msg.method === "short" ? message : message + " error".repeat(20) } });`,
+      (options) =>
+        Effect.gen(function* () {
+          const codex = yield* codexSession(options);
+          const short = yield* Effect.flip(codex.ask(echo("short")));
+          expect(short).toMatchObject({
+            reason: `${"error ".repeat(660)}plugin not found`,
+          });
+          const long = yield* Effect.flip(codex.ask(echo("long")));
+          expect(long).toMatchObject({
+            reason: `${"error ".repeat(660)}plugin not found error error error error...`,
+          });
+        }).pipe(Effect.scoped),
+    ));
+
   // Codex 0.180.0-alpha.24 gives both kinds of refusal the code -32603 and no other data.
   test.each([
     [true, "Failed to load cloud config bundle (workspace-managed policies)."],

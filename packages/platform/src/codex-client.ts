@@ -1,5 +1,8 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
+  Context,
   Deferred,
   Duration,
   Effect,
@@ -10,11 +13,13 @@ import {
   Queue,
   Schema,
   SchemaGetter,
+  SchemaIssue,
   Stream,
 } from "effect";
 import { ChildProcess } from "effect/process";
 import { jsonText } from "./plain-json.ts";
 import { safeErrorLines, safeText } from "./error-lines.ts";
+import type { ConfiguredNames } from "./error-lines.ts";
 
 export { HIDDEN, safeText } from "./error-lines.ts";
 
@@ -97,16 +102,47 @@ export interface CodexSessionOptions {
   readonly limit: Duration.Input;
 }
 
+/** The names that safe text about the Codex home may show. A file that Codex can't read either gives none. */
+export const configuredNames = (home: string): Effect.Effect<ConfiguredNames> =>
+  Effect.try({
+    try: (): unknown =>
+      Bun.TOML.parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")),
+    catch: () => "unreadable" as const,
+  }).pipe(
+    Effect.map((config) => {
+      const keys = (table: string) =>
+        Predicate.hasProperty(config, table) &&
+        Predicate.isObject(config[table])
+          ? Object.keys(config[table])
+          : [];
+      return new Set([
+        ...keys("marketplaces"),
+        ...keys("mcp_servers"),
+        ...keys("plugins").flatMap((id) => [id, ...id.split("@")]),
+      ]);
+    }),
+    Effect.orElseSucceed(() => new Set<string>()),
+  );
+
+/** The names in the configuration of the Codex whose answer is being read. */
+const AnsweringNames = Context.Reference<ConfiguredNames>(
+  "@dotfiles/platform/codex-client/AnsweringNames",
+  { defaultValue: () => new Set() },
+);
+
 /** What Codex found wrong with a file, as safe text. It comes as text or with the path of the file. */
-const problemText = (problem: unknown): string =>
+const problemText = (problem: unknown, names: ConfiguredNames): string =>
   safeText(
     Predicate.hasProperty(problem, "message")
       ? `${Predicate.hasProperty(problem, "path") ? `${String(problem.path)}: ` : ""}${String(problem.message)}`
       : String(problem),
+    names,
   );
 const Problem = Schema.Unknown.pipe(
   Schema.decodeTo(Schema.String, {
-    decode: SchemaGetter.transform(problemText),
+    decode: SchemaGetter.transformEffect((problem: unknown) =>
+      Effect.map(AnsweringNames, (names) => problemText(problem, names)),
+    ),
     encode: SchemaGetter.passthrough({ strict: false }),
   }),
 );
@@ -120,12 +156,14 @@ const HooksError = Schema.Unknown.pipe(
       workspacePolicy: Schema.Boolean,
     }),
     {
-      decode: SchemaGetter.transform((problem: unknown) => ({
-        text: problemText(problem),
-        workspacePolicy:
-          Predicate.hasProperty(problem, "message") &&
-          isWorkspacePolicyError(String(problem.message)),
-      })),
+      decode: SchemaGetter.transformEffect((problem: unknown) =>
+        Effect.map(AnsweringNames, (names) => ({
+          text: problemText(problem, names),
+          workspacePolicy:
+            Predicate.hasProperty(problem, "message") &&
+            isWorkspacePolicyError(String(problem.message)),
+        })),
+      ),
       encode: SchemaGetter.passthrough({ strict: false }),
     },
   ),
@@ -227,24 +265,21 @@ const Refusal = Schema.Struct({
   message: Schema.optional(Schema.String),
 });
 
+const issuesOf = SchemaIssue.makeFormatterStandardSchemaV1();
+
 /** Read a value that Codex wrote. A mismatch names the place, never the value, which can be private. */
 const read = <A>(
   shape: Schema.ConstraintDecoder<A>,
   value: unknown,
-): Effect.Effect<A, string> => {
-  const standard = Schema.toStandardSchemaV1(shape, {
-    parseOptions: { onExcessProperty: "ignore" },
-  });
-  return Effect.promise(async () => standard["~standard"].validate(value)).pipe(
-    Effect.flatMap((result) =>
-      result.issues === undefined
-        ? Effect.succeed(result.value)
-        : Effect.fail(
-            result.issues[0]?.path?.map(String).join(".") || "the whole answer",
-          ),
+): Effect.Effect<A, string> =>
+  // oxlint-disable-next-line anti-slop/require-excess-property-error -- a request names only the fields that it reads.
+  Schema.decodeUnknownEffect(shape, { onExcessProperty: "ignore" })(value).pipe(
+    Effect.mapError(
+      ({ issue }) =>
+        issuesOf(issue).issues[0]?.path?.map(String).join(".") ||
+        "the whole answer",
     ),
   );
-};
 
 /** Quote one argument for cmd.exe. */
 export function quoteCmdArg(arg: string): string {
@@ -274,6 +309,11 @@ export const codexSession = Effect.fn("codexSession")(function* (
   options: CodexSessionOptions,
 ) {
   const { program, args, shell } = childCommand(options);
+  const names = yield* configuredNames(
+    options.home ??
+      options.env["CODEX_HOME"] ??
+      path.join(os.homedir(), ".codex"),
+  );
   const outbox = yield* Queue.unbounded<string>();
   const child = yield* ChildProcess.make(program, args, {
     cwd: options.cwd,
@@ -310,7 +350,7 @@ export const codexSession = Effect.fn("codexSession")(function* (
     Effect.ignore,
     Effect.forkScoped,
   );
-  const errorLines = () => safeErrorLines(Buffer.concat(errorOutput));
+  const errorLines = () => safeErrorLines(Buffer.concat(errorOutput), names);
 
   const waiting = new Map<number, Deferred.Deferred<Message>>();
   const ended = yield* Deferred.make<string>();
@@ -426,11 +466,12 @@ export const codexSession = Effect.fn("codexSession")(function* (
           reason:
             refusal.message === undefined
               ? "no reason given"
-              : safeText(refusal.message, REFUSAL_WIDTH),
+              : safeText(refusal.message, names, REFUSAL_WIDTH),
           workspacePolicy: isWorkspacePolicyError(refusal.message ?? ""),
         });
       }
       return yield* read(answer, message.result).pipe(
+        Effect.provideService(AnsweringNames, names),
         Effect.mapError(unreadable),
       );
     }).pipe(

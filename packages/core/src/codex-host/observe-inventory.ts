@@ -27,7 +27,11 @@ import {
   upstreamVersion,
 } from "../host-state.ts";
 import type { Commit, DeviceRoots, ObserveRequest } from "../host-state.ts";
-import { isWorkspacePolicyError, safeText } from "@dotfiles/platform/codex";
+import {
+  configuredNames,
+  isWorkspacePolicyError,
+  safeText,
+} from "@dotfiles/platform/codex";
 import { readRemoteCatalog } from "./app-server.ts";
 import type { RemoteCatalogObservation } from "./app-server.ts";
 import {
@@ -83,6 +87,7 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
 
     let rawInventory: ReadonlyArray<CodexPluginRecord> | null = null;
     let availableIds: Array<string> = [];
+    const names = yield* configuredNames(roots.codexHome);
     yield* runCliOutput(
       [
         ...cli,
@@ -98,8 +103,8 @@ export const observePluginInventory = Effect.fn("observePluginInventory")(
         env: homeEnv,
         showError: (line) =>
           isWorkspacePolicyError(line)
-            ? `Codex can't load its workspace's policy: ${safeText(line)}`
-            : safeText(line),
+            ? `Codex can't load its workspace's policy: ${safeText(line, names)}`
+            : safeText(line, names),
         isOnline: isWorkspacePolicyError,
       },
     ).pipe(
