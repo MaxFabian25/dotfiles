@@ -886,7 +886,7 @@ console.log("approved " + trust.success.approvedKeys.join());
           apply: true,
           installTools: () =>
             Effect.sync(() => {
-              gitIn(p.private, "pull", "-q", "--ff-only");
+              gitIn(p.private, "pull", "-q", "--ff-only", "origin", "main");
             }),
         });
         expect(p.head(p.private)).toBe(pending);

@@ -233,7 +233,7 @@ ${LOCK_CHECK}`,
     for (const side of ["public", "private"] as const) {
       const { p } = await halfway();
       if (side === "private") commit(p.privateOrigin, "note", "unrelated");
-      gitIn(p[side], "pull", "-q", "--ff-only");
+      gitIn(p[side], "pull", "-q", "--ff-only", "origin", "main");
       expect(await pinsInstalled(p)).toEqual(["2"]);
     }
   });

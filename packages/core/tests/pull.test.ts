@@ -343,7 +343,7 @@ describe("pull", () => {
         Effect.sync(() => {
           if (first) {
             first = false;
-            gitIn(p.private, "pull", "-q", "--ff-only");
+            gitIn(p.private, "pull", "-q", "--ff-only", "origin", "main");
             fs.writeFileSync(
               path.join(p.public, entry),
               recordingBunSync(
