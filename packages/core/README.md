@@ -52,9 +52,9 @@ These are the known cases in which a session loses its folder:
   hold an earlier commit of the same version. If it is missing, Claude Code copies it from the marketplace again. A
   plugin without an overlay moves to its installed release instead. A plugin of `codex-aligned` comes back whole,
   because its overlay is part of the build that the marketplace names.
-- **On Codex, the newest folder goes away for a while and comes back under the same name,** such as an edited one that a
-  failed sync moved to the backup and someone put back. A session that began on the older folder in between isn't
-  recorded, so a later sync can remove that folder.
+- **On Codex, someone takes the newest folder away and puts it back under the same name.** A session that began on the
+  older folder in between isn't recorded, so a later sync can remove that folder. When a sync puts such a folder back
+  itself, it records the sessions anew.
 - **On Windows, the session runs in an [account home](#account-homes).** The sync moves the folder it replaces there to
   its backup.
 - **Someone edited the folder that Codex loads.** An apply moves that folder to its backup, as
@@ -94,9 +94,12 @@ accepts the folder only beside the plugin's other version folders and only with 
 A rerun that finds the app loading a folder with the reviewed bytes writes no folder. A copied installation whose
 name carries the digest of the bytes it holds counts as the sync's own unedited output, so a sync that stopped
 before saving its receipt leaves a folder the next sync builds on, whatever release that sync brings. An edit
-changes the digest, and the sync never builds on an edited folder. The sync stages the new folder outside the
-plugin's folder and moves it into place with one rename, so an app sees all of it or none. When Windows refuses that
-rename, the app keeps the folder it loads, which is the unadapted upstream release when the same sync installed a new
+changes the digest, and the sync never builds on an edited folder. On Codex the sync also notes in
+`~/.codex/dotfiles/installing`, before it runs `codex plugin add`, the digests of what it is about to install. The note
+goes once the receipt is saved. After a kill in between, the next sync knows those folders by it.
+
+The sync stages the new folder outside the plugin's folder and moves it into place with one rename, so an app sees all of
+it or none. When Windows refuses that rename, the app keeps the folder it loads, which is the unadapted upstream release when the same sync installed a new
 one. The sync applies the rest of the release and exits 1, and the next pull tries again. Work folders that an earlier
 engine left beside a plugin it replaced in place stay where they are, and the sync names them once.
 
@@ -149,10 +152,15 @@ every process again when a record can't be read. When the folder that took over 
 as old, Codex can have loaded the one before it again, so the sync records that one's processes anew.
 
 A folder whose content isn't what the receipt recorded stays, and the sync names it once. It goes after the edit is
-undone. An edit made through a link goes into the copy and is deleted with it, without a backup. When the processes can't
-be listed, nothing is removed and the sync prints the reason. When a folder can't be copied, the update goes on and the
-sync prints that too. From the third day, each `sync --apply` prints the size of the old folders and the processes that
-hold them. If an update is killed after Codex deleted a folder, the path stays empty until the next `sync --apply` has
+undone, or with the plugin's next release. That sync first copies the folder to its backup, reads the copy back, and
+prints `Plugin folder backed up before the release replaces it:` with both paths. Then it treats the folder like any other
+old one, so a session that began on it can still read its files. A link, `.git` or `node_modules` in the folder blocks the
+release instead, and so does a folder that Codex loads now and that no receipt names. An edit made through a link goes
+into the copy and is deleted with it, without a backup.
+
+When the processes can't be listed, nothing is removed and the sync prints the reason. When a folder can't be copied, or
+a link whose copy is gone can't be removed, the update goes on and the sync prints that too. From the third day, each
+`sync --apply` prints the size of the old folders and the processes that hold them. If an update is killed after Codex deleted a folder, the path stays empty until the next `sync --apply` has
 made its plan and puts the link there.
 
 ## Account homes
@@ -178,6 +186,10 @@ it replaces move to the sync backup. A copy with any other file blocks the sync 
 its [workspace's policy](../../README.md#exit-codes), a sync leaves a hand edit in the `~/.codex` copy alone, and the
 homes then keep the copies they have. A home whose marketplace setting differs from `~/.codex` gets a note instead. A
 cache that is linked to `~/.codex`, as on Windows, is already up to date.
+
+Before a sync moves a home's old copies to its backup, it notes that in the home's copy receipt. If it is killed before the
+new copy is in place, the next sync finds the note and the moved copies, and puts the new copy there. A home without both
+lacks the plugin because it never had it or because someone uninstalled it.
 
 A sync installs no plugin a home lacks, enables nothing, and leaves settings, credentials and roles alone. A plugin
 whose hooks are `trusted` blocks the sync until its hooks are approved in each home as well; a sync never approves them.

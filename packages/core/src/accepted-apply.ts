@@ -7,7 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { decodeJson, writeAtomicFileSync } from "@dotfiles/platform";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import {
   alignedCatalog,
   digestOf,
@@ -104,6 +104,11 @@ const MANIFESTS = [
 ] as const;
 const AGENT_PLUGIN_SCHEMAS = "https://agent-plugins.org/schemas/";
 
+const decodeBegun = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+  { onExcessProperty: "error" },
+);
+
 /** A move Windows refused: of the tree at path into its place, or, with into, of a plugin's stage into the new folder
  * into, which was then not created. The sync goes on, and the next one tries the move again. */
 export class HeldMoveError extends Schema.TaggedError<
@@ -171,7 +176,7 @@ export interface PreparedArtifact {
   // The receipt and earlier folders prepare verified for an aligned build or a Codex cache.
   readonly receipt: Receipt | null;
   readonly retained: ReadonlyArray<readonly [string, Image]>;
-  // Claude Code's folders of the plugin that hold something the engine can't account for, which apply copies aside.
+  // The plugin's folders that hold something the engine can't account for, which apply copies aside.
   readonly aside: ReadonlyArray<readonly [string, unknown]>;
 }
 
@@ -397,15 +402,17 @@ export class AcceptedApply {
 
   // Unwind partial moves and unstarted replacements under the lock. A completed
   // install can be in a different version folder, leaving the old path vacant.
+  // returning runs right before a folder goes back to its place.
   finishEdits(
     failed: boolean,
     report: (from: string, to: string) => void,
+    returning: (folder: string) => void = () => {},
   ): void {
     for (const move of [...this.moved.values()].reverse()) {
       const from = move.edit.artifact.current;
       if (failed) {
         try {
-          if (this.restoreEdit(move)) continue;
+          if (this.restoreEdit(move, returning)) continue;
         } catch (error) {
           this.warn(
             `Could not restore ${from} from ${move.to}: ${failureText(error)}`,
@@ -432,7 +439,10 @@ export class AcceptedApply {
     return same(this.owner.receipt(artifact)?.stored ?? null, expected);
   }
 
-  private restoreEdit(move: MovedEdit): boolean {
+  private restoreEdit(
+    move: MovedEdit,
+    returning: (folder: string) => void,
+  ): boolean {
     const {
       edit: { artifact, receipt, actual },
       to,
@@ -476,6 +486,7 @@ export class AcceptedApply {
       this.writeReceipt(artifact, receipt.stored);
     }
     if (!vacant()) return false;
+    if (artifact.kind === "plugin") returning(from);
     fs.renameSync(to, from);
     return true;
   }
@@ -567,7 +578,7 @@ export class AcceptedApply {
       );
       if (!edit && !changing.has(artifact.key.subject)) continue;
       const accepted = this.owner.receipt(artifact)?.accepted ?? null;
-      this.verifiedVersions(
+      this.checkedVersions(
         artifact,
         accepted,
         () => this.incomingImages(artifact, builder),
@@ -851,7 +862,7 @@ export class AcceptedApply {
       // The folder the host loads stays as it is, but the host stops loading it, so it has to hold what
       // the receipt, the pinned release or the target put there, the copy Codex makes of the catalog
       // source the receipt names, or the image its engine-made name was made for. What else a folder of
-      // Claude Code's holds is copied to the backup first.
+      // Claude Code's or an older one of Codex's holds is copied to the backup first.
       const known: Array<readonly [string, unknown]> = [
         [artifact.current, pristine],
         [artifact.current, target],
@@ -859,13 +870,13 @@ export class AcceptedApply {
       if (accepted?.source) {
         known.push([accepted.path, accepted.source.image]);
       }
-      const retained =
+      const { versions: retained, unverified } =
         artifact.key?.host === "codex"
-          ? this.verifiedVersions(artifact, accepted, () => [pristine, target])
-          : [];
+          ? this.checkedVersions(artifact, accepted, () => [pristine, target])
+          : { versions: [], unverified: [] };
       known.push(...retained);
       const before = this.owner.baseline(artifact, accepted, read, known);
-      const aside: Array<readonly [string, unknown]> = [];
+      const aside: Array<readonly [string, unknown]> = [...unverified];
       if (!this.owner.accountedFor(artifact, accepted, before, known)) {
         aside.push([artifact.current, before]);
       }
@@ -957,28 +968,84 @@ export class AcceptedApply {
     }
   }
 
-  private verifiedVersions(
+  /** The plugin's version folders in Codex's cache, and those of them that hold something no sync put there. The backup has
+   * to hold a copy of each of these before an install. Throws where the one that Codex loads is such a folder. */
+  private checkedVersions(
     artifact: Artifact,
     accepted: AcceptedRecord | null,
     incoming: () => ReadonlyArray<Image | null>,
     edit?: EditedFolder,
-  ): ReadonlyArray<readonly [string, Image]> {
+  ): {
+    readonly versions: ReadonlyArray<readonly [string, Image]>;
+    readonly unverified: ReadonlyArray<readonly [string, Image]>;
+  } {
     const versions = this.cacheVersions(artifact);
-    for (const [where, actual] of versions) {
+    const begun = this.begunInstall(artifact);
+    const unverified = versions.filter(([where, actual]) => {
       const current = samePath(where, artifact.current);
-      if (current && edit && same(actual, edit.actual)) continue;
-      if (accepted && this.recordedVersion(where, actual, accepted)) continue;
+      if (current && edit && same(actual, edit.actual)) return false;
+      if (accepted && this.recordedVersion(where, actual, accepted)) {
+        return false;
+      }
+      // A sync that was killed before it saved its receipt left this one.
+      if (begun.has(imageDigest(actual))) return false;
       if (
         (current || samePath(where, artifact.destination)) &&
         incoming().some((known) => same(actual, known))
-      )
-        continue;
-      throw new ConcurrentEditError({
-        problem: `Unverified cached version preserved: ${where}, from which a running Codex session can still read its skills`,
-        step: STEPS.moveAside(where),
-      });
-    }
-    return versions;
+      ) {
+        return false;
+      }
+      // Once this sync has moved an edited folder to the backup, Codex would load the one before it.
+      if (current && !this.moved.has(artifact.identity)) {
+        throw new ConcurrentEditError({
+          problem: `Unverified cached version preserved: ${where}, from which a running Codex session can still read its skills`,
+          step: STEPS.moveAside(where),
+        });
+      }
+      return true;
+    });
+    return { versions, unverified };
+  }
+
+  // The digests of what a native install puts in Codex's cache, written before it runs and removed once the receipt names
+  // the result. Not in the receipt, because one that accepts nothing yet is refused.
+  private begunPath(artifact: Artifact): string {
+    return path.join(
+      path.dirname(this.owner.directory),
+      "installing",
+      path.basename(this.owner.receiptPath(artifact.identity)),
+    );
+  }
+
+  private begunInstall(artifact: Artifact): ReadonlySet<string> {
+    const data = contents(this.begunPath(artifact));
+    return new Set(
+      data === null
+        ? []
+        : Option.getOrElse(
+            decodeBegun(new TextDecoder().decode(data)),
+            () => [],
+          ),
+    );
+  }
+
+  private beginInstall({ artifact, pristine, target }: PreparedArtifact): void {
+    // With those of an earlier install that was killed, whose folder can still be there.
+    const digests = new Set([
+      ...this.begunInstall(artifact),
+      ...[pristine, target].flatMap((known) =>
+        known === null ? [] : [imageDigest(known)],
+      ),
+    ]);
+    writeAtomicFileSync(
+      this.begunPath(artifact),
+      stringifyCanonicalJson([...digests]),
+      {
+        mode: 0o600,
+        dirMode: 0o700,
+        runRename: (publish) => whileHeld(publish, undefined, this.held),
+      },
+    );
   }
 
   private recordedVersion(
@@ -1024,9 +1091,13 @@ export class AcceptedApply {
   }
 
   /** The Codex plugins that load the folder their receipt names, for OldPlugins. Any other one waits for its sync. */
-  loadedPlugins(
-    observations: Readonly<Partial<Record<Host, Observation>>>,
-  ): ReadonlyArray<LoadedPlugin> {
+  loadedPlugins({
+    observations,
+    changes,
+  }: Pick<HostPlan, "observations" | "changes">): ReadonlyArray<LoadedPlugin> {
+    const changing = new Set(
+      changes.flatMap(({ key }) => (key?.host === "codex" ? key.subject : [])),
+    );
     return this.owner.artifacts(observations).flatMap((artifact) => {
       const { key, current } = artifact;
       if (
@@ -1050,6 +1121,7 @@ export class AcceptedApply {
       return [
         {
           loaded: current,
+          changing: changing.has(key.subject),
           complete: () => same(this.read(artifact, current), accepted.image),
           known: (version) => {
             try {
@@ -1966,7 +2038,10 @@ export class AcceptedApply {
           message: `Native installer required: ${artifact.identity}`,
         });
       }
-      if (key.host === "codex") this.checkNativeCache(prepared);
+      if (key.host === "codex") {
+        this.checkNativeCache(prepared);
+        this.beginInstall(prepared);
+      }
       native(key.host, key.subject);
       this.installing.delete(artifact.identity);
       loaded = this.installedFolder(artifact);
@@ -2064,6 +2139,7 @@ export class AcceptedApply {
       );
     }
     this.save(artifact, accepted);
+    if (key.host === "codex") removeTree(this.begunPath(artifact));
   }
 
   // For a Codex plugin of the personal catalog in a folder the engine named, the source the catalog is
@@ -2160,7 +2236,8 @@ export class AcceptedApply {
     const copy = files.copyFolderSync(
       folder,
       path.join(artifact.key?.subject ?? "", path.basename(folder)),
-      (name) => !CLAUDE_RUNTIME_MARKERS.has(name),
+      // Codex writes no such marker, so in its cache one is somebody's file.
+      (name) => !isClaudeCache(artifact) || !CLAUDE_RUNTIME_MARKERS.has(name),
     );
     if (!same(this.read(artifact, copy), held)) {
       throw new ConcurrentEditError({

@@ -155,6 +155,8 @@ const decodeKept = Schema.decodeUnknownOption(
 /** A Codex plugin whose receipt and Codex name the same folder. */
 export interface LoadedPlugin {
   readonly loaded: string;
+  /** Whether this sync is about to install it anew, and so backs up each folder of it that isn't known. */
+  readonly changing?: boolean;
   /** Whether the loaded folder still holds every byte that the receipt accepted. */
   readonly complete: () => boolean;
   /** Whether another version folder holds what the receipt recorded for it. */
@@ -354,7 +356,16 @@ export class OldPlugins {
     }
     this.repairRecords();
     // Codex refuses to install a version whose place such a link holds.
-    for (const link of this.lostLinks()) fs.rmSync(link, { force: true });
+    for (const link of this.lostLinks()) {
+      try {
+        fs.rmSync(link, { force: true });
+      } catch (error) {
+        this.warnOnce(
+          link,
+          `Link to a deleted plugin copy not removed: ${link}: ${failureText(error)}`,
+        );
+      }
+    }
     const old = plugins.flatMap(({ loaded }) =>
       versionsIn(path.dirname(loaded)).filter((version) => version !== loaded),
     );
@@ -706,7 +717,7 @@ export class OldPlugins {
       // An edit was saved since the check.
       this.putBack(moved, kept.path);
     }
-    if (kept.left) return;
+    if (kept.left || plugin?.changing) return;
     this.write(entry, { ...kept, processes: [], left: true });
     this.options.warn(
       `Old plugin folder left in place, because it doesn't hold what a sync put there: ${kept.path}`,
@@ -794,11 +805,39 @@ export class OldPlugins {
   /** Name the following folder in each record that names this one, which a sweep has just taken out of the cache. Codex had
    * a later one to load all along, so the processes needn't be listed again. */
   private passOn(gone: string): void {
+    this.replaceNext(gone, (kept) => ({
+      ...kept,
+      next: nextVersion(kept.path),
+    }));
+  }
+
+  /** Call this before a folder goes back into the cache under its name. While it was out, Codex can have loaded the one
+   * before it, and the name alone would hide that. So each record that names it lists every process anew. */
+  returning(version: string): void {
+    this.replaceNext(version, (kept) => ({
+      ...kept,
+      next: null,
+      processes: null,
+    }));
+  }
+
+  private replaceNext(version: string, change: (kept: Kept) => Kept): void {
     for (const name of subfolders(this.store)) {
       const entry = path.join(this.store, name);
       const kept = ENTRY.test(name) ? this.readable(entry) : null;
-      if (kept?.next === path.basename(gone)) {
-        this.write(entry, { ...kept, next: nextVersion(kept.path) });
+      if (
+        kept?.next !== path.basename(version) ||
+        path.dirname(kept.path) !== path.dirname(version)
+      ) {
+        continue;
+      }
+      try {
+        this.write(entry, change(kept));
+      } catch (error) {
+        this.warnOnce(
+          entry,
+          `Old plugin folder's record not changed: ${entry}: ${failureText(error)}`,
+        );
       }
     }
   }
@@ -806,6 +845,7 @@ export class OldPlugins {
   /** Move a folder back that left the cache, or keep it under a name of its own where its place is taken or gone. The next
    * sweep names that one. */
   private putBack(folder: string, version: string | undefined): void {
+    if (version !== undefined) this.returning(version);
     if (
       version !== undefined &&
       this.moveTree(folder, version, null, ".restore-")

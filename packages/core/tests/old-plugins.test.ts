@@ -46,9 +46,14 @@ afterEach(() => {
 });
 
 /** `dotfiles sync --apply` with the processes that run now, and the exit code of the plan it ends with. */
-async function update(f: Fixture, codexProcesses?: CodexProcesses) {
+async function update(
+  f: Fixture,
+  codexProcesses?: CodexProcesses,
+  options: { readonly backupEdits?: () => void } = {},
+) {
   const { plan: after } = await Effect.runPromise(
     applySync(f.setup, f.device, await plan(f), {
+      ...options,
       configurations: false,
       validate: noValidation,
       validateProposed: noValidation,
@@ -309,6 +314,41 @@ new OldPlugins(DeviceRoots.current({ home, engine, env: {} }), { warn: console.e
       expect(links(cache)).toEqual([theirs]);
     });
 
+    test.skipIf(process.getuid?.() === 0)(
+      "leaves a link behind only where it can't be removed, which stops no update and is named",
+      async () => {
+        const f = await installedKit("1.0.0");
+        f.setup = { ...f.setup, accountHomes: { linux: ["accounts/*/home"] } };
+        const old = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+        const [locked = "", free = ""] = ["one", "two"].map((name) => {
+          const link = path.join(
+            f.roots.home,
+            `accounts/${name}/home/plugins/cache/personal/kit/0.9.0`,
+          );
+          fs.mkdirSync(path.dirname(link), { recursive: true });
+          fs.symlinkSync(path.join(old, "0".repeat(64), "tree"), link);
+          return link;
+        });
+        release(f, "2.0.0");
+        fs.chmodSync(path.dirname(locked), 0o555);
+        try {
+          expect(await update(f)).toBe(0);
+        } finally {
+          fs.chmodSync(path.dirname(locked), 0o755);
+        }
+        expect(path.basename(installed(f) ?? "")).toStartWith("2.0.0");
+        expect(f.warnings).toHaveLength(1);
+        expect(f.warnings[0]).toStartWith(
+          `Link to a deleted plugin copy not removed: ${locked}: `,
+        );
+        expect(links(path.dirname(locked))).toEqual([locked]);
+        expect(links(path.dirname(free))).toEqual([]);
+        expect(await update(f)).toBe(0);
+        expect(links(path.dirname(locked))).toEqual([]);
+        expect(f.warnings).toHaveLength(1);
+      },
+    );
+
     test("is named with its size and its processes from the third day", async () => {
       const f = await installedKit("1.0.0");
       f.codexProcesses = ["10:1"];
@@ -555,11 +595,57 @@ describe.skipIf(process.platform === "win32")(
       expect(folders(f)).toContain(old);
       expect(folders(f)).not.toContain(second);
       expect(await update(f)).toBe(0);
+      expect(folders(f)).toContain(old);
       f.codexProcesses = ["40:4"];
       expect(await update(f)).toBe(0);
       expect(folders(f)).not.toContain(old);
       expect(f.warnings).toEqual([]);
     });
+
+    test.skipIf(process.getuid?.() === 0)(
+      "goes also when the record of the folder before it can't be changed, which is named",
+      async () => {
+        const f = await installedKit("1.0.0");
+        const old = installed(f) ?? "";
+        const id = new Bun.CryptoHasher("sha256").update(old).digest("hex");
+        const kept = path.join(
+          f.roots.codexHome,
+          "dotfiles",
+          "old-plugins",
+          id,
+        );
+        f.codexProcesses = ["10:1"];
+        revise(f, "newer");
+        expect(await update(f)).toBe(0);
+        const second = installed(f) ?? "";
+        f.codexProcesses = ["10:1", "20:2"];
+        revise(f, "newest");
+        expect(await update(f)).toBe(0);
+        // As in the test above, so that the second folder goes first.
+        write(path.join(kept, "kept.json"), "{");
+        f.codexProcesses = ["10:1", "20:2", "30:3"];
+        expect(await update(f)).toBe(0);
+
+        f.codexProcesses = ["30:3"];
+        fs.chmodSync(kept, 0o555);
+        try {
+          expect(await update(f)).toBe(0);
+        } finally {
+          fs.chmodSync(kept, 0o700);
+        }
+        expect(folders(f)).toEqual([old, installed(f) ?? ""].sort());
+        expect(folders(f)).not.toContain(second);
+        expect(store(f)).toEqual([id]);
+        expect(f.warnings).toHaveLength(1);
+        expect(f.warnings[0]).toStartWith(
+          `Old plugin folder's record not changed: ${kept}: `,
+        );
+        f.codexProcesses = [];
+        expect(await update(f)).toBe(0);
+        expect(folders(f)).toEqual([installed(f) ?? ""]);
+        expect(store(f)).toEqual([]);
+      },
+    );
 
     // The folders and the desktop app's start on the machine where the pile was found.
     const written = [
@@ -667,6 +753,148 @@ describe.skipIf(process.platform === "win32")(
       expect(await update(f)).toBe(0);
       expect(folders(f)).toEqual([added, installed(f) ?? ""].sort());
       expect(f.warnings).toHaveLength(2);
+    });
+
+    test.each([
+      ["a new version comes", "2.0.0", ["10:1"]],
+      ["new content of its version comes", "1.0.0", ["10:1"]],
+      ["a new version comes after its last session", "2.0.0", []],
+      ["new content comes after its last session", "1.0.0", []],
+    ])(
+      "goes into the backup whole where somebody edited or added it, when %s",
+      async (_name, version, running) => {
+        const f = await installedKit("1.0.0");
+        const edited = installed(f) ?? "";
+        const added = path.join(kitFolder(f), "0.1.0");
+        f.codexProcesses = ["10:1"];
+        revise(f, "newer");
+        expect(await update(f)).toBe(0);
+        write(path.join(edited, "ordinary.txt"), "my edit\n");
+        write(path.join(added, "mine.txt"), "mine\n");
+        const session = new Map([...listing(edited), ...listing(added)]);
+
+        f.codexProcesses = running;
+        reviseKit(f, { "ordinary.txt": "newest\n" }, version);
+        expect(await update(f)).toBe(0);
+        expect(read(path.join(installed(f) ?? "", "ordinary.txt"))).toBe(
+          "newest\n",
+        );
+        expect(lost(session)).toEqual(
+          running.length > 0 ? [] : [...session.keys()],
+        );
+        const named = f.warnings.map(
+          (line) =>
+            /^Plugin folder backed up before the release replaces it: (.+) holds what (.+) holds$/u.exec(
+              line,
+            ) ?? [line, "", ""],
+        );
+        expect(named).toHaveLength(2);
+        expect(new Set(named.map(([, , from]) => from))).toEqual(
+          new Set([added, edited]),
+        );
+        const inBackup = () =>
+          new Map(
+            named.flatMap(([, copy = "", from = ""]) =>
+              [...listing(copy)].map(([file, text]) => [
+                path.join(from, path.relative(copy, file)),
+                text,
+              ]),
+            ),
+          );
+        expect(inBackup()).toEqual(session);
+
+        f.codexProcesses = [];
+        expect(await update(f)).toBe(0);
+        expect(folders(f)).toEqual([installed(f) ?? ""]);
+        expect(lost(session)).toEqual([...session.keys()]);
+        expect(inBackup()).toEqual(session);
+        expect([store(f), f.warnings.length]).toEqual([[], 2]);
+      },
+    );
+
+    // A session that starts while the folders after the old one are out of the cache.
+    const HOUR = 3_600_000;
+    async function threeContents() {
+      const start = Date.parse("2026-12-24T08:00:00Z");
+      setSystemTime(start);
+      const f = await installedKit("1.0.0");
+      const running = new Map([
+        ["10:1", { program: "codex", started: start + 1 }],
+      ]);
+      const old = installed(f) ?? "";
+      setSystemTime(start + HOUR);
+      revise(f, "newer");
+      expect(await update(f, () => running)).toBe(0);
+      const second = installed(f) ?? "";
+      return { f, start, running, old, second };
+    }
+
+    test("stays for a session that began on it before the next sync put back the folder that a killed one took out", async () => {
+      const { f, start, running, old, second } = await threeContents();
+      setSystemTime(start + 2 * HOUR);
+      revise(f, "third");
+      expect(await update(f, () => running)).toBe(0);
+      const kept = path.join(f.roots.codexHome, "dotfiles", "old-plugins");
+      const id = new Bun.CryptoHasher("sha256").update(second).digest("hex");
+      fs.renameSync(second, path.join(kept, `.old-${id}`));
+      fs.rmSync(installed(f) ?? "", { recursive: true });
+      expect(installed(f)).toBe(old);
+      const session = listing(old);
+      const late = [
+        "40:4",
+        { program: "codex", started: start + 3 * HOUR },
+      ] as const;
+      setSystemTime(start + 4 * HOUR);
+      revise(f, "newest");
+      expect(await update(f, () => new Map([...running, late]))).toBe(0);
+      expect(await update(f, () => new Map([late]))).toBe(0);
+      expect(lost(session)).toEqual([]);
+      expect(await update(f)).toBe(0);
+      expect(folders(f)).toEqual([installed(f) ?? ""]);
+      expect([store(f), f.warnings]).toEqual([[], []]);
+    });
+
+    test("stays for a session that began on it while a sync that failed had the edited folder after it in the backup", async () => {
+      const { f, start, running, old, second } = await threeContents();
+      const file = path.join(second, "ordinary.txt");
+      write(file, "my edit\n");
+      setSystemTime(start + 2 * HOUR);
+      revise(f, "newest");
+      let session: ReadonlyMap<string, string> = new Map();
+      const rename = fs.renameSync;
+      const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (path.dirname(String(to)) === kitFolder(f) && to !== second) {
+          expect(installed(f)).toBe(old);
+          session = listing(old);
+          throw new Error("disk full");
+        }
+        rename(from, to);
+      });
+      try {
+        expect(
+          await update(f, () => running, { backupEdits: () => {} }).then(
+            String,
+            String,
+          ),
+        ).toContain("disk full");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(session.size).toBeGreaterThan(2);
+      expect(read(file)).toBe("my edit\n");
+      write(file, "newer\n");
+
+      const late = [
+        "40:4",
+        { program: "codex", started: start + 2 * HOUR },
+      ] as const;
+      setSystemTime(start + 3 * HOUR);
+      expect(await update(f, () => new Map([...running, late]))).toBe(0);
+      expect(await update(f, () => new Map([late]))).toBe(0);
+      expect(lost(session)).toEqual([]);
+      expect(await update(f)).toBe(0);
+      expect(folders(f)).toEqual([installed(f) ?? ""]);
+      expect(store(f)).toEqual([]);
     });
 
     test.skipIf(process.getuid?.() === 0)(
@@ -816,7 +1044,10 @@ describe.skipIf(process.platform === "win32")(
       expect(newest).not.toBe(old);
       for (const [file, text] of saved) write(file, text);
       expect(
-        new AcceptedApply(owner(f)).loadedPlugins({ codex: observe(f) }),
+        new AcceptedApply(owner(f)).loadedPlugins({
+          observations: { codex: observe(f) },
+          changes: [],
+        }),
       ).toEqual([]);
 
       // The sweep before the plan is applied has no receipt for the newest folder yet.

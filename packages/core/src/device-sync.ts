@@ -615,10 +615,10 @@ export const applySync = Effect.fn("applySync")(function* (
       warn(`Old plugin folders not checked: ${failureText(error)}`);
     }),
   );
-  const sweep = (writes: AcceptedApply, { observations }: Plan) =>
+  const sweep = (writes: AcceptedApply, seen: Plan) =>
     Effect.try({
       try: () => {
-        oldPlugins.sweep(writes.loadedPlugins(observations));
+        oldPlugins.sweep(writes.loadedPlugins(seen));
       },
       catch: (error) => new SyncApplyError({ message: failureText(error) }),
     }).pipe(notSwept);
@@ -784,6 +784,9 @@ export const applySync = Effect.fn("applySync")(function* (
                 exit.value.held.length > 0 ||
                 exit.value.plan.blocked.length > 0,
               options.backupEdits,
+              (folder) => {
+                oldPlugins.returning(folder);
+              },
             );
           }
         } finally {
