@@ -291,7 +291,7 @@ testPosix("the time limit also stops a Codex that has closed its output", () =>
         { codexCli, timeoutMs: 1_000 },
       ),
     );
-    expect(found).toBe(false);
+    expect(found).toBe("limit");
   }),
 );
 

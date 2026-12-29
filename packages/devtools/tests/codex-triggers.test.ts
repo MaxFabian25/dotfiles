@@ -2,10 +2,20 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { decodeJson } from "@dotfiles/platform";
+import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
-import type { CliIo, TriggerQuery } from "../src/index.ts";
+import type {
+  CliIo,
+  CodexTriggerEnd,
+  CodexTriggerRunOptions,
+  TriggerQuery,
+} from "../src/index.ts";
 import {
   CODEX_TRIGGER_MAX_TOOLS,
+  formatCodexTriggerSummary,
+  measureCodexTriggers,
+  parseCodexTriggersArgs,
   runCodexTriggerOnce,
   runCodexTriggersCli,
 } from "../src/index.ts";
@@ -55,7 +65,7 @@ async function runStandIn(
   body: string,
   entry: TriggerQuery = ENTRY,
   timeoutMs?: number,
-): Promise<boolean> {
+): Promise<CodexTriggerEnd> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-trig-test-"));
   try {
     const codexCli = makeStandInCodex(tempDir, body);
@@ -110,14 +120,14 @@ describe("codex-triggers", () => {
     const call = eventLine("command_execution", {
       command: "cat /home/me/.agents/skills/prose/SKILL.md",
     });
-    expect(await runStandIn(printsCode(["not json", "3", call]))).toBe(true);
+    expect(await runStandIn(printsCode(["not json", "3", call]))).toBe("skill");
   });
 
   test("a Windows path counts", async () => {
     const call = eventLine("command_execution", {
       command: String.raw`type C:\Users\me\.agents\skills\prose\SKILL.md`,
     });
-    expect(await runStandIn(printsCode([call]))).toBe(true);
+    expect(await runStandIn(printsCode([call]))).toBe("skill");
   });
 
   test("a Windows command with escaped backslashes counts", async () => {
@@ -130,7 +140,7 @@ describe("codex-triggers", () => {
         printsCode([eventLine("command_execution", { command })]),
         entry,
       ),
-    ).toBe(true);
+    ).toBe("skill");
   });
 
   test("an escaped Windows path to a similarly named skill does not count", async () => {
@@ -139,24 +149,24 @@ describe("codex-triggers", () => {
       await runStandIn(
         printsCode([eventLine("command_execution", { command })]),
       ),
-    ).toBe(false);
+    ).toBe("result");
   });
 
   test("a skill whose name ends the same does not count", async () => {
     const call = eventLine("command_execution", {
       command: "cat /home/me/.agents/skills/better-prose/SKILL.md",
     });
-    expect(await runStandIn(printsCode([call]))).toBe(false);
+    expect(await runStandIn(printsCode([call]))).toBe("result");
   });
 
   test("text naming the skill does not count", async () => {
     const message = eventLine("agent_message", {
       text: "I would read prose/SKILL.md",
     });
-    expect(await runStandIn(printsCode([message]))).toBe(false);
+    expect(await runStandIn(printsCode([message]))).toBe("result");
   });
 
-  test("stops counting after the tool limit", async () => {
+  test("a run that reaches the tool limit is cut off, whatever comes later", async () => {
     const other = eventLine("command_execution", { command: "ls" });
     const late = eventLine("command_execution", {
       command: "cat prose/SKILL.md",
@@ -165,7 +175,7 @@ describe("codex-triggers", () => {
       ...Array.from({ length: CODEX_TRIGGER_MAX_TOOLS * 2 }, () => other),
       late,
     ];
-    expect(await runStandIn(printsCode(lines))).toBe(false);
+    expect(await runStandIn(printsCode(lines))).toBe("limit");
   });
 
   test("config warnings leave the full tool budget", async () => {
@@ -183,17 +193,17 @@ describe("codex-triggers", () => {
       ...Array.from({ length: (CODEX_TRIGGER_MAX_TOOLS - 1) * 2 }, () => other),
       last,
     ];
-    expect(await runStandIn(printsCode(lines))).toBe(true);
+    expect(await runStandIn(printsCode(lines))).toBe("skill");
   });
 
-  test("the time limit stops a silent run as a miss", async () => {
+  test("a run that reaches the time limit is cut off", async () => {
     const started = Date.now();
     const found = await runStandIn(
       "await new Promise((resolve) => setTimeout(resolve, 30000));",
       ENTRY,
       200,
     );
-    expect(found).toBe(false);
+    expect(found).toBe("limit");
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
@@ -204,9 +214,9 @@ describe("codex-triggers", () => {
     const result = await runMeasurement(printsCode([call]));
     expect(result.code).toBe(0);
     expect(result.stdout).toBe(
-      "1/1  should  prose: Proofread this paragraph\n",
+      "1/1, 0 cut off  should  prose: Proofread this paragraph\n",
     );
-    expect(result.outJson).toEqual([{ ...ENTRY, hits: 1, runs: 1 }]);
+    expect(result.outJson).toEqual([{ ...ENTRY, ends: ["skill"] }]);
   });
 
   test("a failed turn stops the measurement and names the failure", async () => {
@@ -232,5 +242,267 @@ describe("codex-triggers", () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("No such file or directory");
     expect(result.outExists).toBe(false);
+  });
+});
+
+const NEAR_MISS: TriggerQuery = {
+  target: "prose",
+  query: "Write a poem",
+  should_trigger: false,
+};
+const CUT_OFF_MEANS =
+  "A run is cut off when it reaches the tool or time limit before it uses the skill. It is neither a hit nor a miss, so no rate counts it.";
+const UNKNOWN_MEANS =
+  "Unknown means that every run was cut off, so this measurement doesn't show whether the skill triggers. Don't read it as 0.";
+const REPEAT =
+  "To repeat only the cut-off runs, run this tool with --rerun-cut-off OUT.json NEW.json. A higher --max-tools helps a run that reached the tool limit, but not one that reached the time limit.";
+const EARLIER_MEANS =
+  "An earlier version saved these results without how each run ended. A run without a hit can be a miss or a cut-off run, so they give no rate. Measure the prompts again to get one.";
+
+async function withFiles<A>(
+  input: unknown,
+  use: (files: { dir: string; input: string; out: string }) => Promise<A>,
+): Promise<A> {
+  const dir = makeTempDir("codex-trig-cut-");
+  try {
+    const file = path.join(dir, "in.json");
+    fs.writeFileSync(file, JSON.stringify(input), "utf-8");
+    return await use({ dir, input: file, out: path.join(dir, "out.json") });
+  } finally {
+    removeTempDir(dir);
+  }
+}
+
+async function runCli(
+  argv: ReadonlyArray<string>,
+  options: CodexTriggerRunOptions = {},
+) {
+  let stdout = "";
+  let stderr = "";
+  const code = await Effect.runPromise(
+    runCodexTriggersCli(
+      argv,
+      {
+        stdout: (text) => {
+          stdout += text;
+        },
+        stderr: (text) => {
+          stderr += text;
+        },
+      },
+      options,
+    ),
+  );
+  return { code, stdout, stderr };
+}
+
+describe("cut-off Codex runs", () => {
+  test("stand beside the rate of each prompt, outside it", () => {
+    expect(
+      formatCodexTriggerSummary([
+        { ...ENTRY, ends: ["skill", "result", "limit", "limit"] },
+        { ...NEAR_MISS, ends: ["result", "result"] },
+      ]),
+    ).toEqual([
+      "1/2, 2 cut off  should  prose: Proofread this paragraph",
+      "0/2, 0 cut off  not     prose: Write a poem",
+      CUT_OFF_MEANS,
+      REPEAT,
+    ]);
+  });
+
+  test("leave the rate unknown when no run settled", () => {
+    expect(
+      formatCodexTriggerSummary([{ ...ENTRY, ends: ["limit", "limit"] }]),
+    ).toEqual([
+      "unknown, all 2 cut off  should  prose: Proofread this paragraph",
+      CUT_OFF_MEANS,
+      UNKNOWN_MEANS,
+      REPEAT,
+    ]);
+  });
+
+  test("are saved per prompt, in the order of the runs", () =>
+    withFiles([ENTRY, NEAR_MISS], async ({ input, out }) => {
+      const ends: Array<CodexTriggerEnd> = [
+        "limit",
+        "skill",
+        "result",
+        "result",
+        "limit",
+        "result",
+      ];
+      let next = 0;
+      await Effect.runPromise(
+        measureCodexTriggers({
+          queriesPath: input,
+          outPath: out,
+          runs: 3,
+          workers: 1,
+          runOne: () => Effect.sync(() => ends[next++] ?? "skill"),
+        }),
+      );
+      expect(decodeJson(fs.readFileSync(out, "utf-8"))).toEqual([
+        { ...ENTRY, ends: ["limit", "skill", "result"] },
+        { ...NEAR_MISS, ends: ["result", "limit", "result"] },
+      ]);
+    }));
+
+  test("are the only saved runs that a rerun repeats", () =>
+    withFiles(
+      [
+        { ...ENTRY, ends: ["skill", "limit", "result"] },
+        { ...NEAR_MISS, ends: ["result", "limit"] },
+      ],
+      async ({ input, out }) => {
+        const repeated: Array<string> = [];
+        await Effect.runPromise(
+          measureCodexTriggers({
+            queriesPath: input,
+            outPath: out,
+            rerunCutOff: true,
+            runOne: ({ query }) => {
+              repeated.push(query);
+              return Effect.succeed(query === ENTRY.query ? "skill" : "result");
+            },
+          }),
+        );
+        expect(repeated.toSorted()).toEqual([ENTRY.query, NEAR_MISS.query]);
+        expect(decodeJson(fs.readFileSync(out, "utf-8"))).toEqual([
+          { ...ENTRY, ends: ["skill", "skill", "result"] },
+          { ...NEAR_MISS, ends: ["result", "result"] },
+        ]);
+      },
+    ));
+
+  test("get more tool calls from --max-tools", () =>
+    withFiles([{ ...ENTRY, ends: ["limit"] }], async ({ dir, input, out }) => {
+      const other = eventLine("command_execution", { command: "ls" });
+      const calls = Array.from(
+        { length: CODEX_TRIGGER_MAX_TOOLS * 2 },
+        () => other,
+      );
+      const codexCli = makeStandInCodex(dir, printsCode(calls));
+      const rerun = ["--rerun-cut-off", input, out];
+      const same = await runCli(rerun, { codexCli });
+      expect(same.stdout).toStartWith("unknown, all 1 cut off  should");
+      const more = await runCli([...rerun, "--max-tools", "6"], { codexCli });
+      expect(more).toEqual({
+        code: 0,
+        stdout: "0/1, 0 cut off  should  prose: Proofread this paragraph\n",
+        stderr: "",
+      });
+    }));
+});
+
+describe("saved Codex results", () => {
+  test("of an earlier version show their totals and no rate", () =>
+    withFiles(
+      [
+        { ...ENTRY, hits: 1, runs: 3 },
+        { ...NEAR_MISS, hits: 0, runs: 3 },
+      ],
+      async ({ input }) => {
+        expect(await runCli(["--summary", input])).toEqual({
+          code: 0,
+          stdout: `${[
+            "1 hit, 2 missed or cut off  should  prose: Proofread this paragraph",
+            "0 hit, 3 missed or cut off  not     prose: Write a poem",
+            EARLIER_MEANS,
+          ].join("\n")}\n`,
+          stderr: "",
+        });
+      },
+    ));
+
+  test("of an earlier version need no warning when every run hit", () =>
+    withFiles([{ ...ENTRY, hits: 2, runs: 2 }], async ({ input }) => {
+      const { stdout } = await runCli(["--summary", input]);
+      expect(stdout).toBe(
+        "2 hit, 0 missed or cut off  should  prose: Proofread this paragraph\n",
+      );
+    }));
+
+  test("show the same summary again", () =>
+    withFiles([{ ...ENTRY, ends: ["skill", "limit"] }], async ({ input }) => {
+      const { stdout } = await runCli(["--summary", input]);
+      expect(stdout).toStartWith("1/1, 1 cut off  should  prose:");
+    }));
+
+  test("of an earlier version are not repeated, because their misses would be too", () =>
+    withFiles([{ ...ENTRY, hits: 1, runs: 2 }], async ({ dir, input, out }) => {
+      const started = path.join(dir, "started");
+      const codexCli = makeStandInCodex(
+        dir,
+        `require("node:fs").writeFileSync(${JSON.stringify(started)}, "");`,
+      );
+      const { code, stderr } = await runCli(["--rerun-cut-off", input, out], {
+        codexCli,
+      });
+      expect(code).toBe(1);
+      expect(stderr).toContain("read the results with --summary");
+      expect(stderr).toContain(`so ${out} was not written.`);
+      expect(fs.existsSync(started)).toBe(false);
+      expect(fs.existsSync(out)).toBe(false);
+    }));
+
+  test("that are missing, empty or in another format fail and say so", () =>
+    withFiles([], async ({ dir, input }) => {
+      const other = path.join(dir, "other.json");
+      fs.writeFileSync(other, JSON.stringify([{ ...ENTRY, ends: ["done"] }]));
+      for (const [file, reason] of [
+        [input, `The earlier results ${input} hold no runs.`],
+        [path.join(dir, "none.json"), "Cannot read earlier results"],
+        [other, "Invalid earlier results JSON"],
+      ] as const) {
+        const { code, stdout, stderr } = await runCli(["--summary", file]);
+        expect({ file, code, stdout }).toEqual({ file, code: 1, stdout: "" });
+        expect(stderr).toContain(reason);
+      }
+    }));
+
+  test("are never replaced by the rerun that reads them", () =>
+    withFiles([{ ...ENTRY, ends: ["limit"] }], async ({ dir, input }) => {
+      const before = fs.readFileSync(input, "utf-8");
+      const hardLink = path.join(dir, "hard.json");
+      fs.linkSync(input, hardLink);
+      for (const out of [input, hardLink]) {
+        const { code, stderr } = await runCli(["--rerun-cut-off", input, out], {
+          codexCli: path.join(dir, "missing-codex"),
+        });
+        expect({ out, code }).toEqual({ out, code: 2 });
+        expect(stderr).toContain("is the same file as");
+      }
+      expect(fs.readFileSync(input, "utf-8")).toBe(before);
+    }));
+
+  test("have a place that is checked before any run starts", () =>
+    withFiles([ENTRY], async ({ dir, input }) => {
+      let runs = 0;
+      const exit = await Effect.runPromiseExit(
+        measureCodexTriggers({
+          queriesPath: input,
+          outPath: dir,
+          runOne: () =>
+            Effect.sync(() => {
+              runs += 1;
+              return "result" as const;
+            }),
+        }),
+      );
+      expect(exit._tag).toBe("Failure");
+      expect(runs).toBe(0);
+    }));
+
+  test("take no option that they already settle", () => {
+    for (const argv of [
+      ["--rerun-cut-off", "a", "b", "--runs", "3"],
+      ["--summary"],
+      ["--summary", "a", "b"],
+      ["--summary", "--runs"],
+      ["a", "b", "--max-tools", "0"],
+    ]) {
+      expect(parseCodexTriggersArgs(argv)).toHaveProperty("error");
+    }
   });
 });
