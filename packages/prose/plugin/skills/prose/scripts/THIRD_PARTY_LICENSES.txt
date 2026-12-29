@@ -65,7 +65,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
 
-effect 4.2.1 (MIT)
+effect 4.2.2 (MIT)
 
 MIT License
 
