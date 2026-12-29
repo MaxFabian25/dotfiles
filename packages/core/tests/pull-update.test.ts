@@ -476,6 +476,67 @@ describe("update", () => {
     expect(p.head(p.public)).toBe(second);
   });
 
+  for (const side of ["public", "private"] as const) {
+    test(`after an update, a plain git pull leaves the ${side} checkout on its release and names the way to read newer code`, async () => {
+      const p = pair();
+      const origin = side === "public" ? p.publicOrigin : p.privateOrigin;
+      const released = p.head(p[side]);
+      await run(update(p.public, p.private, { env: ENV }));
+      const untested = commit(origin, "content", "not tested yet");
+      for (const args of [
+        ["pull"],
+        ["pull", "-q", "--ff-only"],
+        ["pull", "--rebase"],
+        ["pull", "origin"],
+      ]) {
+        expect(() => gitIn(p[side], ...args)).toThrow(
+          /git-fetch-then-git-show-origin\/main/u,
+        );
+        expect(p.head(p[side])).toBe(released);
+      }
+      expect(gitIn(p[side], "show", "origin/main:content")).toBe(
+        "not tested yet",
+      );
+
+      // A worktree shares the checkout's settings, and its own branch still pulls.
+      const worktree = path.join(p.root, "worktree");
+      gitIn(p[side], "worktree", "add", "-q", "-b", "topic", worktree, "HEAD");
+      gitIn(worktree, "branch", "-q", "--set-upstream-to=origin/main");
+      gitIn(worktree, "pull", "-q", "--ff-only");
+      expect(p.head(worktree)).toBe(untested);
+
+      p.setTested(origin, untested);
+      await run(update(p.public, p.private, { env: ENV }));
+      expect(p.head(p[side])).toBe(untested);
+    });
+  }
+
+  test("during a rollback, a plain git pull leaves the private checkout on the live release", async () => {
+    const p = pair();
+    const newer = commit(p.privateOrigin, "note", "taken back");
+    p.setTested(p.privateOrigin, newer);
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(p.head(p.private)).toBe(newer);
+    p.setLive(p.privateInitial);
+    await run(update(p.public, p.private, { env: ENV }));
+    expect(() => gitIn(p.private, "pull", "-q", "--ff-only")).toThrow();
+    expect(p.head(p.private)).toBe(p.privateInitial);
+  });
+
+  test("an update that can't write the checkout's settings still installs, and says that git pull can move it", async () => {
+    const p = pair();
+    const second = commit(p.publicOrigin, "content", "second");
+    // Git takes this file as the lock of another program that is writing the settings.
+    fs.writeFileSync(path.join(p.public, ".git", "config.lock"), "");
+    const outcome = await run(update(p.public, p.private, { env: ENV }));
+    expect(p.head(p.public)).toBe(second);
+    const { notes } = Result.getOrThrow(outcome);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toStartWith(
+      `public: a plain git pull can move this checkout past its release until a later pull stops that: ${p.public}: git config failed: error: could not lock config file`,
+    );
+  });
+
   test("local commits that origin/main does not hold stop the update, though a fast-forward would call itself up to date", async () => {
     const p = pair();
     const local = commit(p.public, "content", "an unreviewed local commit");

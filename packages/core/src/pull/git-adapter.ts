@@ -21,6 +21,10 @@ const RELEASE_BRANCHES = {
 } as const satisfies Record<keyof ReleaseCommits, ReadonlyArray<string>>;
 /** The release that the last pull chose for this checkout. When the release goes back behind it, so does the checkout. */
 const PULLED = "refs/dotfiles/pulled";
+/** What main tracks in a checkout that a pull installs from. Origin has no such branch, so a plain `git pull` there
+ * fetches, changes no file and prints this name, which says what to do instead. */
+const NO_PLAIN_PULL =
+  "refs/heads/only-the-dotfiles-pull-moves-this-checkout/to-read-newer-code-run-git-fetch-then-git-show-origin/main";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Git: the two checkouts a pull installs from.
@@ -286,6 +290,36 @@ const mainHead = Effect.fnUntraced(function* (
   return yield* git(tree, ["rev-parse", "HEAD"], options);
 });
 
+/** Make a plain `git pull` in this checkout stop with an error, because it would take the newest main, past the release
+ * and past a rollback. Answers a note when Git can't write that down now, such as while another program holds its lock.
+ * The next pull tries again. */
+const stopPlainPull = Effect.fnUntraced(
+  function* (tree: string, options: GitOptions) {
+    const key = "branch.main.merge";
+    const now = yield* git(
+      tree,
+      ["config", "--default", "", "--get", key],
+      options,
+    );
+    if (now !== NO_PLAIN_PULL) {
+      yield* git(
+        tree,
+        ["config", "--replace-all", key, NO_PLAIN_PULL],
+        options,
+      );
+    }
+    return null;
+  },
+  (effect, tree) =>
+    effect.pipe(
+      Effect.catch((error) =>
+        Effect.succeed(
+          `${path.basename(tree)}: a plain git pull can move this checkout past its release until a later pull stops that: ${error.message}`,
+        ),
+      ),
+    ),
+);
+
 /** The release that origin names now, or null when it has no such branch. Fetches nothing. */
 export const originRelease = Effect.fnUntraced(function* (
   tree: string,
@@ -471,9 +505,12 @@ export const update = Effect.fn("update")(function* (
 ) {
   const roots = checkouts(root, privateRoot);
   const heads = new Map<string, string>();
+  const notes: Array<string> = [];
   for (const tree of roots) {
     yield* requireClean(tree, "pull left all checkouts untouched", options);
     heads.set(tree, yield* mainHead(tree, options));
+    const note = yield* stopPlainPull(tree, options);
+    if (note !== null) notes.push(note);
   }
   const newest = yield* releases(
     root,
@@ -493,7 +530,7 @@ export const update = Effect.fn("update")(function* (
   if (privateRoot !== null && selected.private !== null) {
     targets.push([privateRoot, selected.private]);
   }
-  const notes: Array<string> = waiting === null ? [] : [waiting.note];
+  if (waiting !== null) notes.push(waiting.note);
   for (const [tree, release] of targets) {
     const name = path.basename(tree);
     const head = heads.get(tree) ?? "";

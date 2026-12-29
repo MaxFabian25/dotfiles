@@ -76,8 +76,7 @@ sudo apt-get update
 sudo apt-get install -y ca-certificates curl git unzip libatomic1
 git clone --branch tested https://github.com/MaxFabian25/dotfiles.git &&
   cd dotfiles &&
-  git branch -m main &&
-  git branch --set-upstream-to=origin/main
+  git branch -m main
 curl -fsSL https://bun.sh/install | bash -s "bun-v$(sed -n 's/.*"bun@\(.*\)".*/\1/p' package.json)"
 curl -fsSL https://mise.run | sh
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
@@ -300,9 +299,13 @@ A device installs the newest commit on `main` whose full test run passed there. 
 even in a single-branch clone. It fetches the private repository first and the public one second.
 It fast-forwards each clean trailing checkout's `main` to `origin/tested` and says how many newer commits
 on `main` are waiting for tests. If a clean checkout is already ahead of `origin/tested` along `origin/main`
-(for example after an IDE auto-pull), the pull leaves that checkout on `main` and reads `origin/tested`
+(for example after `git pull origin main`), the pull leaves that checkout on `main` and reads `origin/tested`
 from `.git`. A dirty checkout, another branch, a local unpushed commit or a missing `tested` branch still
 stops the update.
+
+With `--update`, a pull also makes `main` in both checkouts track a branch that origin doesn't have. A plain
+`git pull` there then stops with an error and moves nothing, also during a rollback. To read code that isn't
+installed yet, run `git fetch`, then `git show origin/main:PATH`.
 
 The private repository can also have a branch named `live`, and a pull then installs that commit in place of `tested`.
 CI can move `live` ahead of `tested` and set it back when the full test run fails. A pull follows it both ways: the
