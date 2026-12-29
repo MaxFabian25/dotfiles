@@ -222,8 +222,8 @@ gives no plugin its first trust. It takes the trust back from a plugin whose ent
 the hooks' other settings. `sync --apply --renew-hooks` also renews the trust that an update of the plugin ended, but
 only when the installed plugin is exactly what the release holds and Codex trusted all its hooks before. It reads the
 plugin again after Codex has named the content to trust, so an edit made meanwhile gets no trust. Neither does a plugin
-with a `__pycache__` folder, which a comparison leaves out. Hooks that still wait for trust then hold back nothing else
-of the release, and the sync exits 2. A pull with a private checkout
+with a `__pycache__` folder, which a comparison leaves out. A trust that you take away meanwhile stays away. Hooks that
+still wait for trust then hold back nothing else of the release, and the sync exits 2. A pull with a private checkout
 passes `--renew-hooks`, because [pulls trust what is on `main`](docs/adr/0001-pulls-trust-main-on-github.md). A pull
 without one doesn't, so there you trust changed hooks in Codex yourself.
 

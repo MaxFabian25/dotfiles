@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import {
   CodexRefused,
+  configLayers,
   configUpsert,
   configuredNames,
   hooksList,
@@ -166,13 +167,27 @@ function endedTrust(
   return ended;
 }
 
+/** The version that the config.toml of Codex's home has now. */
+const userConfigVersion = Effect.fnUntraced(function* (codex: Codex) {
+  const { layers } = yield* codex.ask(configLayers);
+  const user = layers.find(
+    ({ name }) => name.type === "user" && (name.profile ?? null) === null,
+  );
+  return user === undefined
+    ? yield* unread("config/read named no version of config.toml")
+    : user.version;
+});
+
 /** Renews Codex's trust in the hooks of these plugins, and returns the plugins it did that for. Codex drops the trust when
  * anything in a plugin changes, and then calls the hooks modified. A plugin with a hook that Codex never trusted, or that
  * somebody took the trust from or switched off, stays as it is, because that takes a person's decision.
  *
  * The hash to trust comes from Codex, which read the plugin at a moment of its own. released therefore looks at the plugins
  * after that and returns those that are still the release's. A plugin whose hooks Codex then lists differently gets no
- * trust. An edit after that look ends the trust again, because the hash is the release's. */
+ * trust. An edit after that look ends the trust again, because the hash is the release's.
+ *
+ * Somebody can take the trust away meanwhile. The second list shows that until it is read, and after that Codex refuses the
+ * write, because config.toml no longer has the version from before the list. */
 export const renewHookTrust = (
   cli: ReadonlyArray<string>,
   home: string,
@@ -185,6 +200,7 @@ export const renewHookTrust = (
       const listed = endedTrust(yield* listPluginHooks(codex, home), plugins);
       if (listed.size === 0) return [];
       const still = yield* released;
+      const expectedVersion = yield* userConfigVersion(codex);
       const again = endedTrust(yield* listPluginHooks(codex, home), still);
       const renewed = [...listed].filter(
         ([plugin, trust]) =>
@@ -198,6 +214,7 @@ export const renewHookTrust = (
             value: Object.fromEntries(
               renewed.flatMap(([, trust]) => Object.entries(trust)),
             ),
+            expectedVersion,
           }),
         );
       }

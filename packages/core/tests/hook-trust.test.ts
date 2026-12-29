@@ -110,6 +110,9 @@ function seen(f: Fixture): Observation {
   };
 }
 
+/** While this file exists, the stand-in for Codex loses its settings right after it has listed the hooks a second time. */
+const WITHDRAW_AFTER_LIST = "withdraw-after-list";
+
 /** A device whose Codex answers about its hooks as the app server does. refuse makes it reject the write. */
 function device(refuse = false): Fixture {
   const made = fixture();
@@ -120,6 +123,8 @@ function device(refuse = false): Fixture {
 import * as path from "node:path";
 ${folderHash.toString()}
 const editFile = ${JSON.stringify(path.join(made.bin, "edit-at-list.json"))};
+const configFile = ${JSON.stringify(config(made))};
+const version = () => String(Bun.hash(fs.existsSync(configFile) ? fs.readFileSync(configFile) : ""));
 let lists = 0;
 if (process.argv[2] !== "app-server") {
   await import("./codex.js");
@@ -131,20 +136,35 @@ if (process.argv[2] !== "app-server") {
       console.log(JSON.stringify({ id, error: { code: -32603, message: "the settings are read-only" } }));
       continue;
     }
+    if (method === "config/read") {
+      const layers = [
+        { name: { type: "system" }, version: "of the system" },
+        { name: { type: "user", profile: "work" }, version: "of a profile" },
+        { name: { type: "user", profile: null }, version: version() },
+      ];
+      console.log(JSON.stringify({ id, result: { config: {}, origins: {}, layers } }));
+      continue;
+    }
+    if (method === "config/value/write" && (params.expectedVersion ?? version()) !== version()) {
+      console.log(JSON.stringify({ id, error: { code: -32600, message: "Configuration was modified since last read. Fetch latest version and retry." } }));
+      continue;
+    }
     if (method === "config/value/write") {
       const [[key, { trusted_hash }]] = Object.entries(params.value);
       fs.writeFileSync(params.filePath, "[" + params.keyPath + "." + JSON.stringify(key) + "]\\ntrusted_hash = " + JSON.stringify(trusted_hash) + "\\n");
     }
     const hooks = method === "hooks/list" ? JSON.parse(fs.readFileSync(${JSON.stringify(hooksFile)}, "utf8")) : [];
+    if (method === "hooks/list") lists++;
     if (method === "hooks/list" && fs.existsSync(editFile)) {
       const { at, root, file, text } = JSON.parse(fs.readFileSync(editFile, "utf8"));
-      if (++lists === at) {
+      if (lists === at) {
         fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
         fs.writeFileSync(path.join(root, file), text);
         for (const hook of hooks) Object.assign(hook, { trustStatus: "modified", currentHash: folderHash(root) });
       }
     }
     console.log(JSON.stringify({ id, result: method === "hooks/list" ? { data: [{ cwd: params.cwds[0], hooks, warnings: [], errors: [] }] } : {} }));
+    if (method === "hooks/list" && lists === 2 && fs.existsSync(${JSON.stringify(path.join(made.bin, WITHDRAW_AFTER_LIST))})) fs.rmSync(configFile);
   }
 }
 `,
@@ -427,6 +447,16 @@ test("a trust that somebody withdraws during the renewal stays withdrawn", async
   expect(looks).toBe(2);
   expect(waiting(after)).toEqual(WAITING);
   expect(trustedHash(f)).toBeUndefined();
+});
+
+test("a trust that somebody withdraws between Codex's last answer and the write stays withdrawn", async () => {
+  const f = await settled();
+  release(f, "second release\n");
+  write(path.join(f.bin, WITHDRAW_AFTER_LIST), "");
+  expect(waiting(await update(f, true))).toEqual(WAITING);
+  expect(trustedHash(f)).toBeUndefined();
+  expect(f.warnings).not.toContain(RENEWED);
+  expect(f.warnings.join("\n")).toContain("Fetch latest version and retry");
 });
 
 test("an edit that the digest cache doesn't notice gets no trust", async () => {
