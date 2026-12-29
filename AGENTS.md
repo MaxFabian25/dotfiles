@@ -27,3 +27,7 @@ Single-context, shared with the private repository. Keep private material (hosts
 ## Coding standards and review
 
 Before writing or changing code, tests, hooks or secret filters here, running a probe, or reviewing a change, read [`docs/agents/coding-standards.md`](docs/agents/coding-standards.md).
+
+## Goal
+
+[GOALS.md](GOALS.md) says what success is for this project. Read it before you choose between two ways or propose new work.
