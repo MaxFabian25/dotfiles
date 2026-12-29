@@ -180,14 +180,10 @@ const install = Effect.fn("install")(function* (archive: Archive) {
   return folder;
 });
 
-/**
- * Blood takes a path without arguments for each tool, so each one is a small program that calls Zig. Projects share this
- * folder and can need different arguments. The name holds a checksum of the content, so none overwrites another's.
- */
+/** Blood takes a path without arguments for each tool, so each one is a small program that calls Zig. */
 function zigTool(folder: string, tool: string, ...args: Array<string>) {
+  const file = path.join(folder, `blood-${tool}`);
   const script = `#!/bin/sh\nexec "${path.join(folder, "zig")}" ${[tool, ...args].join(" ")} "$@"\n`;
-  const sum = createHash("sha256").update(script).digest("hex").slice(0, 12);
-  const file = path.join(folder, `blood-${tool}-${sum}`);
   if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== script) {
     const draft = `${file}.${String(process.pid)}`;
     fs.writeFileSync(draft, script, { mode: 0o755 });
