@@ -1,5 +1,10 @@
 import * as path from "node:path";
-import { CodexRefused, hooksList, safeText } from "@dotfiles/platform/codex";
+import {
+  CodexRefused,
+  configuredNames,
+  hooksList,
+  safeText,
+} from "@dotfiles/platform/codex";
 import type { Codex, CodexGone, CodexRequest } from "@dotfiles/platform/codex";
 import { Effect, Schema } from "effect";
 import { withCodex } from "../codex-session.ts";
@@ -269,7 +274,8 @@ export const readRemoteCatalog = (options: {
         installed.marketplaceLoadErrors,
       );
       if (loadError !== null) {
-        return yield* unread(safeText(loadError));
+        const names = yield* configuredNames(options.codexHome);
+        return yield* unread(safeText(loadError, names));
       }
 
       const remote = installed.marketplaces.find(

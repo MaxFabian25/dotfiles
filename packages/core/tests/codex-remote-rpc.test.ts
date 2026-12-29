@@ -1388,11 +1388,18 @@ describe("Codex split listing and remote app-server RPC", () => {
       ).pipe(Effect.provide(CommandRunner.layer)),
     ));
 
-  test("a value from the configuration stays out of what the inventory could not read", () =>
+  test("what the inventory could not read names the server and shows no value from the configuration", () =>
     Effect.runPromise(
       withTempDir("dotfiles-remote-hidden-", (dir) =>
         Effect.gen(function* () {
-          const text = 'invalid type: string "made-up", expected a map';
+          const text =
+            'invalid type: string "open secret window", expected a map in `mcp_servers.linear.http_headers`';
+          const roots = makeRoots(dir);
+          fs.mkdirSync(roots.codexHome, { recursive: true });
+          fs.appendFileSync(
+            path.join(roots.codexHome, "config.toml"),
+            '\n[mcp_servers.linear]\nurl = "https://linear.example/mcp"\n',
+          );
           const request = requestOf(
             projectCodex(makeSetup(dir, { alpha: remotePkg("alpha", true) })),
           );
@@ -1406,15 +1413,15 @@ describe("Codex split listing and remote app-server RPC", () => {
             },
           ]) {
             const { unknown } = yield* observeCodex(
-              makeRoots(dir),
+              roots,
               writeFakeCodex(dir, { localInstalled: [], ...behavior }).cli,
               request,
             );
             const reasons = unknown.map(({ reason }) => reason).join("\n");
             expect(reasons).toContain(
-              'invalid type: string "***", expected a map',
+              'invalid type: string "***", expected a map in `mcp_servers.linear.http_headers`',
             );
-            expect(reasons).not.toContain("made-up");
+            expect(reasons).not.toMatch(/open|secret|window/u);
           }
         }),
       ).pipe(Effect.provide(CommandRunner.layer)),
