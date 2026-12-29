@@ -229,11 +229,32 @@ export const skillsList = (
   answer: SkillsList,
 });
 
-/** Merge one value into a configuration file of Codex. */
+const ConfigLayers = Schema.Struct({
+  layers: Schema.Array(
+    Schema.Struct({
+      name: Schema.Struct({
+        type: Schema.String,
+        profile: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+      version: Schema.String,
+    }),
+  ),
+});
+
+/** The files and other places that Codex takes its configuration from, each with the version that it has now. */
+export const configLayers: CodexRequest<typeof ConfigLayers.Type> = {
+  method: "config/read",
+  params: { includeLayers: true },
+  answer: ConfigLayers,
+};
+
+/** Merge one value into a configuration file of Codex. With expectedVersion, Codex refuses when the file has another
+ * version by then. */
 export const configUpsert = (edit: {
   readonly filePath: string;
   readonly keyPath: string;
   readonly value: Schema.Json;
+  readonly expectedVersion?: string;
 }): CodexRequest<unknown> => ({
   method: "config/value/write",
   params: { ...edit, mergeStrategy: "upsert" },

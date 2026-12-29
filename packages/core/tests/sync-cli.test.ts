@@ -8,6 +8,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { digestCachePath } from "@dotfiles/platform";
+import { configUpsert, hooksList } from "@dotfiles/platform/codex";
+import type { Codex, CodexGone, CodexRefused } from "@dotfiles/platform/codex";
+import { Effect } from "effect";
+import { withCodex } from "../src/codex-session.ts";
 import { STEPS } from "../src/index.ts";
 import { cleanUp, tempDir, write } from "./apply-fixtures.ts";
 import { commit, dig, gitIn, repository } from "./pull-fixtures.ts";
@@ -1193,3 +1197,132 @@ if (args[0] !== "app-server") {
     CHILD_RUNS,
   );
 });
+
+test.skipIf(REAL_CODEX === null || process.platform === "win32")(
+  "a real Codex trusts changed plugin hooks again after sync --apply --renew-hooks, and never for the first time",
+  async () => {
+    if (REAL_CODEX === null) throw new Error("this test needs Codex");
+    const d = device();
+    const plugin = path.join(d.engine, "packages", "kit");
+    const release = (note: string) => write(path.join(plugin, "n.txt"), note);
+    write(
+      path.join(plugin, ".codex-plugin", "plugin.json"),
+      '{"name":"kit","version":"1.0.0","description":"Kit"}',
+    );
+    write(
+      path.join(plugin, "skills", "one", "SKILL.md"),
+      "---\nname: one\ndescription: Do one thing.\n---\nDo it.\n",
+    );
+    write(
+      path.join(plugin, "hooks", "hooks.json"),
+      '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}',
+    );
+    release("first\n");
+    write(
+      path.join(d.publicRoot, "packages", "kit.toml"),
+      `public = true
+[source]
+local = "packages/kit"
+[codex]
+install = [{ via = "personal", enabled = true }]
+hooks = "trusted"
+`,
+    );
+    const codexHome = path.join(d.home, ".codex");
+    write(
+      path.join(codexHome, "config.toml"),
+      "[features]\nremote_plugin = false\n",
+    );
+    const claude = write(
+      path.join(d.home, "claude"),
+      `#!/bin/sh\necho '{"installed":[],"available":[]}'\n`,
+    );
+    fs.chmodSync(claude, 0o700);
+    const env = {
+      CODEX_HOME: codexHome,
+      CODEX_CLI: REAL_CODEX,
+      CLAUDE_CLI: claude,
+      PATH: [
+        path.dirname(process.execPath),
+        ...(NODE === null ? [] : [path.dirname(NODE)]),
+        ...(GIT === null ? [] : [path.dirname(GIT)]),
+        "/usr/bin",
+        "/bin",
+      ].join(path.delimiter),
+    };
+    const { run } = d;
+    const apply = () => run(["--apply", "--renew-hooks"], env);
+    const hooks = <A>(
+      use: (codex: Codex) => Effect.Effect<A, CodexGone | CodexRefused>,
+    ) =>
+      Effect.runPromise(
+        withCodex(
+          {
+            cli: [REAL_CODEX],
+            codexHome,
+            env: { ...env, HOME: d.home },
+            clientName: "hook_trust_test",
+            experimentalApi: true,
+            limit: "30 seconds",
+          },
+          use,
+        ),
+      );
+    const listed = (codex: Codex) =>
+      codex
+        .ask(hooksList([d.home]))
+        .pipe(
+          Effect.map(({ data }) =>
+            data.flatMap((entry) =>
+              entry.hooks.filter(({ source }) => source === "plugin"),
+            ),
+          ),
+        );
+    const states = async () =>
+      (await hooks(listed)).map(({ trustStatus }) => trustStatus);
+
+    const first = apply();
+    expect(first.stdout).toContain("approval");
+    expect(first.code).toBe(2);
+    expect(await states()).toEqual(["untrusted"]);
+
+    const check = run(["--check", "--renew-hooks"], env);
+    expect(check.stderr).toContain("--renew-hooks requires --apply");
+    expect(check.code).toBe(2);
+
+    // Somebody trusts the hook in Codex.
+    await hooks((codex) =>
+      listed(codex).pipe(
+        Effect.flatMap((found) =>
+          codex.ask(
+            configUpsert({
+              filePath: path.join(codexHome, "config.toml"),
+              keyPath: "hooks.state",
+              value: Object.fromEntries(
+                found.map(({ key, currentHash = "" }) => [
+                  key,
+                  { trusted_hash: currentHash },
+                ]),
+              ),
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(await states()).toEqual(["trusted"]);
+
+    release("second\n");
+    const plain = run(["--apply"], env);
+    expect(plain.code).toBe(2);
+    expect(await states()).toEqual(["modified"]);
+
+    release("third\n");
+    const renewed = apply();
+    expect(renewed.stderr).toContain(
+      "Codex trusts the hooks of kit@personal again",
+    );
+    expect(renewed.code).toBe(0);
+    expect(await states()).toEqual(["trusted"]);
+  },
+  { timeout: 180_000 },
+);

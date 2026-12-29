@@ -187,8 +187,10 @@ describe("the Bun sync step", () => {
       path.join(privateRoot, "setup"),
     );
     expect(
-      ["--apply", "--notes", "--check"].map((flag) => args.includes(flag)),
-    ).toEqual([true, true, false]);
+      ["--apply", "--notes", "--renew-hooks", "--check"].map((flag) =>
+        args.includes(flag),
+      ),
+    ).toEqual([true, true, true, false]);
     expect(args[args.indexOf("--ending") + 1]).toStartWith(
       path.join(root, "state", "sync-endings", "sync-"),
     );
@@ -200,6 +202,12 @@ describe("the Bun sync step", () => {
         (flag) => args.includes(flag),
       ),
     ).toEqual([true, false, false, false, true]);
+    // Neither a check nor somebody's setup without the private checkout renews a hook's trust.
+    expect(args).not.toContain("--renew-hooks");
+    await sync(root, recordingBunSync(0, keep), { apply: true });
+    expect(kept()).not.toContain("--renew-hooks");
+    await sync(root, recordingBunSync(0, keep), { privateRoot });
+    expect(kept()).not.toContain("--renew-hooks");
     fs.rmSync(root, { recursive: true, force: true });
   });
 

@@ -215,9 +215,17 @@ plugins. The apply prints `Retired and backed up before it is deleted:` with bot
 the first uninstall. The name of a copy ends in a digest of its contents, so a repeated apply uses the copy that is
 there. Where a link stands in place of one of these folders, the apply copies nothing, because the apps delete only the
 link.
-Other unknown content, links, edits to shared settings and edits in a separate run folder stay in place. Hook approval
-is a separate native application decision, not something this tool grants. An apply does take back Codex's
-trust in the hooks of a plugin whose entry keeps them untrusted, and leaves the hooks' other settings.
+Other unknown content, links, edits to shared settings and edits in a separate run folder stay in place.
+
+Codex runs a plugin's hooks only while it trusts them, and drops that trust when any file of the plugin changes. A sync
+gives no plugin its first trust. It takes the trust back from a plugin whose entry keeps its hooks untrusted, and leaves
+the hooks' other settings. `sync --apply --renew-hooks` also renews the trust that an update of the plugin ended, but
+only when the installed plugin is exactly what the release holds and Codex trusted all its hooks before. It reads the
+plugin again after Codex has named the content to trust, so an edit made meanwhile gets no trust. Neither does a plugin
+with a `__pycache__` folder, which a comparison leaves out. A trust that you take away meanwhile stays away. Hooks that
+still wait for trust then hold back nothing else of the release, and the sync exits 2. A pull with a private checkout
+passes `--renew-hooks`, because [pulls trust what is on `main`](docs/adr/0001-pulls-trust-main-on-github.md). A pull
+without one doesn't, so there you trust changed hooks in Codex yourself.
 
 An explicitly reviewed local plan can be applied with `--apply`. Backups and ownership receipts
 are device-local. A successful repeated apply must leave content and receipt timestamps unchanged.
