@@ -39,6 +39,7 @@ import {
   bun,
   commitRelease,
   fakeSync,
+  gitIn,
   listener,
   runPull,
   runWithLock,
@@ -263,9 +264,20 @@ describe("pull history", () => {
     expect(dirtyRec?.private).toBeUndefined();
     expect(dirtyRec?.phases.lockMs).toBeGreaterThanOrEqual(0);
     expect(dirtyRec?.phases.cleanMs).toBeGreaterThanOrEqual(0);
+    expect(dirtyRec?.phases.prepareMs).toBeUndefined();
     expect(dirtyRec?.phases.syncMs).toBeUndefined();
 
-    // 4. Sync exit 1, 2, 3.
+    // 4. A clean checkout on another branch (stops in releaseCommits, which belongs to prepareMs).
+    const pBranch = pair();
+    gitIn(pBranch.public, "checkout", "--quiet", "-b", "side");
+    expect((await runPull(pBranch, { apply: true })).exitCode).toBe(3);
+    const [branchRec] = readHistory(pBranch);
+    expect(branchRec).toMatchObject({ installed: false, status: "stopped" });
+    expect(branchRec?.phases.cleanMs).toBeGreaterThanOrEqual(0);
+    expect(branchRec?.phases.prepareMs).toBeGreaterThanOrEqual(0);
+    expect(branchRec?.phases.syncMs).toBeUndefined();
+
+    // 5. Sync exit 1, 2, 3.
     const pSync = pair();
     expect(
       (await runPull(pSync, { apply: true, sync: fakeSync(1).layer })).exitCode,
@@ -311,7 +323,7 @@ describe("pull history", () => {
     expect(rec3?.phases.syncMs).toBeGreaterThanOrEqual(0);
     expect(rec3?.phases.postSyncMs).toBeUndefined();
 
-    // 5. Post-sync failure (failing scripts/deliver-agent.ts).
+    // 6. Post-sync failure (failing scripts/deliver-agent.ts).
     const pPost = pair();
     commitRelease(
       pPost.private,
@@ -330,7 +342,7 @@ describe("pull history", () => {
     expect(postRec?.phases.toolsMs).toBeGreaterThanOrEqual(0);
     expect(postRec?.phases.finalizeMs).toBeUndefined();
 
-    // 6. Tools-after-sync failure.
+    // 7. Tools-after-sync failure.
     const pTools = pair();
     let calls = 0;
     const toolsEnding = await runPull(pTools, {
@@ -526,6 +538,32 @@ describe("pull history", () => {
     }
   });
 
+  test.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    "a limit of %p keeps the default number of lines",
+    async (maxRecords) => {
+      const state = tempDir("dotfiles-history-limit-");
+      const file = path.join(state, "pulls.jsonl");
+      fs.writeFileSync(file, "old\n".repeat(MAX_PULL_HISTORY));
+      await Effect.runPromise(
+        appendPullHistory(
+          state,
+          {
+            start: "2026-12-27T00:00:01.000Z",
+            end: "2026-12-27T00:00:02.000Z",
+            installed: true,
+            status: "done",
+            exitCode: 0,
+            phases: {},
+          },
+          { maxRecords },
+        ).pipe(Effect.provide(ProcessLock.layer)),
+      );
+      const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+      expect(lines).toHaveLength(MAX_PULL_HISTORY);
+      expect(lines.at(-1)).toContain("2026-12-27T00:00:01.000Z");
+    },
+  );
+
   test("appendPullHistory failure warns on stderr without turning exit 0 into exit 3", async () => {
     const p = pair();
     fs.mkdirSync(historyFile(p), { recursive: true });
@@ -638,7 +676,7 @@ describe("pull history", () => {
   });
 
   test.skipIf(process.platform === "win32")(
-    "end-to-end dotfiles sync --ending propagates hostReadsMs and applyMs into pulls.jsonl",
+    "end-to-end dotfiles sync --ending propagates the timings of the sync into pulls.jsonl",
     async () => {
       const p = pair();
       const repoRoot = path.resolve(import.meta.dir, "../../..");
@@ -742,13 +780,16 @@ echo '{"installed":[],"available":[]}'
         status: "done",
         exitCode: 0,
       });
-      expect(rec?.phases.hostReadsMs?.["claude"]).toBe(
-        syncTimings?.hostReadsMs["claude"],
-      );
-      expect(rec?.phases.hostReadsMs?.["codex"]).toBe(
-        syncTimings?.hostReadsMs["codex"],
-      );
-      expect(rec?.phases.applyMs).toBe(syncTimings?.applyMs);
+      expect(Object.keys(syncTimings?.verifyHostReadsMs ?? {}).sort()).toEqual([
+        "claude",
+        "codex",
+      ]);
+      if (syncTimings === undefined) throw new Error("expected timings");
+      const { prepareMs, ...sameName } = syncTimings;
+      expect(rec?.phases).toMatchObject({
+        ...sameName,
+        syncPrepareMs: prepareMs,
+      });
     },
     60_000,
   );

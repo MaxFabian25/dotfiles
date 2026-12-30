@@ -211,11 +211,13 @@ export const runSync = Effect.fn("runSync")(function* (
     plan: Plan | undefined;
     initialTimings: PlanTimings | undefined;
     applyTimings: ApplyTimings | undefined;
+    verifyTimings: PlanTimings | undefined;
     applied: boolean | undefined;
   } = {
     plan: undefined,
     initialTimings: undefined,
     applyTimings: undefined,
+    verifyTimings: undefined,
     applied: undefined,
   };
   const backups: Array<string> = [];
@@ -380,6 +382,8 @@ export const runSync = Effect.fn("runSync")(function* (
         if ("stop" in applied) return applied;
         assessment.applyTimings = applied.timings;
         assessment.applied = applied.applied;
+        // Without an apply, this is still the first plan.
+        if (applied.applied) assessment.verifyTimings = applied.plan.timings;
         current = applied.plan;
         assessment.plan = current;
         if (applied.backup !== null) {
@@ -421,22 +425,18 @@ export const runSync = Effect.fn("runSync")(function* (
   if (!("stop" in result) && plan !== undefined && plan.blocked.length > 0) {
     yield* sayChange("");
   }
-  const hostReadsMs: Record<string, number> = {};
-  if (assessment.initialTimings !== undefined) {
-    for (const [host, ms] of Object.entries(
-      assessment.initialTimings.hostReadsMs,
-    )) {
-      if (ms !== undefined) {
-        hostReadsMs[host] = ms;
-      }
-    }
-  }
+  const hostReads = ({ hostReadsMs }: PlanTimings): Record<string, number> =>
+    Object.fromEntries(
+      Object.entries(hostReadsMs).flatMap(([host, ms]) =>
+        ms === undefined ? [] : [[host, ms]],
+      ),
+    );
   const timings: SyncPhaseTimings | undefined =
     assessment.initialTimings === undefined
       ? undefined
       : {
           planMs: assessment.initialTimings.totalMs,
-          hostReadsMs,
+          hostReadsMs: hostReads(assessment.initialTimings),
           ...(assessment.initialTimings.profileHooksMs !== undefined
             ? { profileHooksMs: assessment.initialTimings.profileHooksMs }
             : {}),
@@ -446,6 +446,12 @@ export const runSync = Effect.fn("runSync")(function* (
                 prepareMs: assessment.applyTimings.prepareMs,
                 applyMs: assessment.applyTimings.applyMs,
                 verifyMs: assessment.applyTimings.verifyMs,
+              }
+            : {}),
+          ...(assessment.verifyTimings !== undefined
+            ? {
+                verifyHostReadsMs: hostReads(assessment.verifyTimings),
+                verifyProfileHooksMs: assessment.verifyTimings.profileHooksMs,
               }
             : {}),
         };

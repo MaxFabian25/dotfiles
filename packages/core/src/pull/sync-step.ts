@@ -45,6 +45,9 @@ export const SyncPhaseTimings = Schema.Struct({
   prepareMs: Schema.optional(RunCount),
   applyMs: Schema.optional(RunCount),
   verifyMs: Schema.optional(RunCount),
+  /** The reads and hook checks of the plan that verifies an apply. They are part of `verifyMs`. */
+  verifyHostReadsMs: Schema.optional(Schema.Record(Schema.String, RunCount)),
+  verifyProfileHooksMs: Schema.optional(RunCount),
 });
 export type SyncPhaseTimings = typeof SyncPhaseTimings.Type;
 
