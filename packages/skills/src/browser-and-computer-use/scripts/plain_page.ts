@@ -108,9 +108,13 @@ export const startCommand = (
   platform: NodeJS.Platform,
 ): ReadonlyArray<string> => {
   const bundle = /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(chrome)?.[1];
-  return platform === "darwin" && bundle !== undefined
-    ? ["open", "-g", "-n", "-a", bundle, "--args", ...flags]
-    : [chrome, ...flags];
+  if (platform !== "darwin") {
+    return [chrome, ...flags];
+  }
+  // Ardia's launcher takes --headless for itself and opens the ordinary app hidden, so no page is told of it.
+  return bundle === undefined
+    ? [chrome, "--headless", ...flags]
+    : ["open", "-g", "-n", "-a", bundle, "--args", ...flags];
 };
 
 // Chrome on Linux leaves files in the temporary folder, so it gets the profile's folder for them.

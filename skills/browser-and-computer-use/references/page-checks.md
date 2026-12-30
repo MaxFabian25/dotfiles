@@ -21,7 +21,7 @@
 
 ## Animations and PDFs
 
-- Ardia's hidden display on Omarchy and WSL shows few pictures a second. Measure animations and frame rates in Chrome there: `--executable-path /opt/google/chrome/chrome`, without `--headed`, as [pages.md](pages.md) says.
+- Measure animations and frame rates in a session without `--profile`: it draws 60 pictures a second or more. With `--profile`, the hidden display on Omarchy and WSL shows 5.
 - `agent-browser pdf` ignores the paper size and direction that the page sets, and prints US Letter. For a page with its own `@page` size, send `Page.printToPDF` with `preferCSSPageSize` through `scripts/cdp.mjs`.
 
 ## Downloads

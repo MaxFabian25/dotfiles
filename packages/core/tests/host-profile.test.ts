@@ -435,27 +435,30 @@ describe("HostProfile gating across blockers", () => {
     );
   });
 
-  test("a Linux machine that names Ardia's launcher keeps it through a pull", () => {
-    const base = makeTempDir("dotfiles-ardia-agent-");
-    const home = path.join(base, "home");
-    const launcher = path.join(home, ".local", "bin", "ardia-agent");
-    writeFile(launcher, "");
-    writeFile(
-      path.join(home, ".agent-browser", "config.json"),
-      JSON.stringify({ executablePath: launcher }),
-    );
-    const publicRoot = path.resolve(import.meta.dir, "../../..");
-    const item = desiredConfigurations({
-      publicRoot,
-      privateRoot: null,
-      roots: DeviceRoots.current({ home, engine: publicRoot }),
-      platform: "linux",
-      environ: {},
-    }).find(({ name }) => name === "agent-browser");
-    expect(item).toMatchObject({
-      fields: [[["executablePath"], launcher]],
-    });
-  });
+  test.each(["linux", "macos"] as const)(
+    "a machine with %s that names Ardia's launcher keeps it through a pull",
+    (platform) => {
+      const base = makeTempDir("dotfiles-ardia-agent-");
+      const home = path.join(base, "home");
+      const launcher = path.join(home, ".local", "bin", "ardia-agent");
+      writeFile(launcher, "");
+      writeFile(
+        path.join(home, ".agent-browser", "config.json"),
+        JSON.stringify({ executablePath: launcher }),
+      );
+      const publicRoot = path.resolve(import.meta.dir, "../../..");
+      const item = desiredConfigurations({
+        publicRoot,
+        privateRoot: null,
+        roots: DeviceRoots.current({ home, engine: publicRoot }),
+        platform,
+        environ: {},
+      }).find(({ name }) => name === "agent-browser");
+      expect(item).toMatchObject({
+        fields: [[["executablePath"], launcher]],
+      });
+    },
+  );
 
   test("diffSetup skips host-absent for harnesses omitted from profile.harnesses", async () => {
     const base = makeTempDir("dotfiles-harness-gate-");

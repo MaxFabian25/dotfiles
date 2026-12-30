@@ -6,6 +6,7 @@
 macos = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "{home}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "{home}/.local/bin/ardia-agent",
 ]
 linux = [
   "/opt/google/chrome/chrome",
