@@ -384,6 +384,25 @@ describe("the Codex that gets the prompts", () => {
     },
   );
 
+  test("gets the user's home folder when HOME is missing or empty", () =>
+    withFiles([], async ({ dir }) => {
+      const seen = path.join(dir, "home");
+      const codexCli = makeStandInCodex(
+        dir,
+        `require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.env.HOME ?? "none");`,
+      );
+      for (const HOME of [undefined, ""]) {
+        await Effect.runPromise(
+          runCodexTriggerOnce(ENTRY, {
+            codexCli,
+            env: { ...process.env, HOME },
+          }),
+        );
+        expect(fs.readFileSync(seen, "utf-8")).toBe(os.userInfo().homedir);
+        fs.rmSync(seen);
+      }
+    }));
+
   test("follows the computer when nothing else is said", async () => {
     const { ran } = await measureWith();
     expect(ran).toBe(isWslHost() ? "pool " : "");

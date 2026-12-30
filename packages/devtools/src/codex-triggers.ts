@@ -113,17 +113,14 @@ const IGNORED_ITEM_TYPES = new Set([
 ]);
 
 /** The launcher of the Codex pool, which these prompts may use only in WSL on the work PC. */
-const poolCodex = Effect.fnUntraced(function* (
-  env: Readonly<Record<string, string | undefined>>,
-  wsl: boolean,
-) {
+const poolCodex = Effect.fnUntraced(function* (home: string, wsl: boolean) {
   if (!wsl) {
     return yield* new CodexTriggerError({
       message:
         "This test may use the Codex pool only on the work PC. Run it there, in WSL.",
     });
   }
-  return path.join(env["HOME"] ?? os.homedir(), ".local/bin/t3-codex-pool");
+  return path.join(home, ".local/bin/t3-codex-pool");
 });
 
 /**
@@ -136,9 +133,11 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
   options: CodexTriggerRunOptions = {},
 ) {
   const baseEnv = options.env ?? process.env;
-  const env = cleanEnvRecord(baseEnv);
+  // The pool's launcher stops without HOME.
+  const home = baseEnv["HOME"] || os.homedir();
+  const env = { ...cleanEnvRecord(baseEnv), HOME: home };
   const cli =
-    options.codexCli ?? (yield* poolCodex(baseEnv, options.wsl ?? isWslHost()));
+    options.codexCli ?? (yield* poolCodex(home, options.wsl ?? isWslHost()));
   const maxTools = options.maxTools ?? CODEX_TRIGGER_MAX_TOOLS;
   const timeoutMs = options.timeoutMs ?? CODEX_TRIGGER_TIMEOUT_MS;
   const namesSkill = buildSkillPathPattern(entry.target);
