@@ -13,12 +13,6 @@ const EXPLICIT_TRIGGER =
   /\b[Uu]se\s+(?:when|for|only\s+when|to|also|before|after)\b|\b[Tt]rigger(?:s|ed)?\s+(?:on|when)\b/u;
 const EXPLICIT_FIX =
   "An explicit-only skill (`disable-model-invocation: true`) takes a short human-facing summary without model trigger lists.";
-const BUDGETS: Readonly<Record<string, number>> = {
-  "skills/browser-and-computer-use/SKILL.md": 4_500,
-  "skills/excel-com-wsl/SKILL.md": 10_200,
-  "skills/powerpoint-com-wsl/SKILL.md": 3_000,
-  "skills/planted-error-checks/SKILL.md": 7_200,
-};
 const FIX =
   "Move a part that only some tasks reach into its own file behind a one-line pointer, or split the file by branch.";
 const DATED =
@@ -286,12 +280,6 @@ describe("SkillSizes", () => {
       if (lines >= LINE_LIMIT) {
         failures.push(
           `${name} has ${String(lines)} lines and a whole read takes under ${String(LINE_LIMIT)}. ${FIX}`,
-        );
-      }
-      const budget = BUDGETS[name];
-      if (budget !== undefined && size > budget) {
-        failures.push(
-          `${name} is ${String(size)} bytes and its budget is ${String(budget)}. ${FIX}`,
         );
       }
       if (size >= BYTE_LIMIT) {

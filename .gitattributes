@@ -1,2 +1,4 @@
 # Keep every file byte-identical on all platforms: no line-ending conversion.
 * -text
+# Ignored folders that can be made again, so a cleanup needn't ask about them.
+/harness-adaptations made-by-build
