@@ -17,6 +17,12 @@ push_input=$(mktemp) || exit 3
 trap 'rm -f "$push_input"' EXIT
 cat > "$push_input" || exit 3
 bun --no-env-file "$cli" leaks --public "$public" --private "$canonical/../dotfiles-private" --pre-push "$2" < "$push_input" || exit $?
-if test -f "$canonical/scripts/refresh.ts" && test -d "$public/setup"; then
-    bun --no-env-file "$canonical/scripts/refresh.ts" --check --public "$public" --public-only --pre-push-input "$push_input" || exit $?
+# A branch can change how the setup is written, and only its own code can read that. The leak check above stays with
+# the installed code, so that no branch can weaken it.
+refresh="$canonical/scripts/refresh.ts"
+if test -f "$public/scripts/refresh.ts" && test -d "$public/node_modules"; then
+    refresh="$public/scripts/refresh.ts"
+fi
+if test -f "$refresh" && test -d "$public/setup"; then
+    bun --no-env-file "$refresh" --check --public "$public" --public-only --pre-push-input "$push_input" || exit $?
 fi

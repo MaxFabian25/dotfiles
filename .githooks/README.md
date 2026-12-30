@@ -9,7 +9,9 @@ read of the destination to each push. A destination with no refs requires a scan
 
 The hook then runs `scripts/refresh.ts --check` on the pushed commits. A skill script bundle or a setup lock that no
 longer matches its source also stops the push, and `bun run refresh` rebuilds and refreshes it. So does an owned skill
-or package that can't be installed, such as one whose folder is missing, and its author has to repair that.
+or package that can't be installed, such as one whose folder is missing, and its author has to repair that. This step
+runs the code of the worktree that you push from, because a branch can change how the setup is written. A worktree
+without `node_modules` gets the canonical checkout's code.
 
 ## Install in a canonical checkout
 
