@@ -38,6 +38,7 @@ import {
   plan,
   sync,
   tempDir,
+  owner,
   write,
 } from "./apply-fixtures.ts";
 import type { Fixture } from "./apply-fixtures.ts";
@@ -180,7 +181,8 @@ describe("planSync", () => {
     expect(current.changes.map((d) => d.key?.surface)).toContain("tree");
   });
 
-  test("blocks a Codex plugin from another marketplace whose source can't be fetched", async () => {
+  /** The kit from a repository that isn't there, and its row in the plan. */
+  function unfetched() {
     const f = planned((kit) => kit);
     const { kit } = f.setup.packages;
     const lock = f.setup.lock["kit"];
@@ -212,7 +214,56 @@ describe("planSync", () => {
         kit: { ...lock, intent: computeIntent(fetched, repos) },
       },
     };
-    const rows = await blockers(f);
+    return f;
+  }
+  const plansIn = (dir: string) =>
+    fs.readdirSync(dir).filter((name) => name.startsWith("dotfiles-plan-"));
+  /** The rows of a plan whose temporary folder can't be removed again. */
+  async function unremoved(f: Fixture) {
+    const temporary = spyOn(os, "tmpdir").mockReturnValue(f.dir);
+    const { rmSync } = fs;
+    const remove = spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (path.basename(String(target)).startsWith("dotfiles-plan-")) {
+        throw Object.assign(
+          new Error(`EACCES: permission denied, rm '${String(target)}'`),
+          { code: "EACCES", path: String(target) },
+        );
+      }
+      rmSync(target, options);
+    });
+    try {
+      return await blockers(f);
+    } finally {
+      remove.mockRestore();
+      temporary.mockRestore();
+    }
+  }
+
+  test("says where a temporary folder stays that a plan can't remove, beside why its build failed", async () => {
+    const stays = (f: Fixture) =>
+      `a temporary folder of this plan stays in ${fs.realpathSync(f.dir)}: `;
+    const built = planned((kit) => kit);
+    const [[kind, , detail = ""] = []] = await unremoved(built);
+    expect(kind).toBe("incomplete");
+    expect(detail).toContain(stays(built));
+    expect(detail).toContain("[temporary folder]");
+    expect(detail).not.toContain("dotfiles-plan-");
+    expect(plansIn(built.dir)).toHaveLength(1);
+
+    const failed = unfetched();
+    const [[, , both = ""] = []] = await unremoved(failed);
+    expect(both).toContain(stays(failed));
+    expect(both).toContain("git fetch failed in [temporary folder]");
+    expect(both).not.toContain("dotfiles-plan-");
+  });
+
+  test("blocks a Codex plugin from another marketplace whose source can't be fetched, and leaves no folder", async () => {
+    const f = unfetched();
+    const temporary = spyOn(os, "tmpdir").mockReturnValue(f.dir);
+    const rows = await blockers(f).finally(() => {
+      temporary.mockRestore();
+    });
+    expect(plansIn(f.dir)).toEqual([]);
     const [[kind, entry, detail] = []] = rows;
     expect([kind, entry]).toEqual(["incomplete", "kit"]);
     expect(detail).toStartWith(
@@ -224,6 +275,16 @@ describe("planSync", () => {
     expect(detail).not.toContain("dotfiles-plan-");
     // A pull tells a new stop from the last one by these words.
     expect(await blockers(f)).toEqual(rows);
+  });
+
+  test("keeps the reason why a plugin can't be read, also when its overlay is refused", async () => {
+    const f = planned((kit) => ({ ...kit, toolNotes: "apply" }));
+    const receipt = owner(f).receiptPath("plugin:codex:kit@skills");
+    write(receipt, "{");
+    const rows = (await blockers(f)).filter(([, entry]) => entry === "kit");
+    const [[kind, , detail] = [], ...others] = rows;
+    expect([kind, others]).toEqual(["incomplete", []]);
+    expect(detail).toContain(receipt);
   });
 
   test("builds a Codex plugin from another marketplace only until it is in step", async () => {

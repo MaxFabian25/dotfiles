@@ -3,10 +3,13 @@ import * as path from "node:path";
 import {
   LOCK_WAIT_SECONDS,
   PullRunId,
+  STEPS,
   SyncStep,
+  isFolder,
   isPullRunId,
   pull,
   resolveRoots,
+  stopText,
   usageEnding,
 } from "@dotfiles/core";
 import { ProcessLock } from "@dotfiles/platform";
@@ -107,6 +110,23 @@ export const runPull = Effect.fn("runPull")(function* (
     text === undefined ? LOCK_WAIT_SECONDS : (parseWaitSeconds(text) ?? 0);
   const runId = values.get("--run-id");
   const root = resolvedPath(values.get("--root") ?? ENGINE_ROOT);
+  for (const [flag, given] of [
+    ["--root", root],
+    ["--private", privateArg === undefined ? null : resolvedPath(privateArg)],
+  ] as const) {
+    if (
+      given !== null &&
+      path.basename(given) === "setup" &&
+      !isFolder(path.join(given, "setup"))
+    ) {
+      const reason = stopText({
+        problem: `${flag} takes a whole checkout, and ${given} is its setup folder`,
+        step: STEPS.setupFolder(path.dirname(given)),
+      });
+      yield* Console.error(`Dotfiles pull stopped: ${reason}`);
+      return yield* finishEnding(usageEnding("pull", reason), json);
+    }
+  }
   const { privateRoot: setup } = resolveRoots({
     engineDir: root,
     privateRoot:

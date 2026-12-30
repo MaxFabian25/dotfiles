@@ -332,6 +332,29 @@ test("a PowerPoint whose process ID the job could not read is reported", async (
   );
 });
 
+test("no PowerPoint is said to be left once the job recorded why it knows none, and none runs", async () => {
+  const LEFT =
+    "A PowerPoint may be left: the job can't tell which process is its own.";
+  for (const [reason, left] of [
+    [',"reason":"no window"', false],
+    ["", true],
+  ] as const) {
+    const done = await powerpoint([deck], {
+      script: failing(
+        `{"before":0,${SHELL}${reason}}`,
+        { status: 1 },
+        { status: 0, stdout: "ended" },
+      ),
+    });
+    expect(done.err).toContain("PowerPoint could not measure");
+    expect(done.err.includes("may be left")).toBe(left);
+    expect(done.err.includes(LEFT)).toBe(left);
+    expect(done.err).toEndWith("\n");
+    expect(done.err).not.toEndWith("\n\n");
+    fake?.cleanup();
+  }
+});
+
 test("a limit that falls while PowerPoint starts waits for the process ID", async () => {
   const done = await powerpoint([deck], {
     script: (script, work) => {

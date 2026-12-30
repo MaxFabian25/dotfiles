@@ -200,6 +200,10 @@ const endPowerPoint = Effect.fn("endPowerPoint")(function* (
   const [, state = "", decks, silent] =
     /^(\w+)(?: deck (.+)| (silent))?$/.exec(answer) ?? [];
   const became = ANSWERS[state];
+  // The job recorded why it could tell no process as its own, and none is left.
+  if (record.reason !== undefined && state === "ended") {
+    return { ended: true, said: "" };
+  }
   const subject =
     record.powerpoint === undefined
       ? `A PowerPoint may be left: the job can't tell which process is its own${record.reason === undefined ? "" : ` (${record.reason})`}.`
@@ -269,7 +273,8 @@ export const measure = Effect.fn("measure")(function* (
     if (finished.value !== 0 || !(yield* files.exists(report))) {
       const why = err === "" ? "PowerShell printed no error" : err.slice(-800);
       return yield* new ScriptExit({
-        message: `${PROG}: PowerPoint could not measure ${deck}: ${why}\n${(yield* endPowerPoint(work, workWin)).said}`,
+        message:
+          `${PROG}: PowerPoint could not measure ${deck}: ${why}\n${(yield* endPowerPoint(work, workWin)).said}`.trimEnd(),
       });
     }
     if (pdf !== undefined) {

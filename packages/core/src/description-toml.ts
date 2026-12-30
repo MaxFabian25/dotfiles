@@ -1074,7 +1074,8 @@ function sortedTomlFiles(dir: string): ReadonlyArray<string> {
 }
 
 /** What is wrong with a root that is a whole checkout, whose description is in its setup folder. Read as a root, it
- * would load nothing, and a plan from it would remove what the description installed. */
+ * would load nothing. A plan from it would take the root's plugins out of the two catalogs and count what they installed
+ * as unmanaged. */
 export function checkoutGivenAsRoot(
   rootDir: string,
   visibility: Visibility,

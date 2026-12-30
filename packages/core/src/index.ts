@@ -159,6 +159,7 @@ export {
   pluginId,
   recipeSkills,
   repoMarketplace,
+  isFolder,
   resolveRoots,
   rootOf,
   setupForPlatform,
@@ -522,6 +523,7 @@ export {
   resolveChildPath,
   runGit,
   snapshotContentHashes,
+  withTemporaryBuilder,
 } from "./recipe-builder.ts";
 export type {
   AlignedBuildEntry,
@@ -631,17 +633,14 @@ export {
   lookCommand,
   renderSchedule,
   resolveBun,
-  schedule,
   SCHEDULE_LABEL,
   scheduledCommand,
   ScheduleError,
   windowsCommandLine,
-} from "./schedule.ts";
-export type {
-  Registration,
-  RenderContext,
-  ScheduleOptions,
-} from "./schedule.ts";
+} from "./schedule-files.ts";
+export type { RenderContext } from "./schedule-files.ts";
+export { schedule } from "./schedule.ts";
+export type { Registration, ScheduleOptions } from "./schedule.ts";
 export {
   backupDirectory,
   ChangedDuringWriteError,

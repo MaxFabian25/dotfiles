@@ -47,6 +47,11 @@ or editing the pull request:
 bun --no-env-file packages/cli/src/index.ts leaks --private ../dotfiles-private --message PR_TEXT_FILE
 ```
 
+The scan also looks for the display names that only the private setup has. It passes the name of somebody else's project
+when each package with that name is built from GitHub repositories of other people that anyone can read. It asks GitHub
+about them without a sign-in, and only when it found a hit. Name whole checkouts with `--public` and `--private`,
+because the scan refuses a folder inside one.
+
 Keep GitHub push protection enabled. It catches supported credential patterns, while this hook uses the
 private denylist. Like other local Git hooks, the pre-push check can be bypassed with `--no-verify`.
 

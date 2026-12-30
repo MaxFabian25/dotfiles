@@ -84,7 +84,7 @@ export function commit(root: string, name: string, text: string): string {
   return gitIn(root, "rev-parse", "HEAD");
 }
 
-function markReleased(root: string): void {
+export function markReleased(root: string): void {
   const origin = gitIn(root, "remote", "get-url", "origin");
   gitIn(origin, "pull", "-q", "--ff-only", root, "HEAD");
   gitIn(root, "update-ref", "refs/remotes/origin/main", "HEAD");
@@ -386,6 +386,7 @@ export function runPull(pair: Pair, options: RunOptions = {}): Promise<Ending> {
       machineStarted: () => null,
       lockPollMs: 10,
       mcpLockPauseMs: 0,
+      systemctl: null,
       ...options,
     }).pipe(
       Effect.provide(

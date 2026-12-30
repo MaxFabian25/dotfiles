@@ -112,9 +112,10 @@ export function resolveRoots(options?: {
     const beside = (name: string) =>
       path.join(path.dirname(engineDir), name, "setup");
     const usual = beside("dotfiles-private");
-    // A release worktree is NAME/public beside NAME/private.
+    // A release worktree is NAME/public beside NAME/private. Beside a checkout of another name, private can be anything.
+    const inRelease = path.basename(engineDir) === "public";
     privateRoot =
-      [usual, beside("private")].find(isFolder) ??
+      [usual, ...(inRelease ? [beside("private")] : [])].find(isFolder) ??
       (options?.create === true ? usual : null);
   }
   return { publicRoot, privateRoot };

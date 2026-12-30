@@ -33,6 +33,7 @@ import {
   stopText,
   validateRuntime,
   withStep,
+  withTemporaryBuilder,
 } from "@dotfiles/core";
 import type {
   ApplyTimings,
@@ -353,6 +354,28 @@ export const runSync = Effect.fn("runSync")(function* (
           },
           catch: (error) => new SyncRefused({ message: failureText(error) }),
         });
+        // Read as the engine that installs here, whose folder the receipts name, so that only what the
+        // change touches is built.
+        const installingRoots = DeviceRoots.current({
+          engine: installed ?? engineDir,
+          env,
+        });
+        const installing = new AcceptedApply(
+          new AcceptedInstallations(
+            projected,
+            { ...device, roots: installingRoots },
+            { profile },
+          ),
+        );
+        const unbuilt = yield* Effect.try({
+          try: () => installing.unbuilt(observations),
+          catch: (error) => new SyncRefused({ message: failureText(error) }),
+        });
+        if (unbuilt.length > 0) {
+          yield* withTemporaryBuilder(projected, installingRoots, (builder) => {
+            installing.rehearseBuilds(unbuilt, builder);
+          });
+        }
       }
       if (applying) {
         const applied = yield* applySync(setup, device, current, {

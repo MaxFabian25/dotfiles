@@ -21,6 +21,7 @@ import type {
   AcceptedInstallations,
   AcceptedRecord,
   Artifact,
+  ArtifactKind,
   EditedFolder,
   PendingRecord,
   Read,
@@ -197,6 +198,29 @@ export interface Prepared {
   readonly claude: Readonly<Record<string, BuiltTree>>;
   readonly catalogs: ReadonlyMap<string, Uint8Array | null>;
 }
+
+// The builds of the packages that a sync needs, by package, Claude Code plugin and role.
+interface Releases {
+  readonly built: Readonly<Record<string, BuiltTree>>;
+  readonly claude: Readonly<Record<string, BuiltTree>>;
+  readonly roles: Readonly<Record<string, Uint8Array>>;
+}
+
+const releaseOf = (
+  { key, entry }: Artifact,
+  { built, claude }: Releases,
+): BuiltTree | undefined =>
+  (key?.host ?? "codex") === "codex"
+    ? built[entry?.name ?? ""]
+    : claude[key?.subject ?? ""];
+
+const BUILT_KINDS: ReadonlySet<ArtifactKind> = new Set([
+  "plugin",
+  "directory",
+  "role",
+  "opencode",
+  "antigravity",
+]);
 
 // What prepare has built and checked before the runtime configuration is validated.
 export interface Draft {
@@ -587,11 +611,12 @@ export class AcceptedApply {
     }
   }
 
-  private pluginSource(
+  // The build of a plugin, once it is the tree that the lock names.
+  private lockedBuild(
     artifact: Artifact,
     builder: PackageBuilder,
     release: BuiltTree | undefined,
-  ): { readonly pristine: Image; readonly source: string } {
+  ): BuiltTree {
     const name = artifact.entry?.name ?? "";
     const host = artifact.key?.host ?? "codex";
     if (release === undefined) {
@@ -600,13 +625,64 @@ export class AcceptedApply {
       });
     }
     if (
-      this.roots.treeDigestSync(release.root) !==
+      builder.roots.treeDigestSync(release.root) !==
       this.owner.setup.lock[name]?.trees[host]?.digest
     ) {
       throw new BuildError({
         message: `Prepared plugin differs from its pinned tree: ${artifact.identity}: ${release.root}`,
       });
     }
+    return release;
+  }
+
+  // A role's bytes, once they are what the lock names.
+  private lockedRole(
+    artifact: Artifact,
+    builder: PackageBuilder,
+    { roles }: Releases,
+  ): Uint8Array {
+    const subject = artifact.key?.subject ?? "";
+    const role = roles[subject];
+    if (role === undefined) {
+      throw new BuildError({
+        message: `The release has no agent definition ${subject}`,
+      });
+    }
+    if (
+      bytesDigest(builder.roots.neutralBytes(role)) !==
+      digestOf(artifact.expected)
+    ) {
+      throw new BuildError({
+        message: `Prepared role differs from its lock: ${artifact.identity}`,
+      });
+    }
+    return role;
+  }
+
+  private projection(
+    artifact: Artifact,
+    builder: PackageBuilder,
+    destination: string,
+  ): void {
+    const plan =
+      artifact.kind === "opencode"
+        ? this.owner.opencode
+        : this.owner.antigravity;
+    if (plan === null) {
+      throw new ApplyError({
+        message: `${artifact.identity}: no projection plan`,
+      });
+    }
+    materialiseProjection({ plan, builder, destination });
+  }
+
+  private pluginSource(
+    artifact: Artifact,
+    builder: PackageBuilder,
+    built: BuiltTree | undefined,
+  ): { readonly pristine: Image; readonly source: string } {
+    const name = artifact.entry?.name ?? "";
+    const release = this.lockedBuild(artifact, builder, built);
     const pristine = image(release.root);
     if (artifact.kind === "directory") {
       return { pristine, source: release.root };
@@ -617,37 +693,12 @@ export class AcceptedApply {
     return { pristine, source };
   }
 
-  // prepare up to the runtime configuration's validation: each artifact that is not in step built,
-  // staged and checked against what it would replace.
-  draft(
-    observations: Readonly<Partial<Record<Host, Observation>>>,
+  private releases(
+    needed: ReadonlyArray<Artifact>,
     builder: PackageBuilder,
     packages: Iterable<string> = [],
-  ): Draft {
+  ): Releases {
     const setup = this.owner.setup;
-    const artifacts = this.owner.artifacts(observations);
-    const needed: Array<Artifact> = [];
-    for (const artifact of artifacts) {
-      const { key } = artifact;
-      if (key !== null && isLeftAlone(observations[key.host], key)) {
-        continue;
-      }
-      const outcome = this.owner.assess(artifact);
-      if (outcome.kind === "local-edit") {
-        throw new ConcurrentEditError({
-          problem: `${artifact.identity}: ${outcome.detail}`,
-          step: outcome.step,
-        });
-      }
-      if (outcome.kind !== null) {
-        needed.push(artifact);
-      }
-    }
-    const catalogs = new Map<string, Uint8Array | null>();
-    if (artifacts.some((artifact) => artifact.kind === "directory")) {
-      const catalog = alignedCatalog(this.roots);
-      catalogs.set(catalog, contents(catalog));
-    }
     const names = new Set(packages);
     for (const artifact of needed) {
       if (
@@ -681,53 +732,65 @@ export class AcceptedApply {
         Object.assign(roles, builder.roles(pkg, release));
       }
     }
+    return { built, claude, roles };
+  }
+
+  // prepare up to the runtime configuration's validation: each artifact that is not in step built,
+  // staged and checked against what it would replace.
+  draft(
+    observations: Readonly<Partial<Record<Host, Observation>>>,
+    builder: PackageBuilder,
+    packages: Iterable<string> = [],
+  ): Draft {
+    const artifacts = this.owner.artifacts(observations);
+    const needed: Array<Artifact> = [];
+    for (const artifact of artifacts) {
+      const { key } = artifact;
+      if (key !== null && isLeftAlone(observations[key.host], key)) {
+        continue;
+      }
+      const outcome = this.owner.assess(artifact);
+      if (outcome.kind === "local-edit") {
+        throw new ConcurrentEditError({
+          problem: `${artifact.identity}: ${outcome.detail}`,
+          step: outcome.step,
+        });
+      }
+      if (outcome.kind !== null) {
+        needed.push(artifact);
+      }
+    }
+    const catalogs = new Map<string, Uint8Array | null>();
+    if (artifacts.some((artifact) => artifact.kind === "directory")) {
+      const catalog = alignedCatalog(this.roots);
+      catalogs.set(catalog, contents(catalog));
+    }
+    const releases = this.releases(needed, builder, packages);
     const prepared: Array<PreparedArtifact> = [];
     for (const artifact of needed) {
       let source: string | null = null;
       let data = artifact.data;
       let pristine: Image | null = null;
-      const subject = artifact.key?.subject ?? "";
       if (artifact.kind === "plugin" || artifact.kind === "directory") {
-        const name = artifact.entry?.name ?? "";
-        const host = artifact.key?.host ?? "codex";
-        const release = host === "codex" ? built[name] : claude[subject];
-        ({ pristine, source } = this.pluginSource(artifact, builder, release));
+        ({ pristine, source } = this.pluginSource(
+          artifact,
+          builder,
+          releaseOf(artifact, releases),
+        ));
       } else if (
         artifact.kind === "opencode" ||
         artifact.kind === "antigravity"
       ) {
-        const plan =
-          artifact.kind === "opencode"
-            ? this.owner.opencode
-            : this.owner.antigravity;
-        if (plan === null) {
-          throw new ApplyError({
-            message: `${artifact.identity}: no projection plan`,
-          });
-        }
         source = path.join(this.stage(`${artifact.kind}-`), "tree");
-        materialiseProjection({ plan, builder, destination: source });
+        this.projection(artifact, builder, source);
       } else if (artifact.kind === "role") {
-        const role = roles[subject];
-        if (role === undefined) {
-          throw new BuildError({
-            message: `The release has no agent definition ${subject}`,
-          });
-        }
-        data = role;
-        if (
-          bytesDigest(this.roots.neutralBytes(role)) !==
-          digestOf(artifact.expected)
-        ) {
-          throw new BuildError({
-            message: `Prepared role differs from its lock: ${artifact.identity}`,
-          });
-        }
+        data = this.lockedRole(artifact, builder, releases);
       } else if (artifact.kind === "loose") {
         source = this.owner.looseSource(artifact);
       }
       prepared.push(this.prepareArtifact(artifact, source, data, pristine));
     }
+    const { built, claude } = releases;
     return { prepared, built, claude, catalogs };
   }
 
@@ -774,6 +837,54 @@ export class AcceptedApply {
       }
       if (outcome.kind !== null) {
         this.prepareArtifact(artifact, null, artifact.data, null);
+      }
+    }
+  }
+
+  // What this device has not accepted yet of everything that a sync builds. Only the receipts are read, because what
+  // the installed folders hold is the plan's to compare.
+  unbuilt(
+    observations: Readonly<Partial<Record<Host, Observation>>>,
+  ): ReadonlyArray<Artifact> {
+    return this.owner
+      .artifacts(observations)
+      .filter(
+        (artifact) =>
+          BUILT_KINDS.has(artifact.kind) &&
+          !(
+            artifact.key !== null &&
+            isLeftAlone(observations[artifact.key.host], artifact.key)
+          ) &&
+          this.owner.receipt(artifact)?.accepted?.intent !== artifact.intent,
+      );
+  }
+
+  // prepare's builds, compared with the lock and written only to the builder's own folder.
+  rehearseBuilds(
+    needed: ReadonlyArray<Artifact>,
+    builder: PackageBuilder,
+  ): void {
+    const releases = this.releases(needed, builder);
+    for (const artifact of needed) {
+      const { kind, key, entry } = artifact;
+      if (kind === "role") {
+        this.lockedRole(artifact, builder, releases);
+      } else if (kind === "opencode" || kind === "antigravity") {
+        this.projection(
+          artifact,
+          builder,
+          path.join(builder.directory, "projections", kind),
+        );
+      } else {
+        const { root } = this.lockedBuild(
+          artifact,
+          builder,
+          releaseOf(artifact, releases),
+        );
+        const pkg = this.owner.setup.packages[entry?.name ?? ""];
+        if (kind === "plugin" && pkg !== undefined && key !== null) {
+          builder.overlay(pkg, key.host, key.subject, root);
+        }
       }
     }
   }

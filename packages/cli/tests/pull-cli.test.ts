@@ -13,6 +13,7 @@ import {
   Pair,
   readPullRun,
   recordingBunSync,
+  tempRoot,
 } from "../../core/tests/pull-fixtures.ts";
 
 const CLI = path.resolve(import.meta.dir, "../src/index.ts");
@@ -78,6 +79,31 @@ describe("dotfiles pull argument parsing", () => {
     expect(child.exitCode).toBe(read.exitCode);
     return read;
   };
+
+  test("a setup folder given for a checkout is refused, and the checkout is named", () => {
+    const dir = tempRoot("dotfiles-pull-setup-folder-");
+    try {
+      const checkout = path.join(dir, "checkout");
+      const setup = path.join(checkout, "setup");
+      fs.mkdirSync(setup, { recursive: true });
+      for (const [flag, ...others] of [
+        ["--private"],
+        ["--root", "--public-only"],
+      ] as const) {
+        expect(ending([flag, setup, ...others], dir)).toMatchObject({
+          exitCode: 2,
+          stop: `${flag} takes a whole checkout, and ${setup} is its setup folder · name ${checkout} instead`,
+        });
+      }
+      // A checkout can have the name too. This one stops later, because it is no Git repository.
+      fs.mkdirSync(path.join(setup, "setup"));
+      expect(
+        ending(["--root", setup, "--public-only"], dir).stop,
+      ).not.toContain("takes a whole checkout");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   for (const source of ["sibling", "environment"] as const) {
     test(`pull verifies the ${source} checkout and records the private revision it installs`, () => {

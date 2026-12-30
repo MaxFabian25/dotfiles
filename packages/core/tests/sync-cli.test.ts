@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { digestCachePath } from "@dotfiles/platform";
 import { configUpsert, hooksList } from "@dotfiles/platform/codex";
 import type { Codex, CodexGone, CodexRefused } from "@dotfiles/platform/codex";
@@ -428,6 +429,38 @@ echo '{"installed":[],"available":[]}'
     const passed = d.run(["--candidate"], hosts);
     expect([passed.code, passed.stderr]).toEqual([0, ""]);
     expect(passed.stdout).toContain("blocking issues: 0;");
+
+    // Neither the plan nor `lock --check` builds a personal plugin, so only the trial run can stop on these two.
+    const lockFile = path.join(d.publicRoot, "lock.toml");
+    const lock = fs.readFileSync(lockFile, "utf8");
+    write(
+      lockFile,
+      lock.replace(
+        /tree = "sha256:[0-9a-f]+"/u,
+        `tree = "sha256:${"0".repeat(64)}"`,
+      ),
+    );
+    expect(d.run(["--check"], hosts).code).toBe(1);
+    const otherTree = d.run(["--candidate"], hosts);
+    expect(otherTree.code).toBe(3);
+    expect(otherTree.stderr).toContain(
+      "Sync stopped: narrow: rebuilt tree sha256:",
+    );
+    write(lockFile, lock);
+    fs.renameSync(
+      path.join(d.engine, "sources"),
+      path.join(d.engine, "sources-elsewhere"),
+    );
+    const unfetched = d.run(["--candidate"], {
+      ...hosts,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.${pathToFileURL(path.join(d.home, "gone")).href}/.insteadOf`,
+      GIT_CONFIG_VALUE_0: "https://github.com/",
+    });
+    expect(unfetched.code).toBe(3);
+    expect(unfetched.stderr).toContain(
+      "Sync stopped: git fetch failed in [temporary folder]",
+    );
   },
 );
 

@@ -6,13 +6,14 @@ import { decodeJson } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import {
+  CUA_WRAPPER,
   ConfigurationItem,
   cuaDefaults,
   fieldPathKey,
   leafFields,
   readFields,
 } from "./configuration.ts";
-import type { FieldEntry } from "./configuration.ts";
+import type { FieldEntry, FieldPath } from "./configuration.ts";
 import {
   EntrySource,
   isInstallManaged,
@@ -60,6 +61,7 @@ import type { EffortLevel } from "./pstack-runtime.ts";
 import { canonicalLock, canonicalPackage } from "./canonical-intent.ts";
 import { BuildError, resolveChildPath } from "./recipe-builder.ts";
 import type { PackageBuilder } from "./recipe-builder.ts";
+import { isFile } from "./sync-files.ts";
 import { which } from "./which.ts";
 import { dumpSimpleYaml } from "./yaml-emit.ts";
 
@@ -212,9 +214,28 @@ function readSkillPolicyMetadata(
   return { description, implicit };
 }
 
-/** An empty list takes the server out that an earlier pull wrote. Without the key, a pull leaves the app's servers alone. */
-const namesNoServer = (settings: Readonly<Record<string, unknown>>): boolean =>
-  Array.isArray(settings["mcp"]) && settings["mcp"].length === 0;
+/** An empty list takes the server out that an earlier pull wrote. Without the key, a pull leaves the app's servers alone.
+ * Agents without a server need the wrapper, so until it is there, and on Windows, which has none, the server stays as it
+ * is. The plan names what it holds then, so that its receipt still covers it on the day that it goes. */
+function emptiedServer(
+  settings: Readonly<Record<string, unknown>>,
+  roots: DeviceRoots,
+  file: string,
+  key: FieldPath,
+): FieldEntry | null {
+  if (!Array.isArray(settings["mcp"]) || settings["mcp"].length > 0) {
+    return null;
+  }
+  if (isFile(path.join(roots.home, ...CUA_WRAPPER.split("/")))) {
+    return [key, null, "remove"];
+  }
+  const held = readFields(
+    isFile(file) ? fs.readFileSync(file) : null,
+    [key],
+    "json",
+  ).get(fieldPathKey(key));
+  return held?.present === true ? [key, held.value] : null;
+}
 
 function resolveCuaExecutable(
   roots: DeviceRoots,
@@ -1103,6 +1124,10 @@ export function planProjection(options: {
       "dotfiles",
     );
     const opencodeConfigDir = path.dirname(destination);
+    const opencodeJsonDest = path.join(
+      path.dirname(destination),
+      "opencode.json",
+    );
     const runtimePath = path.join(configRoot, "runtime.toml");
     const hasRuntime =
       fs.existsSync(runtimePath) && fs.statSync(runtimePath).isFile();
@@ -1166,8 +1191,12 @@ export function planProjection(options: {
           effect: "deny",
         });
       }
-    } else if (namesNoServer(rawSettings)) {
-      fields.push([["mcp", "cua-driver"], null, "remove"]);
+    } else {
+      const left = emptiedServer(rawSettings, roots, opencodeJsonDest, [
+        "mcp",
+        "cua-driver",
+      ]);
+      if (left !== null) fields.push(left);
     }
     fields.push([["permissions"], permissions]);
 
@@ -1394,10 +1423,6 @@ export function planProjection(options: {
       }
     }
 
-    const opencodeJsonDest = path.join(
-      path.dirname(destination),
-      "opencode.json",
-    );
     configurations.unshift(
       ConfigurationItem.JsonConfiguration({
         name: "opencode",
@@ -1582,9 +1607,7 @@ export function planProjection(options: {
   const profileItems: Array<ConfigurationItem> = [];
   const mcpList = Array.isArray(rawSettings["mcp"]) ? rawSettings["mcp"] : [];
   const serverKey = ["mcpServers", "cua-driver"];
-  let server: FieldEntry | null = namesNoServer(rawSettings)
-    ? [serverKey, null, "remove"]
-    : null;
+  let server: FieldEntry | null = null;
   if (
     mcpList.includes("cua-driver") &&
     profileHasCapability(profile, "cua", true)
@@ -1618,23 +1641,28 @@ export function planProjection(options: {
       },
     ];
   }
-  if (server !== null) {
-    configurations.push(
-      ConfigurationItem.JsonConfiguration({
-        name: "antigravity-mcp",
-        destination: path.join(configDir, "mcp_config.json"),
-        fields: [server],
-      }),
+  const serverFile = (name: string, folder: string) => {
+    const destination = path.join(folder, "mcp_config.json");
+    const field =
+      server ?? emptiedServer(rawSettings, roots, destination, serverKey);
+    return field === null
+      ? []
+      : [
+          ConfigurationItem.JsonConfiguration({
+            name,
+            destination,
+            fields: [field],
+          }),
+        ];
+  };
+  configurations.push(...serverFile("antigravity-mcp", configDir));
+  for (const profileCfg of profileConfigs) {
+    profileItems.push(
+      ...serverFile(
+        `antigravity-t3-mcp-${path.basename(path.dirname(profileCfg))}`,
+        profileCfg,
+      ),
     );
-    for (const profileCfg of profileConfigs) {
-      profileItems.push(
-        ConfigurationItem.JsonConfiguration({
-          name: `antigravity-t3-mcp-${path.basename(path.dirname(profileCfg))}`,
-          destination: path.join(profileCfg, "mcp_config.json"),
-          fields: [server],
-        }),
-      );
-    }
   }
 
   if (

@@ -250,6 +250,31 @@ describe("a look for a new release", () => {
     expect(d.starts()).toBe(1);
   });
 
+  test("starts nothing when it can't note which release it started a pull for", async () => {
+    const d = device();
+    // A folder in the place of the note, which no file can replace.
+    fs.mkdirSync(path.join(d.pair.state, "last-look.json", "kept"), {
+      recursive: true,
+    });
+    const stopped = await d.run();
+    expect(Result.isFailure(stopped) && stopped.failure).toBeInstanceOf(
+      LookError,
+    );
+    expect(d.starts()).toBe(0);
+  });
+
+  test("gives up on an origin that doesn't answer before the next look comes", async () => {
+    const d = device();
+    const silent = await d.run({
+      git: fakeGit("await Bun.sleep(3_600_000);"),
+    });
+    expect(Result.isFailure(silent)).toBe(true);
+    expect(JSON.stringify(silent)).toContain(
+      "did not finish within 10 seconds",
+    );
+    expect(d.starts()).toBe(0);
+  });
+
   test("starts nothing when origin says nothing, fails, or has no tested branch", async () => {
     const silent = device();
     expect(

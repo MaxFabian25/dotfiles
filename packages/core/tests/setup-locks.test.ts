@@ -131,6 +131,75 @@ describe("PublicSetupLocks", () => {
     ).toEqual([]);
   });
 
+  test("refresh finds the private checkout as the other commands do, and names what it covers", () => {
+    const base = fs.realpathSync(makeTempDir("dotfiles-refresh-pair-"));
+    try {
+      const publicRoot = path.join(base, "dotfiles");
+      const privateRoot = path.join(base, "dotfiles-private");
+      const put = (file: string, text: string) => {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text);
+      };
+      const url = "https://github.com/example/theirs.git";
+      put(
+        path.join(publicRoot, "setup", "setup.toml"),
+        `schema = 1\npublic = true\npublic_repositories = ["${url}"]\n`,
+      );
+      // As in the real private checkout, no setup.toml says that this is one.
+      put(
+        path.join(privateRoot, "setup", "repos", "theirs.toml"),
+        `url = "${url}"\ncommit = "${"1".repeat(40)}"\n`,
+      );
+      put(
+        path.join(privateRoot, "setup", "packages", "demo.toml"),
+        '[source]\nrepo = "theirs"\n[codex]\ninstall = [{ via = "personal", enabled = false }]\n',
+      );
+      const check = (...args: ReadonlyArray<string>) => {
+        const child = Bun.spawnSync(
+          [
+            process.execPath,
+            "--no-env-file",
+            path.join(REPO_ROOT, "scripts", "refresh.ts"),
+            "--check",
+            "--public",
+            publicRoot,
+            ...args,
+          ],
+          {
+            cwd: REPO_ROOT,
+            env: { ...process.env, AGENT_SETUP_PRIVATE: "" },
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        return {
+          code: child.exitCode,
+          said: child.stdout.toString() + child.stderr.toString(),
+        };
+      };
+      const both = check();
+      expect(both.said).toContain(
+        `Refresh covers ${publicRoot} and ${privateRoot}\n`,
+      );
+      expect(both.said).toContain("lock demo: ");
+      expect(both.code).toBe(1);
+      expect(check("--private", privateRoot)).toEqual(both);
+      const alone = check("--public-only");
+      expect([alone.code, alone.said]).toEqual([
+        0,
+        `Refresh covers ${publicRoot} and no private repository\n`,
+      ]);
+      const wrong = check("--private", path.join(privateRoot, "setup"));
+      expect(wrong.code).not.toBe(0);
+      expect(wrong.said).toContain("--private takes a whole checkout");
+      const torn = check("--public-only", "--private", privateRoot);
+      expect(torn.code).not.toBe(0);
+      expect(torn.said).toContain("--public-only cannot be combined");
+    } finally {
+      removeTempDir(base);
+    }
+  });
+
   test("lock --check and refresh --check catch stale locks without writing and refresh is idempotent", () => {
     const cli = path.join(REPO_ROOT, "packages", "cli", "src", "index.ts");
     const refreshScript = path.join(REPO_ROOT, "scripts", "refresh.ts");

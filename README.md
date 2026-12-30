@@ -161,6 +161,10 @@ bun packages/cli/src/index.ts schedule --public-only --install
 The `exit` field that `sync --json` and `drift --json` print holds the same code. `drift` also counts what no entry
 names and what wasn't checked, so its code can be higher than that of `sync --check`.
 
+Two commands end with another code than this one. `sync --candidate` ends with 0 when only changes remain, because it asks
+whether a release can be installed. With `--ending FILE`, a sync ends with 0 once it has written the file, and the file's
+`status` holds the code from the table.
+
 Each row under `attention` in the output says what to do. `not checked` counts what
 depends on the account that Codex is signed in to, and doesn't change the code:
 
@@ -281,12 +285,16 @@ first when a change has both. CI runs the suite on Linux, macOS and Windows here
 self-hosted runner in the private repository.
 
 When a setup entry or a skill's script changes, run `bun run refresh` before committing. It rebuilds the stale script
-bundles and refreshes the stale locks. `bun run refresh -- --check` only reports them, and the pre-push check stops on
-them. An edit to an owned skill or package needs neither.
+bundles and refreshes the stale locks of both repositories, and its first line names the ones that it covers.
+`bun run refresh -- --check` only reports them, and the pre-push check stops on
+those of this repository. An edit to an owned skill or package needs neither.
 
 To refresh the lock of one entry yourself, leave out `--write` first to preview the change. Replace `NAME` with the entry
 name, `OUT` with an empty folder outside the repository, and `../dotfiles-private` with your private checkout when it is
-not the sibling folder. The candidate check reports whether this device's pull would stop on the change.
+not the sibling folder. The candidate check reports whether this device's pull would stop on the change. It builds each
+plugin, agent role and app folder that the device hasn't installed in this form yet, in a temporary folder, and compares
+it with the lock. It can't see what only an installation meets, such as a program that Codex or Claude Code
+refuses to install, or a version folder beside an installed plugin that no pull wrote.
 
 ```sh
 bun packages/cli/src/index.ts lock --public setup --private ../dotfiles-private/setup \
@@ -315,8 +323,8 @@ Delete `live` on GitHub to go back to `tested` alone.
 
 `pull` uses the private checkout you name with `--private`. If you omit that flag, it looks for the
 setup directory named by `AGENT_SETUP_PRIVATE`, then for a sibling `dotfiles-private/setup`, and last for a
-sibling `private/setup`, which is how a release worktree is laid out.
-`--public-only` skips both. Once a pull has verified the commits, it checks out temporary copies of
+sibling `private/setup` when the public checkout's own folder is named `public`, which is how a release worktree is laid out.
+`--public-only` skips all three. Once a pull has verified the commits, it checks out temporary copies of
 the selected `origin/tested` or private `origin/live` revisions for the preview or installation. If you edit a file or run `git pull` in the meantime, the installer
 keeps reading the files named by the receipt. Each copy uses the original checkout's `node_modules`
 directory so that installed dependencies remain available after the pull removes the copies. The hosts
@@ -365,6 +373,11 @@ folder. Backups of what it replaces go under `~/.local/state/dotfiles/home-file-
   the pair and exits 1.
 - `Home file to deliver`, without `--apply`, for each file. The pull exits 1.
 
+On Linux, a pull that changed a file under `.config/systemd/user/` then runs `systemctl --user daemon-reload` once, so
+that systemd uses the new units. It enables, starts and restarts none, so a running service keeps its old settings until
+it starts again. When the reload fails, the pull prints `systemd still uses the old user units` with the command, does the
+rest and exits 1, and the next pull tries again.
+
 After the home files, a Linux or macOS pull points the `cua-driver` MCP server of Claude Code (`~/.claude.json`) and Codex
 (`~/.codex/config.toml`) at `~/.local/bin/cua-driver-defaults` when the private `config/cua-driver/mcp.toml` says
 `wrapper = true` and that wrapper is there, and back at the driver otherwise. Each host registers the server by hand, so
@@ -374,10 +387,10 @@ the pull owns only its command and `CUA_DRIVER_BIN`. In Codex's `disabled_tools`
 a Claude process holds locked stays as it is: the pull prints `MCP server left as it is` and exits 1. Without `--apply` it prints
 `MCP server to point`, `MCP server to remove` or `MCP server to hide` and exits 1.
 
-`server = false` in the same `mcp.toml` takes the server out of both, after the same backup. For OpenCode and
+`server = false` in the same `mcp.toml` takes the server out of both, after the same backup, once the wrapper is there. For OpenCode and
 Antigravity a pull writes the whole `cua-driver` entry while `mcp` in their private `setup.toml` names it: on Linux and
-macOS the wrapper once it is there, and on Windows the driver itself. An empty `mcp = []` takes the entry out again, and
-without the key a pull leaves it alone.
+macOS the wrapper once it is there, and on Windows the driver itself. An empty `mcp = []` takes the entry out again once
+the wrapper is there, so never on Windows, and without the key a pull leaves it alone.
 
 ### Warnings about another version
 
@@ -460,8 +473,9 @@ macOS uses two LaunchAgents, `dev.dotfiles.pull` and `dev.dotfiles.look`. Linux 
 uses a per-user Scheduled Task. While the pull's timer or LaunchAgent is stopped, the look starts nothing, so stopping
 that one is enough for quiet hours.
 
-A pull never changes the installed schedule, so run the command with `--install` again after a release
-that changes it.
+A pull never changes the installed schedule. On Linux and macOS, it prints `The installed schedule is not the one that this
+release writes` when a release changed it, with the command that installs the new one. Its exit code stays the same. On
+Windows, run the command with `--install` again after such a release.
 
 Daily source review and local delivery are separate jobs. Creating these files does not install either
 schedule or authorise publishing private content.
