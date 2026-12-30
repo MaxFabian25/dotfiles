@@ -729,11 +729,27 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         place: { agents: true },
         codexEnableRow: false,
       };
+      const plain: LooseSkill = { ...looseSkill, name: "plain-skill" };
+      const switchedOff: LooseSkill = {
+        ...looseSkill,
+        name: "off-skill",
+        place: { agents: false },
+      };
       const codexOnly: LooseSkill = {
         ...looseSkill,
         name: "codex-only-skill",
         place: { codex: true },
       };
+      const lockOf = (
+        skill: LooseSkill,
+        placements: Record<string, string>,
+      ) => ({
+        intent: computeIntent(skill, {}),
+        trees: {},
+        roles: {},
+        placements,
+        hooks: 0,
+      });
       const setup: Setup = {
         roots: {
           publicRoot: path.join(pubRepo, "setup"),
@@ -741,7 +757,12 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         },
         packages: {},
         repos: {},
-        loose: { "hello-skill": looseSkill, "codex-only-skill": codexOnly },
+        loose: {
+          "hello-skill": looseSkill,
+          "plain-skill": plain,
+          "off-skill": switchedOff,
+          "codex-only-skill": codexOnly,
+        },
         // OpenCode reads ~/.agents/skills itself, so it gets a copy only of a skill whose mode differs there.
         hostSkills: {
           codex: {
@@ -756,20 +777,11 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         expectedUnmanaged: {},
         accountHomes: {},
         lock: {
-          "hello-skill": {
-            intent: computeIntent(looseSkill, {}),
-            trees: {},
-            roles: {},
-            placements: { agents: skillDigest },
-            hooks: 0,
-          },
-          "codex-only-skill": {
-            intent: computeIntent(codexOnly, {}),
-            trees: {},
-            roles: {},
-            placements: { codex: skillDigest },
-            hooks: 0,
-          },
+          "hello-skill": lockOf(looseSkill, { agents: skillDigest }),
+          "plain-skill": lockOf(plain, { agents: skillDigest }),
+          "off-skill": lockOf(switchedOff, { agents: skillDigest }),
+          // Outdated on purpose: it must not hold up apps that never get this skill.
+          "codex-only-skill": lockOf(plain, { codex: skillDigest }),
         },
       };
 
@@ -794,9 +806,11 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         ).toBe(false);
         const dest = path.join(tmp, `stage-${kind}`);
         materialiseProjection({ plan, builder, destination: dest });
-        expect(fs.readdirSync(path.join(dest, "skills"))).toEqual([
-          "hello-skill",
-        ]);
+        expect(fs.readdirSync(path.join(dest, "skills")).toSorted()).toEqual(
+          kind === "opencode"
+            ? ["hello-skill"]
+            : ["hello-skill", "plain-skill"],
+        );
         const wrapper = fs.readFileSync(
           path.join(dest, "skills", "hello-skill", "SKILL.md"),
           "utf8",
