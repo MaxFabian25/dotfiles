@@ -27,21 +27,30 @@ import { ConcurrentEditError } from "./installed-image.ts";
 import { osErrorText } from "./portable.ts";
 import { compareCodePoints } from "./json-io.ts";
 import {
+  RUNTIME_DEVICES,
+  RUNTIME_ORIGIN,
   RUNTIME_PIN_FILE,
+  RUNTIME_TARGETS,
   RUNTIME_VERSION_PATTERN,
-  readRuntimePin,
-  renderRuntimePin,
+  readRuntimePins,
+  renderRuntimePins,
   runtimeUrlProblem,
 } from "./runtime-pin.ts";
-import type { RuntimePin } from "./runtime-pin.ts";
+import type { RuntimePin, RuntimeTarget } from "./runtime-pin.ts";
 import { STEPS, withStep } from "./stop-steps.ts";
+import { which } from "./which.ts";
 
-// OpenAI's Codex workspace runtime on Linux, as codex_runtime.py inspects and installs it. The bundle's
+// OpenAI's Codex workspace runtime on Linux and macOS, as codex_runtime.py inspects and installs it. The bundle's
 // identity is a manifest of its files and links; the receipt records each file's sha256 and lstat stamp, so
 // a survey at the recorded stamps reads no file.
+//
+// OpenAI's desktop app keeps its own runtime at the same path. It takes the version from its server and replaces any
+// other one, older or newer, while Codex's feature workspace_dependencies is on. Set that feature to false where the
+// app runs, so that only the pull writes the folder.
 
-const RUNTIME_TARGET = "linux-x64";
-export const RUNTIME_LATEST_URL = `https://persistent.oaistatic.com/codex-primary-runtime/latest/${RUNTIME_TARGET}/LATEST.json`;
+export function latestRuntimeUrl(target: RuntimeTarget): string {
+  return `${RUNTIME_ORIGIN}latest/${target}/LATEST.json`;
+}
 const ROOT = "codex-primary-runtime";
 const CATALOG = `plugins/${PRIMARY_RUNTIME}`;
 const SKIPPED = "__pycache__";
@@ -572,9 +581,9 @@ function readBundle(
   machine: string,
   fullAudit: boolean,
 ): { readonly receipt: Receipt; readonly state: State } {
-  if (machine !== "x86_64") {
+  if (machine !== RUNTIME_DEVICES[pin.target].machine) {
     throw new CodexRuntimeError({
-      message: `the pinned runtime is built for ${RUNTIME_TARGET}, and this machine is ${machine}`,
+      message: `the pinned runtime is built for ${pin.target}, and this machine is ${machine}`,
     });
   }
   const receipt = readReceipt(roots, paths.record);
@@ -625,7 +634,7 @@ function difference(
 }
 
 // At most one Difference keyed RUNTIME_KEY, expecting the pin's version registered; none when pin is null
-// (any platform but Linux) or when install would change nothing and Codex offers the catalog.
+// (a device that no pinned target runs on) or when install would change nothing and Codex offers the catalog.
 //   missing     no bundle.
 //   changed     another copy this device installed; one identical to the pin that it has not recorded; an
 //               unfinished install; a bundle at the pin that Codex has not registered.
@@ -648,7 +657,8 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
   }
   if (
     profile !== undefined &&
-    (!profileHasCapability(profile, "codex-runtime") || machine !== "x86_64")
+    (!profileHasCapability(profile, "codex-runtime") ||
+      machine !== RUNTIME_DEVICES[pin.target].machine)
   ) {
     return [];
   }
@@ -884,9 +894,10 @@ let libc: { readonly symbols: { readonly sync: () => void } } | null = null;
 // os.sync: the renames must not reach the disk before the files they move; `wsl --shutdown` is a power cut
 // for WSL.
 function syncDisks(): void {
-  libc ??= dlopen("libc.so.6", {
-    sync: { args: [], returns: FFIType.void },
-  });
+  libc ??= dlopen(
+    process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6",
+    { sync: { args: [], returns: FFIType.void } },
+  );
   libc.symbols.sync();
 }
 
@@ -1234,15 +1245,16 @@ function guardedAsync<A>(
  * Idempotent: a rerun at the pin only re-reads stats, and a rerun after a crash, by either engine, finishes from
  * what the receipt and the disk hold. ConcurrentEditError for anything inspect calls a local edit,
  * CodexRuntimeError for a failed download, check or file operation, and either way the bundle is untouched.
- * Off Linux it refuses: the runtime is built for Linux, and the Codex app manages it elsewhere. */
+ * It refuses a pin for another target than this computer's. */
 export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
   pin: RuntimePin,
   roots: DeviceRoots,
   options: InstallCodexRuntimeOptions = {},
 ): Effect.fn.Return<string, InstallCodexRuntimeError, ProcessLock> {
-  if (process.platform !== "linux") {
+  const device = RUNTIME_DEVICES[pin.target];
+  if (process.platform !== device.os || os.machine() !== device.machine) {
     return yield* new CodexRuntimeError({
-      message: `the Codex runtime installs only on Linux, and this is ${process.platform}`,
+      message: `the pinned Codex runtime is built for ${pin.target}, and this is ${process.platform} on ${os.machine()}`,
     });
   }
   const fetch = options.fetch ?? download;
@@ -1278,8 +1290,17 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
         });
         return catalog;
       }
+      const reused = yield* guarded(() => reuse(paths, pin, receipt));
+      if (reused === null && which("xz") === null) {
+        return yield* new CodexRuntimeError({
+          message: withStep(
+            "xz, which unpacks the runtime, is not on PATH; on a Mac, Homebrew installs it",
+            STEPS.fixNamed(),
+          ),
+        });
+      }
       const staged =
-        (yield* guarded(() => reuse(paths, pin, receipt))) ??
+        reused ??
         (yield* guardedAsync((signal) =>
           prepare(paths, pin, fetch, say, signal),
         ));
@@ -1382,6 +1403,7 @@ export const verifyCodexRuntime = Effect.fn("verifyCodexRuntime")(function* (
 });
 
 interface UpstreamRuntime {
+  readonly target: RuntimeTarget;
   readonly version: string;
   readonly url: string;
   readonly archive: Digest;
@@ -1411,14 +1433,16 @@ function pythonValueRepr(value: unknown): string {
   return pythonStr(value);
 }
 
-const EXPECTED_UPSTREAM_FIELDS: ReadonlyArray<readonly [string, string]> = [
-  ["format", "tar.xz"],
-  ["runtimeRootDirectoryName", ROOT],
-  ["targetPlatform", "linux"],
-  ["targetArch", "x64"],
-];
-
-function parseUpstream(data: Uint8Array): UpstreamRuntime {
+function parseUpstream(
+  target: RuntimeTarget,
+  data: Uint8Array,
+): UpstreamRuntime {
+  const expected: ReadonlyArray<readonly [string, string]> = [
+    ["format", "tar.xz"],
+    ["runtimeRootDirectoryName", ROOT],
+    ["targetPlatform", RUNTIME_DEVICES[target].os],
+    ["targetArch", RUNTIME_DEVICES[target].arch],
+  ];
   let latest: unknown;
   try {
     latest = parsePythonJson(data);
@@ -1434,7 +1458,7 @@ function parseUpstream(data: Uint8Array): UpstreamRuntime {
       message: `bundleVersion is not a bundle version: ${pythonValueRepr(version)}`,
     });
   }
-  for (const [key, expectedValue] of EXPECTED_UPSTREAM_FIELDS) {
+  for (const [key, expectedValue] of expected) {
     if (latest[key] !== expectedValue) {
       throw new CodexRuntimeError({
         message: `${key} is ${pythonValueRepr(latest[key])}, not ${pythonRepr(expectedValue)}`,
@@ -1470,7 +1494,7 @@ function parseUpstream(data: Uint8Array): UpstreamRuntime {
       message: `not a sha256 digest: ${pythonRepr(shaText)}`,
     });
   }
-  return { version, url, archive, archiveBytes: Number(size) };
+  return { target, version, url, archive, archiveBytes: Number(size) };
 }
 
 /** Whether git places folder in a linked worktree, such as a release's, rather than in a main checkout like the
@@ -1558,7 +1582,7 @@ function makeReviewStagingDir(publicRoot: string): string {
 
 function inspectExtractedContents(
   tree: string,
-  version: string,
+  { target, version }: UpstreamRuntime,
 ): {
   readonly runtime: Record<string, unknown>;
   readonly plugins: ReadonlyArray<string>;
@@ -1578,8 +1602,8 @@ function inspectExtractedContents(
   };
   if (
     found.bundleVersion !== version ||
-    found.targetPlatform !== "linux" ||
-    found.targetArch !== "x64"
+    found.targetPlatform !== RUNTIME_DEVICES[target].os ||
+    found.targetArch !== RUNTIME_DEVICES[target].arch
   ) {
     throw new CodexRuntimeError({
       message: `runtime.json describes ${JSON.stringify(found)}`,
@@ -1729,13 +1753,108 @@ export interface ReviewCodexRuntimeOptions {
   readonly gitCommand?: ReadonlyArray<string> | undefined;
 }
 
-/** Compare the pin with LATEST.json: 0 when they agree, 1 when upstream differs or --write rewrote the pin,
+/** The runtime's pin as its archive gives it: downloaded and checked against LATEST.json, unpacked through the
+ * extraction that install uses, and removed again. */
+function unpackUpstream(
+  upstream: UpstreamRuntime,
+  fetch: CodexRuntimeFetch,
+  publicRoot: string,
+  say: (line: string) => void,
+): Effect.Effect<RuntimePin, CodexRuntimeError> {
+  return Effect.acquireUseRelease(
+    attempt(() => makeReviewStagingDir(publicRoot)),
+    (temporary) =>
+      reviewGuardedAsync(async (signal) => {
+        const archive = path.join(temporary, "archive.tar.xz");
+        const tree = path.join(temporary, ROOT);
+        say(
+          `Downloading ${upstream.target}, ${(upstream.archiveBytes / 1e6).toFixed(1)} MB`,
+        );
+        await fetchArchive(fetch, upstream, archive, signal);
+        say("Its size and sha256 match LATEST.json.");
+        await extract(archive, tree, signal);
+        const { manifest, stamps } = survey(tree, new Map());
+        const { runtime, plugins } = inspectExtractedContents(tree, upstream);
+        let treeBytes = 0n;
+        for (const stamp of stamps.values()) {
+          treeBytes += stamp.size;
+        }
+        const pin: RuntimePin = {
+          ...upstream,
+          tree: digest(manifest),
+          treeBytes: Number(treeBytes),
+          plugins,
+        };
+        const files = stamps.size;
+        say(
+          `Unpacked tree ${pin.tree.slice(0, 19)}…: ${files} files and ${manifest.size - files} links, ` +
+            `${(pin.treeBytes / 1e9).toFixed(2)} GB; no member leaves the bundle.`,
+        );
+        const runtimeInfo: ReadonlyArray<readonly [string, string]> = [
+          ["node", "nodeVersion"],
+          ["python", "pythonVersion"],
+          ["libreoffice", "libreOfficeVersion"],
+        ];
+        for (const [label, key] of runtimeInfo) {
+          say(`  ${label.padEnd(12)} ${pythonStr(runtime[key])}`);
+        }
+        say(
+          `  ${"plugins".padEnd(12)} ${plugins.join(", ")}, each at ${pin.version}`,
+        );
+        return pin;
+      }),
+    (temporary) =>
+      attempt(() => fs.rmSync(temporary, { recursive: true, force: true })),
+  );
+}
+
+/** The pin file's text, from an unpacked archive for each target. */
+const unpackPins = Effect.fn("unpackPins")(function* (
+  upstreams: ReadonlyArray<UpstreamRuntime>,
+  fetch: CodexRuntimeFetch,
+  publicRoot: string,
+  say: (line: string) => void,
+  platform: NodeJS.Platform,
+  gitCommand: ReadonlyArray<string>,
+): Effect.fn.Return<string, CodexRuntimeError> {
+  if (platform !== "linux") {
+    return yield* new CodexRuntimeError({
+      message:
+        "review --write runs only on Linux, such as WSL, because the Linux archive holds paths that differ only in case",
+    });
+  }
+  if (!(yield* attempt(() => isLinkedWorktree(publicRoot, gitCommand)))) {
+    return yield* new CodexRuntimeError({
+      message: `${publicRoot} is not in a linked worktree, and a change in a main checkout stops every pull; run review --write in a release worktree`,
+    });
+  }
+  // One at a time, because an unpacked runtime takes up to 1.5 GB.
+  const [first, ...others] = yield* Effect.forEach(
+    upstreams,
+    (upstream) => unpackUpstream(upstream, fetch, publicRoot, say),
+    { concurrency: 1 },
+  );
+  if (first === undefined) {
+    return yield* new CodexRuntimeError({ message: "no target to pin" });
+  }
+  const other = others.find(
+    ({ plugins }) => !Equal.equals(plugins, first.plugins),
+  );
+  if (other !== undefined) {
+    return yield* new CodexRuntimeError({
+      message: `${other.target} offers ${other.plugins.join(", ")}, and ${first.target} offers ${first.plugins.join(", ")}`,
+    });
+  }
+  return renderRuntimePins([first, ...others]);
+});
+
+/** Compare the pins with each target's LATEST.json: 0 when they agree, or while OpenAI's latest version differs
+ * between the targets, because the pins move together. 1 when upstream differs or --write rewrote the pins, and
  * 3 when something could not be read or failed a check, in which case nothing is written.
  *
- * With write, on Linux and in a linked worktree: download and check the archive, unpack it into a temporary
- * folder through the extraction install uses, derive the pin from that folder, write it, and reload the
- * description so that checkReferences holds enabled packages to the new plugins. A failed reload restores the old
- * file. */
+ * With write, on Linux and in a linked worktree: unpack each target's archive in turn, derive its pin, write the
+ * file, and reload the description so that checkReferences holds enabled packages to the new plugins. A failed
+ * reload restores the old file. */
 export const reviewCodexRuntime = Effect.fn("reviewCodexRuntime")(function* (
   roots: Roots,
   options: ReviewCodexRuntimeOptions,
@@ -1746,33 +1865,48 @@ export const reviewCodexRuntime = Effect.fn("reviewCodexRuntime")(function* (
   const gitCommand = options.gitCommand ?? GIT_BASE_ARGS;
   const pinPath = path.join(roots.publicRoot, RUNTIME_PIN_FILE);
   const errors: Array<string> = [];
-  const pinned = readRuntimePin(pinPath, errors);
-  const upstreamResult = yield* Effect.result(
-    reviewGuardedAsync(async (signal) =>
-      parseUpstream(await fetchBytes(fetch, RUNTIME_LATEST_URL, signal)),
-    ),
-  );
-  if (Result.isFailure(upstreamResult)) {
-    errors.push(`${RUNTIME_LATEST_URL}: ${upstreamResult.failure.message}`);
+  const pinned = readRuntimePins(pinPath, errors);
+  const upstreams: Array<UpstreamRuntime> = [];
+  for (const target of RUNTIME_TARGETS) {
+    const url = latestRuntimeUrl(target);
+    const upstream = yield* Effect.result(
+      reviewGuardedAsync(async (signal) =>
+        parseUpstream(target, await fetchBytes(fetch, url, signal)),
+      ),
+    );
+    if (Result.isFailure(upstream)) {
+      errors.push(`${url}: ${upstream.failure.message}`);
+    } else {
+      upstreams.push(upstream.success);
+    }
   }
-  if (errors.length > 0 || Result.isFailure(upstreamResult)) {
+  if (errors.length > 0) {
     say(errors.join("\n"));
     return 3;
   }
-  const upstream = upstreamResult.success;
-  say(`${ROOT} ${RUNTIME_TARGET}`);
-  say(
-    pinned !== undefined
-      ? `  pinned    ${pinned.version}  ${pinned.archive.slice(0, 19)}…  ${megabytes(BigInt(pinned.archiveBytes))}   ${pinPath}`
-      : `  pinned    none   ${pinPath}`,
-  );
-  say(
-    `  upstream  ${upstream.version}  ${upstream.archive.slice(0, 19)}…  ${megabytes(BigInt(upstream.archiveBytes))}   LATEST.json`,
-  );
-  const current =
-    pinned !== undefined &&
-    pinned.url === upstream.url &&
-    pinned.archive === upstream.archive;
+  let current = true;
+  for (const upstream of upstreams) {
+    const pin = pinned?.find(({ target }) => target === upstream.target);
+    say(`${ROOT} ${upstream.target}`);
+    say(
+      pin !== undefined
+        ? `  pinned    ${pin.version}  ${pin.archive.slice(0, 19)}…  ${megabytes(BigInt(pin.archiveBytes))}   ${pinPath}`
+        : `  pinned    none   ${pinPath}`,
+    );
+    say(
+      `  upstream  ${upstream.version}  ${upstream.archive.slice(0, 19)}…  ${megabytes(BigInt(upstream.archiveBytes))}   LATEST.json`,
+    );
+    current &&=
+      pin !== undefined &&
+      pin.url === upstream.url &&
+      pin.archive === upstream.archive;
+  }
+  if (new Set(upstreams.map(({ version }) => version)).size > 1) {
+    say(
+      "OpenAI's latest version differs between the targets. The pins move together, so they wait until it is the same.",
+    );
+    return 0;
+  }
   if (!options.write) {
     if (!current) {
       say(
@@ -1784,75 +1918,15 @@ export const reviewCodexRuntime = Effect.fn("reviewCodexRuntime")(function* (
     return current ? 0 : 1;
   }
   const unpackedResult = yield* Effect.result(
-    reviewGuardedAsync(async (signal) => {
-      if (platform !== "linux") {
-        throw new CodexRuntimeError({
-          message:
-            "review --write runs only on Linux, such as WSL, because the archive holds paths that differ only in case",
-        });
-      }
-      if (!isLinkedWorktree(roots.publicRoot, gitCommand)) {
-        throw new CodexRuntimeError({
-          message: `${roots.publicRoot} is not in a linked worktree, and a change in a main checkout stops every pull; run review --write in a release worktree`,
-        });
-      }
-      const temporary = makeReviewStagingDir(roots.publicRoot);
-      try {
-        const archive = path.join(temporary, "archive.tar.xz");
-        const tree = path.join(temporary, ROOT);
-        say(`Downloading ${megabytes(BigInt(upstream.archiveBytes))}`);
-        await fetchArchive(fetch, upstream, archive, signal);
-        say("Its size and sha256 match LATEST.json.");
-        await extract(archive, tree, signal);
-        const { manifest, stamps } = survey(tree, new Map());
-        const { runtime, plugins } = inspectExtractedContents(
-          tree,
-          upstream.version,
-        );
-        return { manifest, stamps, runtime, plugins };
-      } finally {
-        fs.rmSync(temporary, { recursive: true, force: true });
-      }
-    }),
+    unpackPins(upstreams, fetch, roots.publicRoot, say, platform, gitCommand),
   );
   if (Result.isFailure(unpackedResult)) {
     say(`${unpackedResult.failure.message}; nothing was written`);
     return 3;
   }
-  const { manifest, stamps, runtime, plugins } = unpackedResult.success;
-  let treeBytes = 0n;
-  for (const stamp of stamps.values()) {
-    treeBytes += stamp.size;
-  }
-  const pin: RuntimePin = {
-    version: upstream.version,
-    url: upstream.url,
-    archive: upstream.archive,
-    archiveBytes: upstream.archiveBytes,
-    tree: digest(manifest),
-    treeBytes: Number(treeBytes),
-    plugins,
-    platform: "linux",
-  };
-  const files = stamps.size;
-  say(
-    `Unpacked tree ${pin.tree.slice(0, 19)}…: ${files} files and ${manifest.size - files} links, ` +
-      `${(pin.treeBytes / 1e9).toFixed(2)} GB; no member leaves the bundle.`,
-  );
-  const runtimeInfo: ReadonlyArray<readonly [string, string]> = [
-    ["node", "nodeVersion"],
-    ["python", "pythonVersion"],
-    ["libreoffice", "libreOfficeVersion"],
-  ];
-  for (const [label, key] of runtimeInfo) {
-    say(`  ${label.padEnd(12)} ${pythonStr(runtime[key])}`);
-  }
-  say(
-    `  ${"plugins".padEnd(12)} ${plugins.join(", ")}, each at ${pin.version}`,
-  );
   const before =
     probe(pinPath, true)?.isFile() === true ? fs.readFileSync(pinPath) : null;
-  const text = Buffer.from(renderRuntimePin(pin), "utf8");
+  const text = Buffer.from(unpackedResult.success, "utf8");
   if (before !== null && before.equals(text)) {
     say(`${pinPath} already holds this pin.`);
     return 0;

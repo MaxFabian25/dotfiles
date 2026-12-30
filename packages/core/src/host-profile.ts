@@ -216,7 +216,7 @@ export function defaultCapabilitiesFor(
       : ["desktop", "browser", "cua", "systemd", "codex-runtime", "wayland"];
   }
   if (platform === "macos") {
-    return ["desktop", "browser", "cua", "launchd"];
+    return ["desktop", "browser", "cua", "launchd", "codex-runtime"];
   }
   return ["desktop", "browser", "cua"];
 }

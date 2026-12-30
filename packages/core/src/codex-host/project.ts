@@ -81,10 +81,10 @@ export function projectCodex(setup: Setup): FactSet {
         pin = Pin.Pinned({ commit: repo.commit });
       } else if (
         installVia(install, HOST) === PRIMARY_RUNTIME &&
-        setup.runtime !== null &&
+        setup.runtime?.[0] !== undefined &&
         install.enabled
       ) {
-        pin = Pin.Released({ version: setup.runtime.version });
+        pin = Pin.Released({ version: setup.runtime[0].version });
       } else {
         pin = Pin.Unpinned();
       }

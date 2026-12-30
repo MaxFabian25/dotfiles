@@ -260,7 +260,7 @@ export const planSync = Effect.fn("planSync")(function* (
     const runtimeStarted = yield* Clock.currentTimeMillis;
     owned.push(
       ...(yield* inspectCodexRuntime(
-        projected.runtime,
+        projected.runtime?.[0] ?? null,
         device.roots,
         codexObservation.offered,
         options?.runtimeMachine,

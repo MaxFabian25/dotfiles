@@ -516,11 +516,11 @@ describe("HostProfile gating across blockers", () => {
     ).toEqual(["claude"]);
   });
 
-  test("inspectCodexRuntime and setupForPlatform skip codex-runtime on ARM64 or when capability is absent", async () => {
+  test("inspectCodexRuntime and setupForPlatform give each computer its own pin, and none without the capability", async () => {
     const home = makeTempDir("dotfiles-runtime-gate-");
     const roots = DeviceRoots.current({ home, engine: REPO_ROOT });
     const pin: RuntimePin = {
-      platform: "linux",
+      target: "linux-x64",
       version: "0.1.0",
       url: "https://persistent.oaistatic.com/codex-primary-runtime/0.1.0/linux-x64.tar.gz",
       archive: `sha256:${"a".repeat(64)}`,
@@ -529,6 +529,7 @@ describe("HostProfile gating across blockers", () => {
       treeBytes: 200,
       plugins: [],
     };
+    const macPin: RuntimePin = { ...pin, target: "darwin-arm64" };
 
     const withoutCap = await Effect.runPromise(
       inspectCodexRuntime(pin, roots, new Set(), "x86_64", [], headlessLinux),
@@ -558,27 +559,30 @@ describe("HostProfile gating across blockers", () => {
       publicRepositories: new Set(),
       lock: {},
       expectedUnmanaged: {},
-      runtime: pin,
+      runtime: [pin, macPin],
       accountHomes: {},
     };
-    expect(
-      setupForPlatform(setup, "linux", {
-        profile: headlessLinux,
-        machine: "x86_64",
-      }).runtime,
-    ).toBeNull();
-    expect(
-      setupForPlatform(setup, "linux", {
-        profile: defaultHostProfile("linux", false),
-        machine: "aarch64",
-      }).runtime,
-    ).toBeNull();
-    expect(
-      setupForPlatform(setup, "linux", {
-        profile: defaultHostProfile("linux", false),
-        machine: "x86_64",
-      }).runtime,
-    ).toEqual(pin);
+    const linux = defaultHostProfile("linux", false);
+    const mac = defaultHostProfile("macos", false);
+    const cases = [
+      ["linux", linux, "x86_64", [pin]],
+      ["linux", linux, "aarch64", null],
+      ["linux", headlessLinux, "x86_64", null],
+      ["macos", mac, "arm64", [macPin]],
+      ["macos", mac, "x86_64", null],
+      [
+        "macos",
+        { ...mac, capabilities: headlessLinux.capabilities },
+        "arm64",
+        null,
+      ],
+      ["windows", defaultHostProfile("windows", false), "x86_64", null],
+    ] as const;
+    for (const [platform, profile, machine, expected] of cases) {
+      expect(
+        setupForPlatform(setup, platform, { profile, machine }).runtime,
+      ).toEqual(expected);
+    }
   });
 
   test("planProjection plans nothing for an app that the profile leaves out, omits mcp.cua-driver without requiring cua-driver when profile lacks cua, and omits Wayland env when profile has cua but lacks wayland", () => {

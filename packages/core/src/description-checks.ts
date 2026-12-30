@@ -16,6 +16,7 @@ import {
   isRelativeTo,
 } from "./host-state.ts";
 import type { Host } from "./host-state.ts";
+import { RUNTIME_DEVICES } from "./runtime-pin.ts";
 import {
   EntrySource,
   Install,
@@ -341,15 +342,19 @@ export function checkReferences(
         } else if (
           source === null &&
           install.marketplace === PRIMARY_RUNTIME &&
-          install.enabled &&
-          setup.runtime !== null &&
-          (pkg.platforms.size === 0 ||
-            pkg.platforms.has(setup.runtime.platform)) &&
-          !setup.runtime.plugins.includes(name)
+          install.enabled
         ) {
-          errors.push(
-            `${filePath}:${key}: the pinned ${setup.runtime.platform} runtime ${setup.runtime.version} offers no ${name}; set platforms to keep it off ${setup.runtime.platform}, or pin a runtime that has it`,
-          );
+          for (const { target, version, plugins } of setup.runtime ?? []) {
+            const { platform } = RUNTIME_DEVICES[target];
+            if (
+              (pkg.platforms.size === 0 || pkg.platforms.has(platform)) &&
+              !plugins.includes(name)
+            ) {
+              errors.push(
+                `${filePath}:${key}: the pinned ${platform} runtime ${version} offers no ${name}; set platforms to keep it off ${platform}, or pin a runtime that has it`,
+              );
+            }
+          }
         } else if (
           source !== null &&
           (EntrySource.$is("BuildSource")(source) ||

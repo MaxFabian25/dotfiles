@@ -5,6 +5,7 @@ import { isolatedGitEnv, withTempDirEffect } from "@dotfiles/platform/testing";
 import { Effect, Schema } from "effect";
 import {
   DescriptionError,
+  Pin,
   REPLACEMENT_EXCEPTION_MESSAGE,
   STEPS,
   checkReplacementExceptions,
@@ -12,15 +13,17 @@ import {
   compileForbidRegex,
   loadOverlayExceptions,
   loadSetup,
-  readRuntimePin,
+  projectCodex,
+  readRuntimePins,
   renderEntry,
   renderLock,
   renderRoot,
-  renderRuntimePin,
+  renderRuntimePins,
   renderSetupToml,
   setupForPlatform,
   staleEntries,
 } from "../src/index.ts";
+import type { RuntimePin } from "../src/index.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const PUBLIC_SETUP = path.join(REPO_ROOT, "setup");
@@ -319,52 +322,159 @@ describe("description loader, validator, and renderer", () => {
     expect(rx.test("goodbye")).toBe(false);
   });
 
-  test("readRuntimePin validates and round-trips codex-runtime.toml", () =>
+  test("readRuntimePins validates and round-trips codex-runtime.toml", () =>
     Effect.runPromise(
       withTempDir("dotfiles-pin-", (dir) =>
         Effect.sync(() => {
           const pinPath = path.join(dir, "codex-runtime.toml");
           const digestA = `sha256:${"a".repeat(64)}`;
           const digestB = `sha256:${"b".repeat(64)}`;
-          const rendered = renderRuntimePin({
+          const linux: RuntimePin = {
+            target: "linux-x64",
             version: "26.1123.11515",
-            url: "https://persistent.oaistatic.com/codex-primary-runtime/26.1123.11515/bundle.tar.xz",
+            url: "https://persistent.oaistatic.com/codex-primary-runtime/26.1123.11515/linux.tar.xz",
             archive: digestA,
             archiveBytes: 1024,
             tree: digestB,
             treeBytes: 2048,
             plugins: ["alpha", "beta"],
-            platform: "linux",
-          });
+          };
+          const mac: RuntimePin = {
+            ...linux,
+            target: "darwin-arm64",
+            url: "https://persistent.oaistatic.com/codex-primary-runtime/26.1123.11515/mac.tar.xz",
+            archive: digestB,
+            archiveBytes: 1025,
+            tree: digestA,
+            treeBytes: 2049,
+          };
+          const rendered = renderRuntimePins([linux, mac]);
           fs.writeFileSync(pinPath, rendered, "utf8");
           const errors: Array<string> = [];
-          const parsed = readRuntimePin(pinPath, errors);
+          expect(readRuntimePins(pinPath, errors)).toEqual([linux, mac]);
           expect(errors).toEqual([]);
-          expect(parsed?.version).toBe("26.1123.11515");
-          expect(parsed?.plugins).toEqual(["alpha", "beta"]);
 
-          // Reject unsorted plugins
-          fs.writeFileSync(
-            pinPath,
-            rendered.replace('["alpha", "beta"]', '["beta", "alpha"]'),
-            "utf8",
-          );
-          const badErrors: Array<string> = [];
-          expect(readRuntimePin(pinPath, badErrors)).toBeUndefined();
+          const refused = (text: string): ReadonlyArray<string> => {
+            expect(text).not.toBe(rendered);
+            fs.writeFileSync(pinPath, text, "utf8");
+            const problems: Array<string> = [];
+            expect(readRuntimePins(pinPath, problems)).toBeUndefined();
+            return problems.map((line) => line.slice(pinPath.length + 1));
+          };
           expect(
-            badErrors.some((e) => e.includes("sorted, distinct plugin names")),
-          ).toBe(true);
+            refused(rendered.replace('["alpha", "beta"]', '["beta", "alpha"]')),
+          ).toEqual(["plugins: expected sorted, distinct plugin names"]);
+          for (const target of ["linux-x64", "darwin-arm64"]) {
+            const tables = rendered.split(/\n(?=\[)/u);
+            expect(
+              refused(
+                tables
+                  .filter((table) => !table.startsWith(`[${target}]`))
+                  .join("\n"),
+              ),
+            ).toEqual([`${target}: missing`]);
+          }
+          expect(
+            refused(rendered.replace("tree_bytes = 2049", "tree_bytes = 0")),
+          ).toEqual(["darwin-arm64.tree_bytes: expected a positive size"]);
+          expect(
+            refused(rendered.replace("11515/mac.tar.xz", "11516/mac.tar.xz")),
+          ).toEqual([
+            "darwin-arm64.url: expected a .tar.xz under https://persistent.oaistatic.com/codex-primary-runtime/26.1123.11515/",
+          ]);
+          expect(refused(`${rendered}version = "26.1"\n`)).toEqual([
+            "darwin-arm64.version: unknown key",
+          ]);
+          expect(refused(`${rendered}\n[win32-x64]\n`)).toEqual([
+            "win32-x64: unknown key",
+          ]);
 
           // Committed setup/codex-runtime.toml round-trips byte-for-byte
           const committedPath = path.join(PUBLIC_SETUP, "codex-runtime.toml");
           const committedErrors: Array<string> = [];
-          const committedPin = readRuntimePin(committedPath, committedErrors);
+          const [first, ...others] =
+            readRuntimePins(committedPath, committedErrors) ?? [];
           expect(committedErrors).toEqual([]);
-          expect(committedPin).toBeDefined();
-          if (committedPin !== undefined) {
-            expect(renderRuntimePin(committedPin)).toBe(
+          expect(first).toBeDefined();
+          if (first !== undefined) {
+            expect(renderRuntimePins([first, ...others])).toBe(
               fs.readFileSync(committedPath, "utf8").replaceAll("\r\n", "\n"),
             );
+          }
+        }),
+      ),
+    ));
+
+  test("a plugin that the pinned runtime lacks is refused on each platform that its package names", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-runtime-plugin-", (dir) =>
+        Effect.gen(function* () {
+          const publicRoot = path.join(dir, "public");
+          const privateRoot = path.join(dir, "private");
+          writeMinimalPublicRoot(publicRoot);
+          fs.copyFileSync(
+            path.join(PUBLIC_SETUP, "codex-runtime.toml"),
+            path.join(publicRoot, "codex-runtime.toml"),
+          );
+          fs.mkdirSync(path.join(privateRoot, "packages"), { recursive: true });
+          const refusedOn = Effect.fnUntraced(function* (platforms: string) {
+            fs.writeFileSync(
+              path.join(privateRoot, "packages", "no-such-plugin.toml"),
+              `${platforms}\n[codex]\ninstall = [{ via = "openai-primary-runtime", enabled = true }]\n`,
+              "utf8",
+            );
+            const { problems } = yield* loadSetup({
+              publicRoot,
+              privateRoot,
+            }).pipe(
+              Effect.as({ problems: [] }),
+              Effect.catchTag("DescriptionError", Effect.succeed),
+            );
+            return problems.map(
+              (line) =>
+                /the pinned (\w+) runtime \S+ offers no no-such-plugin;/u.exec(
+                  line,
+                )?.[1] ?? line,
+            );
+          });
+          expect(yield* refusedOn("")).toEqual(["linux", "macos"]);
+          expect(yield* refusedOn('platforms = ["macos"]')).toEqual(["macos"]);
+          expect(yield* refusedOn('platforms = ["windows"]')).toEqual([]);
+        }),
+      ),
+    ));
+
+  test("a plugin of the pinned runtime is wanted at the runtime's version on Linux and macOS", () =>
+    Effect.runPromise(
+      withTempDir("dotfiles-runtime-version-", (dir) =>
+        Effect.gen(function* () {
+          const publicRoot = path.join(dir, "public");
+          const privateRoot = path.join(dir, "private");
+          writeMinimalPublicRoot(publicRoot);
+          const pinFile = path.join(publicRoot, "codex-runtime.toml");
+          fs.copyFileSync(
+            path.join(PUBLIC_SETUP, "codex-runtime.toml"),
+            pinFile,
+          );
+          fs.mkdirSync(path.join(privateRoot, "packages"), { recursive: true });
+          fs.writeFileSync(
+            path.join(privateRoot, "packages", "documents.toml"),
+            '[codex]\ninstall = [{ via = "openai-primary-runtime", enabled = true }]\n',
+            "utf8",
+          );
+          const setup = yield* loadSetup({ publicRoot, privateRoot });
+          const version = /^version = "(.+)"$/mu.exec(
+            fs.readFileSync(pinFile, "utf8"),
+          )?.[1];
+          for (const platform of ["linux", "macos"] as const) {
+            const wanted = [
+              ...projectCodex(setupForPlatform(setup, platform)).values(),
+            ].find(
+              ({ key }) => key.subject === "documents@openai-primary-runtime",
+            );
+            expect(wanted?.value).toMatchObject({
+              pin: Pin.Released({ version: version ?? "" }),
+            });
           }
         }),
       ),

@@ -42,10 +42,10 @@ export type {
 export {
   CodexRuntimeError,
   RUNTIME_KEY,
-  RUNTIME_LATEST_URL,
   inspectCodexRuntime,
   installCodexRuntime,
   isLinkedWorktree,
+  latestRuntimeUrl,
   reviewCodexRuntime,
   verifyCodexRuntime,
 } from "./codex-runtime.ts";
@@ -530,13 +530,15 @@ export type {
 } from "./recipe-builder.ts";
 export { dumpSimpleYaml } from "./yaml-emit.ts";
 export {
+  RUNTIME_DEVICES,
   RUNTIME_ORIGIN,
   RUNTIME_PIN_FILE,
-  readRuntimePin,
-  renderRuntimePin,
+  RUNTIME_TARGETS,
+  readRuntimePins,
+  renderRuntimePins,
   runtimeUrlProblem,
 } from "./runtime-pin.ts";
-export type { RuntimePin } from "./runtime-pin.ts";
+export type { RuntimePin, RuntimePins, RuntimeTarget } from "./runtime-pin.ts";
 export {
   CUA_FILTERS,
   CUA_SWITCH,
