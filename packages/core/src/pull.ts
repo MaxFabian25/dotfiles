@@ -10,7 +10,7 @@ import {
 import { installTools } from "./mise-tools.ts";
 import { machineStarted, sweepOldBuilds } from "./old-builds.ts";
 import { stateFolder } from "./portable.ts";
-import { appendPullHistory } from "./pull-history.ts";
+import { appendPullHistory, syncPhases } from "./pull-history.ts";
 import type { PullHistoryRecord, PullPhases } from "./pull-history.ts";
 import { writePullRun } from "./pull-runs.ts";
 import type { FinishedPull, PullAttention, RunningPull } from "./pull-runs.ts";
@@ -220,6 +220,7 @@ export const pull = (options: PullOptions) =>
           yield* enterPhase("cleanMs");
           yield* clean(options.root, options.privateRoot, gitOptions);
           record("clean", "done");
+          yield* enterPhase("prepareMs");
           const release =
             options.apply || running !== undefined || selected !== undefined
               ? yield* releaseCommits(options, gitOptions, selected)
@@ -235,7 +236,6 @@ export const pull = (options: PullOptions) =>
             (options.apply || selected !== undefined) && release !== null
               ? yield* releaseSources(options, release, state, gitOptions)
               : options;
-          yield* enterPhase("prepareMs");
           stage = "sync";
           failingStep = "sync";
           let left = false;
@@ -661,15 +661,7 @@ export const pull = (options: PullOptions) =>
             const syncTimings = syncEnding?.timings;
             const pullPhases: PullPhases = {
               ...phases,
-              ...(syncTimings !== undefined
-                ? { hostReadsMs: syncTimings.hostReadsMs }
-                : {}),
-              ...(syncTimings?.profileHooksMs !== undefined
-                ? { profileHooksMs: syncTimings.profileHooksMs }
-                : {}),
-              ...(syncTimings?.applyMs !== undefined
-                ? { applyMs: syncTimings.applyMs }
-                : {}),
+              ...(syncTimings !== undefined ? syncPhases(syncTimings) : {}),
             };
             const historyRecord: PullHistoryRecord = {
               start: DateTime.formatIso(startedAt),

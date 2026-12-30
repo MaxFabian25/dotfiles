@@ -8,6 +8,7 @@ import {
 import { Effect, Schedule, Schema } from "effect";
 import { errorCodeOf, osErrorText, whileHeld } from "./portable.ts";
 import { RunCount } from "./pull-runs.ts";
+import type { SyncPhaseTimings } from "./pull/sync-step.ts";
 
 export const MAX_PULL_HISTORY = 10_000;
 
@@ -17,15 +18,30 @@ export const PullPhases = Schema.Struct({
   cleanMs: Schema.optional(RunCount),
   prepareMs: Schema.optional(RunCount),
   syncMs: Schema.optional(RunCount),
+  planMs: Schema.optional(RunCount),
   hostReadsMs: Schema.optional(Schema.Record(Schema.String, RunCount)),
   profileHooksMs: Schema.optional(RunCount),
+  recheckMs: Schema.optional(RunCount),
+  syncPrepareMs: Schema.optional(RunCount),
   applyMs: Schema.optional(RunCount),
+  verifyMs: Schema.optional(RunCount),
+  verifyHostReadsMs: Schema.optional(Schema.Record(Schema.String, RunCount)),
+  verifyProfileHooksMs: Schema.optional(RunCount),
   postSyncMs: Schema.optional(RunCount),
   toolsMs: Schema.optional(RunCount),
   finalizeMs: Schema.optional(RunCount),
   installedCheckMs: Schema.optional(RunCount),
 });
 export type PullPhases = typeof PullPhases.Type;
+
+/** The parts of `syncMs`. The pull has a `prepareMs` of its own, so the sync's gets another name. */
+export const syncPhases = ({
+  prepareMs,
+  ...timings
+}: SyncPhaseTimings): PullPhases => ({
+  ...timings,
+  syncPrepareMs: prepareMs,
+});
 
 export const PullHistoryRecord = Schema.Struct({
   start: Schema.String,
@@ -53,10 +69,11 @@ export const appendPullHistory = Effect.fnUntraced(function* (
 ) {
   const lock = yield* ProcessLock;
   const target = path.join(state, "pulls.jsonl");
-  const limit = Math.max(
-    1,
-    Math.floor(options?.maxRecords ?? MAX_PULL_HISTORY),
-  );
+  const maxRecords = options?.maxRecords ?? MAX_PULL_HISTORY;
+  // With NaN or Infinity, `slice` would keep every line.
+  const limit = Number.isFinite(maxRecords)
+    ? Math.max(1, Math.floor(maxRecords))
+    : MAX_PULL_HISTORY;
   yield* lock
     .withLock(
       path.join(state, "pulls.lock"),
