@@ -828,6 +828,8 @@ test.skipIf(process.platform === "win32")(
       CODEX_CLI: codex,
       CLAUDE_CLI: codex,
     });
+    // Codex keeps the sign-in there.
+    expect(fs.statSync(path.join(d.home, ".codex")).mode & 0o777).toBe(0o700);
     expect(
       fs.readFileSync(path.join(d.home, ".codex", "AGENTS.md"), "utf8"),
     ).toBe("Shared rules.\n");
