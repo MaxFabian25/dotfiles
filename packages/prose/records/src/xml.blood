@@ -120,7 +120,7 @@ fn reference(raw: [u8], at: u64) -> Option<(u32, u64)> {
     let i: u64 = if is_hex { at + 3 } else { at + 2 }
     let n: u64 = 0
     while i < raw.len() && raw[i] != ';' {
-        let digit = records.syntax.hex(raw[i])?.to_u64()
+        let digit = std.enc.hex_nibble(raw[i])?.to_u64()
         if n > 0x10ffff || (!is_hex && digit > 9) { return .None }
         n = if is_hex { n * 16 + digit } else { n * 10 + digit }
         i += 1

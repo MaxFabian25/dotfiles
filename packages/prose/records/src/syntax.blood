@@ -125,18 +125,12 @@ pub fn items(d: [u8], array: Value) -> Vec<Value> {
     list
 }
 
-pub fn hex(c: u8) -> Option<u8> {
-    if c >= '0' && c <= '9' { return .Some(c - '0') }
-    let low = c | 0x20
-    if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10) } else { .None }
-}
-
 /// A name without its slash. `#61` in it stands for the letter a, which could hide a name from a plain search.
 pub fn name(d: [u8], v: Value) -> Vec<u8> {
     let out: Vec<u8> = []
     let i = v.from + 1
     while i < v.to {
-        if d[i] == '#' && i + 2 < v.to && hex(d[i + 1]) is .Some(high) && hex(d[i + 2]) is .Some(low) {
+        if d[i] == '#' && i + 2 < v.to && std.enc.hex_nibble(d[i + 1]) is .Some(high) && std.enc.hex_nibble(d[i + 2]) is .Some(low) {
             out.push(high * 16 + low)
             i += 3
         } else {
@@ -186,7 +180,7 @@ pub fn unquoted(d: [u8], v: Value) -> Vec<u8> {
     if d[v.from] == '<' {
         let half: Option<u8> = .None
         while i < v.to - 1 {
-            if hex(d[i]) is .Some(low) {
+            if std.enc.hex_nibble(d[i]) is .Some(low) {
                 if half is .Some(high) {
                     out.push(high * 16 + low)
                     half = .None
