@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isWslHost } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
@@ -332,7 +333,7 @@ async function runCli(
 }
 
 describe("the Codex that gets the prompts", () => {
-  const measureWith = (wsl: boolean) =>
+  const measureWith = (wsl?: boolean) =>
     withFiles([ENTRY], async ({ dir, input, out }) => {
       const personal = path.join(dir, "personal");
       const pool = path.join(dir, ".local", "bin");
@@ -382,6 +383,11 @@ describe("the Codex that gets the prompts", () => {
       });
     },
   );
+
+  test("follows the computer when nothing else is said", async () => {
+    const { ran } = await measureWith();
+    expect(ran).toBe(isWslHost() ? "pool " : "");
+  });
 });
 
 describe("cut-off Codex runs", () => {
