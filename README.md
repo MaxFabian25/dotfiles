@@ -419,6 +419,9 @@ bun packages/devtools/src/skill-triggers.ts QUERIES.json OUT.json
 bun packages/devtools/src/codex-triggers.ts QUERIES.json OUT.json
 ```
 
+`codex-triggers.ts` sends its prompts through the launcher of the Codex pool, `~/.local/bin/t3-codex-pool`,
+and runs only in WSL. It ignores `CODEX_CLI` and any other `codex`. Only `--summary` works elsewhere.
+
 Both tools count a run that reaches its tool or time limit before it uses the skill as cut off, apart from
 hits and misses. Repeat only those runs with a higher limit than the default of 5 tool calls:
 

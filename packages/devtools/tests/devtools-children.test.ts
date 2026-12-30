@@ -188,21 +188,30 @@ testPosix(
       const script = `require("node:fs").writeFileSync(${JSON.stringify(path.join(dir, "pid."))} + process.ppid, String(process.pid)); process.stdin.on("end", () => process.argv[2] === "app-server" && process.exit()).resume(); ${SILENT}`;
       const claude = standIn(dir, "claude", script);
       const codex = standIn(dir, "codex", script);
+      // The command itself runs only in WSL, so this starts its program with the stand-in.
+      const codexTriggers = path.join(dir, "codex-triggers.ts");
+      const from = (file: string) => JSON.stringify(path.join(SRC, file));
+      fs.writeFileSync(
+        codexTriggers,
+        `import { runCodexTriggersCli } from ${from("codex-triggers.ts")};
+import { runTool } from ${from("stream-lines.ts")};
+await runTool(runCodexTriggersCli(process.argv.slice(2), undefined, { codexCli: ${JSON.stringify(codex)} }));`,
+      );
       const tools = [
         ["skill-triggers.ts", queries, path.join(dir, "out.json")],
-        ["codex-triggers.ts", queries, path.join(dir, "out.json")],
+        [codexTriggers, queries, path.join(dir, "out.json")],
         ["skill-listing.ts"],
         ["read-account-skill.ts", "example:task"],
       ];
       for (const [tool = "", ...args] of tools) {
-        const temp = path.join(dir, `tmp-${tool}`);
+        const temp = path.join(dir, `tmp-${path.basename(tool)}`);
         fs.mkdirSync(temp);
         const running = Bun.spawn(
           [
             process.execPath,
             "--no-env-file",
             `--config=${os.devNull}`,
-            path.join(SRC, tool),
+            path.resolve(SRC, tool),
             ...args,
           ],
           {
