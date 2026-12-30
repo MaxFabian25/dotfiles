@@ -583,6 +583,38 @@ console.log("approved " + trust.success.approvedKeys.join());
     ]);
   });
 
+  // Codex's words don't always say whether the sign-in, the network or the policy itself is at fault.
+  test.each([
+    EXPIRED,
+    "Failed to load cloud config bundle (workspace-managed policies).",
+    "timed out waiting for cloud config bundle after 20s",
+    "invalid cloud config bundle: invalid TOML",
+  ])(
+    "a pull that can't load the policy names a logout only for a sign-in that has ended: %s",
+    async (message) => {
+      const p = pair();
+      commitRelease(
+        p.private,
+        "scripts/reconcile-hooks.ts",
+        `console.log(${JSON.stringify(scriptEnd(["/h/a", pinnedEngine([message])]))});\nprocess.exit(1);\n`,
+      );
+      const heard = listener();
+      const ending = await runPull(p, { apply: true, heard });
+      expect(ending.exitCode).toBe(0);
+      const line = heard.err.find((one) => one.includes("Hooks not checked"));
+      // The advice stands after Codex's own words.
+      const advice = line?.split(" · ").at(-1) ?? "";
+      expect(advice).toStartWith("a later pull checks them again");
+      const aboutTheSignIn = advice
+        .split(". ")
+        .filter((sentence) => /sign-in|logout/u.test(sentence));
+      expect(aboutTheSignIn).toHaveLength(1);
+      expect(aboutTheSignIn[0]).toMatch(
+        /^If its sign-in there has ended, .*`codex logout`/u,
+      );
+    },
+  );
+
   test.each([
     ["the policy alone", true, scriptEnd(["/h/a", pinnedEngine([EXPIRED])])],
     [
