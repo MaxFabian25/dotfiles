@@ -17,6 +17,17 @@ push_input=$(mktemp) || exit 3
 trap 'rm -f "$push_input"' EXIT
 cat > "$push_input" || exit 3
 bun --no-env-file "$cli" leaks --public "$public" --private "$canonical/../dotfiles-private" --pre-push "$2" < "$push_input" || exit $?
-if test -f "$canonical/scripts/refresh.ts" && test -d "$public/setup"; then
-    bun --no-env-file "$canonical/scripts/refresh.ts" --check --public "$public" --public-only --pre-push-input "$push_input" || exit $?
+# A branch can change how the setup is written, and only its own code can read that. This worktree holds that code only
+# when the push sends exactly the commit checked out here and no edit to the code is uncommitted. Every other push runs
+# the installed code. The leak check above always does, so that no branch can weaken it.
+refresh="$canonical/scripts/refresh.ts"
+head=$(git rev-parse HEAD) || exit 3
+sent=$(awk '$2 !~ /^0+$/ { print $2 "^{commit}" }' "$push_input" | xargs git rev-parse 2>&1 | sort -u)
+edits=$(git -C "$public" status --porcelain -- scripts packages) || exit 3
+if test "$sent" = "$head" && test -z "$edits" &&
+    test -f "$public/scripts/refresh.ts" && test -d "$public/node_modules"; then
+    refresh="$public/scripts/refresh.ts"
+fi
+if test -f "$refresh" && test -d "$public/setup"; then
+    bun --no-env-file "$refresh" --check --public "$public" --public-only --pre-push-input "$push_input" || exit $?
 fi
