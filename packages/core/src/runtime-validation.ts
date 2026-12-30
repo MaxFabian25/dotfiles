@@ -145,7 +145,11 @@ const validateModels = Effect.fn("validateModels")(function* (
         "Expected one standalone Codex launcher under ~/.local/bin",
       );
     }
-    explicitCodexCli = path.join(roots.home, ".local", "bin", name);
+    const launcher = path.join(roots.home, ".local", "bin", name);
+    // A new machine gets the launcher after its first sync, and a cloud sandbox never does.
+    if (fs.existsSync(launcher)) {
+      explicitCodexCli = launcher;
+    }
   }
   const { cli, category: launcherCategory } = yield* resolveLauncher(
     explicitCodexCli,

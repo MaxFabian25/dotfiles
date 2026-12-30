@@ -2,7 +2,11 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { decodeJson, encodeCanonicalJson } from "@dotfiles/platform";
+import {
+  decodeJson,
+  encodeCanonicalJson,
+  isWslMachine,
+} from "@dotfiles/platform";
 import type {
   DigestCache,
   FileDigestCache,
@@ -276,10 +280,7 @@ export function nativePlatform(): Platform {
 }
 
 export function isWslHost(): boolean {
-  return (
-    nativePlatform() === "linux" &&
-    os.release().toLowerCase().includes("microsoft")
-  );
+  return nativePlatform() === "linux" && Effect.runSync(isWslMachine);
 }
 
 export function deviceListOf(platform: Platform, wsl: boolean): DeviceList {

@@ -439,7 +439,8 @@ echo '{"installed":[],"available":[]}'
 );
 
 /** A Codex that knows these answers. To every other question it says that ChatGPT rejects its sign-in. With a fault it
- * can't load its configuration, so it refuses config/read and every \`codex plugin\` command. */
+ * can't load its configuration, so it refuses config/read and every \`codex plugin\` command. As the real one does, it
+ * refuses these commands too while the folder that CODEX_HOME names is missing. */
 const signedOutCodex = (
   home: string,
   answers: Readonly<Record<string, unknown>> = {},
@@ -447,7 +448,13 @@ const signedOutCodex = (
 ): string => {
   const script = write(
     path.join(home, "codex.ts"),
-    `const fault = ${JSON.stringify(fault)};
+    `import * as fs from "node:fs";
+const home = process.env["CODEX_HOME"];
+if (home !== undefined && !fs.existsSync(home)) {
+  console.error("Error: failed to resolve CODEX_HOME\\n\\nCaused by:\\n    CODEX_HOME points to " + JSON.stringify(home) + ", but that path does not exist");
+  process.exit(1);
+}
+const fault = ${JSON.stringify(fault)};
 if (process.argv[2] !== "app-server") {
   if (fault !== null && process.argv.includes("plugin")) {
     console.error("Error: failed to load configuration\\n\\nCaused by:\\n    " + fault);
@@ -479,6 +486,7 @@ for await (const line of console) {
 /** A device whose setup names agent seats, and whose account offers only gpt-5.3-codex. */
 const deviceWithSeats = () => {
   const d = device();
+  fs.mkdirSync(path.join(d.home, ".codex"));
   const pstack = path.join(d.privateRoot, "..", "config", "pstack");
   write(path.join(pstack, "runtime.toml"), "spawn_overrides = true\n");
   const resolveSpawnOverride = (value: boolean, fault?: string) =>
