@@ -19,7 +19,7 @@ import {
   setupForPlatform,
   staleEntries,
 } from "./description.ts";
-import type { LooseSkill, Package, Setup, SkillRoot } from "./description.ts";
+import type { LooseSkill, Package, Setup } from "./description.ts";
 import {
   decodeHookTable,
   renderAntigravityHooksDocument,
@@ -81,7 +81,6 @@ export interface ProjectedSkillExport {
 
 export interface ProjectedLooseExport {
   readonly skill: LooseSkill;
-  readonly root: SkillRoot;
   readonly mode: SkillMode | null;
   readonly digest: Digest;
 }
@@ -130,18 +129,13 @@ export function portableProjectionId(name: string, label: string): string {
   return `${prefix}-${suffix}`;
 }
 
-function looseModeOf(
-  setup: Setup,
-  skill: LooseSkill,
-  root: SkillRoot,
-): SkillMode | null {
-  const token = root === "codex" ? "codex_home" : "agents_home";
-  const subject = `{${token}}/skills/${skill.name}/SKILL.md`;
+function looseModeOf(setup: Setup, skill: LooseSkill): SkillMode | null {
+  const subject = `{agents_home}/skills/${skill.name}/SKILL.md`;
   const overrides = setup.hostSkills["codex"] ?? {};
   if (subject in overrides) {
     return overrides[subject] ?? null;
   }
-  return skill.place[root] === true ? null : "off";
+  return skill.place["agents"] === true ? null : "off";
 }
 
 function readSkillPolicyMetadata(
@@ -578,7 +572,8 @@ function selectBaselineItems(
     }
   }
   for (const [name, skill] of Object.entries(selected.loose)) {
-    if ("agents" in skill.place || "codex" in skill.place) {
+    // A skill placed only in Codex's own folder is for Codex alone.
+    if ("agents" in skill.place) {
       wanted.add(name);
     }
   }
@@ -634,26 +629,17 @@ function selectBaselineItems(
   const loose: Array<ProjectedLooseExport> = [];
   for (const name of Object.keys(selected.loose).sort()) {
     const skill = selected.loose[name];
-    if (skill === undefined) {
+    if (skill === undefined || !("agents" in skill.place)) {
       continue;
     }
-    const root: SkillRoot | null =
-      "agents" in skill.place
-        ? "agents"
-        : "codex" in skill.place
-          ? "codex"
-          : null;
-    if (root === null) {
-      continue;
-    }
-    const mode = looseModeOf(selected, skill, root);
-    const lockDigest = selected.lock[name]?.placements[root];
+    const mode = looseModeOf(selected, skill);
+    const lockDigest = selected.lock[name]?.placements["agents"];
     if (lockDigest === undefined) {
       throw new ProjectionError({
-        message: `${label}: missing lock digest for loose skill ${name} (${root})`,
+        message: `${label}: missing lock digest for loose skill ${name} (agents)`,
       });
     }
-    loose.push({ skill, root, mode, digest: lockDigest });
+    loose.push({ skill, mode, digest: lockDigest });
     if (mode === "off") {
       denied.add(name);
     }
@@ -693,7 +679,6 @@ function selectionFingerprint(
     loose: base.loose.map((item) => ({
       type: "LooseExport",
       skill: canonicalPackage(item.skill),
-      root: item.root,
       mode: item.mode,
       digest: item.digest,
     })),
@@ -2057,10 +2042,10 @@ export function materialiseProjection(options: {
     }
     let tree: string;
     if (EntrySource.$is("LocalSource")(exp.skill.source)) {
-      tree = builder.local(exp.skill.visibility, exp.skill.source, exp.root);
+      tree = builder.local(exp.skill.visibility, exp.skill.source, "agents");
     } else {
       const privateRoot = builder.setup.roots.privateRoot;
-      const snapDigest = exp.skill.source.snapshots[exp.root];
+      const snapDigest = exp.skill.source.snapshots["agents"];
       if (privateRoot === null || snapDigest === undefined) {
         throw new BuildError({
           message: `${exp.skill.name}: missing private snapshot`,
@@ -2089,7 +2074,7 @@ export function materialiseProjection(options: {
         readSidecar: false,
         checkOpencodeKey: true,
       }).implicit;
-      if (exp.root === "agents" && implicit === native) {
+      if (implicit === native) {
         records.push({
           package: "loose",
           skill: exp.skill.name,

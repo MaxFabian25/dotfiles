@@ -726,8 +726,13 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
           digest: skillDigest,
           variants: {},
         }),
-        place: { codex: true },
+        place: { agents: true },
         codexEnableRow: false,
+      };
+      const codexOnly: LooseSkill = {
+        ...looseSkill,
+        name: "codex-only-skill",
+        place: { codex: true },
       };
       const setup: Setup = {
         roots: {
@@ -736,8 +741,14 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         },
         packages: {},
         repos: {},
-        loose: { "hello-skill": looseSkill },
-        hostSkills: { codex: {}, claude: {} },
+        loose: { "hello-skill": looseSkill, "codex-only-skill": codexOnly },
+        // OpenCode reads ~/.agents/skills itself, so it gets a copy only of a skill whose mode differs there.
+        hostSkills: {
+          codex: {
+            "{agents_home}/skills/hello-skill/SKILL.md": "explicit",
+          },
+          claude: {},
+        },
         rules: null,
         runtime: null,
         noteRules: [],
@@ -747,6 +758,13 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         lock: {
           "hello-skill": {
             intent: computeIntent(looseSkill, {}),
+            trees: {},
+            roles: {},
+            placements: { agents: skillDigest },
+            hooks: 0,
+          },
+          "codex-only-skill": {
+            intent: computeIntent(codexOnly, {}),
             trees: {},
             roles: {},
             placements: { codex: skillDigest },
@@ -776,6 +794,9 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         ).toBe(false);
         const dest = path.join(tmp, `stage-${kind}`);
         materialiseProjection({ plan, builder, destination: dest });
+        expect(fs.readdirSync(path.join(dest, "skills"))).toEqual([
+          "hello-skill",
+        ]);
         const wrapper = fs.readFileSync(
           path.join(dest, "skills", "hello-skill", "SKILL.md"),
           "utf8",
