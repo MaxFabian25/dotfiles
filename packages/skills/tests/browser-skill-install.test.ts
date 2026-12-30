@@ -22,7 +22,7 @@ describe("BrowserSkillInstall", () => {
       ["read-page.md", "scripts/read_page.mjs URL..."],
       ["page-checks.md", "scripts/page_check.mjs <file-or-url>"],
       ["page-checks.md", "scripts/cdp.mjs"],
-      ["cua-driver-hosts.md", "scripts/cua-js.mjs <file>"],
+      ["computer-use.md", "scripts/cua-js.mjs <file>"],
     ];
     for (const [document, command] of cases) {
       const text = fs.readFileSync(

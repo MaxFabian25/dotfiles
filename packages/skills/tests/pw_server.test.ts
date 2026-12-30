@@ -506,9 +506,12 @@ describe("pw_server (S07)", () => {
 });
 
 describe("Wave 6 browser & pstack skill policy regressions (S07, S34, D04, D13, X20)", () => {
-  test("S07: browser skill references pw_server.mjs in SKILL.md and page-checks.md", () => {
-    const skill = fs.readFileSync(
-      path.join(REPO_ROOT, "skills/browser-and-computer-use/SKILL.md"),
+  test("S07: browser skill references pw_server.mjs in pages.md and page-checks.md", () => {
+    const pages = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "skills/browser-and-computer-use/references/pages.md",
+      ),
       "utf8",
     );
     const pageChecks = fs.readFileSync(
@@ -518,7 +521,7 @@ describe("Wave 6 browser & pstack skill policy regressions (S07, S34, D04, D13, 
       ),
       "utf8",
     );
-    expect(skill).toContain("scripts/pw_server.mjs");
+    expect(pages).toContain("scripts/pw_server.mjs");
     expect(pageChecks).toContain("pw_server.mjs");
   });
 

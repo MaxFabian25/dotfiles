@@ -15,7 +15,7 @@ const EXPLICIT_FIX =
   "An explicit-only skill (`disable-model-invocation: true`) takes a short human-facing summary without model trigger lists.";
 const CEILINGS: Readonly<Record<string, number>> = {};
 const BUDGETS: Readonly<Record<string, number>> = {
-  "skills/browser-and-computer-use/SKILL.md": 15_500,
+  "skills/browser-and-computer-use/SKILL.md": 4_500,
   "skills/excel-com-wsl/SKILL.md": 10_200,
   "skills/powerpoint-com-wsl/SKILL.md": 3_000,
   "skills/planted-error-checks/SKILL.md": 7_200,
