@@ -33,10 +33,11 @@ From another machine, run it on the Mac over SSH with `PATH=$HOME/.local/bin:$PA
 - **The site takes you for the user.** Ardia hides that a program is at work. Keep to the pace of a person on a signed-in account. At a bot check or an unexpected sign-out there, stop and tell the user, because the account is at stake. When a page that needs no sign-in shows a bot check, go on as [bot-walls.md](bot-walls.md) says.
 - **The same approvals hold as in Chrome.** Reading what the request needs is covered. Sending, posting and changing need the user's request.
 - **No setting to switch off.** The remote debugging steps in [attach.md](attach.md) are for Chrome. Leave "Let programs control Ardia" on, which the laptop's messages call "Let the ardia command control Ardia".
+- **Mac programs go through `cua-driver-defaults`.** The makers' skill recommends `ardia computer`, which would install an older copy of the same driver beside ours.
 
 ## The agents' Ardia on the Mac
 
-"Ardia for agents" is a second Ardia on the Mac, with a profile that all agents share and an orange robot as its icon. Use it for an account that agents have there, such as X, or for a sign-in that a later task needs. `account-sign-in` says how under "The Mac's shared browser". The `ardia` command doesn't reach it.
+"Ardia for agents" is a second Ardia on the Mac, with a profile that all agents share and an orange robot as its icon. Use it for an account that agents have there, such as X, or for a sign-in that a later task needs. `account-sign-in` says how under "The Mac's shared browser". The `ardia` command reaches it with `ardia --port PORT browse …`, where PORT is that browser's `--remote-debugging-port`.
 
 - **Sign-ins that Google Chrome saved don't come along.** On the Mac, Ardia 0.2.53 couldn't read the cookies of a Chrome 159 profile on 26 December 2026, and removed them. Open a Chrome profile in Ardia only as a copy.
 - **A window for each agent.** A click took 5 seconds in a tab hidden behind another in its window, and in Chrome 4 of 4 such clicks got lost.
