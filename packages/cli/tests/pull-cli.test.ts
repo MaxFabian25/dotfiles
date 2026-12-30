@@ -1,3 +1,4 @@
+import { HANG_MS } from "@dotfiles/platform/testing";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -540,7 +541,7 @@ describe("dotfiles pull end to end", () => {
         commit(
           pair.public,
           SYNC_ENTRY,
-          `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(started)}, "1");\nawait Bun.sleep(60_000);\n`,
+          `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(started)}, "1");\nawait Bun.sleep(3_600_000);\n`,
         );
         const child = Bun.spawn(
           [
@@ -562,7 +563,7 @@ describe("dotfiles pull end to end", () => {
             stderr: "pipe",
           },
         );
-        const deadline = Date.now() + 30_000;
+        const deadline = Date.now() + HANG_MS;
         while (!fs.existsSync(started) && Date.now() < deadline) {
           await Bun.sleep(50);
         }
@@ -613,7 +614,7 @@ describe("dotfiles pull end to end", () => {
         commit(
           pair.public,
           SYNC_ENTRY,
-          `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(started)}, "1");\nawait Bun.sleep(60_000);\n`,
+          `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(started)}, "1");\nawait Bun.sleep(3_600_000);\n`,
         );
         const child = Bun.spawn(
           [
@@ -633,7 +634,7 @@ describe("dotfiles pull end to end", () => {
             stderr: "pipe",
           },
         );
-        const deadline = Date.now() + 30_000;
+        const deadline = Date.now() + HANG_MS;
         while (!fs.existsSync(started) && Date.now() < deadline) {
           await Bun.sleep(50);
         }
@@ -672,7 +673,7 @@ describe("dotfiles pull end to end", () => {
         commit(
           pair.public,
           SYNC_ENTRY,
-          `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(`${started}.part`)}, String(process.pid));\nfs.renameSync(${JSON.stringify(`${started}.part`)}, ${JSON.stringify(started)});\nawait Bun.sleep(60_000);\n`,
+          `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(`${started}.part`)}, String(process.pid));\nfs.renameSync(${JSON.stringify(`${started}.part`)}, ${JSON.stringify(started)});\nawait Bun.sleep(3_600_000);\n`,
         );
         const child = Bun.spawn(
           [
@@ -695,7 +696,7 @@ describe("dotfiles pull end to end", () => {
             stderr: "pipe",
           },
         );
-        const deadline = Date.now() + 30_000;
+        const deadline = Date.now() + HANG_MS;
         while (!fs.existsSync(started) && Date.now() < deadline) {
           await Bun.sleep(20);
         }

@@ -139,7 +139,7 @@ describe("the Bun sync step", () => {
   test("a Bun sync past its time limit stops naming the checkout, the limit and the step", async () => {
     const root = tempRoot();
     const stop = failure(
-      await sync(root, "await Bun.sleep(30_000);\n", { timeoutSeconds: 1 }),
+      await sync(root, "await Bun.sleep(3_600_000);\n", { timeoutSeconds: 1 }),
     );
     expect(stop).toBe(
       `dotfiles sync from ${root} did not finish within 1 seconds · ${STEPS.pullAgain()}`,

@@ -45,7 +45,7 @@ describe("CommandRunner", () => {
                 cmd: [
                   process.execPath,
                   "-e",
-                  `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); await Bun.sleep(30000);`,
+                  `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); await Bun.sleep(3_600_000);`,
                 ],
               })
               .pipe(Effect.timeout("300 millis")),

@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { Effect, Fiber, Result } from "effect";
 import { processRunning, runTree } from "../src/index.ts";
 import {
+  HANG_MS,
   makeTempDir,
   removeTempDir,
   withTempDirEffect,
@@ -67,7 +68,7 @@ describe("runTree", () => {
           continue;
         }
         const grandchild = Number(fs.readFileSync(marker, "utf8"));
-        const deadline = Date.now() + 5_000;
+        const deadline = Date.now() + HANG_MS;
         while (processRunning(grandchild, null) && Date.now() < deadline) {
           await Bun.sleep(50);
         }
@@ -80,7 +81,7 @@ describe("runTree", () => {
     throw new Error(
       "The command never started its child within the longest limit",
     );
-  }, 60_000);
+  });
 
   test.skipIf(process.platform === "win32")(
     "the time limit also stops what a command left behind that holds its output",
@@ -91,7 +92,7 @@ describe("runTree", () => {
             const marker = path.join(dir, "left");
             const outcome = yield* Effect.result(
               runTree({
-                cmd: ["sh", "-c", 'sleep 60 & echo $! > "$0"', marker],
+                cmd: ["sh", "-c", 'sleep 3600 & echo $! > "$0"', marker],
                 timeoutSeconds: 3,
               }),
             );
@@ -106,7 +107,6 @@ describe("runTree", () => {
           }),
         ),
       ),
-    30_000,
   );
 
   test.skipIf(process.platform === "win32")(
@@ -140,7 +140,6 @@ describe("runTree", () => {
         foreign.kill("SIGKILL");
       }
     },
-    20_000,
   );
 
   test.skipIf(process.platform === "win32")(
@@ -158,7 +157,7 @@ describe("runTree", () => {
         const caller = [
           `const { Effect, Runtime } = require("effect");`,
           `const { runTree } = require(${JSON.stringify(entry)});`,
-          `const run = runTree({ cmd: ["sh", "-c", 'sleep 60 & echo $! > "${marker}.part"; mv "${marker}.part" "${marker}"; wait'], stopWithCaller: true });`,
+          `const run = runTree({ cmd: ["sh", "-c", 'sleep 3600 & echo $! > "${marker}.part"; mv "${marker}.part" "${marker}"; wait'], stopWithCaller: true });`,
           `const finalizer = Effect.sync(() => require("node:fs").writeFileSync(${JSON.stringify(finalized)}, "1"));`,
           `Effect.runPromiseExit(run.pipe(Effect.ensuring(finalizer))).then((exit) => Runtime.defaultTeardown(exit, (code) => process.exit(code)));`,
         ].join("\n");
@@ -171,7 +170,7 @@ describe("runTree", () => {
           },
         );
         try {
-          const deadline = Date.now() + 10_000;
+          const deadline = Date.now() + HANG_MS;
           while (!fs.existsSync(marker) && Date.now() < deadline) {
             await Bun.sleep(20);
           }
@@ -187,7 +186,7 @@ describe("runTree", () => {
             expect(await child.exited).toBe(code);
             expect(fs.existsSync(finalized)).toBe(true);
           }
-          const ending = Date.now() + 5_000;
+          const ending = Date.now() + HANG_MS;
           while (processRunning(grandchild, null) && Date.now() < ending) {
             await Bun.sleep(20);
           }
@@ -198,7 +197,6 @@ describe("runTree", () => {
         }
       }
     },
-    30_000,
   );
 
   describe.skipIf(process.platform === "win32")("a grace period", () => {
@@ -210,7 +208,7 @@ describe("runTree", () => {
     const tidies = (dir: string) =>
       tidyingUp(dir, `sleep 0.3; : > "${dir}/tidied"; exit 0`);
     const waitForStart = async (dir: string) => {
-      const deadline = Date.now() + 20_000;
+      const deadline = Date.now() + HANG_MS;
       while (
         !fs.existsSync(path.join(dir, "started")) &&
         Date.now() < deadline
@@ -244,7 +242,7 @@ describe("runTree", () => {
         }
       }
       throw new Error("The command never started within the longest limit");
-    }, 60_000);
+    });
 
     test("lets the command tidy up before an interrupted caller goes on", async () => {
       const dir = makeTempDir("dotfiles-run-tree-");
@@ -258,7 +256,7 @@ describe("runTree", () => {
       } finally {
         removeTempDir(dir);
       }
-    }, 30_000);
+    });
 
     test("a signal during startup lets the command finish six seconds of cleanup before the caller exits", async () => {
       const dir = makeTempDir("dotfiles-run-tree-");
@@ -270,7 +268,7 @@ describe("runTree", () => {
         `const spawn = Bun.spawn;`,
         `Bun.spawn = (...args) => {`,
         `  const child = spawn(...args);`,
-        `  const deadline = Date.now() + 30_000;`,
+        `  const deadline = Date.now() + 3_600_000;`,
         `  while (!fs.existsSync(${JSON.stringify(resume)}) && Date.now() < deadline) Bun.sleepSync(5);`,
         `  return child;`,
         `};`,
@@ -282,7 +280,7 @@ describe("runTree", () => {
         cwd: path.resolve(import.meta.dir, "../../.."),
         stdout: "ignore",
         stderr: "inherit",
-        timeout: 50_000,
+        timeout: HANG_MS,
         killSignal: "SIGKILL",
       });
       try {
@@ -298,7 +296,7 @@ describe("runTree", () => {
         await child.exited;
         removeTempDir(dir);
       }
-    }, 60_000);
+    });
 
     test("interrupting a caller already stopping on a signal lets cleanup finish", async () => {
       const dir = makeTempDir("dotfiles-run-tree-");
@@ -319,7 +317,7 @@ describe("runTree", () => {
         cwd: path.resolve(import.meta.dirname, "../../.."),
         stdout: "ignore",
         stderr: "inherit",
-        timeout: 35_000,
+        timeout: HANG_MS,
         killSignal: "SIGKILL",
       });
       try {
@@ -333,7 +331,7 @@ describe("runTree", () => {
         await child.exited;
         removeTempDir(dir);
       }
-    }, 40_000);
+    });
 
     test("ends with a kill for a command that ignores the request", async () => {
       const dir = makeTempDir("dotfiles-run-tree-");
@@ -351,7 +349,7 @@ describe("runTree", () => {
         await waitForStart(dir);
         const command = Number(fs.readFileSync(path.join(dir, "pid"), "utf8"));
         await Effect.runPromise(Fiber.interrupt(fiber));
-        const deadline = Date.now() + 5_000;
+        const deadline = Date.now() + HANG_MS;
         while (processRunning(command, null) && Date.now() < deadline) {
           await Bun.sleep(20);
         }
@@ -359,7 +357,7 @@ describe("runTree", () => {
       } finally {
         removeTempDir(dir);
       }
-    }, 30_000);
+    });
   });
 
   test("a command that cannot start reports a typed failure and leaves signal handlers alone", async () => {

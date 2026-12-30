@@ -697,7 +697,7 @@ describe.each(Object.entries(KINDS))(
         }
       });
       expect(all).toBeGreaterThan(2900);
-    }, 60_000);
+    });
 
     test("in every kind of part that Office's schemas list", async () => {
       const all = await tallied(`${kind}, Office's parts`, async (tally) => {
@@ -791,7 +791,7 @@ test("a day is removed or named wherever the standards let a text or a time stan
       );
     }
   });
-}, 60_000);
+});
 
 // Content that a file marks as hidden, unused or cut away
 

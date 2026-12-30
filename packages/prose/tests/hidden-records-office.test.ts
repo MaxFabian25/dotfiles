@@ -613,7 +613,7 @@ test("eight times as many parts take no more than about eight times as long", as
   const few = Math.max(await milliseconds(2000), await milliseconds(2000));
   // A search through all parts for each part would take 64 times as long.
   expect(await milliseconds(16_000)).toBeLessThan(25 * few);
-}, 90_000);
+});
 
 test("a part's name can start with any letter, and has to be text", async () => {
   const named = (name: string) =>

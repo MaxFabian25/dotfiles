@@ -1,5 +1,6 @@
 // The cases the Python read_page passed, with its fixtures and expected strings. Where the Python tests patched one
 // of the module's functions, these stand in for the same part through ReadPageParts.
+import { HANG_MS } from "@dotfiles/platform/testing";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -1790,98 +1791,90 @@ describe("atspi_do", () => {
     }
   };
 
-  posix(
-    "reads each case as the real script prints it",
-    async () => {
-      const ft = "https://www.ft.com/";
-      const world = "https://www.ft.com/world";
-      const google = "https://accounts.google.com/";
-      for (const [frames, title, expected] of [
-        [[["Home - FT", ft]], "Home - FT", [ft, "", "", 1]],
+  posix("reads each case as the real script prints it", async () => {
+    const ft = "https://www.ft.com/";
+    const world = "https://www.ft.com/world";
+    const google = "https://accounts.google.com/";
+    for (const [frames, title, expected] of [
+      [[["Home - FT", ft]], "Home - FT", [ft, "", "", 1]],
+      [
+        [["Home - FT", null]],
+        "Home - FT",
+        ["", "its page has no address yet", "", 1],
+      ], // still loading
+      [
         [
-          [["Home - FT", null]],
-          "Home - FT",
-          ["", "its page has no address yet", "", 1],
-        ], // still loading
-        [
-          [
-            ["Home - FT", ft],
-            ["Home - FT", world],
-          ],
-          "Home - FT",
-          [ft, "", " (one of 2 windows with this title)", 1],
-        ], // the user's own copy of the page
-        [
-          [
-            ["Home - FT", ft],
-            ["Home - FT", google],
-          ],
-          "Home - FT",
-          ["", "2 windows titled 'Home - FT' show different sites", "", 1],
+          ["Home - FT", ft],
+          ["Home - FT", world],
         ],
+        "Home - FT",
+        [ft, "", " (one of 2 windows with this title)", 1],
+      ], // the user's own copy of the page
+      [
         [
-          [["Other", ft]],
-          "Home - FT",
-          ["", "no window titled 'Home - FT' in the accessibility tree", "", 1],
+          ["Home - FT", ft],
+          ["Home - FT", google],
         ],
+        "Home - FT",
+        ["", "2 windows titled 'Home - FT' show different sites", "", 1],
+      ],
+      [
+        [["Other", ft]],
+        "Home - FT",
+        ["", "no window titled 'Home - FT' in the accessibility tree", "", 1],
+      ],
+      [
         [
-          [
-            ["Home - FT", ft],
-            ["World - FT", world],
-          ],
-          "",
-          ["", "the window has no title", "", 0],
+          ["Home - FT", ft],
+          ["World - FT", world],
         ],
-      ] as const) {
-        expect(await address(frames, title)).toEqual(expected);
-      }
-    },
-    60_000,
-  );
+        "",
+        ["", "the window has no title", "", 0],
+      ],
+    ] as const) {
+      expect(await address(frames, title)).toEqual(expected);
+    }
+  });
 
-  posix(
-    "matches an empty frame name exactly",
-    async () => {
-      const frames = [["Home - FT", "https://www.ft.com/"]] as const;
-      expect((await address(frames, "x"))[0]).toBe("");
-      const bus = chromeBus(frames);
-      try {
-        // Spawned without waiting, so this process's stand-in bus can answer it.
-        const child = Bun.spawn(
-          [
-            process.execPath,
-            "--no-env-file",
-            path.join(SOURCE, "atspi_do.ts"),
-            "--pid",
-            "7",
-            "--frame",
-            "",
-            "--role",
-            "^document web$",
-            "--name",
-            "",
-            "--uri",
-          ],
-          {
-            env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: bus.address },
-            stdout: "pipe",
-            stderr: "pipe",
-            timeout: 60_000,
-          },
-        );
-        const [code, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        expect([code, stdout]).toEqual([1, ""]);
-        expect(stderr).toContain('expected one frame named "", found 0');
-      } finally {
-        bus.stop();
-      }
-    },
-    60_000,
-  );
+  posix("matches an empty frame name exactly", async () => {
+    const frames = [["Home - FT", "https://www.ft.com/"]] as const;
+    expect((await address(frames, "x"))[0]).toBe("");
+    const bus = chromeBus(frames);
+    try {
+      // Spawned without waiting, so this process's stand-in bus can answer it.
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          path.join(SOURCE, "atspi_do.ts"),
+          "--pid",
+          "7",
+          "--frame",
+          "",
+          "--role",
+          "^document web$",
+          "--name",
+          "",
+          "--uri",
+        ],
+        {
+          env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: bus.address },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: HANG_MS,
+        },
+      );
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect([code, stdout]).toEqual([1, ""]);
+      expect(stderr).toContain('expected one frame named "", found 0');
+    } finally {
+      bus.stop();
+    }
+  });
 });
 
 // What cua-driver 0.84.1 printed on 22 December 2026 for a click with an old element_token, shortened.

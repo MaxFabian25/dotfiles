@@ -657,4 +657,4 @@ test("the shipped bundle runs a case end to end", async () => {
   expect(sha256(written.data)).toBe(
     "31efcadbb952c4004f4c91dcea65a727589fab5932b18805327d7044e4843acd",
   );
-}, 30_000);
+});

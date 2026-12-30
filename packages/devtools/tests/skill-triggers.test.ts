@@ -76,7 +76,7 @@ const emit = (v: unknown) => process.stdout.write(JSON.stringify(v) + "\\n");
 for (let i = 0; i < 5; i += 1) {
   emit({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "tool_use", name: "Read" } } });
 }
-await new Promise((resolve) => setTimeout(resolve, 60000));
+await new Promise((resolve) => setTimeout(resolve, 3_600_000));
 `;
 
 const CRASHED_SCRIPT = `
@@ -137,7 +137,7 @@ import * as fs from "node:fs";
 process.stdout.write(${JSON.stringify(`${JSON.stringify(event)}\n`)} + "x".repeat(8_000_000) + "\\n", () => {
   fs.writeFileSync("printed", "");
 });
-await new Promise((resolve) => setTimeout(resolve, 60000));
+await new Promise((resolve) => setTimeout(resolve, 3_600_000));
 `;
 
 describe("runSkillTriggerOnce", () => {
@@ -182,7 +182,7 @@ const emit = (v: unknown) => process.stdout.write(JSON.stringify(v) + "\\n");
 process.stderr.write(${JSON.stringify(`${stderr}\n`)});
 emit({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } });
 emit({ type: "result", subtype: "error_during_execution", is_error: true, errors: ${JSON.stringify(errors)} });
-await new Promise((resolve) => setTimeout(resolve, 60000));
+await new Promise((resolve) => setTimeout(resolve, 3_600_000));
 `;
       let caught: unknown;
       try {
@@ -218,7 +218,7 @@ for (let i = 0; i < 4; i += 1) {
   stream({ type: "content_block_stop" });
 }
 ${skillCall}
-await new Promise((resolve) => setTimeout(resolve, 60000));
+await new Promise((resolve) => setTimeout(resolve, 3_600_000));
 `);
     expect(result).toEqual({
       tools: ["Read", "Read", "Read", "Read", "Skill"],

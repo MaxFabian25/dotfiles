@@ -340,7 +340,7 @@ describe.skipIf(process.platform === "win32")("the login shell", () => {
     expect((await device.find()).unchecked).toEqual([
       expect.stringMatching(/\/bin\/sh gave no PATH: .*broken startup file$/su),
     ]);
-    device.login(["old"], "sleep 600");
+    device.login(["old"], "sleep 3600");
     expect(await device.find({ loginShellTimeoutSeconds: 1 })).toEqual({
       ...NONE,
       unchecked: [
@@ -356,7 +356,7 @@ describe.skipIf(process.platform === "win32")("the login shell", () => {
   test("the whole check has a limit of its own", async () => {
     const device = olderUv();
     device.login(["old"]);
-    device.script("old/demo-uv", "sleep 600");
+    device.script("old/demo-uv", "sleep 3600");
     expect(await device.find({ toolsTimeoutSeconds: 1 })).toEqual({
       ...NONE,
       unchecked: ["it took more than 1 seconds"],

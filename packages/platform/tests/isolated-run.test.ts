@@ -154,7 +154,7 @@ test.each([
   ["fails", "expect(1).toBe(2);"],
   [
     "is killed",
-    'process.kill(process.pid, "SIGKILL"); await Bun.sleep(9_000);',
+    'process.kill(process.pid, "SIGKILL"); await Bun.sleep(3_600_000);',
   ],
 ])(
   "a run that %s leaves no home folder and explains the empty one",
@@ -173,7 +173,7 @@ testPosix(
       "test",
       fixture(
         "slow",
-        'fs.writeFileSync(process.env["TMPDIR"] + "/pid", String(process.pid)); await Bun.sleep(25_000);',
+        'fs.writeFileSync(process.env["TMPDIR"] + "/pid", String(process.pid)); await Bun.sleep(3_600_000);',
       ),
     ]);
     const pidFile = path.join(tmp, "pid");

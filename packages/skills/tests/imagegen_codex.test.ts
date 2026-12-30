@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+  HANG_MS,
   makeTempDir,
   removeTempDir,
   withTempDir,
@@ -67,7 +68,7 @@ function runBridge(...given: Parameters<typeof bridge>) {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 30_000,
+    timeout: HANG_MS,
   });
   return {
     exitCode: done.exitCode,
@@ -212,32 +213,28 @@ posix.each([
     }),
 );
 
-posix(
-  "the bridge doesn't wait for input that never ends",
-  async () => {
-    const root = makeTempDir("imagegen-codex-");
-    try {
-      const out = path.join(root, "final.png");
-      // Like `codex exec`, reads its input to the end before it starts.
-      const { command, env } = bridge(
-        root,
-        `cat > /dev/null\necho made > '${out}'`,
-        ["--out", out, "--prompt", "a lighthouse"],
-      );
-      const running = Bun.spawn(command, {
-        cwd: root,
-        env,
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "ignore",
-        timeout: 10_000,
-      });
-      expect(await new Response(running.stdout).text()).toBe(`SAVED ${out}\n`);
-      expect(await running.exited).toBe(0);
-      await running.stdin.end();
-    } finally {
-      removeTempDir(root);
-    }
-  },
-  20_000,
-);
+posix("the bridge doesn't wait for input that never ends", async () => {
+  const root = makeTempDir("imagegen-codex-");
+  try {
+    const out = path.join(root, "final.png");
+    // Like `codex exec`, reads its input to the end before it starts.
+    const { command, env } = bridge(
+      root,
+      `cat > /dev/null\necho made > '${out}'`,
+      ["--out", out, "--prompt", "a lighthouse"],
+    );
+    const running = Bun.spawn(command, {
+      cwd: root,
+      env,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: HANG_MS,
+    });
+    expect(await new Response(running.stdout).text()).toBe(`SAVED ${out}\n`);
+    expect(await running.exited).toBe(0);
+    await running.stdin.end();
+  } finally {
+    removeTempDir(root);
+  }
+});

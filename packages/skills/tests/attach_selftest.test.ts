@@ -139,7 +139,7 @@ linux.each([
       `#!/bin/sh
 for arg; do case "$arg" in --setenv=HOME=*) home="\${arg#--setenv=HOME=}";; esac; done
 echo "$*" > '${root}/chrome-args'
-sleep 60 >/dev/null 2>&1 & echo $! > '${root}/chrome-pid'
+sleep 3600 >/dev/null 2>&1 & echo $! > '${root}/chrome-pid'
 ln -sfn "host-$!" "$home/.config/google-chrome/SingletonLock"
 echo 9222 > "$home/.config/google-chrome/DevToolsActivePort"
 cp "$home/.config/google-chrome/Local State" '${root}/local-state'
@@ -246,5 +246,4 @@ process.exit(closed("-first ") > closed("-second ") ? 3 : 0);
     expect(fs.existsSync(home)).toBe(false);
     expect(fs.readdirSync(path.join(runtime, "agent-browser"))).toEqual([]);
   },
-  30_000,
 );

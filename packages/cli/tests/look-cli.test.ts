@@ -51,7 +51,7 @@ describe.skipIf(process.platform === "win32")("dotfiles look", () => {
     } finally {
       pair.dispose();
     }
-  }, 60_000);
+  });
 
   test("exits 3 when the pull didn't start, and 0 when origin gave no answer", () => {
     const pair = new Pair();
@@ -68,7 +68,7 @@ describe.skipIf(process.platform === "win32")("dotfiles look", () => {
     } finally {
       pair.dispose();
     }
-  }, 60_000);
+  });
 
   test("refuses --public-only beside --private", () => {
     const pair = new Pair();
@@ -79,5 +79,5 @@ describe.skipIf(process.platform === "win32")("dotfiles look", () => {
     } finally {
       pair.dispose();
     }
-  }, 60_000);
+  });
 });

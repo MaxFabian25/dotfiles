@@ -102,7 +102,7 @@ testPosix("a program that reaches the limit is killed", async () => {
       const cmd = [
         "sh",
         "-c",
-        'echo $$ > "$0.new"; mv "$0.new" "$0"; exec sleep 60',
+        'echo $$ > "$0.new"; mv "$0.new" "$0"; exec sleep 3600',
         pidFile,
       ];
       const limited = yield* Effect.forkChild(

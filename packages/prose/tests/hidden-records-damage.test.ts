@@ -197,7 +197,6 @@ test.each(Object.entries(LONG))(
     // Looking at each one again for each other one would take 256 times as long.
     expect(await milliseconds(32_000)).toBeLessThan(60 * few);
   },
-  90_000,
 );
 
 test("a PDF whose lists of pages all name each other is left alone", async () => {
@@ -209,7 +208,7 @@ test("a PDF whose lists of pages all name each other is left alone", async () =>
   expect(await refused(file)).toBe(
     "UNSUPPORTED: The file holds objects that share very long lists, which this tool can't look into.",
   );
-}, 60_000);
+});
 
 test.each([
   [
@@ -239,12 +238,8 @@ test.each([
         6: "<</Type/OCG/Name(Page)>>",
       }),
   ],
-])(
-  "a PDF whose %s is left alone",
-  async (_name, build) => {
-    expect(await refused(build(2500))).toBe(
-      "UNSUPPORTED: The file holds objects that share very long lists, which this tool can't look into.",
-    );
-  },
-  60_000,
-);
+])("a PDF whose %s is left alone", async (_name, build) => {
+  expect(await refused(build(2500))).toBe(
+    "UNSUPPORTED: The file holds objects that share very long lists, which this tool can't look into.",
+  );
+});

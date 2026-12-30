@@ -529,8 +529,8 @@ bun run test
 ```
 
 To run one test file, start Bun in the repository root or in a package's folder, for example
-`bun test packages/core/tests/test-scope.test.ts`. On Windows, use `bun run test:paths FILE`. Each test gets 60 seconds,
-unless it sets its own limit.
+`bun test packages/core/tests/test-scope.test.ts`. On Windows, use `bun run test:paths FILE`. A test is stopped
+after 20 minutes, which only ends one that hangs, so no test sets a limit of its own.
 
 Tests run with an empty home folder and without your session's variables, so they can't change your files or see your
 keys. `packages/platform/testing/isolated-run.ts` starts the run that way, lists the variables that stay, and removes the

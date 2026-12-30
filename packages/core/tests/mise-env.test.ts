@@ -192,7 +192,6 @@ describe("MiseEnvironmentTests", () => {
         removeTempDir(folder);
       }
     },
-    120_000,
   );
 
   test("desiredConfigurations emits mise [settings] fields and rejects unknown top-level tables", () => {
@@ -370,6 +369,5 @@ describe("MiseEnvironmentTests", () => {
         removeTempDir(folder);
       }
     },
-    120_000,
   );
 });

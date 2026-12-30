@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { withTempDirEffect } from "@dotfiles/platform/testing";
+import { HANG_MS, withTempDirEffect } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
 import { PROSE_ROOT } from "./runtimes.ts";
 
@@ -53,7 +53,7 @@ test.each([
           for (const program of PROGRAMS) {
             const run = Bun.spawnSync(
               [runtime, ...options, path.join(folder, program), "--help"],
-              { cwd: folder, env, stderr: "pipe", timeout: 30_000 },
+              { cwd: folder, env, stderr: "pipe", timeout: HANG_MS },
             );
             expect(run.stderr.toString(), program).toBe("");
             expect(run.exitCode, program).toBe(0);

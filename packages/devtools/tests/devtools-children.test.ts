@@ -244,7 +244,6 @@ await runTool(runCodexTriggersCli(process.argv.slice(2), undefined, { codexCli: 
         });
       }
     }),
-  60_000,
 );
 
 testPosix("a session that closes its output still reports its own status", () =>

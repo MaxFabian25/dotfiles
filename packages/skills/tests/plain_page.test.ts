@@ -249,7 +249,7 @@ ${at("dead")} did not load: net::ERR_NAME_NOT_RESOLVED
     // A signal to every process of Chrome at once makes it write a crash report into the user's Chrome folder.
     expect(fs.existsSync(path.join(home(), "helper-signalled"))).toBe(false);
     expect(fs.existsSync(path.join(home(), "in-front"))).toBe(false);
-  }, 60_000);
+  });
 
   test("a page that hangs, still loads or is a file is named, and the others are read", async () => {
     const [first, second] = await Promise.all(
@@ -272,7 +272,7 @@ ${at("file")} did not load: it is a file to download, and this script refuses do
     });
     expect(fs.existsSync(path.join(home(), "Downloads"))).toBe(false);
     expect(fs.readdirSync(temporary())).toEqual([]);
-  }, 60_000);
+  });
 
   test("a text that comes late and a load that fails once are read, and an error page is not", async () => {
     const done = await ended(start(["late", "blips", "moves"].map(at)));
@@ -281,7 +281,7 @@ ${at("file")} did not load: it is a file to download, and this script refuses do
       out: article("late") + article("blips"),
       err: `${at("moves")} did not load: it moved on to an address that did not load\n`,
     });
-  }, 60_000);
+  });
 
   test("a page cannot open a mail draft, and an error status is named beside the text", async () => {
     const done = await ended(start(["mails", "gone"].map(at)));
@@ -293,7 +293,7 @@ ${at("gone")} answered with status 404, so its text can be an error page
 `,
     });
     expect(fs.existsSync(path.join(home(), "mail-draft"))).toBe(false);
-  }, 60_000);
+  });
 
   test("it saves pages in a folder", async () => {
     const out = path.join(root, "out");
@@ -301,7 +301,7 @@ ${at("gone")} answered with status 404, so its text can be an error page
     const file = path.join(out, "01-a-example-b.txt");
     expect(done).toEqual({ status: 0, out: `${file}\n`, err: "" });
     expect(fs.readFileSync(file, "utf8")).toContain(TEXT);
-  }, 60_000);
+  });
 
   test("a stop ends a Chrome that ignores the first signal, and deletes its profile", async () => {
     const child = start(["https://a.example/check", "--wait", "60"], {
@@ -321,7 +321,7 @@ ${at("gone")} answered with status 404, so its text can be an error page
     expect((await ended(child)).status).toBe(143);
     expect(chromes()).toBe(1);
     expect(fs.readdirSync(temporary())).toEqual([]);
-  }, 60_000);
+  });
 
   test("a Chrome that does not start is reported, with exit 3", async () => {
     const empty = path.join(root, "empty");
@@ -340,7 +340,7 @@ ${at("gone")} answered with status 404, so its text can be an error page
       out: "",
       err: "plain_page: Chrome ended before it opened a page: libnss3.so: cannot open shared object file\n",
     });
-  }, 60_000);
+  });
 
   test("on Windows it refuses before Chrome starts", async () => {
     const { status, err } = await ended(

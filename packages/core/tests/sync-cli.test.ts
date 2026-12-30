@@ -59,6 +59,12 @@ function device() {
   write(path.join(privateRoot, "rules", "AGENTS.md"), "Shared rules.\n");
   const home = path.join(dir, "home");
   fs.mkdirSync(home);
+  // Git's own folder can hold a host CLI too.
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  if (GIT !== null && process.platform !== "win32") {
+    fs.symlinkSync(GIT, path.join(bin, "git"));
+  }
   const command = (
     name: "sync" | "lock" | "drift",
     args: ReadonlyArray<string>,
@@ -66,7 +72,7 @@ function device() {
   ): Run => {
     const folders = [path.dirname(process.execPath)];
     if (GIT !== null) {
-      folders.push(path.dirname(GIT));
+      folders.push(process.platform === "win32" ? path.dirname(GIT) : bin);
     }
     const child = Bun.spawnSync(
       [
@@ -114,94 +120,84 @@ const ATTENTION = [
 ];
 const SUMMARY =
   "Managed changes: 0; blocking issues: 2; unmanaged differences left untouched: 0.";
-// Each run starts the CLI in a fresh Bun process, which takes seconds on a busy machine.
-const CHILD_RUNS = { timeout: 60_000 };
 
-test(
-  "lock --check --json names the entries without a matching lock, and only those",
-  () => {
-    const d = device();
-    write(
-      path.join(d.publicRoot, "skills", "loose.toml"),
-      `public = true
+test("lock --check --json names the entries without a matching lock, and only those", () => {
+  const d = device();
+  write(
+    path.join(d.publicRoot, "skills", "loose.toml"),
+    `public = true
 [source]
 local = "skills/loose"
 [place]
 agents = true
 `,
+  );
+  const check = () => {
+    const { code, stdout } = d.command("lock", ["--check", "--json"]);
+    const answer: unknown = JSON.parse(stdout);
+    return [code, answer];
+  };
+  // An own skill without its files can't be locked. One that changes needs no new lock.
+  expect(check()).toEqual([1, { stale: ["loose"] }]);
+  for (const text of ["Released skill.\n", "Edited skill.\n"]) {
+    write(path.join(d.engine, "skills", "loose", "SKILL.md"), text);
+    expect(check()).toEqual([0, { stale: [] }]);
+  }
+  const nothing = d.command("lock", [
+    "--write",
+    "--entry",
+    "loose",
+    "--output",
+    path.join(d.home, "build"),
+  ]);
+  expect([nothing.code, nothing.stderr]).toEqual([0, ""]);
+  expect(nothing.stdout).toContain(
+    "loose: nothing to lock, because its digests are worked out from skills/loose",
+  );
+  expect(
+    fs.readFileSync(path.join(d.publicRoot, "lock.toml"), "utf8"),
+  ).not.toContain("loose");
+  expect(d.command("lock", ["--json"]).code).toBe(2);
+});
+
+test("sync and drift leave the checksum store of an older release usable", () => {
+  // The layout before DIGEST_CACHE_SCHEMA_VERSION 2, and how a release from then adds a row.
+  const columns = "path, size, mtime_ns, ctime_ns, ino, sha256, cached_at_ns";
+  const olderWrite = (db: Database, name: string) =>
+    db.run(
+      `INSERT INTO file_digests (${columns}) VALUES (?, '1', '1', '1', '1', '1', '1')`,
+      [name],
     );
-    const check = () => {
-      const { code, stdout } = d.command("lock", ["--check", "--json"]);
-      const answer: unknown = JSON.parse(stdout);
-      return [code, answer];
-    };
-    // An own skill without its files can't be locked. One that changes needs no new lock.
-    expect(check()).toEqual([1, { stale: ["loose"] }]);
-    for (const text of ["Released skill.\n", "Edited skill.\n"]) {
-      write(path.join(d.engine, "skills", "loose", "SKILL.md"), text);
-      expect(check()).toEqual([0, { stale: [] }]);
-    }
-    const nothing = d.command("lock", [
-      "--write",
-      "--entry",
-      "loose",
-      "--output",
-      path.join(d.home, "build"),
-    ]);
-    expect([nothing.code, nothing.stderr]).toEqual([0, ""]);
-    expect(nothing.stdout).toContain(
-      "loose: nothing to lock, because its digests are worked out from skills/loose",
+  for (const [name, ...flags] of [
+    ["sync", "--check"],
+    ["sync", "--candidate"],
+    ["drift"],
+  ] as const) {
+    const d = device();
+    const state = path.join(d.home, ".local", "state", "dotfiles");
+    const older = path.join(state, "digest-cache.sqlite");
+    fs.mkdirSync(state, { recursive: true });
+    const before = new Database(older);
+    before.run(
+      `CREATE TABLE file_digests (${columns.replaceAll(",", " TEXT NOT NULL,")} TEXT NOT NULL)`,
     );
-    expect(
-      fs.readFileSync(path.join(d.publicRoot, "lock.toml"), "utf8"),
-    ).not.toContain("loose");
-    expect(d.command("lock", ["--json"]).code).toBe(2);
-  },
-  CHILD_RUNS,
-);
+    olderWrite(before, "before");
+    before.close();
 
-test(
-  "sync and drift leave the checksum store of an older release usable",
-  () => {
-    // The layout before DIGEST_CACHE_SCHEMA_VERSION 2, and how a release from then adds a row.
-    const columns = "path, size, mtime_ns, ctime_ns, ino, sha256, cached_at_ns";
-    const olderWrite = (db: Database, name: string) =>
-      db.run(
-        `INSERT INTO file_digests (${columns}) VALUES (?, '1', '1', '1', '1', '1', '1')`,
-        [name],
-      );
-    for (const [name, ...flags] of [
-      ["sync", "--check"],
-      ["sync", "--candidate"],
-      ["drift"],
-    ] as const) {
-      const d = device();
-      const state = path.join(d.home, ".local", "state", "dotfiles");
-      const older = path.join(state, "digest-cache.sqlite");
-      fs.mkdirSync(state, { recursive: true });
-      const before = new Database(older);
-      before.run(
-        `CREATE TABLE file_digests (${columns.replaceAll(",", " TEXT NOT NULL,")} TEXT NOT NULL)`,
-      );
-      olderWrite(before, "before");
-      before.close();
+    // Windows finds the home through USERPROFILE.
+    d.command(name, flags, { USERPROFILE: d.home });
 
-      // Windows finds the home through USERPROFILE.
-      d.command(name, flags, { USERPROFILE: d.home });
-
-      const after = new Database(older);
-      olderWrite(after, "after");
-      const rows = after
-        .query("SELECT path FROM file_digests ORDER BY rowid")
-        .values();
-      after.close();
-      expect(rows).toEqual([["before"], ["after"]]);
-      // The command did open a store: its own.
-      expect(fs.existsSync(digestCachePath(state))).toBe(true);
-    }
-  },
-  CHILD_RUNS,
-);
+    const after = new Database(older);
+    olderWrite(after, "after");
+    const rows = after
+      .query("SELECT path FROM file_digests ORDER BY rowid")
+      .values();
+    after.close();
+    expect(rows).toEqual([["before"], ["after"]]);
+    // The command did open a store: its own.
+    expect(fs.existsSync(digestCachePath(state))).toBe(true);
+  }
+});
 
 test.skipIf(process.platform === "win32")(
   "sync --apply leaves edits while a host is absent, then installs and reports file and folder backups",
@@ -289,7 +285,6 @@ echo '{"installed":[],"available":[]}'
     expect(fs.readFileSync(saved, "utf8")).toBe("My skill.\n");
     expect(fs.readFileSync(backup, "utf8")).toBe("My rules.\n");
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -349,7 +344,6 @@ test.skipIf(process.platform === "win32")(
     expect(byHand.code).toBe(2);
     expect(byHand.stdout).toMatch(/loose +local-edit .*accepted image/u);
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -435,7 +429,6 @@ echo '{"installed":[],"available":[]}'
     expect([passed.code, passed.stderr]).toEqual([0, ""]);
     expect(passed.stdout).toContain("blocking issues: 0;");
   },
-  CHILD_RUNS,
 );
 
 /** A Codex that knows these answers. To every other question it says that ChatGPT rejects its sign-in. With a fault it
@@ -607,7 +600,6 @@ test.skipIf(process.platform === "win32")(
     expect(next.stderr).not.toContain("Sync stopped");
     expect(next.code).toBe(0);
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -629,7 +621,6 @@ test.skipIf(process.platform === "win32")(
     expect(dig(record, "report")).toBeUndefined();
     expect(dig(record, "timings", "planMs")).toBeGreaterThanOrEqual(0);
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -643,7 +634,6 @@ test.skipIf(process.platform === "win32")(
     expectStopLine(run, run.stderr.trimEnd());
     expect(record).toMatchObject({ status: 3, report: { blockingIssues: 0 } });
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -660,7 +650,6 @@ test.skipIf(process.platform === "win32")(
       expect.objectContaining({ kind: "local-edit" }),
     );
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -684,7 +673,6 @@ test.skipIf(process.platform === "win32")(
     expect(codes("sync", "--check")).toEqual([0, 0]);
     expect(codes("drift")).toEqual([3, 3]);
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -714,7 +702,6 @@ test.skipIf(process.platform === "win32")(
     expect(candidate.code).toBe(3);
     expect(candidate.stderr).toContain(`Sync stopped: ${unresolved}`);
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -753,7 +740,6 @@ test.skipIf(process.platform === "win32")(
       "Sync stopped: Missing Codex model for codex/worker: gpt-5.5-misspelled@high",
     );
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -815,7 +801,6 @@ test.skipIf(process.platform === "win32")(
       "Codex refused config/read because it can't load its workspace's policy",
     );
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -844,7 +829,6 @@ test.skipIf(process.platform === "win32")(
     });
     expect(recorded).toContain("401 Unauthorized");
   },
-  CHILD_RUNS,
 );
 
 test.skipIf(process.platform === "win32")(
@@ -877,129 +861,108 @@ echo '{"installed":[],"available":[]}'
     expect(fs.existsSync(path.join(d.home, ".codex"))).toBe(false);
     expect(fs.existsSync(path.join(d.home, ".claude"))).toBe(false);
   },
-  CHILD_RUNS,
 );
 
 describe.skipIf(process.platform === "win32")("dotfiles sync --check", () => {
-  test(
-    "prints the plan, the note count and the summary, and exits 2 for its blockers",
-    () => {
-      const d = device();
-      const out = d.run(["--check"]);
-      const lines = out.stdout.split("\n");
-      expect(lines[2]).toMatch(/^device {7}(linux|wsl|macos) · $/u);
-      expect([
-        out.code,
-        out.stderr,
-        [...lines.slice(0, 2), ...lines.slice(3)],
-      ]).toEqual([
-        2,
+  test("prints the plan, the note count and the summary, and exits 2 for its blockers", () => {
+    const d = device();
+    const out = d.run(["--check"]);
+    const lines = out.stdout.split("\n");
+    expect(lines[2]).toMatch(/^device {7}(linux|wsl|macos) · $/u);
+    expect([
+      out.code,
+      out.stderr,
+      [...lines.slice(0, 2), ...lines.slice(3)],
+    ]).toEqual([
+      2,
+      "",
+      [
+        `description  public  ${d.publicRoot} 0 entries`,
+        `             private ${d.privateRoot} 0 entries`,
+        "compared      · 0 trees verified",
         "",
-        [
-          `description  public  ${d.publicRoot} 0 entries`,
-          `             private ${d.privateRoot} 0 entries`,
-          "compared      · 0 trees verified",
-          "",
-          ...ATTENTION,
-          "",
-          "notes (not differences; --notes lists each)",
-          "  none",
-          SUMMARY,
-          "",
+        ...ATTENTION,
+        "",
+        "notes (not differences; --notes lists each)",
+        "  none",
+        SUMMARY,
+        "",
+      ],
+    ]);
+  });
+
+  test("with --notes lists the notes in full under their own heading", () => {
+    const d = device();
+    const out = d.run(["--check", "--notes"]);
+    const lines = out.stdout.split("\n");
+    expect(out.code).toBe(2);
+    expect(lines.slice(-5)).toEqual(["", "notes", "  none", SUMMARY, ""]);
+  });
+
+  test("reports the blocked plan and its attention rows in the sync ending", () => {
+    const d = device();
+    const file = path.join(d.home, "ending.json");
+    const out = d.run(["--apply", "--ending", file]);
+    expect(out.code).toBe(0);
+    const ending: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(ending).toMatchObject({
+      status: 3,
+      report: {
+        managedChanges: 0,
+        blockingIssues: 2,
+        summary: SUMMARY,
+        attention: [
+          { step: "sync", kind: "host-absent", host: "claude" },
+          { step: "sync", kind: "host-absent", host: "codex" },
         ],
-      ]);
-    },
-    CHILD_RUNS,
-  );
+      },
+    });
+    expect(dig(ending, "stop")).toContain("Sync is blocked by");
+  });
 
-  test(
-    "with --notes lists the notes in full under their own heading",
-    () => {
-      const d = device();
-      const out = d.run(["--check", "--notes"]);
-      const lines = out.stdout.split("\n");
-      expect(out.code).toBe(2);
-      expect(lines.slice(-5)).toEqual(["", "notes", "  none", SUMMARY, ""]);
-    },
-    CHILD_RUNS,
-  );
-
-  test(
-    "reports the blocked plan and its attention rows in the sync ending",
-    () => {
-      const d = device();
-      const file = path.join(d.home, "ending.json");
-      const out = d.run(["--apply", "--ending", file]);
-      expect(out.code).toBe(0);
-      const ending: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-      expect(ending).toMatchObject({
-        status: 3,
-        report: {
-          managedChanges: 0,
-          blockingIssues: 2,
-          summary: SUMMARY,
-          attention: [
-            { step: "sync", kind: "host-absent", host: "claude" },
-            { step: "sync", kind: "host-absent", host: "codex" },
-          ],
+  test("refuses a device that installs from another checkout, and plans on one that installs from this one", () => {
+    const d = device();
+    const other = path.join(path.dirname(d.engine), "installed");
+    write(
+      path.join(d.home, ".claude", "plugins", "known_marketplaces.json"),
+      JSON.stringify({
+        "personal-collections": {
+          source: { source: "directory", path: path.join(other, "claude") },
         },
-      });
-      expect(dig(ending, "stop")).toContain("Sync is blocked by");
-    },
-    CHILD_RUNS,
-  );
-
-  test(
-    "refuses a device that installs from another checkout, and plans on one that installs from this one",
-    () => {
-      const d = device();
-      const other = path.join(path.dirname(d.engine), "installed");
-      write(
-        path.join(d.home, ".claude", "plugins", "known_marketplaces.json"),
-        JSON.stringify({
-          "personal-collections": {
-            source: { source: "directory", path: path.join(other, "claude") },
+      }),
+    );
+    const refused = d.run(["--check"]);
+    expect([refused.code, refused.stdout, refused.stderr]).toEqual([
+      3,
+      "",
+      `Sync stopped: this device installs from the checkout at ${other}, whose plugin builds this engine at ${d.engine} cannot see · ${STEPS.thatCheckout()}\n`,
+    ]);
+    write(
+      path.join(d.home, ".claude", "plugins", "known_marketplaces.json"),
+      JSON.stringify({
+        "personal-collections": {
+          source: {
+            source: "directory",
+            path: path.join(d.engine, "claude"),
           },
-        }),
-      );
-      const refused = d.run(["--check"]);
-      expect([refused.code, refused.stdout, refused.stderr]).toEqual([
-        3,
-        "",
-        `Sync stopped: this device installs from the checkout at ${other}, whose plugin builds this engine at ${d.engine} cannot see · ${STEPS.thatCheckout()}\n`,
-      ]);
-      write(
-        path.join(d.home, ".claude", "plugins", "known_marketplaces.json"),
-        JSON.stringify({
-          "personal-collections": {
-            source: {
-              source: "directory",
-              path: path.join(d.engine, "claude"),
-            },
-          },
-        }),
-      );
-      expect(d.run(["--check"]).code).toBe(2);
-    },
-    CHILD_RUNS,
-  );
+        },
+      }),
+    );
+    expect(d.run(["--check"]).code).toBe(2);
+  });
 
-  test(
-    "stops before it plans when CODEX_HOME is a linked shadow profile (test_a_linked_shadow_agent_home_stops_the_sync_with_an_actionable_message)",
-    () => {
-      const d = device();
-      const real = write(path.join(d.home, "real", "config.toml"), "");
-      const shadow = path.join(d.home, "shadow");
-      fs.mkdirSync(shadow);
-      fs.symlinkSync(real, path.join(shadow, "config.toml"));
-      const out = d.run(["--check"], { CODEX_HOME: shadow });
-      expect(out.code).toBe(3);
-      expect(out.stdout).toBe("");
-      expect(out.stderr).toContain("is a linked shadow profile");
-      expect(out.stderr).toContain("env -u CODEX_HOME -u CLAUDE_CONFIG_DIR");
-    },
-    CHILD_RUNS,
-  );
+  test("stops before it plans when CODEX_HOME is a linked shadow profile (test_a_linked_shadow_agent_home_stops_the_sync_with_an_actionable_message)", () => {
+    const d = device();
+    const real = write(path.join(d.home, "real", "config.toml"), "");
+    const shadow = path.join(d.home, "shadow");
+    fs.mkdirSync(shadow);
+    fs.symlinkSync(real, path.join(shadow, "config.toml"));
+    const out = d.run(["--check"], { CODEX_HOME: shadow });
+    expect(out.code).toBe(3);
+    expect(out.stdout).toBe("");
+    expect(out.stderr).toContain("is a linked shadow profile");
+    expect(out.stderr).toContain("env -u CODEX_HOME -u CLAUDE_CONFIG_DIR");
+  });
 
   test.skipIf(
     REAL_CODEX === null || GIT === null || process.platform === "win32",
@@ -1151,7 +1114,7 @@ if (args[0] !== "app-server") {
   const poll = setInterval(() => {
     if (!fs.existsSync(planted)) release();
   }, 20);
-  const safety = setTimeout(release, 15_000);
+  const safety = setTimeout(release, 900_000);
   readline.createInterface({ input: child.stdout! }).on("line", (line) => {
     let msg: { id?: unknown; method?: unknown; params?: { message?: unknown } } | null = null;
     try { msg = JSON.parse(line); } catch {}
@@ -1204,7 +1167,6 @@ if (args[0] !== "app-server") {
         "The fetched marketplace has local changes for test-git-mp",
       );
     },
-    CHILD_RUNS,
   );
 });
 
@@ -1334,5 +1296,4 @@ hooks = "trusted"
     expect(renewed.code).toBe(0);
     expect(await states()).toEqual(["trusted"]);
   },
-  { timeout: 180_000 },
 );

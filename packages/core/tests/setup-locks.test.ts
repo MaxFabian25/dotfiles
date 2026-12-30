@@ -257,5 +257,5 @@ describe("PublicSetupLocks", () => {
     } finally {
       removeTempDir(tmp);
     }
-  }, 60_000);
+  });
 });

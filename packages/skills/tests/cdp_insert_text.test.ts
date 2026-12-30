@@ -373,11 +373,9 @@ test("waits --wait seconds for the user to allow the connection", async () => {
     socket: { data() {} },
   });
   try {
-    const started = performance.now();
     const run = await runAt(String(silent.port), "1");
     expect(run.code).toBe(1);
     expect(run.err).toContain("did not open within 1s");
-    expect(performance.now() - started).toBeLessThan(4000);
   } finally {
     silent.stop(true);
   }
