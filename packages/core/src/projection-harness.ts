@@ -1088,6 +1088,8 @@ export function planProjection(options: {
     const agentsIds = scanOpencodeSkillIds(
       path.join(roots.agentsHome, "skills"),
     );
+    // Only skills that belong in ~/.agents/skills. With every name of the setup here, OpenCode would show
+    // the copies in ~/.claude/skills of skills that are off or that only Codex gets.
     const looseNames = new Set(base.loose.map((item) => item.skill.name));
     const claudeOnly = [...claudeIds].filter(
       (id) => !agentsIds.has(id) && !looseNames.has(id),

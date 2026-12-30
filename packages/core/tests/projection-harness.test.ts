@@ -785,6 +785,13 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         },
       };
 
+      // OpenCode also reads this folder, and must hide each skill that lies only here.
+      for (const name of ["codex-only-skill", "claude-skill", "plain-skill"]) {
+        fs.cpSync(skillDir, path.join(roots.claudeHome, "skills", name), {
+          recursive: true,
+        });
+      }
+
       const builder = new PackageBuilder(setup, roots, path.join(tmp, "work"));
 
       for (const kind of ["opencode", "antigravity"] as const) {
@@ -798,6 +805,27 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         expect(plan).not.toBeNull();
         if (plan === null) {
           continue;
+        }
+        if (kind === "opencode") {
+          const config = plan.configurations.find((c) => c.name === "opencode");
+          const fields =
+            config && ConfigurationItem.$is("JsonConfiguration")(config)
+              ? config.fields
+              : [];
+          // plain-skill stays visible: this setup is about to put it in ~/.agents/skills too.
+          expect(
+            fields.find(
+              ([at]) => fieldPathKey(at) === fieldPathKey(["policies"]),
+            )?.[1],
+          ).toEqual(
+            ["claude-skill", "codex-only-skill", "off-skill"].map(
+              (resource) => ({
+                action: "skill.use",
+                resource,
+                effect: "deny",
+              }),
+            ),
+          );
         }
         expect(
           plan.configurations.some((c) =>
