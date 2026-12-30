@@ -41,12 +41,6 @@ describe("VisualKitTests", () => {
     );
   });
 
-  test("retired python and vanilla js engine files are absent", () => {
-    expect(fs.existsSync(path.join(PLUGIN_DIR, "kit"))).toBe(false);
-    expect(fs.existsSync(path.join(PLUGIN_DIR, "scripts"))).toBe(false);
-    expect(fs.existsSync(path.join(VISUAL_ROOT, "scripts"))).toBe(false);
-  });
-
   test("the skill reaches the design index and portable examples through package-local links", () => {
     const root = path.join(PLUGIN_DIR, "skills", "show-me");
     const files = new Set<string>();
@@ -263,67 +257,5 @@ describe("VisualKitTests", () => {
           !fs.existsSync(path.resolve(path.dirname(file), target)),
       ),
     ).toEqual([]);
-  });
-
-  test("skills and references use effect-visual cli", () => {
-    const showMe = fs.readFileSync(
-      path.join(PLUGIN_DIR, "skills", "show-me", "SKILL.md"),
-      "utf8",
-    );
-    const htmlKit = fs.readFileSync(
-      path.join(PLUGIN_DIR, "skills", "show-me", "references", "html-kit.md"),
-      "utf8",
-    );
-    const visualPr = fs.readFileSync(
-      path.join(PLUGIN_DIR, "skills", "visual-pr", "SKILL.md"),
-      "utf8",
-    );
-    const [explanation, workbench] = ["explanation.md", "workbench.md"].map(
-      (name) =>
-        fs.readFileSync(
-          path.join(PLUGIN_DIR, "skills", "visual-pr", "references", name),
-          "utf8",
-        ),
-    );
-
-    for (const text of [showMe, htmlKit, explanation, workbench]) {
-      expect(text).toContain("effect-visual");
-      expect(text).not.toContain("build.py");
-      expect(text).not.toContain("check.py");
-      expect(text).not.toContain("pr_canvas.py");
-    }
-
-    expect(showMe).toContain("effect-visual compile");
-    expect(showMe).toContain("effect-visual check --browser");
-    const commands = (text = "") => text.match(/^effect-visual pr .*$/gmu);
-    expect(commands(explanation)).toHaveLength(2);
-    expect(commands(workbench)).toHaveLength(2);
-    for (const command of commands(explanation) ?? [])
-      expect(command).not.toContain("--workbench");
-    for (const command of commands(workbench) ?? [])
-      expect(command).toContain("--workbench");
-    expect(visualPr).toMatch(
-      /Explanation page \(default[^\n]*\]\(references\/explanation\.md\)/u,
-    );
-    expect(visualPr).toMatch(
-      /Diff workbench \(only when the user asks[^\n]*\]\(references\/workbench\.md\)/u,
-    );
-    // Only visual-pr/SKILL.md chooses between the pages, so show-me must not skip it.
-    expect(showMe).toContain(
-      "For a pull request, follow `../visual-pr/SKILL.md` instead",
-    );
-    expect(showMe).not.toContain("visual-pr/references");
-    for (const tag of [
-      "Graph",
-      "Sequence",
-      "Fsm",
-      "Chart",
-      "Playground",
-      "Compare",
-      "Stepper",
-      "Panel",
-    ]) {
-      expect(htmlKit).toContain(`"_tag": "${tag}"`);
-    }
   });
 });

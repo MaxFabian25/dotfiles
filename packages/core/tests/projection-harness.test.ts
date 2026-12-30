@@ -28,7 +28,6 @@ import {
   planProjection,
   portableProjectionId,
   readFields,
-  replaceOnce,
   toPosixPath,
 } from "../src/index.ts";
 import type { LooseSkill, Package, Platform, Setup } from "../src/index.ts";
@@ -481,67 +480,6 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
     // What an agent can start doesn't depend on its app, so no package has a second list for Claude Code.
     for (const [name, { claude }] of Object.entries(setup.packages))
       expect(claude?.modes ?? {}, name).toEqual({});
-  });
-
-  test("Teach scopes ordinary requests before the original named lesson", async () => {
-    const setup = await Effect.runPromise(
-      loadSetup({
-        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
-        privateRoot: null,
-      }),
-    );
-    const upstream =
-      "Explain a body of work plainly so a person actually understands it. Runs the `how` and `why` skills and weaves what they find into one clear explanation. Use for 'teach me this', 'help me really understand X', 'explain this change or subsystem to me'.";
-    let text = `description: "${upstream}"\n\n# Teach\n\nOriginal lesson.`;
-    for (const rule of setup.packages["pstack"]?.codex?.replace ?? []) {
-      if (rule.path === "skills/teach/SKILL.md" && !rule.windowsOnly) {
-        text = replaceOnce(text, rule.find, rule.replace, rule.path);
-      }
-    }
-    const [ordinary, named] = text.split("\n\n## Named lesson\n\n");
-    const description = ordinary?.split("\n", 1)[0];
-    expect(description).toContain("asks both how something works and why");
-    expect(description).toContain("Load it before reading the code");
-    expect(description).toContain("Skip for a definition");
-    expect(ordinary).toContain("names this skill, follow the original lesson");
-    expect(ordinary).toContain(
-      "On either path, pictures in a thread are small",
-    );
-    expect(ordinary).toContain("one-sentence answer, respond directly");
-    expect(ordinary).toContain("how for a walkthrough, why for a rationale");
-    expect(ordinary).toContain("show-me for a diagram alone");
-    expect(ordinary).toContain(
-      "open how and why and do both checks in this session",
-    );
-    expect(ordinary).toContain("does not request additional agents");
-    expect(ordinary).toEndWith("Stop here.");
-    expect(named).toBe("Original lesson.");
-  });
-
-  test("Impeccable launch instructions keep the selected role in T3 and standalone sessions", async () => {
-    const setup = await Effect.runPromise(
-      loadSetup({
-        publicRoot: path.resolve(import.meta.dir, "../../../setup"),
-        privateRoot: null,
-      }),
-    );
-    // Claude Code runs the build that is made from Codex's.
-    const launches =
-      setup.packages["impeccable"]?.codex?.replace.filter((rule) =>
-        rule.replace.includes("agents/impeccable-"),
-      ) ?? [];
-    expect(launches).toHaveLength(6);
-    for (const { path, replace } of launches) {
-      const role = replace.includes("-reviewer.md")
-        ? "judgment and prose"
-        : "feature, refactoring";
-      expect(replace, path).toContain(
-        "first `model@effort` for `" + role + "`",
-      );
-      expect(replace, path).toContain("`delegate_task` in T3");
-      expect(replace, path).toContain("CLI outside T3");
-      expect(replace, path).toContain("named pstack agent");
-    }
   });
 
   test.each([

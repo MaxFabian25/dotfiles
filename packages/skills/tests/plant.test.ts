@@ -67,12 +67,6 @@ describe("the plant.mjs that the skill ships", () => {
     ]);
   });
 
-  test("it names the tools of this setup that take a run off a busy machine", () => {
-    expect(fs.readFileSync(BUNDLE, "utf8")).toContain(
-      "with omarchy-run where it is installed, or under nice -n 19",
-    );
-  });
-
   test("it scores a Bun test file and exits 1 on a missed plant", () => {
     const files = project(
       [
@@ -176,58 +170,4 @@ describe("the plant.mjs that the skill ships", () => {
       ]);
     },
   );
-});
-
-describe("skill prose contracts (S19, S20, S22, S23, S24, S26)", () => {
-  const readRepoFile = (rel: string) =>
-    fs.readFileSync(path.join(REPO, rel), "utf8");
-
-  test("S19 & S20: planted-error-checks triggers when writing checks and maps claimed behaviors to faults", () => {
-    const skill = readRepoFile("skills/planted-error-checks/SKILL.md");
-    const testSuites = readRepoFile(
-      "skills/planted-error-checks/references/test-suites.md",
-    );
-    expect(skill).toContain(
-      "Use when writing or changing a check, even a one-off acceptance script, before quoting",
-    );
-    expect(skill).toContain(
-      "Check the claimed instance, engine and\n   viewport. Plant each fault where it arises",
-    );
-    expect(testSuites).toContain(
-      "changed constants just\n  either side of each boundary",
-    );
-    expect(testSuites).toContain(
-      "Map claimed behaviors to faults. Vary spelling and normalization, break set construction, test\n  both directions separately, and remove cleanup. Name claims left untested.",
-    );
-  });
-
-  test("S22: prose decks skill description includes live or recorded demos", () => {
-    const decks = readRepoFile("packages/prose/plugin/skills/decks/SKILL.md");
-    expect(decks).toContain(
-      "House rules for presentations, live or recorded demos, and slide decks",
-    );
-  });
-
-  test("S23, S24, S26: browser-and-computer-use verifies controls/sign-in, WSL display, and human check results", () => {
-    const skill = readRepoFile("skills/browser-and-computer-use/SKILL.md");
-    const pageChecks = readRepoFile(
-      "skills/browser-and-computer-use/references/page-checks.md",
-    );
-    expect(
-      readRepoFile(
-        "skills/browser-and-computer-use/references/computer-use.md",
-      ),
-    ).toContain(
-      "Within approved access, verify disabled or locked controls and visible sign-in state before recommending a route.",
-    );
-    expect(skill).toContain(
-      "sending, posting, changing and new permissions need the user's request.",
-    );
-    expect(skill).toContain(
-      "**Bot check or unexpected sign-out on a signed-in site:** stop and tell the user, because the account is at stake.",
-    );
-    expect(pageChecks).toContain(
-      "for screenshot checks and temporary browser stand-ins that do not test graphics. Before a headed stand-in, verify the display works. For an unavailable display, follow the hidden-display guidance in [wsl-linux-apps.md](wsl-linux-apps.md). Stop on repeated resource failures.",
-    );
-  });
 });

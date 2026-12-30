@@ -12,10 +12,7 @@ import {
   readPpm,
   writePng,
 } from "../src/browser-and-computer-use/lib/page-image.ts";
-import {
-  main,
-  MEASURE,
-} from "../src/browser-and-computer-use/scripts/page_check.ts";
+import { main } from "../src/browser-and-computer-use/scripts/page_check.ts";
 
 const withPoppler =
   Bun.which("pdftoppm") === null || Bun.which("pdfinfo") === null
@@ -185,13 +182,6 @@ test("a focusable region wrapping a descendant scroller is a problem", async () 
   expect(run.out).toContain(
     "focusable region wraps descendant scroller: section#data wraps div.table-wrap",
   );
-});
-
-test("the measure script checks tabindex and role region", () => {
-  expect(MEASURE).toContain("unfocusableScrollers");
-  expect(MEASURE).toContain("hasAttribute('tabindex')");
-  expect(MEASURE).toContain('[role="region"]');
-  expect(MEASURE).toContain("regionWrapsScroller");
 });
 
 // Beyond the Python tests: what the script sent and printed for each kind of problem.

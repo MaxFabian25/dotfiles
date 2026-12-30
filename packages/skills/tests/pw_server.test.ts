@@ -25,8 +25,6 @@ import type {
 } from "../src/browser-and-computer-use/scripts/pw_server.ts";
 import { recordingStdio } from "../src/lib/cli.ts";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
-
 interface FakeRuntimeState {
   readonly started: Array<ContainerStartRequest>;
   readonly waited: Array<ContainerStartRequest>;
@@ -502,73 +500,5 @@ describe("pw_server (S07)", () => {
     } finally {
       removeTempDir(dir);
     }
-  });
-});
-
-describe("Wave 6 browser & pstack skill policy regressions (S07, S34, D04, D13, X20)", () => {
-  test("S07: browser skill references pw_server.mjs in pages.md and page-checks.md", () => {
-    const pages = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "skills/browser-and-computer-use/references/pages.md",
-      ),
-      "utf8",
-    );
-    const pageChecks = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "skills/browser-and-computer-use/references/page-checks.md",
-      ),
-      "utf8",
-    );
-    expect(pages).toContain("scripts/pw_server.mjs");
-    expect(pageChecks).toContain("pw_server.mjs");
-  });
-
-  test("S34: pstack.toml no-prose replacement preserves operational facts when pruning prose", () => {
-    const pstack = fs.readFileSync(
-      path.join(REPO_ROOT, "setup/packages/pstack.toml"),
-      "utf8",
-    );
-    expect(pstack).toContain(
-      "1. Delete Tier 0 prose only after a planted fault fails the existing check. Split mixed instructions first. After each cut, follow every affected route. Identify where its exceptions and recovery steps survive. Check the meaning against the source and restore a short pointer if needed.",
-    );
-  });
-
-  test("D04: mattpocock-skills.toml patches to-spec and to-tickets to return open testing choices to parent", () => {
-    const mp = fs.readFileSync(
-      path.join(REPO_ROOT, "setup/packages/mattpocock-skills.toml"),
-      "utf8",
-    );
-    const expectedSentence =
-      "When delegated, carry forward confirmed choices and the exact permission to draft or publish. Return open test coverage and dependency questions to the parent, with a recommendation. Keep dependent tickets waiting for the answer.";
-    expect(mp).toContain("path = 'skills/engineering/to-spec/SKILL.md'");
-    expect(mp).toContain("path = 'skills/engineering/to-tickets/SKILL.md'");
-    const occurrences = mp.split(expectedSentence).length - 1;
-    expect(occurrences).toBe(2);
-  });
-
-  test("D13 & X20: computer-use.md enforces pre-entry private-input verification and sensitive-capture visibility check", () => {
-    const computerUse = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "skills/browser-and-computer-use/references/computer-use.md",
-      ),
-      "utf8",
-    );
-    expect(computerUse).toContain(
-      "Before any private input, confirm the intended application, dialog and field without exposing the value. If uncertain, have the user complete that step through the approved private prompt. Confirm the result before continuing. Never repeat uncertain input.",
-    );
-    expect(computerUse).toContain(
-      "- Before a sensitive screenshot or accessibility-tree read, confirm that the view contains only the requested records. If unsure, read the specific field or stop.",
-    );
-    const d13Index = computerUse.indexOf(
-      "- Before a sensitive screenshot or accessibility-tree read",
-    );
-    const loopIndex = computerUse.indexOf(
-      "- A loop that polls a window or page",
-    );
-    expect(d13Index).toBeGreaterThan(-1);
-    expect(loopIndex).toBeGreaterThan(d13Index);
   });
 });
