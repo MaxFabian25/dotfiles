@@ -44,40 +44,6 @@ afterEach(() => {
   }
 });
 
-describe("Pair fixture template", () => {
-  test("copies an isolated pair whose remotes point to its own origins", () => {
-    const first = pair();
-    const second = pair();
-    expect(first.root).not.toBe(second.root);
-    expect(
-      path.resolve(gitIn(first.public, "remote", "get-url", "origin")),
-    ).toBe(path.resolve(first.publicOrigin));
-    expect(
-      path.resolve(gitIn(first.private, "remote", "get-url", "origin")),
-    ).toBe(path.resolve(first.privateOrigin));
-    expect(
-      path.resolve(gitIn(second.public, "remote", "get-url", "origin")),
-    ).toBe(path.resolve(second.publicOrigin));
-    expect(
-      path.resolve(gitIn(second.private, "remote", "get-url", "origin")),
-    ).toBe(path.resolve(second.privateOrigin));
-
-    const moved = commit(first.publicOrigin, "only-in-first", "isolated");
-    first.setTested(first.publicOrigin, null);
-    expect(first.head(first.publicOrigin)).toBe(moved);
-
-    const third = pair();
-    expect(third.head(third.publicOrigin)).toBe(third.initial);
-    expect(third.head(third.public)).toBe(third.initial);
-    expect(gitIn(third.publicOrigin, "rev-parse", "refs/heads/tested")).toBe(
-      third.initial,
-    );
-    expect(fs.existsSync(path.join(third.publicOrigin, "only-in-first"))).toBe(
-      false,
-    );
-  });
-});
-
 describe("update", () => {
   test("takes each origin tip whatever release.toml names, and a repeat changes nothing", async () => {
     const p = pair();

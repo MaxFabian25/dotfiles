@@ -25,8 +25,6 @@ const BLOCK_COMMENT: Readonly<Record<string, readonly [string, string]>> = {
   ".ps1": ["<#", "#>"],
 };
 
-const ALLOWED: Readonly<Record<string, string>> = {};
-
 interface HelpCopy {
   readonly skill: string;
   readonly script: string;
@@ -394,18 +392,7 @@ describe("HelpCopies", () => {
   }
 
   test("no skill copies a script's help", () => {
-    expect(
-      foundInRepo()
-        .filter((copy) => !(copy.key in ALLOWED))
-        .map((copy) => describeCopy(copy)),
-    ).toEqual([]);
-  });
-
-  test("every allowed copy still occurs", () => {
-    const foundKeys = new Set(foundInRepo().map((copy) => copy.key));
-    expect(Object.keys(ALLOWED).filter((key) => !foundKeys.has(key))).toEqual(
-      [],
-    );
+    expect(foundInRepo().map((copy) => describeCopy(copy))).toEqual([]);
   });
 
   test("a pasted help is found in each kind of script without running it", () => {

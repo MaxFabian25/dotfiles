@@ -13,7 +13,6 @@ const EXPLICIT_TRIGGER =
   /\b[Uu]se\s+(?:when|for|only\s+when|to|also|before|after)\b|\b[Tt]rigger(?:s|ed)?\s+(?:on|when)\b/u;
 const EXPLICIT_FIX =
   "An explicit-only skill (`disable-model-invocation: true`) takes a short human-facing summary without model trigger lists.";
-const CEILINGS: Readonly<Record<string, number>> = {};
 const BUDGETS: Readonly<Record<string, number>> = {
   "skills/browser-and-computer-use/SKILL.md": 4_500,
   "skills/excel-com-wsl/SKILL.md": 10_200,
@@ -295,27 +294,13 @@ describe("SkillSizes", () => {
           `${name} is ${String(size)} bytes and its budget is ${String(budget)}. ${FIX}`,
         );
       }
-      const ceiling = CEILINGS[name];
-      if (ceiling !== undefined) {
-        if (size > ceiling) {
-          failures.push(
-            `${name} is ${String(size)} bytes, over its cap of ${String(ceiling)}. ${FIX}`,
-          );
-        }
-      } else if (size >= BYTE_LIMIT) {
+      if (size >= BYTE_LIMIT) {
         failures.push(
           `${name} is ${String(size)} bytes and a whole read takes under ${String(BYTE_LIMIT)}. ${FIX}`,
         );
       }
     }
     expect(failures).toEqual([]);
-  });
-
-  test("every capped file still exists and is still over the limit", () => {
-    for (const name of Object.keys(CEILINGS)) {
-      const target = path.join(REPO_ROOT, ...name.split("/"));
-      expect(fs.statSync(target).size).toBeGreaterThanOrEqual(BYTE_LIMIT);
-    }
   });
 
   test("a package's installed dependencies are not counted", () => {
