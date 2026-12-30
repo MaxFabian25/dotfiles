@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { isPlainRecord } from "@dotfiles/core";
+import { isPlainRecord, isWslHost } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
 import { Effect, Option, Result, Schema, Stream } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
@@ -15,7 +16,6 @@ import {
   cleanEnvRecord,
   defaultCliIo,
   parseEvent,
-  resolveCodexCli,
   runTool,
   startChild,
   stopChild,
@@ -67,7 +67,9 @@ const SavedRowsSchema = Schema.Array(
 );
 
 export interface CodexTriggerRunOptions {
+  /** A program to run in place of the Codex pool. Only code can name one, so no setting sends the prompts to another account. */
   readonly codexCli?: string | undefined;
+  readonly wsl?: boolean | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly maxTools?: number | undefined;
   readonly timeoutMs?: number | undefined;
@@ -110,6 +112,17 @@ const IGNORED_ITEM_TYPES = new Set([
   "todo_list",
 ]);
 
+/** The launcher of the Codex pool, which these prompts may use only in WSL on the work PC. */
+const poolCodex = Effect.fnUntraced(function* (home: string, wsl: boolean) {
+  if (!wsl) {
+    return yield* new CodexTriggerError({
+      message:
+        "This test may use the Codex pool only on the work PC. Run it there, in WSL.",
+    });
+  }
+  return path.join(home, ".local/bin/t3-codex-pool");
+});
+
 /**
  * Run `codex exec --ephemeral -s read-only --json` once for a single query and
  * return how it ended: whether a tool call named `<target>/SKILL.md`, or the run
@@ -120,8 +133,11 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
   options: CodexTriggerRunOptions = {},
 ) {
   const baseEnv = options.env ?? process.env;
-  const env = cleanEnvRecord(baseEnv);
-  const cli = resolveCodexCli(options.codexCli, baseEnv) ?? "codex";
+  // The pool's launcher stops without HOME.
+  const home = baseEnv["HOME"] || os.homedir();
+  const env = { ...cleanEnvRecord(baseEnv), HOME: home };
+  const cli =
+    options.codexCli ?? (yield* poolCodex(home, options.wsl ?? isWslHost()));
   const maxTools = options.maxTools ?? CODEX_TRIGGER_MAX_TOOLS;
   const timeoutMs = options.timeoutMs ?? CODEX_TRIGGER_TIMEOUT_MS;
   const namesSkill = buildSkillPathPattern(entry.target);

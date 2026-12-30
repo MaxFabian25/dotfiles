@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isWslHost } from "@dotfiles/core";
 import { decodeJson } from "@dotfiles/platform";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
@@ -330,6 +331,83 @@ async function runCli(
   );
   return { code, stdout, stderr };
 }
+
+describe("the Codex that gets the prompts", () => {
+  const measureWith = (wsl?: boolean) =>
+    withFiles([ENTRY], async ({ dir, input, out }) => {
+      const personal = path.join(dir, "personal");
+      const pool = path.join(dir, ".local", "bin");
+      fs.mkdirSync(personal);
+      fs.mkdirSync(pool, { recursive: true });
+      const runsAs = (name: string) =>
+        `require("node:fs").appendFileSync(${JSON.stringify(path.join(dir, "ran"))}, "${name} ");`;
+      const codex = makeStandInCodex(personal, runsAs("personal"));
+      fs.renameSync(
+        makeStandInCodex(pool, runsAs("pool")),
+        path.join(pool, "t3-codex-pool"),
+      );
+      const result = await runCli([input, out, "--runs", "1"], {
+        wsl,
+        env: {
+          ...process.env,
+          HOME: dir,
+          CODEX_CLI: codex,
+          PATH: `${personal}${path.delimiter}${process.env["PATH"] ?? ""}`,
+        },
+      });
+      const ran = path.join(dir, "ran");
+      return {
+        ...result,
+        ran: fs.existsSync(ran) ? fs.readFileSync(ran, "utf-8") : "",
+        saved: fs.existsSync(out),
+      };
+    });
+
+  test("is none outside WSL, and the tool says where it runs", async () => {
+    const { code, stderr, ran, saved } = await measureWith(false);
+    expect({ code, ran, saved }).toEqual({ code: 1, ran: "", saved: false });
+    expect(stderr).toStartWith(
+      "This test may use the Codex pool only on the work PC. Run it there, in WSL.\n",
+    );
+  });
+
+  // The pool's launcher is a shell script.
+  test.skipIf(process.platform === "win32")(
+    "is the pool in WSL, also when CODEX_CLI and PATH name another",
+    async () => {
+      const { code, ran, saved } = await measureWith(true);
+      expect({ code, ran, saved }).toEqual({
+        code: 0,
+        ran: "pool ",
+        saved: true,
+      });
+    },
+  );
+
+  test("gets the user's home folder when HOME is missing or empty", () =>
+    withFiles([], async ({ dir }) => {
+      const seen = path.join(dir, "home");
+      const codexCli = makeStandInCodex(
+        dir,
+        `require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.env.HOME ?? "none");`,
+      );
+      for (const HOME of [undefined, ""]) {
+        await Effect.runPromise(
+          runCodexTriggerOnce(ENTRY, {
+            codexCli,
+            env: { ...process.env, HOME },
+          }),
+        );
+        expect(fs.readFileSync(seen, "utf-8")).toBe(os.homedir());
+        fs.rmSync(seen);
+      }
+    }));
+
+  test("follows the computer when nothing else is said", async () => {
+    const { ran } = await measureWith();
+    expect(ran).toBe(isWslHost() ? "pool " : "");
+  });
+});
 
 describe("cut-off Codex runs", () => {
   test("stand beside the rate of each prompt, outside it", () => {
