@@ -390,32 +390,34 @@ describe("the live branch", () => {
     expect(p.head(p.private)).toBe(newest);
   });
 
-  test("stops before the way back over local work, and changes nothing", async () => {
-    const work: ReadonlyArray<readonly [string, (p: Pair) => void]> = [
-      [
-        "local commits",
-        (p) => {
-          commit(p.private, "mine", "unpushed");
-        },
-      ],
-      [
-        "local changes",
-        (p) => {
-          fs.writeFileSync(path.join(p.private, "note"), "my edit");
-        },
-      ],
-      [
-        "would overwrite local work at gone",
-        (p) => {
-          fs.appendFileSync(
-            path.join(p.private, ".git", "info", "exclude"),
-            "gone\n",
-          );
-          fs.writeFileSync(path.join(p.private, "gone"), "mine");
-        },
-      ],
-    ];
-    for (const [said, make] of work) {
+  const localWork: ReadonlyArray<readonly [string, (p: Pair) => void]> = [
+    [
+      "local commits",
+      (p) => {
+        commit(p.private, "mine", "unpushed");
+      },
+    ],
+    [
+      "local changes",
+      (p) => {
+        fs.writeFileSync(path.join(p.private, "note"), "my edit");
+      },
+    ],
+    [
+      "would overwrite local work at gone",
+      (p) => {
+        fs.appendFileSync(
+          path.join(p.private, ".git", "info", "exclude"),
+          "gone\n",
+        );
+        fs.writeFileSync(path.join(p.private, "gone"), "mine");
+      },
+    ],
+  ];
+  // One test per case, because each builds a device and pulls four times, which is slow on Windows.
+  test.each(localWork)(
+    "stops before the way back over local work, and changes nothing: %s",
+    async (said, make) => {
       const { p } = await device();
       const tested = commit(p.privateOrigin, "gone", "the older release's");
       p.setTested(p.privateOrigin, tested);
@@ -433,6 +435,6 @@ describe("the live branch", () => {
         before,
       );
       expect(readHome(p, ".config/tool/extra")).toBe("only here");
-    }
-  });
+    },
+  );
 });
