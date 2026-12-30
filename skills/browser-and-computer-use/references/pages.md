@@ -4,10 +4,11 @@
 
 ## The browser it starts
 
-It starts the one that `executablePath` in `~/.agent-browser/config.json` names, so skip `agent-browser install`. That is Google Chrome on the Mac, and Ardia on Omarchy and WSL, in a profile apart from the user's own.
+It starts the one that `executablePath` in `~/.agent-browser/config.json` names, so skip `agent-browser install`. That is Ardia on the Mac, Omarchy and WSL, in a new profile apart from the user's own.
 
-- **Ardia there opens a real window on a hidden display.** Leave out `--user-agent`. The first page can take 40 seconds on a busy machine.
-- **When a site refuses `HeadlessChrome`,** which only Chrome sends, pass an ordinary `--user-agent` with the installed major version on `open`.
+- **Ardia opens a real window that nobody sees.** The page is 1280 by 720, at scale 1 and in light colours, on all three. Leave out `--user-agent`. The first page can take 40 seconds on a busy machine.
+- **Its ad blocker leaves `127.0.0.1` and `localhost` alone.** Under another name, such as a preview's address, a page of ours can miss files such as `/collect` or `/gtm.js`.
+- **When a site refuses `HeadlessChrome`,** which only a Chrome that you name yourself sends, pass an ordinary `--user-agent` with the installed major version on `open`.
 - **When a site fails only in Ardia,** use Chrome for that task, as the next section says, and tell the user.
 
 ## Flags on `open`

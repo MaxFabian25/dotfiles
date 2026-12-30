@@ -62,6 +62,13 @@ describe("how Chrome starts", () => {
     expect(startCommand("/opt/google/chrome/chrome", ["--a"], "linux")).toEqual(
       ["/opt/google/chrome/chrome", "--a"],
     );
+    const launcher = "/Users/u/.local/bin/ardia-agent";
+    expect(startCommand(launcher, ["--a"], "darwin")).toEqual([
+      launcher,
+      "--headless",
+      "--a",
+    ]);
+    expect(startCommand(launcher, ["--a"], "linux")).toEqual([launcher, "--a"]);
   });
 
   test("on Linux it opens on the hidden display", () => {
