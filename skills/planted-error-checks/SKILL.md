@@ -9,6 +9,12 @@ A passing check suite proves only that the checks found nothing. Plant known err
 the document and run every check on each copy. A check that stays green on a planted error is
 blind to it.
 
+**Plant once, when you write or change the check.** Plant by hand or with `scripts/plant.mjs`, and put
+each plant with its result into the pull request, or into your report where there is none. The project
+keeps the check. The plants stay in a scratch folder outside it, so commit no list of plants and no
+program that replays one. In five projects, replaying took 42% of the test time, and a week of its
+failures showed no fault in a program.
+
 ## Write checks that can fail
 
 - **Bind each check to its place.** Check a value in the shape, cell, element, or field that shows
@@ -49,11 +55,10 @@ case, report the gap and adjust the generator or add a separate fixed example.
    everything. A check that judges live input, such as a hook that denies, a monitor or a scorer,
    passes a clean copy its author made too easily, so take its clean side from outside your own
    work: a replay over real history, the fixes its own deny message recommends, a reviewer's
-   near-misses, correct outputs made by someone who never saw the check, and—for checks on model
-   prose—user-supplied text the model must preserve verbatim (such as proofreading, quoting, or
-   copy-editing). Each wrong alarm on
-   that clean side is a clean copy that failed, so fix the check, and report the wrong alarms out of
-   the clean cases beside the caught count.
+   near-misses, correct outputs made by someone who never saw the check, and, for checks on model
+   prose, user-supplied text the model must preserve verbatim. Each wrong alarm on that clean side is
+   a clean copy that failed, so fix the check, and report the wrong alarms out of the clean cases
+   beside the caught count.
 
 ## Run
 
@@ -64,25 +69,23 @@ case, report the gap and adjust the generator or add a separate fixed example.
   `plant.mjs` prints. With another tool, time one plant and multiply. Choose the number of workers and
   the machine from that total.
 - Run copies in parallel where the tools and the machine's load allow it, and one at a time for a
-  tool that holds one instance, such as desktop PowerPoint. On a machine that other sessions or CI
-  runners share, cap the workers and run them at low priority (`plant.mjs` lowers its
-  own, another tool needs `nice -n 10`), or move a run of many plants to another machine, with the
-  `offload-to-omarchy` skill when it is installed.
+  tool that holds one instance, such as desktop PowerPoint. On a shared machine, cap the workers and
+  run them at low priority (`plant.mjs` lowers its own, another tool needs `nice -n 10`), or move many
+  plants to another machine, with the `offload-to-omarchy` skill when it is installed.
 - While you iterate, rerun only the plants your edits touch, by name: those whose plant, check,
   page or planted source lines changed. Give plants that share a behaviour their own `plant.mjs` call
   with a test filter after `--`. Start the full run only when nothing can still change what it reads: the user or a reviewer has seen the output, the last review's fixes
   are in, and no open question, probe or answer you wait for can change the files.
-- Write the results to a folder that survives a restart, such as the project's verification folder.
-  If `/tmp` is in memory, a restart empties it. A restart of the agent app also cancels the shell tool's
-  background jobs, so start every `plant.mjs` run, and any other run longer than a few minutes, as a
-  job that outlives the app. Where `agent-job` is installed, use `agent-job start NAME -- COMMAND`
+- Until the pull request or report holds the results, keep them in a scratch folder that survives a
+  restart, which `/tmp` may not. A restart of the agent app cancels the shell tool's background jobs,
+  so start every `plant.mjs` run, and any other run longer than a few minutes, as a job that outlives
+  the app. Where `agent-job` is installed, use `agent-job start NAME -- COMMAND`
   and wait with `agent-job wait NAME --timeout SECONDS` in background mode. Where `omarchy-run` is
   installed, `omarchy-run start` does the same on a machine that has room. Elsewhere, use
   `tmux`, `systemd-run --user` or a terminal window that stays open.
 - For a new check, first plant its error with the check absent and see it pass, then add the check
-  and see it fail. A check you never saw fail may be unable to.
-- When you brief a builder or subagent to prove its tests or checks, give it this skill's
-  `SKILL.md` path, so that it plants with this method and `scripts/plant.mjs` instead of by hand.
+  and see it fail.
+- When you brief a builder or subagent to prove its tests or checks, give it the path of this file.
 
 ## Test suites
 
@@ -97,8 +100,7 @@ Before either run, read [test-suites.md](references/test-suites.md).
 
 ## Report
 
-Once the plant run finishes and before quoting any score or closing a MISSED, CRASHED, TIMED OUT, OUT OF MEMORY or "aimed check did not fire" result, read [reporting.md](references/reporting.md).
+Before you quote a score or close a result other than CAUGHT, read [reporting.md](references/reporting.md).
 
 The work is complete when every plant applied and changed the output, every clean copy passed,
-every plant is caught, closed as [references/reporting.md](references/reporting.md) says or a crash reported as "aimed check did
-not fire", and the results are saved with the date they ran.
+every plant is caught, closed as `reporting.md` says or a crash reported as "aimed check did not fire", and the pull request or report holds the results with the date they ran.
