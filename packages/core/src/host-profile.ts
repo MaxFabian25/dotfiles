@@ -15,7 +15,7 @@ import {
   nativePlatform,
 } from "./host-state.ts";
 import { isGone } from "./host-observation.ts";
-import type { FactKey, Host, Platform } from "./host-state.ts";
+import type { FactKey, Platform } from "./host-state.ts";
 
 export const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/u;
 
@@ -337,7 +337,7 @@ export function defaultHostProfile(
     id: deviceListOf(platform, wsl),
     platform,
     capabilities: defaultCapabilitiesFor(platform, wsl),
-    harnesses: DEFAULT_PROFILE_HARNESSES,
+    harnesses: ProfileHarnessSchema.literals,
     homeLayers: [],
     ruleLayers: [],
     vault: null,
@@ -359,7 +359,7 @@ export function profileHasCapability(
 
 export function profileIncludesHarness(
   profile: HostProfile | undefined,
-  host: Host,
+  host: ProfileHarness,
 ): boolean {
   if (profile === undefined) {
     return true;

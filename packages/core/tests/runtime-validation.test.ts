@@ -122,6 +122,7 @@ describe("validateRuntime", () => {
 
   test("reports a missing model on a limited catalog with launcher category, config label, and distinct paginated count while excluding paths and raw details", async () => {
     const { home, roots } = makeTempRoots({ customCodexHome: true });
+    fs.writeFileSync(path.join(home, ".local", "bin", "codex-standalone"), "");
     const configurations = makeModelsConfig(
       [
         "# Standalone Codex launcher: ~/.local/bin/codex-standalone",
@@ -219,31 +220,35 @@ describe("validateRuntime", () => {
       ],
     });
     const asked: Array<string | undefined> = [];
-    const result = await Effect.runPromise(
-      Effect.result(
-        validateRuntime(
-          makeModelsConfig(
-            [
-              "# Standalone Codex launcher: ~/.local/bin/codex-pool",
-              "## codex",
-              "worker: gpt-5.4@high",
-              "## claude-code",
-              "reviewer: opus@high",
-            ].join("\n"),
-          ),
-          roots,
-          {
-            proposed: false,
-            resolveCodexLauncher: (cli) => {
-              asked.push(cli);
-              return { cli: codex.cli, category: "standalone launcher" };
+    const validate = () =>
+      Effect.runPromise(
+        Effect.result(
+          validateRuntime(
+            makeModelsConfig(
+              [
+                "# Standalone Codex launcher: ~/.local/bin/codex-pool",
+                "## codex",
+                "worker: gpt-5.4@high",
+                "## claude-code",
+                "reviewer: opus@high",
+              ].join("\n"),
+            ),
+            roots,
+            {
+              proposed: false,
+              resolveCodexLauncher: (cli) => {
+                asked.push(cli);
+                return { cli: codex.cli, category: "standalone launcher" };
+              },
             },
-          },
+          ),
         ),
-      ),
-    );
-    expect(asked).toEqual([launcher]);
-    expect(Result.isSuccess(result)).toBe(true);
+      );
+    // A new machine has no launcher yet, so Codex itself is asked.
+    expect(Result.isSuccess(await validate())).toBe(true);
+    fs.writeFileSync(launcher, "");
+    expect(Result.isSuccess(await validate())).toBe(true);
+    expect(asked).toEqual([undefined, launcher]);
   });
 
   test("refuses a launcher line that is repeated or points outside ~/.local/bin", async () => {

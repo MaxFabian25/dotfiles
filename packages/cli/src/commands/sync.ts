@@ -304,6 +304,14 @@ export const runSync = Effect.fn("runSync")(function* (
           : new HostProfileError({ message: errorMessage(error) }),
     });
     const device = deviceForProfile(detected, profile);
+    if (applying && device.hosts.some(({ host }) => host === "codex")) {
+      // Codex refuses to list its plugins while its home folder is missing, as on a new machine.
+      yield* Effect.try({
+        try: () =>
+          fs.mkdirSync(deviceRoots.codexHome, { recursive: true, mode: 0o700 }),
+        catch: (error) => new SyncRefused({ message: failureText(error) }),
+      });
+    }
     const hostInfo = yield* HostInfo;
     const hostEnv = yield* hostInfo.current;
     const cacheDbPath = digestCachePath(hostEnv.stateDir);

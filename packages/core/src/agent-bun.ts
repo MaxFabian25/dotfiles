@@ -10,7 +10,8 @@ import { errorCodeOf, osErrorText, utf8 } from "./portable.ts";
 import { isFile, lstatOrAbsent } from "./sync-files.ts";
 
 export const AGENT_BUN_SHIM_SCHEMA_VERSION = "v1";
-export const AGENT_BUN_INSTALL_TIMEOUT_MS = 120_000;
+/** A new machine downloads every package. In an empty Ubuntu that took more than two minutes. */
+export const AGENT_BUN_INSTALL_TIMEOUT_MS = 15 * 60_000;
 const AGENT_BUN_SHIM_MARKER = "_agentBunNodePathShim";
 
 export class AgentBunError extends Schema.TaggedError<

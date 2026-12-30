@@ -388,6 +388,23 @@ describe("AdaptationAncestryTest", () => {
     });
   });
 
+  test("a cache and a seed keep their origin where Git's settings send its fetches elsewhere", () => {
+    withFixture((f) => {
+      const rewrite = (repository: string) =>
+        git(repository, "config", "url.https://host.test/.insteadOf", "file:");
+      const folder = path.join(f.root, "sources");
+      const cache = new SourceCache(folder).repository(f.url, f.base);
+      rewrite(cache);
+      expect(new SourceCache(folder).repository(f.url, f.base)).toBe(cache);
+      const seed = path.join(f.root, "seed");
+      git(f.root, "clone", "--bare", f.url, seed);
+      rewrite(seed);
+      expect(new SourceCache(folder, [seed]).repository(f.url, f.base)).toBe(
+        seed,
+      );
+    });
+  });
+
   test("nonancestor base is rejected before planning overlay", () => {
     withFixture((f) => {
       git(f.upstream, "checkout", "--orphan", "unrelated");
