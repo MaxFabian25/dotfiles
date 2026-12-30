@@ -10,9 +10,10 @@ read of the destination to each push. A destination with no refs requires a scan
 The hook then runs `scripts/refresh.ts --check` on the pushed commits. A skill script bundle or a setup lock that no
 longer matches its source also stops the push, and `bun run refresh` rebuilds and refreshes it. So does an owned skill
 or package that can't be installed, such as one whose folder is missing, and its author has to repair that. This step
-runs the code of the worktree that you push from when every pushed ref leads to the commit checked out there, because a
-branch can change how the setup is written. A push that sends any other commit, and a worktree without `node_modules`,
-get the canonical checkout's code. So push a branch that changes the setup's format from its own worktree, by itself.
+runs the code of the worktree that you push from, because a branch can change how the setup is written. It does so only
+when the push sends exactly the commit checked out there, `scripts/` and `packages/` have no uncommitted edits, and
+`node_modules` is there. Every other push, such as one that only deletes a ref, gets the canonical checkout's code. So
+commit first, and push a branch that changes the setup's format from its own worktree, by itself.
 
 ## Install in a canonical checkout
 
