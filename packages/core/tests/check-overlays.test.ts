@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { withTempDir } from "@dotfiles/platform/testing";
+import { isolatedGitEnv, withTempDir } from "@dotfiles/platform/testing";
 
 const SCRIPT = path.resolve(
   import.meta.dir,
@@ -12,12 +11,11 @@ const SCRIPT = path.resolve(
 function inRoot(root: string, ...command: ReadonlyArray<string>) {
   return Bun.spawnSync([...command], {
     cwd: root,
-    env: {
-      PATH: process.env["PATH"],
+    // CI names the pull request's base branch, which these repositories don't have.
+    env: isolatedGitEnv({
       GIT_CEILING_DIRECTORIES: root,
-      GIT_CONFIG_GLOBAL: os.devNull,
-      GIT_CONFIG_NOSYSTEM: "1",
-    },
+      GITHUB_BASE_REF: undefined,
+    }),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -56,7 +54,7 @@ test("a runtime pin of an older form in the base commit doesn't stop the overlay
     inRoot(root, "git", "add", "-A");
     const identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
     const saved = inRoot(root, "git", ...identity, "commit", "-qm", "base");
-    expect(saved.exitCode).toBe(0);
+    expect(saved.exitCode, saved.stderr.toString()).toBe(0);
     fs.rmSync(pin);
     const done = check(root);
     expect(done.stderr.toString()).toBe("");
