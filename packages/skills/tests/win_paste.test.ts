@@ -1,3 +1,4 @@
+import { HANG_MS } from "@dotfiles/platform/testing";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -368,7 +369,7 @@ describe.skipIf(process.platform === "win32")(
     // Returns once the stand-in has logged a call of the tool, which it does as the call starts.
     const waitForCall = async (tool: string) => {
       const log = path.join(box, "calls.jsonl");
-      const limit = performance.now() + 30_000;
+      const limit = performance.now() + HANG_MS;
       while (!(
         fs.existsSync(log) &&
         fs.readFileSync(log, "utf8").includes(`["${tool}"`)
@@ -624,7 +625,7 @@ describe.skipIf(process.platform === "win32")(
         expect(result.stderr).not.toContain("Cause(");
         expect(result.stdout + result.stderr).not.toContain(MINE);
       }
-    }, 60_000);
+    });
 
     test("being ended before the first write says that nothing was changed", async () => {
       const child = start([], { state: { modes: ["slow-read"] } });
@@ -692,7 +693,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await out.next()).toBe("clipboard holds the text\n");
         await waitForCall("run_steps"); // a fixed pause was too short on a busy machine on 12 November 2026
         // The signal ends the stand-in too, so it must have saved the late paste's due time first.
-        const limit = performance.now() + 30_000;
+        const limit = performance.now() + HANG_MS;
         while (typeof readState().due !== "number") {
           expect(performance.now()).toBeLessThan(limit);
           await Bun.sleep(50);
@@ -708,7 +709,7 @@ describe.skipIf(process.platform === "win32")(
         expect(rest).toContain("the user's clipboard is back");
         expect(err).toContain(reason);
       }
-    }, 120_000);
+    });
 
     test("being ended during the wait still puts the clipboard back", async () => {
       for (const [name, number] of SIGNAL_NUMBERS) {
@@ -729,7 +730,7 @@ describe.skipIf(process.platform === "win32")(
         expect(rest).toBe("the user's clipboard is back\n");
         expect(err).toBe(`win_paste: ended by signal ${String(number)}\n`);
       }
-    }, 60_000);
+    });
 
     test("a terminal's interrupt during the restore does not end the call that restores", async () => {
       const child = start(["--settle", "0"], {
@@ -741,7 +742,7 @@ describe.skipIf(process.platform === "win32")(
       const out = lines(child.stdout);
       expect(await out.next()).toBe("clipboard holds the text\n");
       expect(await out.next()).toBe("sent the click and ctrl+v\n");
-      const limit = performance.now() + 30_000;
+      const limit = performance.now() + HANG_MS;
       while (!fs.existsSync(path.join(box, "restoring"))) {
         expect(performance.now()).toBeLessThan(limit);
         await Bun.sleep(50);
@@ -758,7 +759,7 @@ describe.skipIf(process.platform === "win32")(
         "the user's clipboard is back\n",
         "win_paste: ended by signal 2\n",
       ]);
-    }, 60_000);
+    });
 
     test("a copy the user made during the paste is left alone and said", async () => {
       for (const modes of [["user-copies"], ["user-copies", "fail-step"]]) {

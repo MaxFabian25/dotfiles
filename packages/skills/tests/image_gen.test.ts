@@ -212,53 +212,46 @@ const ordered = (text: string, unordered: boolean) =>
 
 describe("as image_gen.py did", () => {
   for (const [index, item] of IMAGE_GEN_CASES.entries()) {
-    test(
-      item.name,
-      async () => {
-        const golden = GOLDENS[item.name];
-        expect(golden).toBeDefined();
-        if (golden === undefined) {
-          return;
+    test(item.name, async () => {
+      const golden = GOLDENS[item.name];
+      expect(golden).toBeDefined();
+      if (golden === undefined) {
+        return;
+      }
+      const folder = path.join(root, `case${String(index)}`);
+      fs.mkdirSync(folder);
+      const outcome = await runImageGenCase(api, folder, item, [
+        process.execPath,
+        "--no-env-file",
+        SOURCE,
+      ]);
+      const unordered = item.unordered === true;
+      expect(outcome.status).toBe(golden.status);
+      expect(ordered(posix(outcome.stdout), unordered)).toBe(
+        ordered(fill(golden.stdout), unordered),
+      );
+      expect(ordered(posix(outcome.stderr), unordered)).toBe(
+        ordered(fill(golden.stderr), unordered),
+      );
+      const requests = (list: ReadonlyArray<unknown>) => {
+        const each = list.map(canonical);
+        return unordered ? each.toSorted() : each;
+      };
+      expect(requests(outcome.requests)).toEqual(
+        requests(golden.requests.map(fillFixtures)),
+      );
+      expect([...outcome.files.keys()].toSorted()).toEqual(
+        Object.keys(golden.files).toSorted(),
+      );
+      for (const [name, expected] of Object.entries(golden.files)) {
+        const bytes = outcome.files.get(name) ?? new Uint8Array();
+        if (typeof expected === "string") {
+          expect([name, sha256(bytes)]).toEqual([name, fillFixture(expected)]);
+        } else {
+          await closeTo(bytes, expected, name);
         }
-        const folder = path.join(root, `case${String(index)}`);
-        fs.mkdirSync(folder);
-        const outcome = await runImageGenCase(api, folder, item, [
-          process.execPath,
-          "--no-env-file",
-          SOURCE,
-        ]);
-        const unordered = item.unordered === true;
-        expect(outcome.status).toBe(golden.status);
-        expect(ordered(posix(outcome.stdout), unordered)).toBe(
-          ordered(fill(golden.stdout), unordered),
-        );
-        expect(ordered(posix(outcome.stderr), unordered)).toBe(
-          ordered(fill(golden.stderr), unordered),
-        );
-        const requests = (list: ReadonlyArray<unknown>) => {
-          const each = list.map(canonical);
-          return unordered ? each.toSorted() : each;
-        };
-        expect(requests(outcome.requests)).toEqual(
-          requests(golden.requests.map(fillFixtures)),
-        );
-        expect([...outcome.files.keys()].toSorted()).toEqual(
-          Object.keys(golden.files).toSorted(),
-        );
-        for (const [name, expected] of Object.entries(golden.files)) {
-          const bytes = outcome.files.get(name) ?? new Uint8Array();
-          if (typeof expected === "string") {
-            expect([name, sha256(bytes)]).toEqual([
-              name,
-              fillFixture(expected),
-            ]);
-          } else {
-            await closeTo(bytes, expected, name);
-          }
-        }
-      },
-      30_000,
-    );
+      }
+    });
   }
 });
 

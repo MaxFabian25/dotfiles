@@ -1,3 +1,4 @@
+import { HANG_MS } from "@dotfiles/platform/testing";
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -731,7 +732,7 @@ describe("the pull lock", () => {
       },
     );
     // A first run on a fresh Windows copy once took over 10 seconds to start it.
-    const deadline = Date.now() + 45_000;
+    const deadline = Date.now() + HANG_MS;
     while (
       !fs.existsSync(ready) &&
       child.exitCode === null &&

@@ -413,7 +413,7 @@ describe("a session", () => {
     return { status, stderr };
   };
   const WAITS =
-    'case "$*" in *"tab list"*) touch "$HOME/waiting"; exec sleep 60;; esac\necho "$*" >> "$HOME/closed"';
+    'case "$*" in *"tab list"*) touch "$HOME/waiting"; exec sleep 3600;; esac\necho "$*" >> "$HOME/closed"';
 
   unix(
     "an attach stopped while it waits for approval closes its session and says how the setting stands",
@@ -535,7 +535,7 @@ describe("a session", () => {
         stderr: off(),
       });
       expect([chrome.savedOn(), chrome.prompts()]).toEqual([false, 1]);
-    }, 30_000);
+    });
 
     test("close never cuts another task's connection, and names its session", async () => {
       const chrome = standInChrome(google());
@@ -555,7 +555,7 @@ describe("a session", () => {
       } finally {
         await chrome.stop();
       }
-    }, 30_000);
+    });
 
     test("of two sessions that close together, the last one switches the setting off", async () => {
       const chrome = standInChrome(google());
@@ -569,7 +569,7 @@ describe("a session", () => {
       expect(both.map(({ status }) => status)).toEqual([0, 0]);
       expect(both.filter(({ stderr }) => stderr === off())).toHaveLength(1);
       expect(chrome.savedOn()).toBe(false);
-    }, 30_000);
+    });
 
     test("a session is judged by the browser it joined, not by Google Chrome", async () => {
       fs.mkdirSync(google(), { recursive: true });
@@ -578,7 +578,7 @@ describe("a session", () => {
       expect((await run("attach", "mine")).status).toBe(0);
       expect((await run("close", "mine")).stderr).toBe(off(chromium()));
       expect(other.savedOn()).toBe(false);
-    }, 30_000);
+    });
 
     test("a port that Google Chrome used earlier does not make a session Google Chrome's", async () => {
       const other = standInChrome(chromium());
@@ -592,7 +592,7 @@ describe("a session", () => {
       await run("attach", "mine");
       expect((await run("close", "mine")).stderr).toBe(off(chromium()));
       expect(other.savedOn()).toBe(false);
-    }, 30_000);
+    });
 
     test("--approve=PID joins the browser that runs as PID, also beside a Google Chrome", async () => {
       const chrome = standInChrome(google());
@@ -609,7 +609,7 @@ describe("a session", () => {
       } finally {
         await chrome.stop();
       }
-    }, 30_000);
+    });
 
     test("a session in a browser it does not know is never called off", async () => {
       const folder = path.join(root, "another");
@@ -625,7 +625,7 @@ describe("a session", () => {
       } finally {
         await other.stop();
       }
-    }, 30_000);
+    });
 
     test("an attach --approve that fails switches the setting off over a new connection and still exits 3", async () => {
       const chrome = standInChrome(google());
@@ -638,7 +638,7 @@ describe("a session", () => {
       }).run("attach", APPROVE, "mine");
       expect([done.status, done.stdout]).toEqual([3, readBack()]);
       expect(chrome.savedOn()).toBe(false);
-    }, 30_000);
+    });
 
     test("after a Cancel on the prompt of attach --approve, no script connects again, and it exits 6", async () => {
       const chrome = standInChrome(google(), undefined, "cancelled");
@@ -650,7 +650,7 @@ describe("a session", () => {
       } finally {
         await chrome.stop();
       }
-    }, 30_000);
+    });
 
     test("a Chrome whose prompt cannot be pressed is not connected to, and it exits 4", async () => {
       const chrome = standInChrome(google());
@@ -667,7 +667,7 @@ describe("a session", () => {
       } finally {
         await chrome.stop();
       }
-    }, 30_000);
+    });
 
     // Ctrl+C reaches every process of the terminal's group, and a stop from a program only the script itself.
     test.each([
@@ -698,7 +698,6 @@ describe("a session", () => {
         ).toEqual([]);
         expect(end(path.join(root, "agent-browser/mine.pid"))).toBe(false);
       },
-      30_000,
     );
 
     test("a tab whose page never loads is closed again", async () => {
@@ -716,7 +715,7 @@ describe("a session", () => {
       } finally {
         await chrome.stop();
       }
-    }, 60_000);
+    });
   });
 
   unix("a command that a signal ended ends the script by that signal", () => {
@@ -740,7 +739,7 @@ describe("a session", () => {
     "an attach whose prompts nobody allows is stopped after a minute, and the program behind its launcher too",
     async () => {
       const waiting = path.join(root, "waiting");
-      const bin = tool("bin", `sleep 60 & touch '${waiting}'; wait`);
+      const bin = tool("bin", `sleep 3600 & touch '${waiting}'; wait`);
       const waits = async () => {
         while (!fs.existsSync(waiting)) {
           await Bun.sleep(10);
@@ -760,14 +759,13 @@ describe("a session", () => {
       }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
       expect(error).toBe("not every prompt was allowed within 1m");
     },
-    20_000,
   );
 
   unix(
     "an attach that ignores the stop after a minute is killed five seconds later",
     async () => {
       const waiting = path.join(root, "waiting");
-      const bin = tool("bin", `trap '' TERM; touch '${waiting}'; sleep 60`);
+      const bin = tool("bin", `trap '' TERM; touch '${waiting}'; sleep 3600`);
       const PATH = `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`;
       const error = await Effect.gen(function* () {
         const attach = yield* Effect.forkChild(
@@ -784,7 +782,6 @@ describe("a session", () => {
       }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
       expect(error).toBe("not every prompt was allowed within 1m");
     },
-    20_000,
   );
 
   unix(
@@ -886,7 +883,7 @@ describe("closing", () => {
     async () => {
       // macOS hides the environment of its own programs, such as /bin/sleep, from ps.
       const child = Bun.spawn(
-        [process.execPath, "-e", "await Bun.sleep(30000)"],
+        [process.execPath, "-e", "await Bun.sleep(3_600_000)"],
         {
           env: { AGENT_BROWSER_SESSION: "mine" },
         },
@@ -1110,6 +1107,5 @@ describe("closing", () => {
         theirs.kill("SIGKILL");
       }
     },
-    20_000,
   );
 });

@@ -9,7 +9,7 @@
           {
             "name": "bun:test",
             "importNames": ["setDefaultTimeout"],
-            "message": "packages/platform/testing/default-timeout.ts gives every test 60 seconds and overrides this call. For another limit in one file, use vi.setConfig({ testTimeout, hookTimeout })."
+            "message": "packages/platform/testing/default-timeout.ts gives every test and hook one limit, which only ends what hangs, and overrides this call. No test sets another one."
           }
         ]
       }

@@ -372,7 +372,7 @@ describe.skipIf(process.platform === "win32")("approve_attach on a bus", () => {
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   test("a press whose prompt went away as it landed reports False and goes on watching", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "approve-"));
@@ -390,7 +390,7 @@ describe.skipIf(process.platform === "win32")("approve_attach on a bus", () => {
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   test("exits 4 before its command starts when Chrome is missing from the bus or shows no tree", async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "approve-"));
@@ -427,7 +427,7 @@ describe.skipIf(process.platform === "win32")("approve_attach on a bus", () => {
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   test("wrong arguments exit 2 with the usage", async () => {
     const done = Bun.spawnSync([process.execPath, "--no-env-file", SCRIPT], {
@@ -456,7 +456,7 @@ test.skipIf(process.platform === "win32").each(["SIGTERM", "SIGINT"] as const)(
         "-e",
         `import { Effect } from "effect";
 import { approve, startCommand } from ${JSON.stringify(source)};
-const command = ["sh", "-c", "trap 'echo cleaned; exit 7' TERM INT; echo up; for i in $(seq 100); do sleep 0.1; done"];
+const command = ["sh", "-c", "trap 'echo cleaned; exit 7' TERM INT; echo up; while :; do sleep 0.1; done"];
 const none = Effect.succeed(new Set());
 process.exit(await Effect.runPromise(approve(startCommand(command, process.env), none, () => Effect.succeed(true), 1, () => Effect.void)));`,
       ],

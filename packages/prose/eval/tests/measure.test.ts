@@ -71,7 +71,7 @@ describe.skipIf(Bun.which("agent-browser") === null)("measure", () => {
       .map((line) => line.split(" | "));
     rows = all.filter((r) => r[0] === "| fixture/task/seat");
     blinded = all.filter((r) => r[0] === "| r1/task/A");
-  }, 300_000);
+  });
 
   afterAll(() => {
     fs.rmSync(temp, { recursive: true, force: true });

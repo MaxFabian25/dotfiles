@@ -1,3 +1,4 @@
+import { HANG_MS } from "@dotfiles/platform/testing";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -92,7 +93,7 @@ describe("ProcessLock (kernel FFI flock / LockFileEx)", () => {
       stderr: "pipe",
     });
     try {
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + HANG_MS;
       while (!fs.existsSync(readyPath) && Date.now() < deadline) {
         await Bun.sleep(25);
       }

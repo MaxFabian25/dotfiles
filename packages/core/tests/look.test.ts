@@ -100,7 +100,7 @@ describe("a look for a new release", () => {
       expect(d.starts()).toBe(1);
       expect(d.heard.out.join()).toContain(`${side} ${newer.slice(0, 7)}`);
     }
-  }, 60_000);
+  });
 
   test("doesn't start a release again that the device tried and didn't install, until a branch moves", async () => {
     const d = device();
@@ -114,7 +114,7 @@ describe("a look for a new release", () => {
     await d.run();
     await d.run();
     expect(d.starts()).toBe(2);
-  }, 60_000);
+  });
 
   test("follows the private live branch both ways, and no live branch of the public repository", async () => {
     const d = device();
@@ -142,7 +142,7 @@ describe("a look for a new release", () => {
     await d.run();
     await d.run();
     expect(d.starts()).toBe(2);
-  }, 60_000);
+  });
 
   test("starts a pull when the release that didn't install is taken back, though the receipt names the one before", async () => {
     const d = device();
@@ -156,7 +156,7 @@ describe("a look for a new release", () => {
     await d.run();
     await d.run();
     expect(d.starts()).toBe(2);
-  }, 60_000);
+  });
 
   test("starts a pull on a device without a receipt, and on one whose receipt can't be read", async () => {
     for (const receipt of [null, "{"]) {
@@ -168,7 +168,7 @@ describe("a look for a new release", () => {
       expect(await d.run()).toMatchObject({ success: true });
       expect(d.starts()).toBe(1);
     }
-  }, 60_000);
+  });
 
   test("looks at the public branch alone without a private checkout", async () => {
     const d = device();
@@ -179,7 +179,7 @@ describe("a look for a new release", () => {
     });
     commit(d.pair.publicOrigin, "content", "second");
     expect(await d.run({ privateRoot: null })).toMatchObject({ success: true });
-  }, 60_000);
+  });
 
   test("leaves a running pull alone, and starts one for the release once that has ended", async () => {
     const d = device();
@@ -196,7 +196,7 @@ describe("a look for a new release", () => {
     expect(d.starts()).toBe(0);
     await d.run();
     expect(d.starts()).toBe(1);
-  }, 60_000);
+  });
 
   test("starts nothing beside a pull that began while origin answered, and one afterwards", async () => {
     const d = device();
@@ -226,7 +226,7 @@ describe("a look for a new release", () => {
     expect(d.starts()).toBe(0);
     await d.run();
     expect(d.starts()).toBe(1);
-  }, 60_000);
+  });
 
   test("starts nothing while somebody has stopped the schedule, and catches up afterwards", async () => {
     const d = device();
@@ -236,7 +236,7 @@ describe("a look for a new release", () => {
     expect(d.starts()).toBe(0);
     await d.run();
     expect(d.starts()).toBe(1);
-  }, 60_000);
+  });
 
   test("says why the pull didn't start, and tries again at the next look", async () => {
     const d = device();
@@ -248,7 +248,7 @@ describe("a look for a new release", () => {
     expect(JSON.stringify(failed)).toContain("exited 5: Unit not found.");
     await d.run();
     expect(d.starts()).toBe(1);
-  }, 60_000);
+  });
 
   test("starts nothing when origin says nothing, fails, or has no tested branch", async () => {
     const silent = device();
@@ -266,7 +266,7 @@ describe("a look for a new release", () => {
       "origin has no tested branch",
     );
     expect(silent.starts()).toBe(0);
-  }, 60_000);
+  });
 });
 
 test("each service manager is asked for the pull that `schedule --install` registers", () => {

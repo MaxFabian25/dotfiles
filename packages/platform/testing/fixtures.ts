@@ -8,6 +8,15 @@ export const IS_WINDOWS = process.platform === "win32";
 /** Host null device usable by Git for Windows (which refuses Node's \\.\nul) and POSIX tools. */
 export const NULL_DEVICE = IS_WINDOWS ? "nul" : "/dev/null";
 
+/**
+ * Ends a program or a wait that hangs. It says nothing about speed, because on a busy computer a start that takes a
+ * second can take minutes. A stand-in that a test has to stop runs longer than this.
+ */
+export const HANG_MS = 15 * 60_000;
+
+/** Ends a test that hangs. Longer, so that a wait in the test ends first and names what it waited for. */
+export const TEST_HANG_MS = 20 * 60_000;
+
 export function joinPath(...segments: ReadonlyArray<string>): string {
   return path.join(...segments);
 }

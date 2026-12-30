@@ -75,7 +75,7 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
     const parts = await Promise.all([run("end"), run("measure")]);
     cases = { ...parts[0].cases, ...parts[1].cases };
     errors = parts[1].err;
-  }, 120_000);
+  });
 
   test("one that ends by itself is not stopped, and one that lingers is stopped by its ID", () => {
     expect(cases["ends"]).toEqual(end("ended", [], []));
@@ -156,7 +156,7 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
       left: [],
     });
     expect(found["recipe"]?.["folder"]).toMatch(/^pptcom-[0-9a-f]{32}$/);
-  }, 120_000);
+  });
 
   test("one that gives no answer in time is stopped, and the answer says so", () => {
     expect(cases["hangs"]).toEqual(end("stopped silent", [4242], []));

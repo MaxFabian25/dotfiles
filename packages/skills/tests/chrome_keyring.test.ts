@@ -414,6 +414,5 @@ describe.skipIf(process.platform === "win32")("unlock", () => {
       expect(shown).toMatch(/ echo /);
       expect(state.sent).toEqual([...sent]);
     },
-    20_000,
   );
 });

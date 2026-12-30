@@ -311,7 +311,7 @@ describe("schedule --install", () => {
     expect(heard.out).toEqual([
       "Local pull schedule enabled; daily source review remains on the maintainer machine.",
     ]);
-  }, 60_000);
+  });
 
   test("the sync check gets an hour on every platform", async () => {
     for (const platform of ["win32", "darwin", "linux"] as const) {
@@ -320,7 +320,7 @@ describe("schedule --install", () => {
         3600,
       ]);
     }
-  }, 60_000);
+  });
 
   test("on macOS each old job has ended before the new one is loaded", async () => {
     const { registered, p } = await install(0, false, "darwin");
@@ -341,7 +341,7 @@ describe("schedule --install", () => {
         },
       ]),
     );
-  }, 60_000);
+  });
 
   test("on Linux both timers are started", async () => {
     const { registered } = await install(0, false, "linux");
@@ -349,7 +349,7 @@ describe("schedule --install", () => {
       "systemctl --user daemon-reload",
       "systemctl --user enable --now dotfiles-pull.timer dotfiles-look.timer",
     ]);
-  }, 60_000);
+  });
 
   test("a dirty checkout stops the install before the sync", async () => {
     const p = new Pair();

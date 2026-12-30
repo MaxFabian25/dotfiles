@@ -704,7 +704,6 @@ test.each(["before", "after"])(
     // Three uninstalls in Claude Code, one in Codex and a marketplace at the least.
     expect(steps).toBeGreaterThanOrEqual(5);
   },
-  120_000,
 );
 
 test("a sync that died before any of its files was in place is finished by the next one", async () => {
@@ -723,4 +722,4 @@ test("a sync that died before any of its files was in place is finished by the n
     };
   });
   expect(steps).toBeGreaterThanOrEqual(4);
-}, 240_000);
+});

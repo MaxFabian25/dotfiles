@@ -1,3 +1,4 @@
+import { HANG_MS } from "@dotfiles/platform/testing";
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -449,7 +450,7 @@ describe("pull history", () => {
         [
           'import * as fs from "node:fs";',
           `fs.writeFileSync(${JSON.stringify(started)}, "");`,
-          "await Bun.sleep(120_000);",
+          "await Bun.sleep(3_600_000);",
         ].join("\n"),
       );
       const child = Bun.spawn(
@@ -464,7 +465,7 @@ describe("pull history", () => {
         { stdout: "ignore", stderr: "ignore" },
       );
       try {
-        const deadline = Date.now() + 30_000;
+        const deadline = Date.now() + HANG_MS;
         while (!fs.existsSync(started) && Date.now() < deadline) {
           await Bun.sleep(20);
         }
@@ -485,7 +486,6 @@ describe("pull history", () => {
         child.kill("SIGKILL");
       }
     },
-    30_000,
   );
 
   test("pruning bounds pulls.jsonl to maxPullHistory keeping newest lines and leaving no .tmp files", async () => {
@@ -791,6 +791,5 @@ echo '{"installed":[],"available":[]}'
         syncPrepareMs: prepareMs,
       });
     },
-    60_000,
   );
 });

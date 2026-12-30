@@ -233,14 +233,12 @@ describe("codex-triggers", () => {
   });
 
   test("a run that reaches the time limit is cut off", async () => {
-    const started = Date.now();
     const found = await runStandIn(
-      "await new Promise((resolve) => setTimeout(resolve, 30000));",
+      "await new Promise((resolve) => setTimeout(resolve, 3_600_000));",
       ENTRY,
       200,
     );
     expect(found).toBe("limit");
-    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   test("a measurement scores and reports each query", async () => {

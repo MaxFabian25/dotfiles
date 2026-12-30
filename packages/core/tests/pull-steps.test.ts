@@ -1,3 +1,4 @@
+import { HANG_MS } from "@dotfiles/platform/testing";
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -463,7 +464,7 @@ describe("pull steps", () => {
     commitRelease(
       p.private,
       "scripts/reconcile-hooks.ts",
-      ["await Bun.sleep(30_000);", ""].join("\n"),
+      ["await Bun.sleep(3_600_000);", ""].join("\n"),
     );
     const heardTimeout = listener();
     const timeoutEnding = await runPull(p, {
@@ -866,7 +867,7 @@ console.log("approved " + trust.success.approvedKeys.join());
     commitRelease(
       pFail.private,
       "scripts/refresh-client-record.ts",
-      ["await Bun.sleep(30_000);", ""].join("\n"),
+      ["await Bun.sleep(3_600_000);", ""].join("\n"),
     );
     const heardTimeout = listener();
     const timeoutEnding = await runPull(pFail, {
@@ -1476,7 +1477,7 @@ console.log("approved " + trust.success.approvedKeys.join());
           why: "exited 0 without findings",
         },
         {
-          script: "await Bun.sleep(30_000);\n",
+          script: "await Bun.sleep(3_600_000);\n",
           why: "timed out after 1 seconds",
         },
       ];
@@ -1531,7 +1532,7 @@ console.log("approved " + trust.success.approvedKeys.join());
             `process.on("SIGTERM", () => setTimeout(() => { fs.writeFileSync(${JSON.stringify(closed)}, ""); process.exit(143); }, 300));`,
             publishBeforeExit(p),
             `fs.writeFileSync(${JSON.stringify(started)}, "");`,
-            "await Bun.sleep(120_000);",
+            "await Bun.sleep(3_600_000);",
           ].join("\n"),
         );
         // A check that starts slower than the limit gets a longer one.
@@ -1562,7 +1563,7 @@ console.log("approved " + trust.success.approvedKeys.join());
           { stdout: "ignore", stderr: "ignore" },
         );
         try {
-          const deadline = Date.now() + 30_000;
+          const deadline = Date.now() + HANG_MS;
           while (!fs.existsSync(started) && Date.now() < deadline) {
             await Bun.sleep(20);
           }

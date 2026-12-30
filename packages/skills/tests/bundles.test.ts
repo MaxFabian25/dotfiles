@@ -24,7 +24,7 @@ test("each committed skill bundle matches a fresh build of its source", () => {
   );
   expect(done.stderr.toString()).toBe("");
   expect(done.exitCode).toBe(0);
-}, 120_000);
+});
 
 test("an outdated bundle in Prose's plugin is named by its path, and a build mends it", () => {
   const mended = async (root: string) => {
@@ -72,7 +72,7 @@ test("refresh --check verifies both skill bundles and owned locks without writin
   );
   expect(done.stderr.toString()).toBe("");
   expect(done.exitCode).toBe(0);
-}, 120_000);
+});
 
 test("a package goes into a bundle only with an allowed licence and the text of that licence", () =>
   withTempDir("licence-test-", (dir) => {

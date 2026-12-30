@@ -74,7 +74,7 @@ describe("runCli", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 
   test("the commands that take setup folders refuse a checkout and name its setup folder", async () => {
     const dir = tempRoot("dotfiles-checkout-root-");
@@ -148,7 +148,7 @@ describe("runCli", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 
   test("with --ending, sync records its stop reason and status and exits 0", () => {
     const home = tempRoot("dotfiles-ending-");

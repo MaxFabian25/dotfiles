@@ -41,7 +41,7 @@ if (process.env["STAND_IN_DIES"] === "1") {
 const helper = Bun.spawn([
   "sh",
   "-c",
-  'trap "touch \\"$HOME/helper-signalled\\"" TERM; for _ in $(seq 600); do sleep 0.1; done',
+  'trap "touch \\"$HOME/helper-signalled\\"" TERM; for _ in $(seq 36000); do sleep 0.1; done',
   "helper",
   `--user-data-dir=${flag("user-data-dir") ?? ""}`,
 ]);

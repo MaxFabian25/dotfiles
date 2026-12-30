@@ -158,7 +158,7 @@ if (given[0] === "serve") {
       // The stop that a process above passed on, which reaches the script while it cleans up. And the real one's
       // close waits as long as the session's process waits for the prompt.
       process.kill(process.ppid, "SIGTERM");
-      await Bun.sleep(60_000);
+      await Bun.sleep(3_600_000);
     }
     if (fs.existsSync(pidFile)) {
       await fetch("http://session/", {

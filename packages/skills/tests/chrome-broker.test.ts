@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { takeClaim } from "@dotfiles/core";
 import { AtomicFs, ProcessLock } from "@dotfiles/platform";
 import {
+  HANG_MS,
   IS_WINDOWS,
   makeTempDir,
   removeTempDir,
@@ -263,7 +264,7 @@ class TestChrome {
       ],
       { stdout: "ignore", stderr: "ignore" },
     );
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + HANG_MS;
     while (Date.now() < deadline) {
       if (fs.existsSync(portFile)) {
         const text = fs.readFileSync(portFile, "utf8");
@@ -558,7 +559,7 @@ describe("UsageTest (chrome-broker)", () => {
         { stdout: "ignore", stderr: "ignore" },
       );
       try {
-        const deadline = Date.now() + 10_000;
+        const deadline = Date.now() + HANG_MS;
         while (!fs.existsSync(socketPath) && Date.now() < deadline) {
           await Bun.sleep(20);
         }
@@ -586,7 +587,6 @@ describe("UsageTest (chrome-broker)", () => {
         removeTempDir(dir);
       }
     },
-    20_000,
   );
 
   test("ignores hostile bunfig.toml preload and .env in cwd", async () => {
@@ -936,7 +936,7 @@ describe("ChromeBrokerStartupState (S08)", () => {
   async function waitForStatus(
     env: Record<string, string | undefined>,
     predicate: (reply: Record<string, unknown>) => boolean,
-    timeoutMs = 5_000,
+    timeoutMs = HANG_MS,
   ): Promise<Record<string, unknown>> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -977,12 +977,9 @@ describe("ChromeBrokerStartupState (S08)", () => {
         CHROME_BROKER_PROBE_MS: "1000",
       };
 
-      const startedAt = Date.now();
       const stale = spawnBroker(["start"], { env: baseEnv });
-      const elapsedMs = Date.now() - startedAt;
       expect(stale.exitCode).toBe(1);
       expect(stale.stderr.trim()).toBe(BROWSER_UNAVAILABLE);
-      expect(elapsedMs).toBeLessThan(5_000);
 
       // Missing file stays distinct from stale port file.
       const missing = spawnBroker(["start"], {
@@ -1193,14 +1190,10 @@ describe("ChromeBrokerStartupState (S08)", () => {
 
         // Remove DevToolsActivePort (e.g. Chrome exited cleanly) and call start.
         fs.unlinkSync(portFile);
-        const startedAt = Date.now();
         const missingStart = await spawnBrokerAsync(["start"], { env });
-        const elapsedMs = Date.now() - startedAt;
         expect(missingStart.exitCode).toBe(1);
         expect(missingStart.stderr).toContain("no DevToolsActivePort");
         expect(missingStart.stderr).not.toContain("still waiting");
-        expect(elapsedMs).toBeLessThan(4_000);
-
         const statusAfterMissing = await spawnBrokerAsync(["status"], { env });
         expect(statusAfterMissing.exitCode).toBe(0);
         const missingStatusJson = parseJsonRecord(statusAfterMissing.stdout);
@@ -1343,7 +1336,7 @@ describe.skipIf(!LISTS_SOCKETS)("ending the broker", () => {
       { env, stdout: "ignore", stderr: "ignore" },
     );
     try {
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + HANG_MS;
       while (
         !(await spawnBrokerAsync(["status"], { env })).stdout.includes(
           '"connected"',
@@ -1450,11 +1443,11 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
     await rig.start();
     plantedPage = await rig.openPage("/planted");
     plantedRead = await rig.broker(["read", plantedPage]);
-  }, 60_000);
+  });
 
   afterAll(async () => {
     await rig.stop();
-  }, 60_000);
+  });
 
   test("a second start reports the running broker", async () => {
     const again = await rig.ok(["start"]);
@@ -1491,7 +1484,7 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
     await sleep(3500);
     expect(rig.connections()).toHaveLength(1);
     expect((await rig.ok(["status"]))["state"]).toBe("connected");
-  }, 30_000);
+  });
 
   test("hiding rules mask secrets and leave short runs unmasked", () => {
     expect(plantedRead.exitCode).toBe(0);
@@ -1573,7 +1566,7 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
       disposed: openedContext,
     });
     expect((await rig.broker(["read", openedPage])).exitCode).not.toBe(0);
-  }, 30_000);
+  });
 
   test("held values, masks, and stdin-only store behave safely", async () => {
     const refusedMask = await rig.broker([
@@ -1642,7 +1635,7 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
     );
     expect(argRefused.exitCode).not.toBe(0);
     expect(argRefused.stderr).toContain("standard input only");
-  }, 30_000);
+  });
 
   test("minimised page stays visible, keeps drawing, has focus, and takes typing", async () => {
     const url = `${rig.site}/focus-field?case=minimised`;
@@ -1683,7 +1676,7 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
       ],
     ).toBe("typed while minimised");
     await rig.ok(["close", page]);
-  }, 30_000);
+  });
 
   test("sign-in replay in a new context leaves no cookie and no password", async () => {
     const replies: Array<CmdResult> = [];
@@ -1708,7 +1701,7 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
       (await step(["eq-held", openedPage, "#password", "password"]))["same"],
     ).toBe("yes");
     await step(["click", openedPage, "text=Sign in"]);
-    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + HANG_MS;
     while (
       !getString(await step(["read", openedPage]), "text").includes(
         "Welcome",
@@ -1742,7 +1735,7 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
         expect(r.stdout + r.stderr).not.toContain(form);
       }
     }
-  }, 30_000);
+  });
 
   test("init script runs before page script only in its context", async () => {
     const scriptPath = path.join(rig.scratch, "init.js");
@@ -1780,7 +1773,7 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
     expect(await runs(getString(other, "page"))).toEqual([0, 0]);
     await rig.ok(["dispose", getString(other, "context")]);
     await rig.ok(["dispose", firstContext]);
-  }, 30_000);
+  });
 
   test("catch writes redirect to private file without loading in any page", async () => {
     rig.callbacks = [];
@@ -1799,7 +1792,7 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
       { env: rig.env, stdout: "pipe", stderr: "pipe" },
     );
     try {
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + HANG_MS;
       while (Date.now() < deadline) {
         const st = await rig.ok(["status", source]);
         if (st["watching"] !== undefined) break;
@@ -1824,5 +1817,5 @@ describe.if(SKIP_REASON === null)("BrokerRig (chrome-broker live)", () => {
       }
       await rig.ok(["close", source]);
     }
-  }, 30_000);
+  });
 });

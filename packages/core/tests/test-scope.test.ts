@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, normalize } from "node:path";
-import { withTempDir } from "@dotfiles/platform/testing";
+import { HANG_MS, withTempDir } from "@dotfiles/platform/testing";
 import { Schema } from "effect";
 import { commit, ENV, gitIn, repository } from "./pull-fixtures.ts";
 
@@ -90,7 +90,7 @@ function scope(root: string, base: string, head: string) {
     {
       cwd: root,
       env: ENV,
-      timeout: 15_000,
+      timeout: HANG_MS,
     },
   );
   expect(result.exitCode).toBe(0);
