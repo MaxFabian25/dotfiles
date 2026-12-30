@@ -80,8 +80,8 @@ import {
 } from "./description-checks.ts";
 import { parseProfileToml, resolveProfileDefinitions } from "./host-profile.ts";
 import type { ParsedProfileEntry } from "./host-profile.ts";
-import { RUNTIME_PIN_FILE, readRuntimePin } from "./runtime-pin.ts";
-import type { RuntimePin } from "./runtime-pin.ts";
+import { RUNTIME_PIN_FILE, readRuntimePins } from "./runtime-pin.ts";
+import type { RuntimePins } from "./runtime-pin.ts";
 import { STEPS, stopText } from "./stop-steps.ts";
 
 const CLAUDE_MODES: ReadonlyArray<SkillMode> = ["explicit", "on"];
@@ -1005,7 +1005,7 @@ interface ParsedRoot {
     Record<DeviceList, ReadonlyArray<FactKey>>
   >;
   retired: ReadonlyArray<FactKey>;
-  runtime: RuntimePin | null;
+  runtime: RuntimePins | null;
   readonly accountHomes: Partial<Record<DeviceList, ReadonlyArray<string>>>;
   readonly profiles: Record<string, ParsedProfileEntry>;
 }
@@ -1155,7 +1155,7 @@ function readRoot(
       errors.push(`${pinPath}:: the runtime pin belongs to the public root`);
     }
   } else {
-    found.runtime = readRuntimePin(pinPath, errors) ?? null;
+    found.runtime = readRuntimePins(pinPath, errors) ?? null;
   }
 
   for (const filePath of sortedTomlFiles(path.join(rootDir, "packages"))) {

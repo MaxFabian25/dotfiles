@@ -21,7 +21,8 @@ import type {
   RepoName,
   SkillMode,
 } from "./host-state.ts";
-import type { RuntimePin } from "./runtime-pin.ts";
+import { RUNTIME_DEVICES } from "./runtime-pin.ts";
+import type { RuntimePins } from "./runtime-pin.ts";
 
 export const SCHEMA_VERSION = 1;
 
@@ -418,7 +419,8 @@ export interface Setup {
   >;
   /** Plugins and marketplaces that a sync uninstalls wherever it finds them. */
   readonly retired?: ReadonlyArray<FactKey> | undefined;
-  readonly runtime: RuntimePin | null;
+  /** Every target's pin. After setupForPlatform, only this device's, or null when the device takes no runtime. */
+  readonly runtime: RuntimePins | null;
   readonly accountHomes: Readonly<
     Partial<Record<DeviceList, ReadonlyArray<string>>>
   >;
@@ -504,18 +506,18 @@ export function setupForPlatform(
       claude,
     };
   }
-  const runtimeAllowed =
-    options?.profile === undefined
-      ? true
-      : profileHasCapability(options.profile, "codex-runtime") &&
-        (options.machine ?? os.machine()) === "x86_64";
-  const runtime =
-    setup.runtime !== null &&
-    setup.runtime.platform === platform &&
-    runtimeAllowed
-      ? setup.runtime
-      : null;
-  return { ...setup, packages, runtime };
+  const profile = options?.profile;
+  const machine = options?.machine ?? os.machine();
+  const pins = (setup.runtime ?? []).filter(({ target }) => {
+    const device = RUNTIME_DEVICES[target];
+    return (
+      device.platform === platform &&
+      (profile === undefined ||
+        (profileHasCapability(profile, "codex-runtime") &&
+          device.machine === machine))
+    );
+  });
+  return { ...setup, packages, runtime: pins.length === 0 ? null : pins };
 }
 
 function isLockComplete(entry: Package | LooseSkill, lock: Lock): boolean {

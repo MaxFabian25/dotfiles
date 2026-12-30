@@ -929,7 +929,7 @@ export type FactValue = Data.TaggedEnum<{
   readonly FileValue: { readonly digest: Digest };
   readonly WorkingCopy: { readonly url: string; readonly within: string };
   readonly Approved: { readonly hooks: number };
-  // openai-primary-runtime as a Linux device holds it: the bundle's version (null when runtime.json does
+  // openai-primary-runtime as a device holds it: the bundle's version (null when runtime.json does
   // not say), whether Codex offers plugins from it, and why the copy is not simply at its version.
   readonly RuntimeCatalog: {
     readonly version: string | null;

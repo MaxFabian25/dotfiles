@@ -1039,8 +1039,8 @@ export class HostApply extends HostSteps {
       ) {
         return;
       }
-      const pin = this.setup.runtime;
-      if (pin === null) {
+      const pin = this.setup.runtime?.[0];
+      if (pin === undefined) {
         return yield* new HostStepError({
           message: "The Codex runtime changed, and the description pins none",
         });

@@ -1,8 +1,10 @@
+import * as os from "node:os";
 import * as path from "node:path";
 import {
   DeviceRoots,
+  RUNTIME_DEVICES,
   RUNTIME_PIN_FILE,
-  readRuntimePin,
+  readRuntimePins,
   resolveRoots,
   reviewCodexRuntime,
   verifyCodexRuntime,
@@ -14,11 +16,11 @@ import type { OptionSpec } from "../options.ts";
 const CODEX_RUNTIME_HELP = [
   "usage: dotfiles codex-runtime [-h] {review,verify} ...",
   "",
-  "OpenAI's Codex workspace runtime on Linux, and the openai-primary-runtime plugin catalog inside it.",
+  "OpenAI's Codex workspace runtime on Linux and macOS, and the openai-primary-runtime plugin catalog inside it.",
   "",
   "positional arguments:",
   "  {review,verify}",
-  "    review        compare the pin with LATEST.json; --write rewrites it",
+  "    review        compare the pins with each LATEST.json; --write rewrites them",
   "    verify        re-hash this device's bundle and compare it with the pin",
   "",
   "options:",
@@ -100,10 +102,16 @@ export const runCodexRuntime = Effect.fn("runCodexRuntime")(function* (
     });
     const pinPath = path.join(roots.publicRoot, RUNTIME_PIN_FILE);
     const errors: Array<string> = [];
-    const pin = readRuntimePin(pinPath, errors);
+    const pin = readRuntimePins(pinPath, errors)?.find(
+      ({ target }) =>
+        RUNTIME_DEVICES[target].os === process.platform &&
+        RUNTIME_DEVICES[target].machine === os.machine(),
+    );
     if (pin === undefined) {
       yield* Console.error(
-        errors.length > 0 ? errors.join("\n") : `${pinPath}: no runtime pin`,
+        errors.length > 0
+          ? errors.join("\n")
+          : `${pinPath}: no runtime pin for ${process.platform} on ${os.machine()}`,
       );
       return 3;
     }

@@ -74,9 +74,9 @@ describe("planSync", () => {
       tree: `sha256:${"2".repeat(64)}`,
       treeBytes: 1,
       plugins: [],
-      platform: "linux",
+      target: "linux-x64",
     };
-    f.setup = { ...f.setup, runtime: pin };
+    f.setup = { ...f.setup, runtime: [pin] };
     const current = await plan(f);
     expect(planExitCode(current)).toBe(1);
     expect(

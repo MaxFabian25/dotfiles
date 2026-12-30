@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { withTempDir } from "@dotfiles/platform/testing";
 
@@ -8,24 +9,56 @@ const SCRIPT = path.resolve(
   "../../../scripts/check-overlays.ts",
 );
 
+function inRoot(root: string, ...command: ReadonlyArray<string>) {
+  return Bun.spawnSync([...command], {
+    cwd: root,
+    env: {
+      PATH: process.env["PATH"],
+      GIT_CEILING_DIRECTORIES: root,
+      GIT_CONFIG_GLOBAL: os.devNull,
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+const check = (root: string) =>
+  inRoot(root, process.execPath, "--no-env-file", SCRIPT, "--repo", root);
+
+function writeSetup(root: string): void {
+  fs.mkdirSync(path.join(root, "setup"));
+  fs.writeFileSync(
+    path.join(root, "setup", "setup.toml"),
+    "schema = 1\npublic = true\n",
+  );
+  fs.mkdirSync(path.join(root, "tests"));
+  fs.writeFileSync(
+    path.join(root, "tests", "overlay-exceptions.json"),
+    '{"schema": 1, "exceptions": {}}',
+  );
+}
+
 test("the overlay check says so when there is no commit to compare with", () =>
   withTempDir("check-overlays-", (root) => {
-    const setup = path.join(root, "setup");
-    fs.mkdirSync(setup);
-    fs.writeFileSync(path.join(setup, "setup.toml"), "schema = 1\n");
-    fs.mkdirSync(path.join(root, "tests"));
-    fs.writeFileSync(
-      path.join(root, "tests", "overlay-exceptions.json"),
-      '{"schema": 1, "exceptions": {}}',
-    );
-    const done = Bun.spawnSync(
-      [process.execPath, "--no-env-file", SCRIPT, "--repo", root],
-      {
-        env: { PATH: process.env["PATH"], GIT_CEILING_DIRECTORIES: root },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
+    writeSetup(root);
+    const done = check(root);
     expect(done.stderr.toString()).toContain("so nothing was checked\n");
+    expect(done.exitCode).toBe(0);
+  }));
+
+test("a runtime pin of an older form in the base commit doesn't stop the overlay check", () =>
+  withTempDir("check-overlays-", (root) => {
+    writeSetup(root);
+    const pin = path.join(root, "setup", "codex-runtime.toml");
+    fs.writeFileSync(pin, 'version = "1"\nurl = "https://example.invalid"\n');
+    inRoot(root, "git", "init", "-q", "-b", "main");
+    inRoot(root, "git", "add", "-A");
+    const identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    const saved = inRoot(root, "git", ...identity, "commit", "-qm", "base");
+    expect(saved.exitCode).toBe(0);
+    fs.rmSync(pin);
+    const done = check(root);
+    expect(done.stderr.toString()).toBe("");
     expect(done.exitCode).toBe(0);
   }));

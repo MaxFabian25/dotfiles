@@ -29,7 +29,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | --- | --- |
 | `setup/` | Public source pins, selected skills, host choices, and build locks of other people's sources |
 | `setup/profiles/` | Declarative host profiles (`public-default`, `headless-linux`, or custom) selecting capabilities and harnesses |
-| `setup/codex-runtime.toml` | The pin for [Codex's workspace runtime](#pin-codexs-workspace-runtime-on-linux) |
+| `setup/codex-runtime.toml` | The pins for [Codex's workspace runtime](#pin-codexs-workspace-runtime) |
 | `setup/retired.toml` | Optional, in the public or the private setup: per app, the plugins (`NAME@MARKETPLACE`) and marketplaces that every sync uninstalls. A sync leaves any other plugin that the setup does not name as it is |
 | [`packages/prose/`](packages/prose/README.md) | The Prose plugin (`prose`, `charts`, `decks`) and its release checks |
 | [`packages/visual/`](packages/visual/README.md) | The Visual plugin (`show-me`, `visual-pr`) and its tests |
@@ -474,14 +474,19 @@ security updates use a separate repository setting and bypass that wait and the 
 The normal PR checks and merge controls apply. Dependabot does not update setup source pins or mise tool pins, nor
 the Effect toolchain and the `effect-config` packages, which a sync from `effect-config` updates together.
 
-## Pin Codex's workspace runtime on Linux
+## Pin Codex's workspace runtime
 
-On macOS and Windows, the Codex app downloads OpenAI's workspace runtime and registers the
-`openai-primary-runtime` plugin catalog inside it. On Linux and WSL, a pull does both from
-`setup/codex-runtime.toml`. The pull unpacks exactly the pinned archive at
-`~/.cache/codex-runtimes/codex-primary-runtime`, the only path Codex accepts that catalog from, and
-registers the catalog. When the pin moves, the same pull replaces the runtime and adds its plugins again,
-because Codex keeps an installed plugin at its old version.
+OpenAI's workspace runtime holds the programs that Codex makes Word, PDF, PowerPoint and Excel files with, and the
+`openai-primary-runtime` plugin catalog. A pull installs it on Linux x64, WSL included, and on Macs with Apple
+silicon. `setup/codex-runtime.toml` pins one version, with an archive for each of the two. The pull unpacks exactly
+the pinned archive at `~/.cache/codex-runtimes/codex-primary-runtime`, the only path Codex accepts that catalog
+from, and registers the catalog. When the pin moves, the same pull replaces the runtime and adds its plugins again,
+because Codex keeps an installed plugin at its old version. A Mac needs `xz` for it, which Homebrew installs.
+
+OpenAI's desktop app keeps its own runtime at the same path, and replaces any version but the one its server names.
+Set `workspace_dependencies = false` under `[features]` in Codex's `config.toml` on a computer that has the app.
+The app then leaves the folder alone, and only the pull writes it. Codex's command line does not read that setting.
+On Windows, where a pull installs no runtime, leave the setting out.
 
 `~/.local/state/dotfiles/codex-runtime.json` records each file the pull unpacked, with its size, inode, and
 modification and change times, so a later pull re-reads only the files where one of those moved. Any write moves
@@ -491,14 +496,15 @@ exception, and the pull records it as its own. The `__pycache__` folders that Py
 are not compared.
 
 ```sh
-bun packages/cli/src/index.ts codex-runtime review    # compare the pin with OpenAI's LATEST.json
-bun packages/cli/src/index.ts codex-runtime verify    # re-hash this device's runtime against the pin
+bun packages/cli/src/index.ts codex-runtime review    # compare both pins with OpenAI's LATEST.json files
+bun packages/cli/src/index.ts codex-runtime verify    # re-hash this device's runtime against its pin
 ```
 
-`review` exits 1 when OpenAI has published a different archive. To pin it, run `review --write` with `--public`
-and `--private` set to a release worktree's `setup` folders. It downloads and unpacks the archive, checks that
-every plugin carries the runtime's version, and rewrites the pin. It runs only on Linux, such as WSL, because the
-archive holds paths that differ only in case. It writes only into a linked worktree, because an uncommitted change
+`review` exits 1 when OpenAI has published another version for both targets. While the two differ, it says so and
+exits 0, because the pins move together. To pin the new version, run `review --write` with `--public` and
+`--private` set to a release worktree's `setup` folders. It downloads and unpacks one archive after the other,
+checks that every plugin carries the runtime's version and that both archives offer the same plugins, and rewrites
+the file. It runs only on Linux, such as WSL, because the Linux archive holds paths that differ only in case. It writes only into a linked worktree, because an uncommitted change
 in a main checkout would stop every pull. Without `--write`, `review` runs on any platform.
 
 ## Verify changes

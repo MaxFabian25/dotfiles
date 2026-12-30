@@ -162,6 +162,8 @@ export async function runCheckOverlays(
       baseCommit,
       "--",
       "setup",
+      // The runtime pin replaces no text, and an older commit can hold it in a form that this code no longer reads.
+      ":(exclude)setup/codex-runtime.toml",
     ]);
     if (arch.exitCode !== 0) {
       throw new Error(

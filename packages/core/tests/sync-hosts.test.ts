@@ -1626,7 +1626,7 @@ describe("the runtime step", () => {
     tree: `sha256:${"2".repeat(64)}`,
     treeBytes: 1,
     plugins: [],
-    platform: "linux",
+    target: "linux-x64",
   };
 
   function withInstaller(
@@ -1634,7 +1634,7 @@ describe("the runtime step", () => {
     installer: RuntimeInstaller,
     changes: ReadonlyArray<Difference>,
   ): HostApply {
-    f.setup = { ...f.setup, runtime: pin };
+    f.setup = { ...f.setup, runtime: [pin] };
     return new HostApply(
       f.setup,
       f.device,

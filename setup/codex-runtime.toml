@@ -1,12 +1,21 @@
-# OpenAI's Codex workspace runtime for Linux x64, which carries the openai-primary-runtime plugin catalog.
-# The Codex app installs it on macOS and Windows. On Linux every pull installs exactly this archive at
+# OpenAI's Codex workspace runtime, which carries the openai-primary-runtime plugin catalog, for Linux x64 and for
+# Macs with Apple silicon. Every pull installs exactly the archive for its computer at
 # ~/.cache/codex-runtimes/codex-primary-runtime and registers its catalog with Codex.
-# `bun packages/cli/src/index.ts codex-runtime review --write` writes this file from LATEST.json and the archive. Do not edit it by hand.
+# `bun packages/cli/src/index.ts codex-runtime review --write` writes this file from each LATEST.json and archive. Do not edit it by hand.
 public = true
 version = "26.1221.11919"
+plugins = ["documents", "pdf", "presentations", "spreadsheets", "template-creator"]
+
+[linux-x64]
 url = "https://persistent.oaistatic.com/codex-primary-runtime/26.1221.11919/codex-primary-runtime-linux-x64-26.1221.11919.tar.xz"
 archive = "sha256:3fca76d789809fbc1b79071544c6ef8fc2cb519915515db4ae84a3e01bb251a9"
 archive_bytes = 348238688
 tree = "sha256:86bfa767d5f616469f9e382f6db61cc772c866eee362ab468c8573d3f07e6adc"
 tree_bytes = 1448480355
-plugins = ["documents", "pdf", "presentations", "spreadsheets", "template-creator"]
+
+[darwin-arm64]
+url = "https://persistent.oaistatic.com/codex-primary-runtime/26.1221.11919/codex-primary-runtime-darwin-arm64-26.1221.11919.tar.xz"
+archive = "sha256:ca995a9c42aef2b713baa14196686099f78629d224d2d9fd8eb38a7cfe796b05"
+archive_bytes = 288690428
+tree = "sha256:f7b883fd63743dab7561a51a5969f7fe49b9d6435c453976b73773bd1bf7c4ae"
+tree_bytes = 1242451108
