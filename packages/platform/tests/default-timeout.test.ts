@@ -53,7 +53,7 @@ test("no test, hook or wait sets a time limit of its own", () => {
   const found = [
     ...new Bun.Glob("packages/*/tests/**/*.test.ts").scanSync(ROOT),
   ].flatMap((file) =>
-    path.basename(file) === path.basename(import.meta.path)
+    path.resolve(ROOT, file) === path.resolve(import.meta.path)
       ? []
       : [
           ...fs
