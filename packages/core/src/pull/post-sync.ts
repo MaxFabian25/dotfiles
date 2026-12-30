@@ -611,7 +611,7 @@ export const reconcileHooks = Effect.fn("reconcileHooks")(function* (
     if (unchecked !== null) {
       // The script did all other homes. It runs again in every pull.
       yield* options.say.err(
-        `Hooks not checked: ${unchecked} · sign in to Codex again, and a later pull approves them; until then Codex runs no changed hook there`,
+        `Hooks not checked: ${unchecked} · a later pull checks them again, and until then Codex runs no changed hook there. If its sign-in there has ended, renew it, or run \`codex logout\` where Codex stays signed out`,
       );
       return {
         outcome: "skipped",
