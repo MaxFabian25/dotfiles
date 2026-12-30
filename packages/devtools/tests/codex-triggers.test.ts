@@ -398,7 +398,7 @@ describe("the Codex that gets the prompts", () => {
             env: { ...process.env, HOME },
           }),
         );
-        expect(fs.readFileSync(seen, "utf-8")).toBe(os.userInfo().homedir);
+        expect(fs.readFileSync(seen, "utf-8")).toBe(os.homedir());
         fs.rmSync(seen);
       }
     }));
