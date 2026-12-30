@@ -516,7 +516,7 @@ plugin also runs the tests that install it. A missing comparison or an unfamilia
 CI runs every suite on reruns, pushes to `main` and manual runs. Only a passing push or manual run on `main` can
 advance `tested`, the branch that devices install.
 
-Run type checking, linting, formatting checks, Effect Doctor, tests, and planted-fault checks:
+Run type checking, linting, formatting checks, Effect Doctor, and tests:
 
 ```sh
 bun run verify
