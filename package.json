@@ -26,6 +26,7 @@
     "check:overlays": "bun scripts/check-overlays.ts",
     "prose:lint": "cd packages/prose && markdownlint-cli2",
     "blood": "cd packages/prose/records && bun scripts/blood.ts",
+    "blood:moved": "bun run records:build && bun run refresh -- --public-only",
     "records:build": "bun packages/prose/records/scripts/build.ts",
     "records:check": "bun run records:build --check",
     "prose:validate": "bun packages/prose/scripts/validate-release.ts --source packages/prose/plugin --json",
