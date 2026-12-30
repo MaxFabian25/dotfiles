@@ -1,4 +1,4 @@
-# Dated evidence behind rules in SKILL.md
+# Dated evidence behind the rules of this skill
 
 ## Folders inside the workspace for a Codex workspace-write sandbox
 
@@ -131,3 +131,20 @@ On 22 December 2026, on the Omarchy laptop, a T3 Code delegate left filled forms
 ## A D-Bus session of its own on the shared runtime folder
 
 On 22 December 2026 at 11:14, on WSL, a reviewer started a `dbus-run-session` with the usual `XDG_RUNTIME_DIR`. Its accessibility bus replaced the socket `/run/user/1000/at-spi/bus`, and when it ended it left a dead one. Until the service was restarted at 11:28, a newly started `cua-driver` saw windows but nothing in them. A server that had been connected before did not reconnect after the restart. Two such sessions on one scratch folder gave the same result.
+
+## A first page of one table
+
+On 30 December 2026 four agents read 234 runs since 25 December. Of 120 runs that drove a page or an app directly, 28 had read none of this skill's texts, and the middle one had 3,833 words in view. `agent-browser`'s own guide showed no benefit: 6 of 152 commands failed after reading it, and 3 of 112 without. The first page went from 2,207 words to about 350 because of that.
+
+- **The wrong browser cost most.** In 11 runs, for about 37 minutes, an agent looked for a sign-in where it wasn't.
+- **`--executable-path` was forgotten.** With agent-browser 0.45.1, the next command without it started the configured browser on `about:blank`.
+- **`ardia` without a command word opened the user's browser.** It happened twice that day: with `--help-all`, and with an empty `--port`.
+- **`ardia computer` on Linux was cua-driver 0.73.1,** where 0.89.0 was installed. The two differ in 34 tools.
+
+## A Chrome profile opened in Ardia
+
+On 26 December 2026 Ardia 0.2.53 on the Mac couldn't read the cookies of a Chrome 159 profile, and removed them. Open a Chrome profile in Ardia only as a copy.
+
+## A window for each agent
+
+In a tab hidden behind another in its window, a click took 5 seconds in Ardia, and in Chrome 4 of 4 clicks got lost.

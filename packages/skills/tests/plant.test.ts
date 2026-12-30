@@ -213,15 +213,21 @@ describe("skill prose contracts (S19, S20, S22, S23, S24, S26)", () => {
     const pageChecks = readRepoFile(
       "skills/browser-and-computer-use/references/page-checks.md",
     );
-    expect(skill).toContain(
+    expect(
+      readRepoFile(
+        "skills/browser-and-computer-use/references/computer-use.md",
+      ),
+    ).toContain(
       "Within approved access, verify disabled or locked controls and visible sign-in state before recommending a route.",
     );
-    expect(skill).toContain("Leave vendor approvals to the user.");
     expect(skill).toContain(
-      "Pause for human checks; leave pending verification to the user and report the block. Read results before closing. Past 1h in a headless session, set `--idle-timeout <time>` on `open`; headed ones have no default limit.",
+      "sending, posting, changing and new permissions need the user's request.",
+    );
+    expect(skill).toContain(
+      "**Bot check or unexpected sign-out on a signed-in site:** stop and tell the user, because the account is at stake.",
     );
     expect(pageChecks).toContain(
-      "for screenshot checks and temporary browser stand-ins that do not test graphics. Before a headed stand-in, verify the display works. For an unavailable display, follow the approved hidden-display guidance in SKILL.md. Stop on repeated resource failures.",
+      "for screenshot checks and temporary browser stand-ins that do not test graphics. Before a headed stand-in, verify the display works. For an unavailable display, follow the hidden-display guidance in [wsl-linux-apps.md](wsl-linux-apps.md). Stop on repeated resource failures.",
     );
   });
 });

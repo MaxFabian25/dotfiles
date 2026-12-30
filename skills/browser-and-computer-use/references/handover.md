@@ -4,10 +4,11 @@ For a browser window in which the user has to act, such as a login, MitID, a CAP
 
 ## Which machine
 
-Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so a window there goes unseen. Three cases differ:
+Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so a window there goes unseen. Four cases differ:
 
 - **The user says they are at work.** Use the Windows desktop of the work PC, under its approval rules. Start it as [windows.md](windows.md) says, with `-LaunchArguments '--headed'`, from a native shell or from WSL through `winps -L`. Without that flag, or over SSH, which plain `winps` uses, the browser stays invisible.
 - **The step needs a profile that another machine holds.** For the accounts of `account-sign-in`, use its `window`, which shows the laptop's browser on the Mac, and follow that skill's steps instead of the ones below. For any other profile, open the window on the machine that holds it, and tell the user which machine it is and why it can't be the Mac. WSL shows no window, so read [On WSL](#on-wsl) first.
+- **The step belongs to the user's own accounts and Ardia holds them.** Open it in their own browser, as [user-browser.md](user-browser.md) says, and tell them the tab's title.
 - **The Mac doesn't answer over SSH.** Ask the user which machine they are at.
 
 ## Hand it over
@@ -24,11 +25,13 @@ Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so
 
 ## On the Mac
 
-From another machine, start the session over SSH. MAC is the Mac's name in `work-across-tailscale-machines`. The window stays open when the connection ends. Keep the quotes around the address, or the shell cuts it at the first `&`. When a later session needs the sign-in, open the page in the browser that agents share there instead, as `account-sign-in` says under "The Mac's shared browser". Google refuses its sign-in in both, so for that one use the `sign-in` command that `account-sign-in` describes there. Step 4 doesn't work with it. Ask the user to quit that browser when they are done. Until they do, the shared browser's `open` command stops and says that they are signing in.
+Open the page in "Ardia for agents", the browser that agents share there. A later session then has the sign-in too:
 
 ```bash
-ssh -n MAC 'zsh -lc "cd ~/.claude/skills/browser-and-computer-use && bun --no-env-file --config=/dev/null scripts/ab_session.mjs start NAME --headed --idle-timeout 72h -- open \"URL\""'
+ssh -n MAC 'zsh -lc "bun --no-env-file --config=/dev/null ~/.claude/skills/account-sign-in/scripts/agent_profiles.mjs open mac NAME \"URL\""'
 ```
+
+MAC is the Mac's name in `work-across-tailscale-machines`. Leave out the `ssh` when you run there. The window stays open when the connection ends. [agents-browser.md](agents-browser.md) has the other commands, and what to do when Google or another site refuses a sign-in there. Step 4 above doesn't work with its `sign-in` command.
 
 ## On Omarchy
 
