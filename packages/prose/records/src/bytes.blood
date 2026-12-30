@@ -1,25 +1,13 @@
 /// Reads that give `.None` outside the data, so that no length from a file can stop the module.
 namespace records.bytes
 
-pub fn u16_be(data: [u8], at: u64) -> Option<u64> {
-    let b = part(data, at, 2)?
-    .Some((b[0].to_u64() << 8) | b[1].to_u64())
-}
+pub fn u16_be(data: [u8], at: u64) -> Option<u64> { .Some(std.bytes.load_u16_be(part(data, at, 2)?, 0).to_u64()) }
 
-pub fn u32_be(data: [u8], at: u64) -> Option<u64> {
-    let b = part(data, at, 4)?
-    .Some((b[0].to_u64() << 24) | (b[1].to_u64() << 16) | (b[2].to_u64() << 8) | b[3].to_u64())
-}
+pub fn u32_be(data: [u8], at: u64) -> Option<u64> { .Some(std.bytes.load_u32_be(part(data, at, 4)?, 0).to_u64()) }
 
-pub fn u16_le(data: [u8], at: u64) -> Option<u64> {
-    let b = part(data, at, 2)?
-    .Some((b[1].to_u64() << 8) | b[0].to_u64())
-}
+pub fn u16_le(data: [u8], at: u64) -> Option<u64> { .Some(std.bytes.load_u16_le(part(data, at, 2)?, 0).to_u64()) }
 
-pub fn u32_le(data: [u8], at: u64) -> Option<u64> {
-    let b = part(data, at, 4)?
-    .Some((b[3].to_u64() << 24) | (b[2].to_u64() << 16) | (b[1].to_u64() << 8) | b[0].to_u64())
-}
+pub fn u32_le(data: [u8], at: u64) -> Option<u64> { .Some(std.bytes.load_u32_le(part(data, at, 4)?, 0).to_u64()) }
 
 /// `len` bytes from `at`, or `.None` when the data ends before.
 pub fn part(data: [u8], at: u64, len: u64) -> Option<[u8]> {
@@ -81,21 +69,9 @@ pub fn text16(raw: [u8], is_big: bool) -> str { text(wide(raw, is_big)) }
 
 /// UTF-16 as UTF-8.
 pub fn wide(raw: [u8], is_big: bool) -> Vec<u8> {
-    let out = ""
-    let at: u64 = 0
-    while at + 1 < raw.len() {
-        let unit = (if is_big { u16_be(raw, at) } else { u16_le(raw, at) }) ?? 0
-        at += 2
-        if unit >= 0xd800 && unit < 0xdc00 {
-            let low = (if is_big { u16_be(raw, at) } else { u16_le(raw, at) }) ?? 0
-            if low >= 0xdc00 && low < 0xe000 {
-                at += 2
-                unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
-            } else { unit = 0xfffd }
-        } else if unit >= 0xdc00 && unit < 0xe000 { unit = 0xfffd }
-        out.push_char(std.text.Char(unit.to_u32()))
-    }
-    std.bytes.of_str(out)
+    let units: Vec<u16> = Vec.with_capacity(raw.len() / 2)
+    for i in 0..raw.len() / 2 { units.push(if is_big { std.bytes.load_u16_be(raw, 2 * i) } else { std.bytes.load_u16_le(raw, 2 * i) }) }
+    std.bytes.of_str(std.utf16.utf16_to_utf8_lossy(units))
 }
 
 fn push_char(mut to: str, c: u32) {
