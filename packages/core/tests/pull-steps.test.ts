@@ -550,6 +550,9 @@ console.log("approved " + trust.success.approvedKeys.join());
     expect(step?.detail).toStartWith(said);
     expect(heard.err.join("\n")).toContain(`Hooks not checked: ${said}`);
     expect(heard.err.join("\n")).toContain(EXPIRED);
+    // A home can be signed out on purpose, and its hooks are checked then too.
+    expect(heard.err.join("\n")).toContain("`codex logout`");
+    expect(heard.err.join("\n")).not.toContain("sign in to Codex again");
     expect(asked().map(({ method }) => method)).toEqual(["hooks/list"]);
     expect(ending.exitCode).toBe(0);
     expect(readPullRun(p, runId)).toMatchObject({
