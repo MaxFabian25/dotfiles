@@ -1,12 +1,13 @@
 /**
  * Builds the module into Prose's plugin. With `--check` it leaves the plugin alone, and fails when Blood's lints find
- * something or when the committed module differs from a fresh build.
+ * something, when the package names no `caps`, or when the committed module differs from a fresh build.
  */
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { Console, Effect } from "effect";
 import { main, toolchain, ToolchainError } from "./blood.ts";
+import { checkCaps } from "./caps.ts";
 
 const MODULE = path.resolve(
   import.meta.dirname,
@@ -42,7 +43,12 @@ const build = Effect.acquireUseRelease(
 await main(
   Effect.gen(function* () {
     const isCheck = process.argv.includes("--check");
-    if (isCheck) yield* Effect.flatMap(toolchain, (blood) => blood(["lint"]));
+    if (isCheck) {
+      yield* checkCaps(path.resolve(import.meta.dirname, "..")).pipe(
+        Effect.mapError(({ message }) => new ToolchainError({ message })),
+      );
+      yield* Effect.flatMap(toolchain, (blood) => blood(["lint", "--dead"]));
+    }
     const fresh = yield* build;
     if (!isCheck) {
       fs.writeFileSync(MODULE, fresh);
