@@ -31,7 +31,7 @@ faults go, and each test is a check.
   too long. Say the limit beside the score.
 - The score never covers a deleted line, also when the diff adds others. The tool names on stderr the places
   that only lose code. Where the diff removes a guard, plant a fault of your own.
-- Build the list of faults you choose yourself from the diff, with one plant for each of these:
+- Choose faults of your own from the diff, with one plant for each of these:
   each branch the change adds; each failure of each call that leaves the process, such as a
   subprocess, the network or a file another program writes; each point where the code can be
   killed, refused or throw, with a test that asserts a non-zero exit and leftovers that the next run
@@ -43,11 +43,12 @@ faults go, and each test is a check.
   starts copies until the memory is full.
 - Map claimed behaviors to faults. Vary spelling and normalization, break set construction, test
   both directions separately, and remove cleanup. Name claims left untested.
-- For the faults you choose yourself, run this skill's `scripts/plant.mjs`, by its absolute path. With
-  ROOT, a relative SOURCE and TEST start there:
+- For the faults you choose yourself, run this skill's `scripts/plant.mjs`, by its absolute path. Write
+  its plant file in your scratch folder, because it serves this one run. With ROOT, a relative SOURCE
+  and TEST start there:
 
   ```bash
-  bun --no-env-file --config=/dev/null ~/.agents/skills/planted-error-checks/scripts/plant.mjs src/price.ts src/price.test.ts plants.json .
+  bun --no-env-file --config=/dev/null ~/.agents/skills/planted-error-checks/scripts/plant.mjs src/price.ts src/price.test.ts <scratch>/plants.json .
   ```
 
   Run it with `--help` first, which gives the plant file's format, the kinds of test file it takes, how it
@@ -76,7 +77,7 @@ faults go, and each test is a check.
 
 `plant.mjs` doesn't stop when a custom test script ran no test, because such a script can
 report results without printing a count. For a lint check, pass `--lint-control=RULE` before SOURCE,
-as `--help` describes. For the rule `no-debugger`, the known violation in the list can be
+as `--help` describes. For the rule `no-debugger`, the known violation in the plant file can be
 `["no-debugger", "return 42;", "debugger; return 42;"]`. Include the plants to score as usual.
 
 Have TEST translate the linter's diagnostic for that rule and file to the `FAIL` line that `--help`

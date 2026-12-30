@@ -40,9 +40,9 @@ as the author's own.
 A MISSED plant shows that the tests would let that fault through. It says nothing about what the
 code does today until you run the unchanged code on an input that reaches the planted line. Close
 each MISSED plant in one of four ways: with a test that catches it; by deleting the code when it is
-dead, which no caller or input reaches, or redundant with code that a test covers; with a recorded
-reason when the fault cannot change what a user sees; or, past the stop point in the reviewer
-paragraph below, on the recorded list that paragraph names.
+dead, which no caller or input reaches, or redundant with code that a test covers; with a reason in
+the pull request or report when the fault cannot change what a user sees; or, past the stop point in
+the reviewer paragraph below, with the sentence there that names the gap.
 
 Say what the score cannot measure: errors nobody planted, and whether a page gives a fair impression.
 Quote a score only after one run of the change over real input of its kind, in the state you found
@@ -57,6 +57,6 @@ write down that, until the stop point, a reviewer's plant the tests miss is clos
 by deleting dead or redundant code as the MISSED paragraph says, when it changes what a user sees on
 an input that occurs. The stop point comes when none of the author's
 plants or one reviewer's plants is left open: each one is caught, closed in one of the MISSED
-paragraph's first three ways, or reported as "aimed check did not fire" after a crash. Past it, put
-each later gap that only a new plant shows on a recorded list, unless it shows behaviour the code
-gets wrong today.
+paragraph's first three ways, or reported as "aimed check did not fire" after a crash. Past it, name
+each later gap that only a new plant shows in one sentence of the pull request or report, and repair
+it only when it shows behaviour the code gets wrong today.
