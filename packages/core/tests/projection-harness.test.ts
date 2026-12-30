@@ -726,9 +726,30 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
           digest: skillDigest,
           variants: {},
         }),
-        place: { codex: true },
+        place: { agents: true },
         codexEnableRow: false,
       };
+      const plain: LooseSkill = { ...looseSkill, name: "plain-skill" };
+      const switchedOff: LooseSkill = {
+        ...looseSkill,
+        name: "off-skill",
+        place: { agents: false },
+      };
+      const codexOnly: LooseSkill = {
+        ...looseSkill,
+        name: "codex-only-skill",
+        place: { codex: true },
+      };
+      const lockOf = (
+        skill: LooseSkill,
+        placements: Record<string, string>,
+      ) => ({
+        intent: computeIntent(skill, {}),
+        trees: {},
+        roles: {},
+        placements,
+        hooks: 0,
+      });
       const setup: Setup = {
         roots: {
           publicRoot: path.join(pubRepo, "setup"),
@@ -736,8 +757,19 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         },
         packages: {},
         repos: {},
-        loose: { "hello-skill": looseSkill },
-        hostSkills: { codex: {}, claude: {} },
+        loose: {
+          "hello-skill": looseSkill,
+          "plain-skill": plain,
+          "off-skill": switchedOff,
+          "codex-only-skill": codexOnly,
+        },
+        // OpenCode reads ~/.agents/skills itself, so it gets a copy only of a skill whose mode differs there.
+        hostSkills: {
+          codex: {
+            "{agents_home}/skills/hello-skill/SKILL.md": "explicit",
+          },
+          claude: {},
+        },
         rules: null,
         runtime: null,
         noteRules: [],
@@ -745,15 +777,20 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         expectedUnmanaged: {},
         accountHomes: {},
         lock: {
-          "hello-skill": {
-            intent: computeIntent(looseSkill, {}),
-            trees: {},
-            roles: {},
-            placements: { codex: skillDigest },
-            hooks: 0,
-          },
+          "hello-skill": lockOf(looseSkill, { agents: skillDigest }),
+          "plain-skill": lockOf(plain, { agents: skillDigest }),
+          "off-skill": lockOf(switchedOff, { agents: skillDigest }),
+          // Outdated on purpose: it must not hold up apps that never get this skill.
+          "codex-only-skill": lockOf(plain, { codex: skillDigest }),
         },
       };
+
+      // OpenCode also reads this folder, and must hide each skill that lies only here.
+      for (const name of ["codex-only-skill", "claude-skill", "plain-skill"]) {
+        fs.cpSync(skillDir, path.join(roots.claudeHome, "skills", name), {
+          recursive: true,
+        });
+      }
 
       const builder = new PackageBuilder(setup, roots, path.join(tmp, "work"));
 
@@ -769,6 +806,27 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         if (plan === null) {
           continue;
         }
+        if (kind === "opencode") {
+          const config = plan.configurations.find((c) => c.name === "opencode");
+          const fields =
+            config && ConfigurationItem.$is("JsonConfiguration")(config)
+              ? config.fields
+              : [];
+          // plain-skill stays visible: this setup is about to put it in ~/.agents/skills too.
+          expect(
+            fields.find(
+              ([at]) => fieldPathKey(at) === fieldPathKey(["policies"]),
+            )?.[1],
+          ).toEqual(
+            ["claude-skill", "codex-only-skill", "off-skill"].map(
+              (resource) => ({
+                action: "skill.use",
+                resource,
+                effect: "deny",
+              }),
+            ),
+          );
+        }
         expect(
           plan.configurations.some((c) =>
             ConfigurationItem.$is("BlockedConfiguration")(c),
@@ -776,6 +834,11 @@ describe("Configuration, PstackRuntime & ProjectionHarness", () => {
         ).toBe(false);
         const dest = path.join(tmp, `stage-${kind}`);
         materialiseProjection({ plan, builder, destination: dest });
+        expect(fs.readdirSync(path.join(dest, "skills")).toSorted()).toEqual(
+          kind === "opencode"
+            ? ["hello-skill"]
+            : ["hello-skill", "plain-skill"],
+        );
         const wrapper = fs.readFileSync(
           path.join(dest, "skills", "hello-skill", "SKILL.md"),
           "utf8",
