@@ -304,7 +304,13 @@ describe("resolveHostProfile precedence and fail-closed errors", () => {
       "systemd",
       "codex-runtime",
     ]);
-    expect(fallback.harnesses).toEqual(["claude", "codex"]);
+    // A machine without a profile keeps every app that its setup turns on.
+    expect(fallback.harnesses).toEqual([
+      "claude",
+      "codex",
+      "antigravity",
+      "opencode",
+    ]);
   });
 
   test("fails closed on missing explicit profile, platform mismatch, or malformed host.toml", () => {
@@ -579,7 +585,7 @@ describe("HostProfile gating across blockers", () => {
     }
   });
 
-  test("planProjection omits mcp.cua-driver without requiring cua-driver when profile lacks cua, and omits Wayland env when profile has cua but lacks wayland", () => {
+  test("planProjection plans nothing for an app that the profile leaves out, omits mcp.cua-driver without requiring cua-driver when profile lacks cua, and omits Wayland env when profile has cua but lacks wayland", () => {
     const base = makeTempDir("dotfiles-wayland-gate-");
     const home = path.join(base, "home");
     const privRepo = path.join(base, "priv");
@@ -615,7 +621,21 @@ describe("HostProfile gating across blockers", () => {
     const roots = DeviceRoots.current({ home, engine: pubRepo });
     const prevPath = process.env["PATH"];
 
-    // 1. Without cua capability (headlessLinux), planProjection must succeed even with no cua-driver on PATH and omit mcp.cua-driver.
+    expect(
+      planProjection({
+        kind: "opencode",
+        setup,
+        roots,
+        platform: "linux",
+        profile: { ...headlessLinux, harnesses: ["claude", "codex"] },
+      }),
+    ).toBeNull();
+    const withOpenCode: HostProfile = {
+      ...headlessLinux,
+      harnesses: ["opencode"],
+    };
+
+    // 1. Without the cua capability, planProjection must succeed even with no cua-driver on PATH and omit mcp.cua-driver.
     process.env["PATH"] = path.join(base, "empty-bin");
     try {
       const headlessPlan = planProjection({
@@ -623,7 +643,7 @@ describe("HostProfile gating across blockers", () => {
         setup,
         roots,
         platform: "linux",
-        profile: headlessLinux,
+        profile: withOpenCode,
       });
       expect(headlessPlan).not.toBeNull();
       const opencodeConfig = headlessPlan?.configurations.find(
@@ -658,7 +678,7 @@ describe("HostProfile gating across blockers", () => {
     process.env["PATH"] = `${binDir}${path.delimiter}${prevPath ?? ""}`;
     try {
       const cuaOnlyProfile: HostProfile = {
-        ...headlessLinux,
+        ...withOpenCode,
         id: "cua-no-wayland",
         capabilities: ["cua"],
       };

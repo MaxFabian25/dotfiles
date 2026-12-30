@@ -487,6 +487,12 @@ function runGitText(
   return new TextDecoder("utf-8").decode(runGit(repository, args)).trim();
 }
 
+/** The origin that this checkout was given. `git remote get-url` would show it after the address rules in Git's settings,
+ * and a cloud sandbox can send every fetch through an address of its own that way. */
+function originOf(repository: string): string {
+  return runGitText(repository, ["config", "--get", "remote.origin.url"]);
+}
+
 function requireCleanRepo(repository: string): void {
   if (
     runGitText(repository, ["rev-parse", "--is-bare-repository"]) === "true"
@@ -569,7 +575,7 @@ export class SourceCache {
     const identity = cloneUrl(url);
     for (const seed of this.seeds) {
       try {
-        const origin = runGitText(seed, ["remote", "get-url", "origin"]);
+        const origin = originOf(seed);
         if (
           cloneUrl(origin) === identity &&
           SourceCache.isAvailable(seed, commit, history)
@@ -587,7 +593,7 @@ export class SourceCache {
       runGit(null, ["init", "--bare", target]);
       runGit(target, ["remote", "add", "origin", identity]);
     }
-    const actual = runGitText(target, ["remote", "get-url", "origin"]);
+    const actual = originOf(target);
     if (cloneUrl(actual) !== identity) {
       throw new BuildError({
         message: withStep(
@@ -646,7 +652,7 @@ export class SourceCache {
       runGit(null, ["clone", "--no-local", "--no-checkout", repo, destination]);
       runGit(destination, ["remote", "set-url", "origin", url]);
     } else {
-      const origin = runGitText(destination, ["remote", "get-url", "origin"]);
+      const origin = originOf(destination);
       if (cloneUrl(origin) !== cloneUrl(url)) {
         throw new BuildError({
           message: withStep(`Checkout has a different origin: ${destination}`),

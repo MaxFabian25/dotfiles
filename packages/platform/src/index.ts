@@ -27,7 +27,7 @@ export type {
   SnapshotOptions,
   TreeSnapshot,
 } from "./digest-cache.ts";
-export { HostInfo, TargetOs } from "./host-info.ts";
+export { HostInfo, isWslMachine, isWslSystem, TargetOs } from "./host-info.ts";
 export type { HostEnvironment } from "./host-info.ts";
 export { decodeJson } from "./json-text.ts";
 export {

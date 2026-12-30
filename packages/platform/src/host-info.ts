@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Context, Effect, Layer, Match, Schema } from "effect";
@@ -19,6 +20,25 @@ const mapPlatformToOs = (platform: NodeJS.Platform): TargetOs =>
     Match.orElse(() => "linux" as const),
   );
 
+/** Files that Docker and Podman put into each container. */
+const CONTAINER_MARKS = ["/.dockerenv", "/run/.containerenv"];
+
+/** Whether a Linux with this kernel and these files is a WSL distribution. A container on a WSL machine shares its
+ * kernel, but it has neither Windows' files nor its programs, so it counts as any other Linux. */
+export function isWslSystem(
+  release: string,
+  exists: (file: string) => boolean,
+): boolean {
+  return (
+    release.toLowerCase().includes("microsoft") && !CONTAINER_MARKS.some(exists)
+  );
+}
+
+/** Whether this machine is a WSL distribution. */
+export const isWslMachine = Effect.sync(() =>
+  isWslSystem(os.release(), fs.existsSync),
+);
+
 export class HostInfo extends Context.Service<
   HostInfo,
   {
@@ -28,11 +48,9 @@ export class HostInfo extends Context.Service<
   static readonly layer = Layer.succeed(
     HostInfo,
     HostInfo.of({
-      current: Effect.sync(() => {
+      current: Effect.map(isWslMachine, (wsl) => {
         const targetOs = mapPlatformToOs(process.platform);
-        const isWsl =
-          targetOs === "linux" &&
-          os.release().toLowerCase().includes("microsoft");
+        const isWsl = targetOs === "linux" && wsl;
         const homeDir = os.homedir();
         const stateDir = path.join(homeDir, ".local", "state", "dotfiles");
         return {

@@ -29,7 +29,10 @@ import type {
   HookTable,
   RenderedAntigravityHooksDocument,
 } from "./hook-reconciler.ts";
-import { profileHasCapability } from "./host-profile.ts";
+import {
+  profileHasCapability,
+  profileIncludesHarness,
+} from "./host-profile.ts";
 import type { HostProfile } from "./host-profile.ts";
 import {
   bytesDigest,
@@ -955,7 +958,10 @@ export function planProjection(options: {
 }): ProjectionPlan | null {
   const { kind, setup, roots, platform, adopted = false, profile } = options;
   const label = kind === "opencode" ? "OpenCode" : "Antigravity";
-  if (setup.roots.privateRoot === null) {
+  if (
+    setup.roots.privateRoot === null ||
+    !profileIncludesHarness(profile, kind)
+  ) {
     return null;
   }
   const privateRepoRoot = path.dirname(setup.roots.privateRoot);

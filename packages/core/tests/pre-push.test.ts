@@ -341,6 +341,93 @@ describe(".githooks/pre-push", () => {
     ).toBe("");
   });
 
+  const writeRefresh = (root: string, says: string, exitCode: number) => {
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts", "refresh.ts"),
+      `console.error("${says}");\nprocess.exitCode = ${exitCode};\n`,
+      "utf8",
+    );
+  };
+
+  test("the refresh check runs the pushing worktree's own code when that worktree has its packages", () => {
+    const f = createFixture();
+    const linked = f.linked();
+    fs.mkdirSync(path.join(linked, "setup"));
+    const packages = path.join(linked, "node_modules");
+    unlinkDirLink(packages);
+    fs.mkdirSync(packages);
+    const push = () =>
+      f.git(["push", "-q", "origin", "HEAD:refs/heads/topic"], {
+        cwd: linked,
+        check: false,
+      });
+
+    writeRefresh(f.publicRoot, "installed code", 0);
+    writeRefresh(linked, "own code", 1);
+    f.assertRejected(push(), "own code");
+
+    // Without its packages the worktree's code can't start.
+    fs.rmdirSync(packages);
+    writeRefresh(f.publicRoot, "installed code", 1);
+    writeRefresh(linked, "own code", 0);
+    f.assertRejected(push(), "installed code");
+
+    fs.mkdirSync(packages);
+    const done = push();
+    expect(done.exitCode, done.stderr).toBe(0);
+    expect(done.stderr).toContain("own code");
+    expect(done.stderr).not.toContain("installed code");
+  });
+
+  test("the refresh check runs the worktree's code only when the push sends exactly its checked-out commit", () => {
+    const f = createFixture();
+    const linked = f.linked();
+    fs.mkdirSync(path.join(linked, "setup"));
+    fs.mkdirSync(path.join(linked, "node_modules"), { recursive: true });
+    f.git(["push", "-q", "origin", "main:refs/heads/old"]);
+    f.git(["branch", "other"]);
+    writeRefresh(f.publicRoot, "installed code", 0);
+    writeRefresh(linked, "own code", 0);
+    f.git(["add", "-f", "scripts/refresh.ts"], { cwd: linked });
+    f.commit(linked, "Topic");
+    f.git(["tag", "-a", "v1", "-m", "Clean tag"], { cwd: linked });
+    f.git(["tag", "file", "HEAD:.gitignore"], { cwd: linked });
+    const codeFor = (...refs: ReadonlyArray<string>) => {
+      const done = f.git(["push", "-q", "origin", ...refs], { cwd: linked });
+      return done.stderr
+        .split(/\r?\n/u)
+        .filter((line) => line.endsWith(" code"));
+    };
+
+    expect(codeFor("other")).toEqual(["installed code"]);
+    expect(codeFor("topic", "main")).toEqual(["installed code"]);
+    expect(codeFor("topic:refs/heads/a", "file")).toEqual(["installed code"]);
+    expect(codeFor("topic:refs/heads/b", "v1", ":refs/heads/old")).toEqual([
+      "own code",
+    ]);
+    expect(codeFor(":refs/heads/a")).toEqual(["installed code"]);
+
+    writeRefresh(linked, "edited code", 0);
+    expect(codeFor("topic:refs/heads/c")).toEqual(["installed code"]);
+  });
+
+  test("the leak check runs the installed code, also when a worktree has its own", () => {
+    const f = createFixture();
+    const linked = f.linked();
+    const cli = path.join(linked, "packages", "cli", "src", "index.ts");
+    unlinkDirLink(path.join(linked, "packages"));
+    fs.mkdirSync(path.dirname(cli), { recursive: true });
+    fs.writeFileSync(cli, "process.exitCode = 0;\n", "utf8");
+    fs.writeFileSync(path.join(linked, "notes.md"), "secret-host\n", "utf8");
+    const leaked = f.commit(linked, "Add notes");
+    const done = f.git(["push", "-q", "origin", "HEAD"], {
+      cwd: linked,
+      check: false,
+    });
+    f.assertRejected(done, `commit ${leaked.slice(0, 12)}: notes.md:1`);
+  });
+
   test("refresh check passes in a linked worktree without node_modules and ignores live private setup, while rejecting stale bundles and stale locks", () => {
     const f = createFixture();
     // Install scripts/ and tsconfig.json in the canonical checkout so pre-push invokes its refresh branch.
