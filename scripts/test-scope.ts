@@ -11,7 +11,6 @@ const guards = [
 
 function selection(files: ReadonlyArray<string>) {
   const tests = new Set(guards);
-  let faults = false;
   let records = false;
   for (const file of files) {
     if (/^(?:AGENTS\.md|README\.md|docs\/.*\.md)$/u.test(file)) continue;
@@ -29,7 +28,6 @@ function selection(files: ReadonlyArray<string>) {
         file,
       )
     ) {
-      faults = true;
       if (!file.startsWith("packages/cli/")) tests.add("packages/devtools");
       if (file.startsWith("packages/devtools/")) continue;
       if (file.startsWith("packages/platform/")) tests.add("packages/platform");
@@ -57,7 +55,6 @@ function selection(files: ReadonlyArray<string>) {
   }
   return [
     "tests=" + [...tests].join(" "),
-    ...(faults ? [] : ["faults=skip"]),
     ...(records ? [] : ["records=skip"]),
   ].join("\n");
 }

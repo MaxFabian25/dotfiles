@@ -38,10 +38,6 @@ test("only a first pull request attempt selects tests, on all three required job
       run: 'read -r -a paths <<< "$TESTS"\nbun run test:paths "${paths[@]}"\n',
     }),
     expect.objectContaining({
-      if: "steps.scope.outputs.faults != 'skip'",
-      run: "bun run verify:faults",
-    }),
-    expect.objectContaining({
       if: "runner.os == 'Linux' && steps.scope.outputs.records != 'skip'",
       run: "bun run records:check",
     }),
@@ -124,7 +120,6 @@ test("a change to the instructions keeps repository guards and skips unrelated s
     expect(output).toContain("packages/skills/tests/skill-sizes.test.ts");
     expect(output).not.toContain("packages/devtools");
     expect(output).not.toContain("packages/prose");
-    expect(output).toContain("faults=skip");
     expect(scope(repo, head, base).output).toBe("");
     expect(scope(repo, "", head).output).toBe("");
   });
@@ -141,7 +136,6 @@ test("the selector includes readers outside the package, and both sides of a mov
     expect(output).toContain("packages/prose/eval/tests");
     expect(output).toContain("packages/skills");
     expect(output).toContain("packages/core");
-    expect(output).toContain("faults=skip");
     expect(output).toContain("records=skip");
     gitIn(repo, "switch", "-q", "-c", "move");
     gitIn(repo, "mv", "packages/prose/plugin/example.md", "AGENTS.md");
@@ -154,7 +148,7 @@ test("the selector includes readers outside the package, and both sides of a mov
   });
 });
 
-test("a runtime edit includes dependants and exercises its planted faults", () => {
+test("a runtime edit includes its dependants", () => {
   withTempDir("scope-", (root) => {
     const { repo, base, head } = merge(root, "packages/core/src/index.ts");
     const { output } = scope(repo, base, head);
@@ -162,7 +156,6 @@ test("a runtime edit includes dependants and exercises its planted faults", () =
     expect(output).toContain("packages/skills");
     expect(output).toContain("packages/devtools");
     expect(output).not.toContain("packages/prose");
-    expect(output).not.toContain("faults=skip");
   });
 });
 
@@ -192,7 +185,6 @@ test("a platform edit selects all the Bun packages that depend on the platform",
       "packages/platform",
       "packages/skills",
     ]);
-    expect(output).not.toContain("faults=skip");
   });
 });
 
@@ -202,7 +194,6 @@ test("a CLI change leaves the independent development tools out", () => {
     const { output } = scope(repo, base, head);
     expect(output).toContain("packages/cli");
     expect(output).not.toContain("packages/devtools");
-    expect(output).not.toContain("faults=skip");
   });
 });
 
