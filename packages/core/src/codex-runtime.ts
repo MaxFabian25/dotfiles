@@ -287,49 +287,53 @@ const WRITE_BITS = 0o222;
 // writes to it. Each __pycache__ does too, and one is made beside every module, because Python compiles its
 // packages again on every start when it can't keep the result. Returns whether any permission changed; a rerun
 // changes none.
-function protect(root: string): boolean {
-  let changed = false;
-  const close = (target: string, info: fs.Stats) => {
-    if ((info.mode & WRITE_BITS) !== 0) {
-      fs.chmodSync(target, info.mode & 0o777 & ~WRITE_BITS);
-      changed = true;
-    }
-  };
-  const folders = [root];
-  for (
-    let folder = folders.pop();
-    folder !== undefined;
-    folder = folders.pop()
-  ) {
-    const names = fs.readdirSync(folder);
-    const info = fs.lstatSync(folder);
-    if (
-      !names.includes(SKIPPED) &&
-      names.some((name) => name.endsWith(".py"))
-    ) {
-      // A folder that is closed already gets its write permission back for this one step.
-      fs.chmodSync(folder, (info.mode & 0o777) | 0o200);
-      fs.mkdirSync(path.join(folder, SKIPPED));
-      fs.chmodSync(folder, info.mode & 0o777);
-    }
-    for (const name of names) {
-      if (name === SKIPPED) {
-        continue;
+const protect = (root: string) =>
+  Effect.try({
+    try: () => {
+      let changed = false;
+      const close = (target: string, info: fs.Stats) => {
+        if ((info.mode & WRITE_BITS) !== 0) {
+          fs.chmodSync(target, info.mode & 0o777 & ~WRITE_BITS);
+          changed = true;
+        }
+      };
+      const folders = [root];
+      for (
+        let folder = folders.pop();
+        folder !== undefined;
+        folder = folders.pop()
+      ) {
+        const names = fs.readdirSync(folder);
+        const info = fs.lstatSync(folder);
+        if (
+          !names.includes(SKIPPED) &&
+          names.some((name) => name.endsWith(".py"))
+        ) {
+          // A folder that is closed already gets its write permission back for this one step.
+          fs.chmodSync(folder, (info.mode & 0o777) | 0o200);
+          fs.mkdirSync(path.join(folder, SKIPPED));
+          fs.chmodSync(folder, info.mode & 0o777);
+        }
+        for (const name of names) {
+          if (name === SKIPPED) {
+            continue;
+          }
+          const full = path.join(folder, name);
+          const child = fs.lstatSync(full);
+          if (child.isDirectory()) {
+            folders.push(full);
+          } else if (child.isFile()) {
+            close(full, child);
+          }
+        }
+        if (folder !== root) {
+          close(folder, info);
+        }
       }
-      const full = path.join(folder, name);
-      const child = fs.lstatSync(full);
-      if (child.isDirectory()) {
-        folders.push(full);
-      } else if (child.isFile()) {
-        close(full, child);
-      }
-    }
-    if (folder !== root) {
-      close(folder, info);
-    }
-  }
-  return changed;
-}
+      return changed;
+    },
+    catch: (error) => new CodexRuntimeError({ message: osErrorText(error) }),
+  });
 
 // Walk root with lstat. A file whose path and stamp are known takes the sha256 recorded there unread;
 // any other file is hashed. `writable` says whether anything that protect closes is open.
@@ -1161,19 +1165,24 @@ function restoreDisplaced(paths: BundlePaths, receipt: Receipt): State | null {
 
 // Close a runtime that is installed already, such as one from a release that left it open. A new mode moves a
 // file's stamp, so the files are hashed again and the receipt gets their new stamps.
-function protectInstalled(paths: BundlePaths, current: Copy): Copy {
-  if (!protect(paths.bundle)) {
+const protectInstalled = Effect.fnUntraced(function* (
+  paths: BundlePaths,
+  current: Copy,
+): Effect.fn.Return<Copy, InstallFailure> {
+  if (!(yield* protect(paths.bundle))) {
     return current;
   }
-  const { manifest, stamps } = survey(paths.bundle, new Map());
+  const { manifest, stamps } = yield* guarded(() =>
+    survey(paths.bundle, new Map()),
+  );
   if (digest(manifest) !== current.tree) {
-    throw new ConcurrentEditError({
+    return yield* new ConcurrentEditError({
       problem: `${paths.bundle}: changed during the install`,
       step: STEPS.pullAgain(),
     });
   }
   return { ...current, manifest, stamps };
-}
+});
 
 function removeEmptyDir(dir: string): void {
   if (
@@ -1186,37 +1195,41 @@ function removeEmptyDir(dir: string): void {
 
 // _reuse: the copy an interrupted install left unpacked and verified for this pin, when the work folder still
 // holds it unchanged.
-function reuse(
+const reuse = Effect.fnUntraced(function* (
   paths: BundlePaths,
   pin: RuntimePin,
   receipt: Receipt,
-): Copy | null {
+): Effect.fn.Return<Copy | null, InstallFailure> {
   const pending = receipt.pending;
-  if (
-    pending === null ||
-    pending.tree !== pin.tree ||
-    probe(paths.staged, true)?.isDirectory() !== true ||
-    probe(paths.staged, false)?.isSymbolicLink() === true
-  ) {
+  if (pending === null || pending.tree !== pin.tree) {
+    return null;
+  }
+  const unpacked = yield* guarded(
+    () => probe(paths.staged, false)?.isDirectory() === true,
+  );
+  if (!unpacked) {
     return null;
   }
   // An older release may have left it open.
-  protect(paths.staged);
-  const { manifest, stamps } = survey(paths.staged, known([pending]));
+  yield* protect(paths.staged);
+  const { manifest, stamps } = yield* guarded(() =>
+    survey(paths.staged, known([pending])),
+  );
   return digest(manifest) === pin.tree
     ? { version: pin.version, tree: pin.tree, manifest, stamps }
     : null;
-}
+});
 
-// _prepare: download, check, unpack and survey the pin's archive into the work folder's staged tree. A failed
-// or interrupted attempt removes its own archive and staged output without discarding any displaced copy.
+// _prepare: download, check and unpack the pin's archive into the work folder's staged tree, which checkStaged then
+// surveys. A failed or interrupted attempt removes its own archive and staged output without discarding any
+// displaced copy.
 async function prepare(
   paths: BundlePaths,
   pin: RuntimePin,
   fetch: CodexRuntimeFetch,
   say: (line: string) => void,
   signal: AbortSignal,
-): Promise<Copy> {
+): Promise<void> {
   const archive = path.join(paths.work, "archive.tar.xz");
   fs.rmSync(archive, { force: true });
   fs.mkdirSync(paths.runtimes, { recursive: true });
@@ -1258,21 +1271,6 @@ async function prepare(
     deleteTree(paths.staged);
     await extract(archive, paths.staged, signal);
     fs.unlinkSync(archive);
-    // Before the survey, because a new mode moves a file's stamp.
-    protect(paths.staged);
-    const { manifest, stamps } = survey(paths.staged, new Map());
-    if (
-      digest(manifest) !== pin.tree ||
-      bundleVersion(paths.staged) !== pin.version
-    ) {
-      throw new CodexRuntimeError({
-        message: withStep(
-          `${pin.url} unpacks to another tree than the pin names`,
-          STEPS.newerRelease(),
-        ),
-      });
-    }
-    return { version: pin.version, tree: pin.tree, manifest, stamps };
   } catch (error) {
     fs.rmSync(archive, { force: true });
     if (touchedStaged) {
@@ -1282,6 +1280,41 @@ async function prepare(
     throw error;
   }
 }
+
+// Close the tree that prepare unpacked, and survey it. When it isn't the pin's, it is removed.
+const checkStaged = Effect.fnUntraced(
+  function* (
+    paths: BundlePaths,
+    pin: RuntimePin,
+  ): Effect.fn.Return<Copy, InstallFailure> {
+    // Before the survey, because a new mode moves a file's stamp.
+    yield* protect(paths.staged);
+    const { manifest, stamps, version } = yield* guarded(() => ({
+      ...survey(paths.staged, new Map()),
+      version: bundleVersion(paths.staged),
+    }));
+    if (digest(manifest) !== pin.tree || version !== pin.version) {
+      return yield* new CodexRuntimeError({
+        message: withStep(
+          `${pin.url} unpacks to another tree than the pin names`,
+          STEPS.newerRelease(),
+        ),
+      });
+    }
+    return { version: pin.version, tree: pin.tree, manifest, stamps };
+  },
+  (check, paths) =>
+    check.pipe(
+      Effect.onError(() =>
+        Effect.ignore(
+          guarded(() => {
+            deleteTree(paths.staged);
+            removeEmptyDir(paths.work);
+          }),
+        ),
+      ),
+    ),
+);
 
 // The failures Python's install raises as RuntimeError, ValueError or OSError, with str(error)'s text. Anything
 // else is a defect.
@@ -1373,11 +1406,11 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
       }
       const current = State.$is("Verified")(state) ? state.copy : null;
       if (current !== null && current.tree === pin.tree) {
+        const adopted: Receipt = {
+          accepted: yield* protectInstalled(paths, current),
+          pending: null,
+        };
         yield* guarded(() => {
-          const adopted: Receipt = {
-            accepted: protectInstalled(paths, current),
-            pending: null,
-          };
           if (!sameReceipt(receipt, adopted)) {
             saveReceipt(paths, adopted);
           }
@@ -1385,7 +1418,7 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
         });
         return catalog;
       }
-      const reused = yield* guarded(() => reuse(paths, pin, receipt));
+      const reused = yield* reuse(paths, pin, receipt);
       if (reused === null && which("xz") === null) {
         return yield* new CodexRuntimeError({
           message: withStep(
@@ -1398,7 +1431,7 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
         reused ??
         (yield* guardedAsync((signal) =>
           prepare(paths, pin, fetch, say, signal),
-        ));
+        ).pipe(Effect.andThen(checkStaged(paths, pin))));
       const swapping: Receipt = { accepted: current, pending: staged };
       const again = yield* guarded(() => {
         syncDisks();
