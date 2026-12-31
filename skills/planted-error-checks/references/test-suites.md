@@ -29,6 +29,8 @@ faults go, and each test is a check.
   that compares a file's text or checksum catches every fault without running the code, so name another one.
 - In a large repository, read the estimate that it prints first and pass `--limit=N` when 30 faults take
   too long. Say the limit beside the score.
+- `--seconds=N` ends the run after about N seconds and counts the rest as not tried. `--results=FILE` writes the
+  outcome of each fault as JSON, with the version of each file that was tested, for a program that reads it.
 - The score never covers a deleted line, also when the diff adds others. The tool names on stderr the places
   that only lose code. Where the diff removes a guard, plant a fault of your own.
 - Choose faults of your own from the diff, with one plant for each of these:
