@@ -31,6 +31,7 @@ import {
   verifyCodexRuntime,
 } from "../src/codex-runtime.ts";
 import type { CodexRuntimeFetch } from "../src/codex-runtime.ts";
+import { removeTempDir } from "@dotfiles/platform/testing";
 import { cleanUp } from "./apply-fixtures.ts";
 import { follow } from "./follow-step.ts";
 
@@ -78,7 +79,7 @@ const homes: Array<string> = [];
 afterEach(() => {
   cleanUp();
   for (const home of homes.splice(0)) {
-    fs.rmSync(home, { recursive: true, force: true });
+    removeTempDir(home);
   }
 });
 
@@ -106,7 +107,78 @@ function makeHome(): Home {
   };
 }
 
+const closes = process.platform !== "win32";
+
+function eachBelow(
+  folder: string,
+  visit: (target: string, info: fs.Stats) => void,
+): void {
+  for (const name of fs.readdirSync(folder)) {
+    const full = path.join(folder, name);
+    const info = fs.lstatSync(full);
+    if (info.isSymbolicLink() || name === "__pycache__") {
+      continue;
+    }
+    visit(full, info);
+    if (info.isDirectory()) {
+      eachBelow(full, visit);
+    }
+  }
+}
+
+// The paths below a runtime that a session could write to, as its owner or as anybody else.
+function open(folder: string): ReadonlyArray<string> {
+  const paths: Array<string> = [];
+  eachBelow(folder, (target, info) => {
+    if ((info.mode & 0o222) !== 0) {
+      paths.push(path.relative(folder, target));
+    }
+  });
+  return paths.sort();
+}
+
+// Close a runtime as a pull leaves it. A path that is closed already keeps its stamp.
+function close(folder: string): void {
+  if (!closes) {
+    return;
+  }
+  eachBelow(folder, (target, info) => {
+    if ((info.mode & 0o222) !== 0) {
+      fs.chmodSync(target, info.mode & 0o555);
+    }
+  });
+}
+
+// Give write permission back to a path and to the nearest folder above it, as somebody who edits on purpose does.
+function unlock(target: string): string {
+  const paths = [target];
+  let folder = path.dirname(target);
+  while (!fs.existsSync(folder)) {
+    folder = path.dirname(folder);
+  }
+  paths.push(folder);
+  for (const one of paths) {
+    const info = fs.lstatSync(one, { throwIfNoEntry: false });
+    if (
+      info !== undefined &&
+      !info.isSymbolicLink() &&
+      (info.mode & 0o200) === 0
+    ) {
+      fs.chmodSync(one, info.mode | 0o200);
+    }
+  }
+  return target;
+}
+
+// Open a runtime again, as releases before the write protection left it.
+function reopen(folder: string): void {
+  eachBelow(folder, (target, info) => {
+    fs.chmodSync(target, (info.mode & 0o777) | 0o200);
+  });
+}
+
 function write(file: string, text: string, mode = 0o644): void {
+  unlock(file);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
   fs.chmodSync(file, mode);
@@ -126,6 +198,7 @@ function unpack(folder: string, version: string): void {
       write(target, value, kind === "exec" ? 0o755 : 0o644);
     }
   }
+  close(folder);
 }
 
 type Row =
@@ -445,6 +518,7 @@ describe("inspectCodexRuntime", () => {
       ),
       "recompiled",
     );
+    close(home.bundle);
     expect(await inspect(home, pin)).toEqual([]);
     write(
       path.join(home.bundle, "dependencies/node/node_modules/x/index.js"),
@@ -470,7 +544,7 @@ describe("inspectCodexRuntime", () => {
     );
     write(path.join(home.bundle, "zz/new.txt"), "new\n");
     write(path.join(home.bundle, "aa/new.txt"), "new\n");
-    fs.rmSync(path.join(home.bundle, "docs"), { recursive: true });
+    removeTempDir(path.join(home.bundle, "docs"));
     expect(only(await inspect(home, pin)).observed).toEqual(
       catalog(
         "26.1.1",
@@ -512,7 +586,7 @@ describe("inspectCodexRuntime", () => {
     writeReceipt(home, copy);
     const pin = pinAt("26.1.1", copy.tree);
     const before = fs.lstatSync(file, { bigint: true });
-    fs.writeFileSync(file, "module.exports = 2\n");
+    fs.writeFileSync(unlock(file), "module.exports = 2\n");
     fs.utimesSync(file, 1_700_000_000, 1_700_000_000);
     const after = fs.lstatSync(file, { bigint: true });
     expect([after.size, after.mtimeNs, after.ino]).toEqual([
@@ -551,7 +625,7 @@ describe("inspectCodexRuntime", () => {
     const home = makeHome();
     const pin = installed(home);
     const link = path.join(home.bundle, "dependencies/bin/node");
-    fs.rmSync(link);
+    fs.rmSync(unlock(link));
     write(link, "#!node\n", 0o755);
     expect(only(await inspect(home, pin)).observed).toEqual(
       catalog(
@@ -634,7 +708,7 @@ describe("inspectCodexRuntime", () => {
       const elsewhere = path.join(home.home, "elsewhere");
       fs.mkdirSync(elsewhere);
       const target = path.join(home.home, linked);
-      fs.rmSync(target, { recursive: true, force: true });
+      removeTempDir(target);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.symlinkSync(elsewhere, target);
       expect(only(await inspect(home, pin))).toEqual({
@@ -715,7 +789,10 @@ describe("inspectCodexRuntime", () => {
     const server = Bun.listen({ unix: socket, socket: { data() {} } });
     const difference = await Promise.resolve()
       .then(() => {
-        fs.renameSync(socket, path.join(home.bundle, "dependencies/pipe"));
+        fs.renameSync(
+          socket,
+          unlock(path.join(home.bundle, "dependencies/pipe")),
+        );
         return inspect(home, pin);
       })
       .finally(() => server.stop(true));
@@ -1124,10 +1201,10 @@ describe.skipIf(!hasRuntime)("installCodexRuntime", () => {
     const nodejs = path.join(deps, "node/bin/nodejs");
     expect(fs.lstatSync(nodejs).isSymbolicLink()).toBe(false);
     expect(fs.readFileSync(nodejs, "utf8")).toBe("#!node\n");
-    expect(fs.statSync(nodejs).mode & 0o777).toBe(0o755);
+    expect(fs.statSync(nodejs).mode & 0o777).toBe(0o555);
     expect(
       fs.statSync(path.join(deps, "node/node_modules/x/index.js")).mode & 0o777,
-    ).toBe(0o644);
+    ).toBe(0o444);
     expect(exists(home.work)).toBe(false);
     expect(await inspect(home, pin)).toEqual([]);
     expect(
@@ -1407,7 +1484,7 @@ describe.skipIf(!hasRuntime)("installCodexRuntime", () => {
       Effect.result(
         installCodexRuntime(next, home.roots, {
           fetch: (url) => {
-            fs.writeFileSync(file, "edited meanwhile\n");
+            fs.writeFileSync(unlock(file), "edited meanwhile\n");
             return download(url);
           },
           say: () => {},
@@ -1446,6 +1523,180 @@ describe.skipIf(!hasRuntime)("installCodexRuntime", () => {
     expect(await inspect(home, pin)).toEqual([]);
   });
 
+  // On 30 December 2026 a session ran this for its spreadsheet. Its first link leads into the runtime, so the second
+  // one was written there, and every pull stopped at that edit.
+  test("a command that reaches into the runtime through a link fails and leaves it as it was", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const pin = server.publish("26.1.1");
+    await installed_(home, pin, server);
+    const before = snapshot(home.bundle);
+    const task = path.join(home.home, "task");
+    fs.mkdirSync(task);
+    const { status, stderr } = spawnSync(
+      "sh",
+      [
+        "-c",
+        `mkdir -p node_modules; ln -sfn "$R" node_modules/@oai
+[ -e node_modules/@oai/artifact-tool ] || { mkdir -p node_modules/@oai; ln -sfn "$R/@oai/artifact-tool" node_modules/@oai/artifact-tool; }`,
+      ],
+      {
+        cwd: task,
+        encoding: "utf8",
+        env: {
+          PATH: process.env["PATH"],
+          LC_ALL: "C",
+          R: path.join(home.bundle, "dependencies/node/node_modules"),
+        },
+      },
+    );
+    expect(status).not.toBe(0);
+    expect(stderr).toContain("Permission denied");
+    expect(snapshot(home.bundle)).toEqual(before);
+    expect(await inspect(home, pin)).toEqual([]);
+  });
+
+  test("everything inside an installed runtime is closed, except where Python keeps its bytecode", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const lib = "dependencies/python/lib";
+    const pin = server.publish("26.1.1", [
+      ...bundleMembers("26.1.1"),
+      { name: `${ROOT}/${lib}/m.py`, kind: "file", value: "" },
+      { name: `${ROOT}/${lib}/pkg/n.py`, kind: "file", value: "" },
+    ]);
+    await installed_(home, pin, server);
+    expect(open(home.bundle)).toEqual([]);
+    for (const folder of [lib, `${lib}/pkg`]) {
+      fs.writeFileSync(
+        path.join(home.bundle, folder, "__pycache__/new.pyc"),
+        "bytecode",
+      );
+    }
+    expect(
+      exists(path.join(home.bundle, "dependencies/node/bin/__pycache__")),
+    ).toBe(false);
+    expect(await inspect(home, pin)).toEqual([]);
+  });
+
+  test("a runtime that an older release left open is reported and closed without a download", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const lib = "dependencies/python/lib/pkg";
+    const pin = server.publish("26.1.1", [
+      ...bundleMembers("26.1.1"),
+      { name: `${ROOT}/${lib}/n.py`, kind: "file", value: "" },
+    ]);
+    await installed_(home, pin, server);
+    reopen(home.bundle);
+    fs.rmdirSync(path.join(home.bundle, lib, "__pycache__"));
+    writeReceipt(home, recordCopy(home.bundle, "26.1.1"));
+    expect(only(await inspect(home, pin))).toEqual({
+      kind: "changed",
+      observed: catalog("26.1.1", true, "not write-protected"),
+      detail: "",
+    });
+    await installed_(home, pin, server);
+    expect(server.calls).toEqual([pin.url]);
+    expect(open(home.bundle)).toEqual([]);
+    expect(exists(path.join(home.bundle, lib, "__pycache__"))).toBe(true);
+    expect(await inspect(home, pin)).toEqual([]);
+  });
+
+  test.each(["dependencies", "dependencies/node/node_modules/x/index.js"])(
+    "a single open path, %s, is reported, for the group too",
+    async (relative) => {
+      const home = makeHome();
+      const server = new Server();
+      const pin = server.publish("26.1.1");
+      await installed_(home, pin, server);
+      const target = path.join(home.bundle, relative);
+      fs.chmodSync(target, fs.statSync(target).mode | 0o020);
+      expect(only(await inspect(home, pin)).kind).toBe("changed");
+      await installed_(home, pin, server);
+      expect(open(home.bundle)).toEqual([]);
+      expect(await inspect(home, pin)).toEqual([]);
+    },
+  );
+
+  test("closing an open runtime that stops halfway is finished by the next pull", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const pin = server.publish("26.1.1");
+    await installed_(home, pin, server);
+    reopen(home.bundle);
+    writeReceipt(home, recordCopy(home.bundle, "26.1.1"));
+    const chmod = fs.chmodSync;
+    let left = 5;
+    const spy = spyOn(fs, "chmodSync").mockImplementation((target, mode) => {
+      if (String(target).startsWith(home.bundle) && (left -= 1) < 0) {
+        throw Object.assign(new Error("power cut"), { code: "EIO", errno: -5 });
+      }
+      chmod(target, mode);
+    });
+    try {
+      expect((await refused(home, pin, server)).message).toBe("power cut");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(open(home.bundle).length).toBeGreaterThan(0);
+    expect(only(await inspect(home, pin)).kind).toBe("changed");
+    await installed_(home, pin, server);
+    expect(server.calls).toEqual([pin.url]);
+    expect(open(home.bundle)).toEqual([]);
+    expect(await inspect(home, pin)).toEqual([]);
+  });
+
+  test("a runtime edited while it is being closed is not recorded", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const pin = server.publish("26.1.1");
+    await installed_(home, pin, server);
+    reopen(home.bundle);
+    writeReceipt(home, recordCopy(home.bundle, "26.1.1"));
+    const recorded = fs.readFileSync(home.record, "utf8");
+    const file = path.join(
+      home.bundle,
+      "dependencies/node/node_modules/x/index.js",
+    );
+    const chmod = fs.chmodSync;
+    const spy = spyOn(fs, "chmodSync").mockImplementation((target, mode) => {
+      if (target === file) {
+        fs.writeFileSync(file, "edited meanwhile\n");
+      }
+      chmod(target, mode);
+    });
+    try {
+      expect(await refused(home, pin, server)).toEqual({
+        tag: "ConcurrentEditError",
+        message: `${home.bundle}: changed during the install · ${STEPS.pullAgain()}`,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(home.record, "utf8")).toBe(recorded);
+    expect(only(await inspect(home, pin)).kind).toBe("local-edit");
+  });
+
+  test("a staged copy that an older release left open is closed before it is swapped in", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const pin = server.publish("26.1.1");
+    const spy = cutPower((from) => from === path.join(home.work, "staged"));
+    try {
+      await refused(home, pin, server);
+    } finally {
+      spy.mockRestore();
+    }
+    const staged = path.join(home.work, "staged");
+    reopen(staged);
+    writeReceipt(home, null, recordCopy(staged, "26.1.1"));
+    await installed_(home, pin, server);
+    expect(server.calls).toEqual([pin.url]);
+    expect(open(home.bundle)).toEqual([]);
+    expect(await inspect(home, pin)).toEqual([]);
+  });
+
   test("a receiptless copy of the pin is adopted without a download", async () => {
     const home = makeHome();
     const server = new Server();
@@ -1480,7 +1731,7 @@ describe.skipIf(!hasRuntime)("installCodexRuntime", () => {
     fs.utimesSync(file, 1_700_000_000, 1_700_000_000);
     await installed_(home, pin, server);
     const before = fs.lstatSync(file, { bigint: true });
-    fs.writeFileSync(file, "module.exports = 2\n");
+    fs.writeFileSync(unlock(file), "module.exports = 2\n");
     fs.utimesSync(file, 1_700_000_000, 1_700_000_000);
     const after = fs.lstatSync(file, { bigint: true });
     expect([after.size, after.mtimeNs, after.ino]).toEqual([
@@ -1680,7 +1931,7 @@ describe.skipIf(!hasRuntime)("installCodexRuntime", () => {
       const server = new Server();
       const pin = server.publish("26.1.1");
       await installed_(home, pin, server);
-      fs.rmSync(home.bundle, { recursive: true });
+      removeTempDir(home.bundle);
       unpack(home.bundle, theirs);
       const before = snapshot(home.bundle);
       const reason = `edited: runtime.json names ${theirs}`;
@@ -2135,7 +2386,7 @@ describe("verifyCodexRuntime", () => {
         "dependencies/node/node_modules/x/index.js",
       );
       const before = fs.statSync(target);
-      fs.writeFileSync(target, "module.exports = 2\n");
+      fs.writeFileSync(unlock(target), "module.exports = 2\n");
       fs.utimesSync(target, before.atime, before.mtime);
 
       const diffLines: Array<string> = [];
