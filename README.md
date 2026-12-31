@@ -512,8 +512,8 @@ are not compared.
 
 The pull takes write permission from everything inside the runtime, so a command that reaches into it by mistake fails
 with "Permission denied". Only the top folder, so that you can move the runtime aside, and the `__pycache__` folders
-stay writable. A runtime that is open gets the same from the next pull. To delete one that you moved aside, first run
-`chmod -R u+w` on it.
+stay writable. A runtime that is open gets the same from the next pull. To delete one that you moved aside, or to
+change or delete a folder that you copied out of it, first run `chmod -R u+w` on it.
 
 ```sh
 bun packages/cli/src/index.ts codex-runtime review    # compare both pins with OpenAI's LATEST.json files

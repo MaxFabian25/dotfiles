@@ -309,9 +309,10 @@ const protect = (root: string) =>
           !names.includes(SKIPPED) &&
           names.some((name) => name.endsWith(".py"))
         ) {
-          // A folder that is closed already gets its write permission back for this one step.
+          // A folder that is closed already gets its write permission back for this one step. Python may make the
+          // same folder at this moment, and `recursive` accepts that.
           fs.chmodSync(folder, (info.mode & 0o777) | 0o200);
-          fs.mkdirSync(path.join(folder, SKIPPED));
+          fs.mkdirSync(path.join(folder, SKIPPED), { recursive: true });
           fs.chmodSync(folder, info.mode & 0o777);
         }
         for (const name of names) {

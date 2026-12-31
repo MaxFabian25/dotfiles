@@ -1716,6 +1716,29 @@ describe.skipIf(!hasRuntime)("installCodexRuntime", () => {
     expect(await inspect(home, pin)).toEqual([]);
   });
 
+  test("a link in place of the staged copy is refused, and the folder it leads to keeps its permissions", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const pin = server.publish("26.1.1");
+    const spy = cutPower((from) => from === path.join(home.work, "staged"));
+    try {
+      await refused(home, pin, server);
+    } finally {
+      spy.mockRestore();
+    }
+    const staged = path.join(home.work, "staged");
+    const elsewhere = path.join(home.home, "elsewhere");
+    reopen(staged);
+    fs.renameSync(staged, elsewhere);
+    fs.symlinkSync(elsewhere, staged);
+    writeReceipt(home, null, recordCopy(elsewhere, "26.1.1"));
+    const before = open(elsewhere);
+    const error = await refused(home, pin, server);
+    expect(error.message).toContain("symbolic link");
+    expect(open(elsewhere)).toEqual(before);
+    expect(exists(home.bundle)).toBe(false);
+  });
+
   test("a receiptless copy of the pin is adopted without a download", async () => {
     const home = makeHome();
     const server = new Server();
