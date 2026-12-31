@@ -1174,7 +1174,13 @@ export const observeClaude = Effect.fn("observeClaude")(function* (
     const skillName = colonIdx === -1 ? "" : subject.slice(colonIdx + 1);
     const owners = enabledByName.get(pluginName) ?? [];
     if (skillName === "") {
-      seen.add("skill", subject, FactValue.SkillMode({ mode }));
+      // A skill that the setup places here owns its switch, so one that the setup turns on loses an old "off".
+      seen.add(
+        "skill",
+        subject,
+        FactValue.SkillMode({ mode }),
+        seen.key("loose_skill", `${roots.tokens(skillsDir)}/${subject}`),
+      );
     } else if (owners.length === 1 && owners[0] !== undefined) {
       const ownerId = owners[0];
       seen.add(
