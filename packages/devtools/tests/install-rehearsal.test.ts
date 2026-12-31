@@ -114,6 +114,7 @@ interface Release {
 // The rehearsal links its programs, which Windows allows only to an administrator, and CI starts it on Linux alone.
 describe.skipIf(process.platform === "win32")("made-up releases", () => {
   let work = "";
+  let checkouts = 0;
   beforeAll(() => {
     work = makeTempDir("rehearsal-test-");
     for (const name of ["codex", "claude"]) {
@@ -141,7 +142,9 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
 
   /** A checkout whose `origin/tested` is the release that computers have. */
   const checkout = () => {
-    const root = fs.mkdtempSync(path.join(work, "checkout-"));
+    checkouts += 1;
+    const root = path.join(work, `checkout-${String(checkouts)}`);
+    fs.mkdirSync(root);
     git(root, "init", "--quiet");
     return root;
   };
@@ -200,6 +203,7 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
   ])("a release %s passes", async (_, base, head) => {
     const { code, said } = await upgrade(base, head);
     expect(code, said).toBe(0);
+    expect(said).toContain("The new release installs over the one");
   });
 
   test("a private half comes without the entries whose source needs a sign-in", async () => {
