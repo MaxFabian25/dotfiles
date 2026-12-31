@@ -9,8 +9,10 @@ import { Console, Effect } from "effect";
 /** They read files across the checkout, including files outside their packages. */
 const guards = [
   "packages/core/tests/script-languages.test.ts",
+  "packages/platform/tests/default-timeout.test.ts",
   "packages/platform/tests/fixtures.test.ts",
   "packages/skills/tests/agents-pointers.test.ts",
+  "packages/skills/tests/skill-help-copies.test.ts",
   "packages/skills/tests/skill-sizes.test.ts",
 ];
 
@@ -22,9 +24,9 @@ function affected(
   for (const file of files) {
     if (/^(?:AGENTS\.md|README\.md|docs\/.*\.md)$/u.test(file)) continue;
 
-    // bunfig.toml preloads both for every test file.
+    // bunfig.toml preloads both files for every test, and each package has a bunfig.toml of its own.
     if (
-      /^packages\/platform\/testing\/(?:default-timeout|isolated-run)\.ts$/u.test(
+      /^packages\/platform\/testing\/(?:default-timeout|isolated-run)\.ts$|(?:^|\/)bunfig\.toml$/u.test(
         file,
       )
     )
@@ -37,8 +39,11 @@ function affected(
     ) {
       if (!file.startsWith("packages/cli/")) names.add("packages/devtools/");
       if (file.startsWith("packages/devtools/")) continue;
-      if (file.startsWith("packages/platform/"))
+      if (file.startsWith("packages/platform/")) {
         names.add("packages/platform/");
+        names.add("packages/prose/");
+        names.add("packages/visual/");
+      }
     } else if (file.startsWith("packages/prose/")) {
       names.add("packages/prose/");
       // The module takes a minute to build, so only a change to its source or to the module itself builds it.

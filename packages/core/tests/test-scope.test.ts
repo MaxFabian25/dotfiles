@@ -73,11 +73,13 @@ const TESTS = [
   "packages/core/tests/script-languages.test.ts",
   "packages/devtools/tests/a.test.ts",
   "packages/platform/tests/a.test.ts",
+  "packages/platform/tests/default-timeout.test.ts",
   "packages/platform/tests/fixtures.test.ts",
   "packages/prose/eval/tests/a.test.ts",
   "packages/prose/tests/a.test.ts",
   "packages/skills/tests/a.test.ts",
   "packages/skills/tests/agents-pointers.test.ts",
+  "packages/skills/tests/skill-help-copies.test.ts",
   "packages/skills/tests/skill-sizes.test.ts",
   "packages/visual/tests/a.test.ts",
 ];
@@ -135,9 +137,16 @@ function selected(file: string): ReadonlyArray<string> | string {
   return found;
 }
 
-const [cli = "", core = "", , devtools = "", platform = ""] = TESTS;
-const [evaluation = "", prose = "", skills = "", , , visual = ""] =
-  TESTS.slice(6);
+const [
+  cli = "",
+  core = "",
+  devtools = "",
+  platform = "",
+  evaluation = "",
+  prose = "",
+  skills = "",
+  visual = "",
+] = TESTS.filter((name) => name.endsWith("/a.test.ts"));
 
 test("a change to the instructions keeps the tests that read the whole checkout", () => {
   withTempDir("scope-", (root) => {
@@ -155,13 +164,14 @@ test.each<[string, ReadonlyArray<string> | string]>([
   ["packages/devtools/src/index.ts", [devtools]],
   [
     "packages/platform/testing/helper.ts",
-    [cli, core, devtools, platform, skills],
+    [cli, core, devtools, platform, evaluation, prose, skills, visual],
   ],
   ["packages/prose/plugin/a.md", [cli, core, evaluation, prose, skills]],
   ["packages/visual/plugin/a.md", [cli, core, skills, visual]],
   ["skills/a/SKILL.md", [cli, core, skills]],
   ["setup/a.toml", [cli, core, skills]],
   ["config/a.json", [cli, core, skills]],
+  ["packages/prose/bunfig.toml", "everything"],
   ["unknown.conf", "everything"],
 ])("a change to %s selects its readers", (file, names) => {
   expect(selected(file)).toEqual(names);
