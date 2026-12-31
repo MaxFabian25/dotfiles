@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 
 const PROGRAM = path.join(import.meta.dir, "../src/install-rehearsal.ts");
@@ -258,6 +259,34 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
     expect(said).toContain(
       "needs a sign-in: repos/closed-repo, packages/closed, skills/from-closed\n",
     );
+  });
+
+  test("releases that the checkout lacks are fetched, and its history and references stay as they were", async () => {
+    const origin = checkout();
+    commitAll(origin);
+    git(origin, "branch", "tested");
+    commitAll(origin);
+    const clone = path.join(work, "clone");
+    git(
+      work,
+      "clone",
+      "--quiet",
+      "--single-branch",
+      pathToFileURL(origin).href,
+      clone,
+    );
+    fs.mkdirSync(path.join(origin, "config/mise"), { recursive: true });
+    fs.writeFileSync(path.join(origin, "config/mise/config.toml"), "[tools]\n");
+    commitAll(origin);
+    const head = git(origin, "rev-parse", "HEAD");
+    const before = git(clone, "for-each-ref");
+
+    const { said } = await rehearse("--public", clone, "--public-head", head);
+    // It read the new commit's pins, so both releases were found.
+    expect(said).toContain("pins no npm:@openai/codex");
+    expect(git(clone, "rev-parse", "--is-shallow-repository")).toBe("false");
+    expect(git(clone, "for-each-ref")).toBe(before);
+    git(clone, "merge", "--quiet", "--ff-only", head);
   });
 
   test("a release that pins no Codex ends the rehearsal with 2", async () => {

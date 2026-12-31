@@ -85,27 +85,22 @@ const run = Effect.fnUntraced(function* (
   return child.stdout.toString().trim();
 });
 
-/** A commit of this checkout. CI fetches few commits, so a missing `tested` is fetched first. */
+/**
+ * A commit of this checkout, fetched when it isn't there yet. People work in this checkout and its worktrees, so the fetch
+ * adds no reference, and no `--depth`, which would cut the history of all of them.
+ */
 const commitOf = Effect.fnUntraced(function* (checkout: string, rev: string) {
-  const find = run(
-    ["git", "rev-parse", "--verify", `${rev}^{commit}`],
-    checkout,
-  );
-  return yield* find.pipe(
+  const find = (name: string) =>
+    run(["git", "rev-parse", "--verify", `${name}^{commit}`], checkout);
+  const wanted = rev.replace(/^origin\//u, "");
+  return yield* find(rev).pipe(
     Effect.catch(() =>
       Effect.andThen(
         run(
-          [
-            "git",
-            "fetch",
-            "--quiet",
-            "--depth=1",
-            "origin",
-            `+${rev.replace(/^origin\//u, "")}:refs/remotes/${rev}`,
-          ],
+          ["git", "fetch", "--quiet", "--no-tags", "origin", wanted],
           checkout,
         ),
-        find,
+        find("FETCH_HEAD"),
       ),
     ),
   );
@@ -447,7 +442,6 @@ const rehearse = Effect.fn("rehearse")(function* (
         codexHome: path.join(home, ".codex"),
         env,
         clientName: "install_rehearsal",
-        experimentalApi: true,
         limit: "1 minute",
       },
       (codex) =>

@@ -564,7 +564,8 @@ checks. The `setup/` trees remain the source of configuration; lower-level modul
 `bun run install:rehearse` fails when a release can't be installed over the one that devices have now. It installs
 `origin/tested` into an empty home folder with the real Codex and Claude Code, then your last commit twice. The second
 time, nothing may be left to change. CI runs it on Linux for each change that a device installs, so `tested` doesn't move
-to a release that every pull would stop at. It takes about a minute and a half and downloads both programs.
+to a release that every pull would stop at. It takes about a minute and a half and downloads both programs. Run
+`git fetch` first, because it takes `origin/tested` as your checkout has it.
 
 - **The private half** is a small one that the program writes, with skill rows by name and by path. Give the real one
   with `--private CHECKOUT --profile NAME`. It then names the entries that it leaves out because their source needs a
