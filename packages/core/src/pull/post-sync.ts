@@ -37,6 +37,7 @@ import {
   wallClockNanos,
   whileHeld,
 } from "../portable.ts";
+import { outdatedSchedule } from "../schedule-files.ts";
 import { findShadowed } from "../shadowed-tools.ts";
 import { Files, contents, isFile } from "../sync-files.ts";
 import { which } from "../which.ts";
@@ -68,18 +69,22 @@ const AgentDeliveryOutput = Schema.Struct({
   digest: Schema.String,
   /** Whether the script built nothing, because the last delivery still holds. */
   unchanged: Schema.optional(Schema.Boolean),
-  hooks: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        /** Why the hooks that just went live may start slower than the same hooks in the bundle. */
-        slower: Schema.optional(Schema.NullOr(Schema.String)),
-      }),
-    ),
-  ),
 });
 // oxlint-disable-next-line anti-slop/require-excess-property-error -- scripts/deliver-agent.ts prints additional bundle metadata beyond these fields.
 const decodeAgentDeliveryOutput = Schema.decodeUnknownResult(
   Schema.fromJsonString(AgentDeliveryOutput),
+  { onExcessProperty: "ignore" },
+);
+/** Read apart from the digest, so that a release which prints its hooks in another shape still has its digest named. */
+const SlowerHooks = Schema.Struct({
+  hooks: Schema.Struct({
+    /** Why the hooks that just went live may start slower than the same hooks in the bundle. */
+    slower: Schema.String,
+  }),
+});
+// oxlint-disable-next-line anti-slop/require-excess-property-error -- the output holds the digest and more about the hooks.
+const decodeSlowerHooks = Schema.decodeUnknownOption(
+  Schema.fromJsonString(SlowerHooks),
   { onExcessProperty: "ignore" },
 );
 
@@ -150,7 +155,8 @@ export const deliverAgent = Effect.fn("deliverAgent")(function* (
       attention: [detail],
     } as const;
   }
-  const decoded = decodeAgentDeliveryOutput(decodeTrimmedText(result.stdout));
+  const printed = decodeTrimmedText(result.stdout);
+  const decoded = decodeAgentDeliveryOutput(printed);
   const detail = Result.isSuccess(decoded) ? decoded.success.digest : undefined;
   const unchanged = Result.isSuccess(decoded) && decoded.success.unchanged;
   yield* options.say.out(
@@ -158,12 +164,10 @@ export const deliverAgent = Effect.fn("deliverAgent")(function* (
       ? "Agent bundle delivered"
       : `Agent bundle ${unchanged === true ? "unchanged" : "delivered"}: ${detail}`,
   );
-  const slower = Result.isSuccess(decoded)
-    ? decoded.success.hooks?.slower
-    : undefined;
-  if (typeof slower === "string") {
+  const slower = decodeSlowerHooks(printed);
+  if (Option.isSome(slower)) {
     yield* options.say.err(
-      `The new hooks are live, but may start slower: ${slower}`,
+      `The new hooks are live, but may start slower: ${slower.value.hooks.slower}`,
     );
   }
   return {
@@ -380,6 +384,69 @@ const takenBackFiles = Effect.fnUntraced(
   Effect.mapError(({ message }) => new HomeFilesError({ message })),
 );
 
+const UNIT_FOLDER = ".config/systemd/user/";
+const SYSTEMCTL_TIMEOUT_SECONDS = 30;
+
+/** Have the user's systemd read its unit files again when this delivery changed one, or when an earlier pull's reload
+ * failed, which systemd itself remembers. It starts, stops and enables nothing. Returns why it failed, or null. */
+const reloadUnits = Effect.fnUntraced(function* (
+  options: PullOptions,
+  delivery: Delivery,
+) {
+  const systemctl =
+    options.systemctl === undefined
+      ? options.platform === "linux" && fs.existsSync("/run/systemd/system")
+        ? ["systemctl"]
+        : null
+      : options.systemctl;
+  if (!options.apply || options.platform !== "linux" || systemctl === null) {
+    return null;
+  }
+  const ask = (...args: ReadonlyArray<string>) =>
+    runTree({
+      cmd: [...systemctl, "--user", ...args],
+      env: options.env,
+      timeoutSeconds: SYSTEMCTL_TIMEOUT_SECONDS,
+      stdout: "pipe",
+      stderr: "pipe",
+    }).pipe(
+      Effect.map(({ exitCode, stdout, stderr }) => ({
+        ok: exitCode === 0,
+        out: decodeTrimmedText(stdout),
+        why: decodeTrimmedText(stderr) || `exited ${String(exitCode)}`,
+      })),
+      Effect.catchTags({
+        TreeTimeoutError: () =>
+          Effect.succeed({
+            ok: false,
+            out: "",
+            why: `timed out after ${String(SYSTEMCTL_TIMEOUT_SECONDS)} seconds`,
+          }),
+        TreeSpawnError: ({ message }) =>
+          Effect.succeed({ ok: false, out: "", why: message }),
+      }),
+    );
+  const changed = [...delivery.written, ...(delivery.removed ?? [])].some(
+    (relative) => relative.startsWith(UNIT_FOLDER),
+  );
+  if (!changed) {
+    // Every loaded unit, because a template or a drop-in for many units has no state of its own to ask for. Without an
+    // answer there is no manager that could still hold an old unit.
+    const { out } = yield* ask(
+      "show",
+      "--property=NeedDaemonReload",
+      "--value",
+      "--",
+      "*",
+    );
+    if (!out.split("\n").includes("yes")) return null;
+  }
+  const reload = yield* ask("daemon-reload");
+  if (!reload.ok) return reload.why;
+  yield* options.say.out("systemd read the changed user units");
+  return null;
+});
+
 export const deliverHome = Effect.fn("deliverHome")(function* (
   options: PullOptions,
   state: string,
@@ -427,16 +494,27 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
       line.startsWith("Home file left") ? options.say.err : options.say.out
     )(line);
   }
+  const reloadFailure = yield* reloadUnits(options, delivery);
+  const notReloaded =
+    reloadFailure === null
+      ? []
+      : [
+          `systemd still uses the old user units: ${reloadFailure} · run \`systemctl --user daemon-reload\`, or let the next pull try again`,
+        ];
+  for (const line of notReloaded) yield* options.say.err(line);
   const removed = delivery.removed?.length ?? 0;
   const changes = delivery.written.length + removed;
-  const left = delivery.left.length > 0 || (!options.apply && changes > 0);
+  const unfinished = delivery.left.length + notReloaded.length > 0;
+  const left = unfinished || (!options.apply && changes > 0);
   return {
-    outcome:
-      delivery.left.length > 0 ? "left" : changes > 0 ? "changes" : "done",
+    outcome: unfinished ? "left" : changes > 0 ? "changes" : "done",
     detail: `${String(delivery.written.length)} written, ${removed === 0 ? "" : `${String(removed)} removed, `}${String(delivery.left.length)} left`,
     left,
     attention: options.apply
-      ? deliveryLines({ ...delivery, written: [], removed: [] }, true)
+      ? [
+          ...deliveryLines({ ...delivery, written: [], removed: [] }, true),
+          ...notReloaded,
+        ]
       : lines,
   } as const;
 });
@@ -1296,6 +1374,24 @@ export const warnAboutShadowed = Effect.fn("warnAboutShadowed")(function* (
     detail: attention.length > 0 ? attention.join("; ") : undefined,
     attention,
   } as const;
+});
+
+/** A warning only, because an old schedule still pulls. Installing it is left to a person, since that starts a pull. */
+export const warnAboutSchedule = Effect.fn("warnAboutSchedule")(function* (
+  options: PullOptions,
+) {
+  const warning = yield* outdatedSchedule(options.platform, options.home).pipe(
+    Effect.map((found) =>
+      found === null
+        ? null
+        : `The installed schedule is not the one that this release writes: ${found.files.join(", ")} · run \`${found.install}\``,
+    ),
+    Effect.catch(({ message }) =>
+      Effect.succeed(`The installed schedule could not be read: ${message}`),
+    ),
+  );
+  if (warning !== null) yield* options.say.err(warning);
+  return warning;
 });
 
 export const pointMcpServers = Effect.fn("pointMcpServers")(function* (

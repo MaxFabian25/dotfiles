@@ -12,6 +12,7 @@ import {
   toPosixPath,
 } from "./host-state.ts";
 import type { Commit } from "./host-state.ts";
+import { isFolder } from "./description.ts";
 import type { Visibility } from "./description.ts";
 import { checkoutGivenAsRoot } from "./description-toml.ts";
 
@@ -709,6 +710,12 @@ function readFeedDirectory(
   readonly feeds: ReadonlyArray<FeedManifest>;
   readonly errors: ReadonlyArray<string>;
 } {
+  if (!isFolder(setupDir)) {
+    return {
+      feeds: [],
+      errors: [`${setupDir}:: the ${visibility} root does not exist`],
+    };
+  }
   const checkout = checkoutGivenAsRoot(setupDir, visibility);
   if (checkout !== null) {
     return { feeds: [], errors: [checkout] };

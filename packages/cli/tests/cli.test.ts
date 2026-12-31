@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { withTempDir } from "@dotfiles/platform/testing";
 import { Effect } from "effect";
+import { checkoutGivenAsRoot } from "../../core/src/description-toml.ts";
 import { CLI_COMMAND_NAMES, runCli } from "../src/index.ts";
 import { dig, ENV, tempRoot } from "../../core/tests/pull-fixtures.ts";
 
@@ -144,6 +145,37 @@ describe("runCli", () => {
           refused: true,
           said: true,
         });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a root with one entry of any kind, or with a file named setup, is no checkout", async () => {
+    const dir = tempRoot("dotfiles-root-kinds-");
+    try {
+      const url = "https://github.com/example/theirs.git";
+      const entries = {
+        repos: `public = true\nurl = "${url}"\ncommit = "${"1".repeat(40)}"\n`,
+        skills:
+          'public = true\n[source]\nlocal = "skills/one"\n[place]\nagents = true\n',
+        packages: 'public = true\n[source]\nlocal = "packages/one"\n',
+      };
+      for (const kind of ["repos", "skills", "packages", null] as const) {
+        const root = path.join(dir, String(kind), "setup");
+        fs.mkdirSync(root, { recursive: true });
+        fs.writeFileSync(
+          path.join(root, "setup.toml"),
+          `schema = 1\npublic = true\npublic_repositories = ["${url}"]\n`,
+        );
+        if (kind === null) {
+          fs.writeFileSync(path.join(root, "setup"), "");
+        } else {
+          fs.mkdirSync(path.join(root, "setup"));
+          fs.mkdirSync(path.join(root, kind));
+          fs.writeFileSync(path.join(root, kind, "one.toml"), entries[kind]);
+        }
+        expect(checkoutGivenAsRoot(root, "public")).toBeNull();
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

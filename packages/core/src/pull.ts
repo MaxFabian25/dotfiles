@@ -50,6 +50,7 @@ import {
   reconcileHooks,
   refreshClientRecord,
   syncAgentBunStep,
+  warnAboutSchedule,
   warnAboutShadowed,
   writeAppliedReceipt,
 } from "./pull/post-sync.ts";
@@ -477,6 +478,15 @@ export const pull = (options: PullOptions) =>
                 step: "chosen-versions",
                 kind: shadowed.outcome,
                 detail,
+              });
+            }
+            const oldSchedule = yield* warnAboutSchedule(options);
+            if (oldSchedule !== null) {
+              record("schedule", "left", oldSchedule);
+              attention.push({
+                step: "schedule",
+                kind: "left",
+                detail: oldSchedule,
               });
             }
             if (!privateDepsFailed) {

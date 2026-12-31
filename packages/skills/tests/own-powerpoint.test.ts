@@ -155,6 +155,13 @@ describe.skipIf(SHELL === null)("the PowerPoint of a job", () => {
       closed: ["own"],
       left: [],
     });
+    expect(found["recipe-spelled"]).toMatchObject({
+      said: ["job folder its own", "stopped"],
+      problem: "",
+      stopped: [4242],
+      closed: ["T:\\PPTCOM~1\\deck.pptx"],
+      left: [],
+    });
     expect(found["recipe"]?.["folder"]).toMatch(/^pptcom-[0-9a-f]{32}$/);
   });
 

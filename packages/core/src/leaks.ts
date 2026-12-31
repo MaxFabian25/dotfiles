@@ -3,6 +3,9 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { CommandRunner } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { cloneUrl, isPlainRecord } from "./host-state.ts";
+import { STEPS, stopText } from "./stop-steps.ts";
 
 const DENYLIST_REL = path.join("config", "privacy", "public-denylist.txt");
 const DENYLIST_COMMENT = /(?:^|\s)#/u;
@@ -52,6 +55,16 @@ export interface LeakScanOptions {
   readonly pushed?: PushUpdates | undefined;
   /** When false, scans only the hand-maintained denylist (used for side-by-side baseline comparison tests). Defaults to true. */
   readonly includePrivateDisplayNames?: boolean | undefined;
+  /** Whether anyone can read this repository on GitHub. Defaults to asking GitHub without a sign-in. */
+  readonly isPublicRepository?:
+    ((url: string) => Effect.Effect<boolean>) | undefined;
+}
+
+/** A display name of the private setup, with the GitHub repositories that its package is built from. They are null when
+ * one file with this name has a source that isn't on GitHub, or none that it tells. */
+interface PrivateName {
+  readonly name: string;
+  readonly repositories: ReadonlySet<string> | null;
 }
 
 function collectTomlFiles(dir: string, out: Array<string>): void {
@@ -93,20 +106,58 @@ function extractDisplayNames(value: unknown, out: Set<string>): void {
   }
 }
 
-function readSetupDisplayNames(root: string): Set<string> {
+const GITHUB_REPOSITORY = /^https:\/\/github\.com\/([^/]+)\/[^/]+\.git$/u;
+
+/** The GitHub repositories that a setup file names as its source, or null when it names none or another place too. */
+function sourceRepositories(file: unknown): ReadonlySet<string> | null {
+  const source = isPlainRecord(file) ? file["source"] : undefined;
+  if (!isPlainRecord(source)) return null;
+  const origins = isPlainRecord(source["origins"])
+    ? Object.values(source["origins"])
+    : [];
+  const named = [
+    ...("repository" in source ? [source["repository"]] : []),
+    ...origins.map((origin) =>
+      isPlainRecord(origin) ? origin["repository"] : undefined,
+    ),
+  ].map((url) => (typeof url === "string" ? cloneUrl(url) : ""));
+  return named.length > 0 && named.every((url) => GITHUB_REPOSITORY.test(url))
+    ? new Set(named)
+    : null;
+}
+
+function readSetupDisplayNames(root: string): ReadonlyArray<PrivateName> {
   const setupDir = path.join(root, "setup");
   const files: Array<string> = [];
   collectTomlFiles(setupDir, files);
-  const names = new Set<string>();
+  const found = new Map<string, PrivateName>();
   for (const file of files) {
     try {
       const parsed: unknown = Bun.TOML.parse(fsSync.readFileSync(file, "utf8"));
+      const names = new Set<string>();
       extractDisplayNames(parsed, names);
+      const repositories = sourceRepositories(parsed);
+      for (const name of names) {
+        const lowered = name.toLowerCase();
+        const before = found.get(lowered);
+        found.set(
+          lowered,
+          before === undefined
+            ? { name, repositories }
+            : {
+                name: before.name,
+                repositories:
+                  before.repositories === null || repositories === null
+                    ? null
+                    : new Set([...before.repositories, ...repositories]),
+              },
+        );
+      }
     } catch {
       // Ignore non-TOML or unreadable scratch files; denylist scanning still runs.
     }
   }
-  return names;
+  return [...found.values()];
 }
 
 function isDistinctiveDisplayName(name: string): boolean {
@@ -126,31 +177,28 @@ function isDistinctiveDisplayName(name: string): boolean {
   );
 }
 
-/** Compute literal, distinctive display names present only in the private setup (in memory, never persisted). */
-export function computePrivateDisplayNames(
+/** The distinctive display names that only the private setup has (in memory, never persisted). */
+function privateNames(
   publicRoot: string,
   privateRoot: string,
-): ReadonlyArray<string> {
+): ReadonlyArray<PrivateName> {
   const publicLower = new Set(
-    [...readSetupDisplayNames(publicRoot)].map((name) => name.toLowerCase()),
+    readSetupDisplayNames(publicRoot).map(({ name }) => name.toLowerCase()),
   );
-  const privateNames = readSetupDisplayNames(privateRoot);
-  const out: Array<string> = [];
-  const seen = new Set<string>();
-  for (const name of privateNames) {
-    const lowered = name.toLowerCase();
-    if (
-      publicLower.has(lowered) ||
-      seen.has(lowered) ||
-      !isDistinctiveDisplayName(name)
-    ) {
-      continue;
-    }
-    seen.add(lowered);
-    out.push(name);
-  }
-  return out.sort();
+  return readSetupDisplayNames(privateRoot).filter(
+    ({ name }) =>
+      !publicLower.has(name.toLowerCase()) && isDistinctiveDisplayName(name),
+  );
 }
+
+/** Compute literal, distinctive display names present only in the private setup (in memory, never persisted). */
+export const computePrivateDisplayNames = (
+  publicRoot: string,
+  privateRoot: string,
+): ReadonlyArray<string> =>
+  privateNames(publicRoot, privateRoot)
+    .map(({ name }) => name)
+    .sort();
 
 const loadDenylistPatterns = Effect.fn("loadDenylistPatterns")(function* (
   privateRoot: string,
@@ -215,6 +263,63 @@ const runGit = Effect.fn("runLeakGit")(function* (
     });
   }
   return result;
+});
+
+/** Stop at a folder inside a checkout, such as its setup folder, because the scan would leave out all that lies beside it. */
+const refuseInnerFolder = Effect.fnUntraced(function* (folder: string) {
+  const inner = yield* runGit(folder, ["rev-parse", "--show-prefix"], [0, 128]);
+  const depth = inner.stdout.split("/").length - 1;
+  if (inner.exitCode === 0 && depth > 0) {
+    return yield* new LeakScanError({
+      message: stopText({
+        problem: `${folder} is a folder inside a checkout, and this check needs the whole one`,
+        step: STEPS.setupFolder(
+          path.resolve(folder, ...Array.from({ length: depth }, () => "..")),
+        ),
+      }),
+    });
+  }
+});
+
+/** Whether GitHub shows a repository to somebody who isn't signed in. No answer counts as no. */
+const answersAnyone = (url: string) =>
+  HttpClient.head(url.replace(/\.git$/u, "")).pipe(
+    Effect.timeout(10_000),
+    Effect.map(({ status }) => status === 200),
+    Effect.orElseSucceed(() => false),
+    Effect.provide(FetchHttpClient.layer),
+  );
+
+/** The names that say nothing private, because their packages come only from other people's public repositories. Without
+ * the owner of the private checkout, any repository could be the user's own, so there are none then. */
+const namesOfPublicProjects = Effect.fnUntraced(function* (
+  names: ReadonlyArray<PrivateName>,
+  privateRoot: string,
+  isPublic: (url: string) => Effect.Effect<boolean>,
+) {
+  const none: ReadonlySet<string> = new Set();
+  const origin = yield* runGit(
+    privateRoot,
+    ["remote", "get-url", "origin"],
+    [0, 2, 128],
+  );
+  const ownerOf = (url: string) =>
+    GITHUB_REPOSITORY.exec(url)?.[1]?.toLowerCase();
+  const owner = ownerOf(cloneUrl(origin.stdout.trim()));
+  if (owner === undefined) return none;
+  const known = yield* Effect.filter(
+    names,
+    ({ repositories }) =>
+      repositories === null ||
+      [...repositories].some((url) => ownerOf(url) === owner)
+        ? Effect.succeed(false)
+        : Effect.map(
+            Effect.forEach(repositories, isPublic, { concurrency: 1 }),
+            (answers) => !answers.includes(false),
+          ),
+    { concurrency: 8 },
+  );
+  return new Set(known.map(({ name }) => name));
 });
 
 export const parsePushUpdates = Effect.fn("parsePushUpdates")(function* (
@@ -302,17 +407,38 @@ export const scanLeaks = Effect.fn("scanLeaks")(function* (
   options: LeakScanOptions,
 ) {
   if (options.pushed !== undefined && options.pushed.tips.length === 0) {
-    const empty: ReadonlyArray<string> = [];
-    return empty;
+    const none: ReadonlyArray<string> = [];
+    return none;
   }
-  const denylistPatterns = yield* loadDenylistPatterns(options.privateRoot);
-  const privateDisplayNames =
+  yield* refuseInnerFolder(options.publicRoot);
+  yield* refuseInnerFolder(options.privateRoot);
+  const denylist = yield* loadDenylistPatterns(options.privateRoot);
+  const names =
     options.includePrivateDisplayNames === false
       ? []
-      : computePrivateDisplayNames(options.publicRoot, options.privateRoot);
+      : privateNames(options.publicRoot, options.privateRoot);
+  const scan = (those: ReadonlyArray<PrivateName>) =>
+    scanFor(options, [...denylist, ...those.map(({ name }) => name)]);
+  const hits = yield* scan(names);
+  if (hits.length === 0) return hits;
+  // Only a scan that found something asks GitHub, so that a clean one needs no network.
+  const known = yield* namesOfPublicProjects(
+    names,
+    options.privateRoot,
+    options.isPublicRepository ?? answersAnyone,
+  );
+  return known.size === 0
+    ? hits
+    : yield* scan(names.filter(({ name }) => !known.has(name)));
+});
+
+const scanFor = Effect.fnUntraced(function* (
+  options: LeakScanOptions,
+  wanted: ReadonlyArray<string>,
+) {
   const seenLower = new Set<string>();
   const patterns: Array<string> = [];
-  for (const pattern of [...denylistPatterns, ...privateDisplayNames]) {
+  for (const pattern of wanted) {
     const lowered = pattern.toLowerCase();
     if (!seenLower.has(lowered)) {
       seenLower.add(lowered);

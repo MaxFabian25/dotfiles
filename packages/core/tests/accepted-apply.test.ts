@@ -27,6 +27,7 @@ import {
   setupForPlatform,
   stopText,
   versionFolder,
+  withTemporaryBuilder,
 } from "../src/index.ts";
 import type {
   BuiltTree,
@@ -34,6 +35,7 @@ import type {
   Observation,
   Package,
   Plan,
+  DeviceRoots,
   Setup,
 } from "../src/index.ts";
 import { lockHeldText } from "../src/portable.ts";
@@ -51,6 +53,7 @@ import {
   kitFolder,
   noValidation,
   observe,
+  owner,
   deniedText,
   plan,
   read,
@@ -526,6 +529,9 @@ function serverLists() {
   );
   write(driver, "#!/bin/sh\n");
   fs.chmodSync(driver, 0o755);
+  /** What agents without the server call instead. */
+  const wrapper = path.join(f.roots.home, ".local/bin/cua-driver-defaults");
+  write(wrapper, "");
   write(
     path.join(config, "mcp-tool-filters", "filters.json"),
     '{"claude_deny_rules":[],"cua_browser_tools":["page"]}',
@@ -557,7 +563,7 @@ function serverLists() {
       process.env["PATH"] = savedPath;
     }
   };
-  return { files, pull };
+  return { files, pull, wrapper };
 }
 
 test("an empty mcp list takes the cua-driver server out of OpenCode and Antigravity, and nothing else", () => {
@@ -580,6 +586,25 @@ test("an empty mcp list takes the cua-driver server out of OpenCode and Antigrav
   // Without the key, the servers are the machine's own.
   pull("");
   expect(servers()).toEqual(both);
+});
+
+test("an empty mcp list keeps the server until the wrapper that agents call instead is there", () => {
+  const { files, pull, wrapper } = serverLists();
+  const servers = () =>
+    files.map(([file, key]) =>
+      Object.keys(asRecord(field(JSON.parse(read(file)), key) ?? {})).join(),
+    );
+  const [, , profile] = files;
+  write(profile[0], JSON.stringify({ [profile[1]]: {} }));
+  fs.rmSync(wrapper);
+  pull('mcp = ["cua-driver"]');
+  const both = files.map(() => "cua-driver");
+  expect(servers()).toEqual(both);
+  pull("mcp = []");
+  expect(servers()).toEqual(both);
+  write(wrapper, "");
+  pull("mcp = []");
+  expect(servers()).toEqual(files.map(() => ""));
 });
 
 test("an empty mcp list makes no Antigravity server file on a machine that has none", () => {
@@ -680,8 +705,60 @@ function projectionRetirementFixture() {
     }
     return files;
   };
-  return { f, old, legacy, owner, acceptLegacy, apply };
+  return { f, setup, old, legacy, owner, acceptLegacy, apply };
 }
+
+/** What a trial run would build here, and the reason why it can't, or null. */
+function trial(setup: Setup, roots: DeviceRoots, owned: AcceptedInstallations) {
+  const writes = new AcceptedApply(owned);
+  const needed = writes.unbuilt({});
+  const done = Effect.runSync(
+    Effect.result(
+      withTemporaryBuilder(setup, roots, (builder) => {
+        writes.rehearseBuilds(needed, builder);
+      }),
+    ),
+  );
+  return {
+    needed: needed.map(({ identity }) => identity),
+    reason: Result.isFailure(done) ? done.failure.message : null,
+  };
+}
+
+test("a trial run builds only what the device has not accepted, and writes nothing where the sync does", async () => {
+  const { f, setup, owner: owned, apply } = projectionRetirementFixture();
+  const files = () =>
+    new Set(fs.readdirSync(f.dir, { recursive: true, encoding: "utf8" }));
+  const before = files();
+  expect(trial(setup, f.roots, owned())).toEqual({
+    needed: ["opencode:projection", "antigravity:projection"],
+    reason: null,
+  });
+  expect(files()).toEqual(before);
+  apply();
+  expect(trial(setup, f.roots, owned()).needed).toEqual([]);
+
+  const plugin = fixture();
+  expect(trial(plugin.setup, plugin.roots, owner(plugin))).toEqual({
+    needed: ["plugin:codex:kit@personal"],
+    reason: null,
+  });
+  // The build is the locked tree here, and only what this device puts on top of it fails.
+  const { setup: released } = plugin;
+  const { kit } = released.packages;
+  if (kit === undefined) throw new Error("Missing kit fixture");
+  plugin.setup = {
+    ...released,
+    noteRules: [{ match: "(", note: "a pattern that nothing can read" }],
+    packages: { kit: { ...kit, toolNotes: "apply" } },
+  };
+  expect(trial(plugin.setup, plugin.roots, owner(plugin)).reason).toContain(
+    "regular expression",
+  );
+  plugin.setup = released;
+  await sync(plugin);
+  expect(trial(plugin.setup, plugin.roots, owner(plugin)).needed).toEqual([]);
+});
 
 test("projection cutover retires receipted helpers and preserves unowned or edited files", () => {
   const { old, legacy, acceptLegacy, apply } = projectionRetirementFixture();
@@ -2156,6 +2233,21 @@ describe("a hand-edited file", () => {
 
   const first = 'description = "first"\n';
   const second = 'description = "second"\n';
+
+  test("a trial run stops at a role that is not the one in the lock", () => {
+    const { f, installRole } = roleFixture();
+    installRole(first);
+    expect(trial(f.setup, f.roots, owner(f)).reason).toBeNull();
+    const { kit } = f.setup.lock;
+    if (kit === undefined) throw new Error("Missing kit fixture");
+    f.setup = {
+      ...f.setup,
+      lock: { kit: { ...kit, roles: { "helper.toml": bytesDigest(second) } } },
+    };
+    expect(trial(f.setup, f.roots, owner(f)).reason).toStartWith(
+      "kit: rebuilt agent roles differ from the lock",
+    );
+  });
 
   test("a receipted Codex role is backed up for the same and a new release", async () => {
     const { f, target, installRole } = roleFixture();

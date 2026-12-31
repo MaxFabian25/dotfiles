@@ -5,7 +5,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { findStaleLocks, loadSetup, resolveRoots } from "@dotfiles/core";
+import {
+  findStaleLocks,
+  isFolder,
+  loadSetup,
+  resolveRoots,
+} from "@dotfiles/core";
 import { extractTar } from "@dotfiles/platform";
 import { Effect } from "effect";
 import {
@@ -59,16 +64,20 @@ function parseRefreshArgs(argv: ReadonlyArray<string>): RefreshOptions {
     }
   }
 
-  if (publicOnly && privateRoot !== null) {
-    throw new Error("--public-only cannot be combined with --private");
-  }
-  if (!publicOnly && privateRoot === null) {
-    const sibling = path.resolve(publicRoot, "..", "dotfiles-private");
-    if (fs.existsSync(path.join(sibling, "setup", "setup.toml"))) {
-      privateRoot = sibling;
-    } else {
-      publicOnly = true;
+  if (privateRoot !== null) {
+    const whole = isFolder(path.join(privateRoot, "setup"));
+    if (publicOnly || !whole) {
+      throw new Error(
+        publicOnly
+          ? "--public-only cannot be combined with --private"
+          : `--private takes a whole checkout, and ${privateRoot} holds no setup folder`,
+      );
     }
+  } else if (!publicOnly) {
+    const found = resolveRoots({ engineDir: publicRoot }).privateRoot;
+    // A path from AGENT_SETUP_PRIVATE stays, so that the setup's reader refuses a wrong one by name.
+    if (found === null) publicOnly = true;
+    else privateRoot = path.dirname(path.resolve(found));
   }
 
   return {
@@ -80,6 +89,11 @@ function parseRefreshArgs(argv: ReadonlyArray<string>): RefreshOptions {
     prePushInput,
   };
 }
+
+const privateSetupOf = (privateRoot: string | null, publicOnly: boolean) =>
+  publicOnly || privateRoot === null
+    ? undefined
+    : path.join(privateRoot, "setup");
 
 function pushedCommitOids(inputFile: string): ReadonlyArray<string> {
   const text = fs.readFileSync(inputFile, "utf8");
@@ -179,12 +193,7 @@ async function checkSingleRoot(
 
   const publicSetup = path.join(publicRepoRoot, "setup");
   if (fs.existsSync(path.join(publicSetup, "setup.toml"))) {
-    const privateSetup =
-      !publicOnly &&
-      privateRepoRoot !== null &&
-      fs.existsSync(path.join(privateRepoRoot, "setup", "setup.toml"))
-        ? path.join(privateRepoRoot, "setup")
-        : undefined;
+    const privateSetup = privateSetupOf(privateRepoRoot, publicOnly);
     const roots = resolveRoots({
       publicRoot: publicSetup,
       privateRoot: privateSetup,
@@ -297,6 +306,13 @@ async function checkPushedRevisions(
 }
 
 export async function runRefresh(options: RefreshOptions): Promise<number> {
+  const covered = [
+    options.publicRoot,
+    privateSetupOf(options.privateRoot, options.publicOnly) === undefined
+      ? "no private repository"
+      : (options.privateRoot ?? ""),
+  ];
+  process.stdout.write(`Refresh covers ${covered.join(" and ")}\n`);
   if (options.check) {
     const problems = await checkPushedRevisions(options);
     if (problems.length > 0) {
@@ -329,12 +345,7 @@ export async function runRefresh(options: RefreshOptions): Promise<number> {
   // 2. Refresh stale lock entries using a scratch staging output directory. Own entries have no stored lock, so only
   // their author can repair one that can't be used.
   const publicSetup = path.join(options.publicRoot, "setup");
-  const privateSetup =
-    !options.publicOnly &&
-    options.privateRoot !== null &&
-    fs.existsSync(path.join(options.privateRoot, "setup", "setup.toml"))
-      ? path.join(options.privateRoot, "setup")
-      : undefined;
+  const privateSetup = privateSetupOf(options.privateRoot, options.publicOnly);
   const roots = resolveRoots({
     publicRoot: publicSetup,
     privateRoot: privateSetup,

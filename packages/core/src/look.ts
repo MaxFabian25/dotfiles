@@ -13,7 +13,7 @@ import {
 } from "./pull/git-adapter.ts";
 import type { GitOptions } from "./pull/git-adapter.ts";
 import { readPair } from "./pull/pair-wait.ts";
-import { SCHEDULE_LABEL } from "./schedule.ts";
+import { SCHEDULE_LABEL } from "./schedule-files.ts";
 
 /** The next look comes two minutes later, so this one doesn't wait for a slow answer. */
 const ANSWER_TIMEOUT_SECONDS = 10;

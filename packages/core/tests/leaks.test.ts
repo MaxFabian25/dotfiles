@@ -4,7 +4,133 @@ import * as path from "node:path";
 import { CommandRunner } from "@dotfiles/platform";
 import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 import { Effect, Result } from "effect";
+import { gitIn, repository } from "./pull-fixtures.ts";
 import { computePrivateDisplayNames, scanLeaks } from "../src/leaks.ts";
+
+/** A public checkout that names each private package on a line of its own, or holds the given text instead, and the
+ * private checkout that describes them. */
+function namedPackages(text?: string) {
+  const dir = makeTempDir("dotfiles-leaks-names-");
+  const pub = repository(dir, "public");
+  const priv = repository(dir, "private");
+  const put = (file: string, text: string) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  put(
+    path.join(priv, "config/privacy/public-denylist.txt"),
+    "KnownDenylistToken\n",
+  );
+  const packages = {
+    "Their Public Kit": '[source]\nrepository = "https://github.com/them/kit"',
+    "Their Hidden Kit":
+      '[source]\nrepository = "https://github.com/them/hidden"',
+    "Users Open Kit":
+      '[source]\nrepository = "https://github.com/Somebody/kit"',
+    "Local Folder Kit": '[source]\nlocal = "packages/kit"',
+    "Kit Without Source": "",
+    "Kit From Elsewhere":
+      '[source]\nrepository = "https://example.com/them/kit"',
+    "Kit Of Two Places":
+      '[source.origins.a]\nrepository = "https://github.com/them/kit"\n[source.origins.b]\nrepository = "https://example.com/them/kit"',
+  };
+  for (const [at, [name, source]] of Object.entries(packages).entries()) {
+    put(
+      path.join(priv, `setup/packages/kit-${String(at)}.toml`),
+      `display_name = "${name}"\n${source}\n`,
+    );
+  }
+  put(
+    path.join(pub, "names.md"),
+    `${text ?? Object.keys(packages).join("\n")}\n`,
+  );
+  gitIn(pub, "add", "-A");
+  gitIn(pub, "commit", "-qm", "names");
+  const asked: Array<string> = [];
+  /** The lines of names.md that a scan reports. */
+  const scan = async () => {
+    const hits = await Effect.runPromise(
+      scanLeaks({
+        publicRoot: pub,
+        privateRoot: priv,
+        isPublicRepository: (url) =>
+          Effect.sync(() => {
+            asked.push(url);
+            return !url.includes("hidden");
+          }),
+      }).pipe(Effect.provide(CommandRunner.layer)),
+    );
+    return hits.flatMap((hit) => /^names\.md:(\d+)$/u.exec(hit)?.[1] ?? []);
+  };
+  return { dir, pub, priv, put, asked, scan };
+}
+
+// Issue 2114 of the private repository approves this narrowing of the check: the name of somebody else's public project
+// says nothing private.
+describe("a display name whose package comes from somebody else's public repository", () => {
+  test("passes, and each other private name is still reported", async () => {
+    const { dir, priv, put, asked, scan } = namedPackages();
+    try {
+      gitIn(priv, "remote", "add", "origin", "https://github.com/somebody/x");
+      expect(await scan()).toEqual(["2", "3", "4", "5", "6", "7"]);
+      // The user's own repositories are not even asked about.
+      expect(asked.sort()).toEqual([
+        "https://github.com/them/hidden.git",
+        "https://github.com/them/kit.git",
+      ]);
+      // One more package of this name, from a folder of the user's own.
+      put(
+        path.join(priv, "setup/packages/own.toml"),
+        'display_name = "their public kit"\n[source]\nlocal = "packages/own"\n',
+      );
+      expect(await scan()).toContain("1");
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  test("asks GitHub nothing when the public checkout names none", async () => {
+    const { dir, priv, asked, scan } = namedPackages("nothing private");
+    try {
+      gitIn(priv, "remote", "add", "origin", "https://github.com/somebody/x");
+      expect(await scan()).toEqual([]);
+      expect(asked).toEqual([]);
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+
+  test("is reported while nothing tells whose the private checkout is", async () => {
+    const { dir, asked, scan } = namedPackages();
+    try {
+      expect(await scan()).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
+      expect(asked).toEqual([]);
+    } finally {
+      removeTempDir(dir);
+    }
+  });
+});
+
+test("a folder inside a checkout is refused on either side, and the checkout is named", async () => {
+  const { dir, pub, priv } = namedPackages();
+  try {
+    for (const side of ["publicRoot", "privateRoot"] as const) {
+      const whole = { publicRoot: pub, privateRoot: priv };
+      const inner = path.join(whole[side], "setup", "packages");
+      fs.mkdirSync(inner, { recursive: true });
+      const done = await Effect.runPromise(
+        Effect.result(scanLeaks({ ...whole, [side]: inner })).pipe(
+          Effect.provide(CommandRunner.layer),
+        ),
+      );
+      expect(Result.isFailure(done) && done.failure.message).toBe(
+        `${inner} is a folder inside a checkout, and this check needs the whole one · name ${whole[side]} instead`,
+      );
+    }
+  } finally {
+    removeTempDir(dir);
+  }
+});
 
 describe("scanLeaks", () => {
   test("detects working-tree, unpublished-commit, and PR message leaks without printing the secret", () =>

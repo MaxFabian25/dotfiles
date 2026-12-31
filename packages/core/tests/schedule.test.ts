@@ -120,7 +120,12 @@ describe("the Linux and macOS schedules", () => {
     // Only the look leaves systemd's own lines out of the journal, because other programs read the pull's.
     expect(lines(2)).toContain("LogLevelMax=notice");
     expect(lines(0)).not.toContain("LogLevelMax=notice");
+    // A user's timers start at sign-in, and systemd may put off a timer by a minute unless told otherwise.
+    expect(lines(1)).toContain("OnStartupSec=2min");
+    expect(lines(3)).toContain("OnStartupSec=2min");
     expect(lines(3)).toContain("OnUnitActiveSec=2min");
+    expect(lines(3)).toContain("AccuracySec=10s");
+    expect(lines(2)).toContain("SyslogIdentifier=dotfiles-look");
   });
 
   test.skipIf(PYTHON === null)(

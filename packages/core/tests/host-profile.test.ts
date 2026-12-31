@@ -861,6 +861,15 @@ describe("public-only standalone mode and schedule", () => {
     expect(found()).toBe(usual);
   });
 
+  test("resolveRoots takes a folder named private beside a checkout of another name for somebody else's", () => {
+    const base = makeTempDir("dotfiles-not-a-release-");
+    fs.mkdirSync(path.join(base, "private", "setup"), { recursive: true });
+    expect(
+      resolveRoots({ engineDir: path.join(base, "dotfiles"), env: {} })
+        .privateRoot,
+    ).toBeNull();
+  });
+
   test("scheduledCommand supports public-only (privateRoot: null) and --profile", () => {
     expect(
       scheduledCommand("/repo", null, "/bin/bun", {

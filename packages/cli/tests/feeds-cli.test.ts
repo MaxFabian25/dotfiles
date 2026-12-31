@@ -31,20 +31,19 @@ describe("dotfiles feeds CLI", () => {
       }),
     ));
 
-  test("audits real public setup/feeds and rejects broken target paths", () =>
+  test("audits real public setup/feeds, and rejects a missing private root and broken target paths", () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const publicSetup = path.resolve(import.meta.dir, "../../../setup");
+        const audit = ["feeds", "audit", "--public", publicSetup];
+        expect(yield* runCli([...audit, "--public-only"])).toBe(0);
         expect(
           yield* runCli([
-            "feeds",
-            "audit",
-            "--public",
-            publicSetup,
+            ...audit,
             "--private",
             path.join(os.tmpdir(), "nonexistent-private-setup-dir"),
           ]),
-        ).toBe(0);
+        ).toBe(1);
 
         const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "feeds-cli-"));
         try {
@@ -72,8 +71,7 @@ describe("dotfiles feeds CLI", () => {
               "audit",
               "--public",
               badSetup,
-              "--private",
-              path.join(tmp, "no-priv"),
+              "--public-only",
             ]),
           ).toBe(1);
         } finally {

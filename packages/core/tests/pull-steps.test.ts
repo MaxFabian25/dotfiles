@@ -4,7 +4,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Effect, Layer, Result } from "effect";
-import { SyncStep } from "../src/index.ts";
+import {
+  lookCommand,
+  renderSchedule,
+  scheduledCommand,
+  SyncStep,
+} from "../src/index.ts";
 import type { Ending } from "../src/index.ts";
 import { writeAppliedReceipt } from "../src/pull/post-sync.ts";
 import {
@@ -14,6 +19,7 @@ import {
   dig,
   fakeSync,
   gitIn,
+  markReleased,
   listener,
   Pair,
   readPullRun,
@@ -132,6 +138,190 @@ describe("pull steps", () => {
       "The new hooks are live, but may start slower: 70 ms at best, and 50 ms before",
     ]);
     expect(await pullWith(null)).toEqual([]);
+  });
+
+  test("a pull reads the agent bundle's digest whatever stands beside it", async () => {
+    const p = pair();
+    for (const beside of [
+      {},
+      { hooks: null },
+      { hooks: {} },
+      { hooks: { slower: 70 } },
+      { hooks: "of another shape" },
+    ]) {
+      const printed = JSON.stringify({ digest: "abcdef", ...beside });
+      commitRelease(
+        p.private,
+        "scripts/deliver-agent.ts",
+        `console.log(${JSON.stringify(printed)});\n`,
+      );
+      const heard = listener();
+      const ending = await runPull(p, { apply: true, heard });
+      expect(ending.steps).toContainEqual({
+        step: "agent-bundle",
+        outcome: "done",
+        detail: "abcdef",
+      });
+      expect(heard.err).toEqual([]);
+    }
+  });
+
+  test("a pull says when the installed schedule is not the one that its release writes, and how to install it", async () => {
+    const p = pair();
+    const warnings = async (platform: NodeJS.Platform) => {
+      const heard = listener();
+      const ending = await runPull(p, { apply: true, platform, heard });
+      expect(ending.exitCode).toBe(0);
+      const said = heard.err.filter((line) => line.includes("schedule"));
+      expect(
+        ending.steps.flatMap(({ step, detail }) =>
+          step === "schedule" ? [detail] : [],
+        ),
+      ).toEqual(said);
+      return said;
+    };
+    const files = (platform: "linux" | "darwin", profile?: string) => {
+      const roots = [p.public, null, "/a tool's/bun"] as const;
+      return renderSchedule(
+        platform,
+        p.home,
+        {
+          pull: scheduledCommand(...roots, { profile }),
+          look: lookCommand(...roots),
+        },
+        { nowMs: 0, user: "" },
+      );
+    };
+    for (const platform of ["linux", "darwin"] as const) {
+      expect(await warnings(platform)).toEqual([]);
+      const written = files(platform, "headless-linux");
+      for (const [target, data] of written) {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, data);
+      }
+      // The pull itself runs with other checkouts than the schedule does, which makes no difference.
+      expect(await warnings(platform)).toEqual([]);
+      const last = written.at(-1)?.[0] ?? "";
+      fs.appendFileSync(last, "\n");
+      const entry = path.join(p.public, "packages", "cli", "src", "index.ts");
+      const [warning = "", ...others] = await warnings(platform);
+      expect(others).toEqual([]);
+      expect(warning).toContain(`release writes: ${last} · run `);
+      if (process.platform !== "win32") {
+        expect(warning).toEndWith(
+          `run \`bun ${entry} schedule --public-only --profile headless-linux --install\``,
+        );
+      }
+      fs.rmSync(last);
+      expect((await warnings(platform)).join()).toContain(last);
+      const [first = ""] = written[0] ?? [];
+      fs.writeFileSync(first, "written by hand\n");
+      expect((await warnings(platform)).join()).toContain(
+        "schedule --install`",
+      );
+    }
+  });
+
+  test("systemd reads its unit files again after a pull that changed one, and after a reload that failed", async () => {
+    const p = pair();
+    const file = (name: string) => path.join(p.root, name);
+    const calls = file("calls");
+    const refuse = file("refuse");
+    // systemd itself keeps in mind that a unit file is newer than what it read.
+    const stale = file("stale");
+    fs.writeFileSync(
+      file("systemctl.ts"),
+      `import * as fs from "node:fs";
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, args.join(" ") + "\\n");
+if (args[1] === "show") {
+  // As systemd answers: only the name of a loaded unit or a pattern that fits one brings up its state.
+  const loaded = ["one.service", "two@a.service"];
+  const old = fs.existsSync(${JSON.stringify(stale)}) ? fs.readFileSync(${JSON.stringify(stale)}, "utf8") : "";
+  const asked = args.slice(args.indexOf("--") + 1).map((pattern) => new Bun.Glob(pattern));
+  console.log(loaded.filter((unit) => asked.some((glob) => glob.match(unit))).map((unit) => (unit === old ? "yes" : "no")).join("\\n\\n"));
+} else if (fs.existsSync(${JSON.stringify(refuse)})) {
+  console.error("Failed to reload daemon");
+  process.exit(1);
+} else fs.rmSync(${JSON.stringify(stale)}, { force: true });
+`,
+    );
+    const pullWith = async (options: {
+      readonly apply?: boolean;
+      readonly platform?: NodeJS.Platform;
+    }) => {
+      fs.rmSync(calls, { force: true });
+      const heard = listener();
+      const ending = await runPull(p, {
+        apply: true,
+        systemctl: [bun, file("systemctl.ts")],
+        heard,
+        ...options,
+      });
+      return {
+        step: ending.steps.find(({ step }) => step === "home-files"),
+        exitCode: ending.exitCode,
+        steps: ending.steps.map(({ step }) => step),
+        err: heard.err,
+        calls: fs.existsSync(calls)
+          ? fs.readFileSync(calls, "utf8").trim().split("\n")
+          : [],
+      };
+    };
+    const release = (name: string, text: string) => {
+      commitRelease(p.private, `config/agent-env/home/${name}`, text);
+    };
+    const RELOAD = "--user daemon-reload";
+    const units = ".config/systemd/user";
+    release(`${units}/one.service`, "[Service]\n");
+    release(`${units}/two@.service`, "[Service]\n");
+    release(`${units}/three.timer.d/often.conf`, "[Timer]\n");
+    expect((await pullWith({ apply: false })).calls).toEqual([]);
+    expect((await pullWith({ platform: "darwin" })).calls).toEqual([]);
+    release(`${units}/one.service`, "[Service]\nNice=10\n");
+    expect((await pullWith({})).calls).toEqual([RELOAD]);
+
+    const ASK = "--user show --property=NeedDaemonReload --value -- *";
+    release(".local/bin/tool", "tool\n");
+    expect((await pullWith({})).calls).toEqual([ASK]);
+
+    // A changed template makes its running copies old, and systemd refuses a question about the template itself.
+    release(`${units}/two@.service`, "[Service]\nNice=5\n");
+    fs.writeFileSync(refuse, "");
+    fs.writeFileSync(stale, "two@a.service");
+    const failed = await pullWith({});
+    expect(failed.calls).toEqual([RELOAD]);
+    expect(failed.step).toMatchObject({ outcome: "left" });
+    expect(failed.err).toEqual([
+      "systemd still uses the old user units: Failed to reload daemon · run `systemctl --user daemon-reload`, or let the next pull try again",
+    ]);
+    fs.rmSync(refuse);
+    const next = await pullWith({});
+    expect(next.calls).toEqual([ASK, RELOAD]);
+    expect(next.step).toMatchObject({ outcome: "done" });
+    // The reload that failed held up nothing else, and the pull ends as with a home file that it left.
+    expect(failed.steps).toEqual(next.steps);
+    expect([failed.exitCode, next.exitCode]).toEqual([1, 0]);
+
+    // A release that is taken back takes the unit along that only it had.
+    release(`${units}/four.service`, "[Service]\n");
+    expect((await pullWith({})).calls).toEqual([RELOAD]);
+    for (const root of [p.privateOrigin, p.private]) {
+      gitIn(root, "reset", "-q", "--hard", "HEAD~1");
+    }
+    markReleased(p.private);
+    const back = await pullWith({});
+    expect(back.step?.detail).toContain("1 removed");
+    expect(back.calls).toEqual([RELOAD]);
+
+    release(`${units}/one.service`, "[Service]\nNice=1\n");
+    const gone = await runPull(p, {
+      apply: true,
+      systemctl: [file("no-such-program")],
+    });
+    expect(gone.steps.find(({ step }) => step === "home-files")).toMatchObject({
+      outcome: "left",
+    });
   });
 
   test("a pull says when the agent bundle stayed as it was, and --full-audit asks for a full delivery", async () => {

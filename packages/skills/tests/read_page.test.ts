@@ -1629,6 +1629,25 @@ describe("hyprland main", () => {
     expect(found).toBe(0);
   });
 
+  test("calls the driver itself on linux, also where the wrapper is installed", async () => {
+    const commands: Array<string> = [];
+    const { system } = fakeSystem({ which: (name) => `/bin/${name}` });
+    const { makeDriver: standIn } = mainDriver({});
+    await runMain(
+      ["https://example.com/a"],
+      {
+        findDesktop: Effect.succeed(null),
+        chrome: () => Effect.fail(new ReadPageError({ message: "stop here" })),
+        makeDriver: (command, ...rest) => {
+          commands.push(command);
+          return standIn(command, ...rest);
+        },
+      },
+      { system },
+    );
+    expect(commands).toEqual(["cua-driver"]);
+  });
+
   test("keeps a hangup the caller ignores", async () => {
     // nohup leaves SIGHUP ignored, which Linux shows as bit 0 of SigIgn; SIGPIPE and SIGXFSZ are 13 and 25.
     expect(
@@ -1969,7 +1988,7 @@ describe("driver", () => {
 // main() against a stand-in for the cua-driver command, which answers each call and ends as `click` says for a
 // click on the collapsed question.
 describe("expand", () => {
-  const read = async (click: Completed) => {
+  const read = async (click: Completed, installed = "cua-driver-defaults") => {
     const opened = TREE.replace(
       '"Is there a free trial?" [actions=[press]]',
       '"Is there a free trial?" [actions=[press]]\n      - [50] AXStaticText = "Yes, for a month."',
@@ -2017,7 +2036,7 @@ describe("expand", () => {
     };
     const { runs, system } = fakeSystem({
       platform: "darwin",
-      which: (name) => (name === "cua-driver-defaults" ? `/bin/${name}` : null),
+      which: (name) => (name === installed ? `/bin/${name}` : null),
       answer: (argv, options) =>
         argv[0] === "ps"
           ? done(OWN)
@@ -2040,6 +2059,12 @@ describe("expand", () => {
     expect(result.commands).toEqual(new Set(["cua-driver-defaults", "ps"]));
     expect(result.out).toContain("Yes, for a month.");
     expect(result.closed).toEqual([2]);
+  });
+
+  test("calls the driver itself on a Mac without the wrapper", async () => {
+    const result = await read(done('{"effect":"unverifiable"}'), "cua-driver");
+    expect([result.code, result.err]).toEqual([0, ""]);
+    expect(result.commands).toEqual(new Set(["cua-driver", "ps"]));
   });
 
   test("stops when the driver refuses the click", async () => {

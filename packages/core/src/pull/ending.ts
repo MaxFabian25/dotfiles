@@ -137,6 +137,8 @@ export interface PullOptions {
   /** The folder that stands for `/` when the pull looks at system packages. Tests set it. */
   readonly systemRoot?: string | undefined;
   readonly loginShell?: string | undefined;
+  /** The command that talks to the user's systemd, or null where none runs. Left out, a Linux pull finds out. */
+  readonly systemctl?: ReadonlyArray<string> | null | undefined;
   readonly lockPollMs?: number | undefined;
   readonly mcpLockPauseMs?: number | undefined;
   readonly hooksReconcileTimeoutSeconds?: number | undefined;

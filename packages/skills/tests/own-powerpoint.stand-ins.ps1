@@ -13,7 +13,7 @@ namespace PptCom {
     public void Close() { if (Win.KeepsDeck) { throw new COMException("the deck stays"); } Win.Closed.Add(FullName); Win.Decks.Remove(this); }
   }
   public class Decks : List<Deck> {
-    public Deck Open(string name, int readOnly, int untitled, int window) { Deck d = new Deck { FullName = name }; Add(d); return d; }
+    public Deck Open(string name, int readOnly, int untitled, int window) { Deck d = new Deck { FullName = Win.Spelled ?? name }; Add(d); return d; }
   }
   public class Show { public Deck Presentation; }
   public class Views { public object Count { get { return Win.Views; } } }
@@ -26,10 +26,10 @@ namespace PptCom {
   }
   public static class Win {
     public static Decks Decks; public static List<Show> Shows; public static List<string> Closed; public static object Views;
-    public static int Quits, Refusals, Code, BusyMs; public static bool KeepsDeck, Hangs, OpensWindow; public static long Window;
+    public static int Quits, Refusals, Code, BusyMs; public static bool KeepsDeck, Hangs, OpensWindow; public static long Window; public static string Spelled;
     public static void Reset(params string[] decks) {
       Shows = new List<Show>(); Decks = new Decks(); foreach (string d in decks) { Decks.Add(new Deck { FullName = d }); }
-      Closed = new List<string>(); Views = 0; Quits = 0; Refusals = 0; BusyMs = 0; KeepsDeck = false; Hangs = false; OpensWindow = false; Window = 0;
+      Closed = new List<string>(); Views = 0; Quits = 0; Refusals = 0; BusyMs = 0; KeepsDeck = false; Hangs = false; OpensWindow = false; Window = 0; Spelled = null;
     }
     // The window handle of each stand-in is its process ID.
     public static uint GetWindowThreadProcessId(IntPtr h, out uint p) { p = (uint)h.ToInt64(); return 1; }
@@ -137,6 +137,7 @@ if ($Part -eq 'end') {
   Test-End 'window-unread' { $world.processes = @(New-Own | Add-Member -Force -PassThru NoteProperty MainWindowHandle $null) }
   Test-End 'no-process-list' { $world.empty = 99 }
   # Windows PowerShell goes on after an error by itself, unlike this script.
+  $script:world = New-World
   $results['without-a-record'] = [ordered]@{ said = & { $ErrorActionPreference = 'Continue'; try { Stop-Own $Work } catch { 'threw' } } }
   Test-End 'process-list-lost' { $world.processes = @(New-Own | Add-Member -Force -PassThru ScriptMethod WaitForExit { $world.empty = 99; $false }) }
 }
@@ -182,7 +183,8 @@ if ($Part -eq 'measure') {
 }
 
 # The script in own-scripts.md, word by word, for a deck of the user's. In "recipe" the user opens a deck during its work
-# whose folder and file have the job's names. In "recipe-show" its work starts a slide show and then fails.
+# whose folder and file have the job's names. In "recipe-show" its work starts a slide show and then fails. In
+# "recipe-spelled" PowerPoint gives the deck's path in another spelling, so that only the script's own Close finds it.
 if ($Part -eq 'recipe') {
   $notes = [IO.File]::ReadAllText((Join-Path $Scripts '../references/own-scripts.md'))
   $recipe = [regex]::Match($notes, '(?s)```powershell\r?\n(.*?)```').Groups[1].Value
@@ -200,10 +202,11 @@ if ($Part -eq 'recipe') {
     try { & $call } catch { $world.problem = $_.Exception.Message } finally { [Console]::SetOut($out) }
     @((Hide-Paths $said.ToString().Trim()) -split '\r?\n')
   }
-  function Test-Recipe($name, $yourWork) {
+  function Test-Recipe($name, $yourWork, $spelled) {
     $script:world = New-World
     $world.users = 'none'; $world.problem = ''
     [PptCom.Win]::Reset()
+    if ($spelled) { [PptCom.Win]::Spelled = $spelled }
     $said = Get-Said { & (Join-Path $Work 'recipe.ps1') -Source $source }
     $results[$name] = [ordered]@{
       said = $said; problem = $world.problem; folder = Split-Path -Leaf $world.dir; stopped = $world.stopped
@@ -222,6 +225,7 @@ if ($Part -eq 'recipe') {
     $world.dir = $dir
     [PptCom.Win]::Shows.Add([PptCom.Show]@{ Presentation = $deck }); throw 'the link test failed'
   }
+  Test-Recipe 'recipe-spelled' { $world.dir = $dir } 'T:\PPTCOM~1\deck.pptx'
 }
 
 $results | ConvertTo-Json -Depth 5 -Compress
