@@ -210,8 +210,8 @@ edits included.
 3. From the worktree's root, run the candidate check as [Deliver a paired
    release](../../README.md#deliver-a-paired-release) says. Fix every issue it reports as blocking.
 4. Compute each count in the pull request's text, such as a comparison's results, with a script
-   from the records it counts. Have a second model,
-   such as `codex exec`, check every claim in that text against the diff and those records.
+   from the records it counts. Have a second model
+   check every claim in that text against the diff and those records.
 5. Open and merge the pull request as `release-dotfiles` says. A device pull then publishes Prose
    through the personal marketplace and builds Claude's aligned copy. It preserves current activation
    choices.

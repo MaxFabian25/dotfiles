@@ -87,6 +87,11 @@ find = '''Never read its agent definition before spawning; the harness loads it.
 replace = '''Never read the agent's file yourself before spawning; the agent reads it.'''
 
 [[replace]]
+path = 'skills/impeccable/reference/critique.md'
+find = '''Where the run cannot spawn agents, write to the repo, or ask the user (subagent, CI, or headless), keep'''
+replace = '''A subagent that can spawn agents runs A and B as the gate above says. From the rest of this paragraph it takes only what stands in for something it can't do, such as asking the user. Where the run cannot spawn agents, write to the repo, or ask the user (such as CI or headless), keep'''
+
+[[replace]]
 path = 'skills/impeccable/reference/live.md'
 find = '''delegate source edits to `impeccable_manual_edit_applier` / `impeccable-manual-edit-applier` with cwd,'''
 replace = '''delegate source edits to a worker. Use the first `model@effort` for `feature, refactoring` in your section of `~/.config/pstack/models.md`. In OpenCode use the named pstack agent for a local seat. For another harness or from Antigravity, use `delegate_task` in T3 or the selected harness's CLI outside T3, following the launcher instructions in `models.md`. Keep the model and effort. For a native Codex or Claude Code seat, use a fresh built-in agent (`spawn_agent` with `fork_turns` `none` and no `agent_type` in Codex, `general-purpose` in Claude Code). Begin its brief with "Read PATH, skip its frontmatter and follow the rest.", where PATH is the absolute path of `agents/impeccable-manual-edit-applier.md` in this plugin's root, two folders above this skill's folder. Pass it cwd,'''
@@ -94,7 +99,7 @@ replace = '''delegate source edits to a worker. Use the first `model@effort` for
 [[replace]]
 path = 'skills/impeccable/reference/new-work-comp.md'
 find = '''spawn the shipped asset producer (`impeccable-asset-producer`; `impeccable_asset_producer` in codex; `/impeccable-asset-producer` in Grok Build; on GitHub Copilot say "Use the impeccable-asset-producer agent") with the spec path and let it produce them all;'''
-replace = '''spawn the asset producer. Use the first `model@effort` for `feature, refactoring` in your section of `~/.config/pstack/models.md`. In OpenCode use the named pstack agent for a local seat. For another harness or from Antigravity, use `delegate_task` in T3 or the selected harness's CLI outside T3, following the launcher instructions in `models.md`. Keep the model and effort. For a native Codex or Claude Code seat, use a fresh built-in agent (`spawn_agent` with `fork_turns` `none` and no `agent_type` in Codex, `general-purpose` in Claude Code). Begin its brief with "Read PATH, skip its frontmatter and follow the rest. `${CLAUDE_PLUGIN_ROOT}` in it means ROOT, and its links are relative to its folder.", where ROOT is the absolute path of this plugin's root, two folders above this skill's folder, and PATH is ROOT's `agents/impeccable-asset-producer.md`. Give it the spec path and let it produce them all;'''
+replace = '''spawn the asset producer. Use the first `model@effort` for `feature, refactoring` in your section of `~/.config/pstack/models.md`. In OpenCode use the named pstack agent for a local seat. For another harness or from Antigravity, use `delegate_task` in T3 or the selected harness's CLI outside T3, following the launcher instructions in `models.md`. Keep the model and effort. For a native Codex or Claude Code seat, use a fresh built-in agent (`spawn_agent` with `fork_turns` `none` and no `agent_type` in Codex, `general-purpose` in Claude Code). Begin its brief with the line about `worker.md` that the poteto-mode skill gives, then "Read PATH, skip its frontmatter and follow the rest. `${CLAUDE_PLUGIN_ROOT}` in it means ROOT, and its links are relative to its folder.", where ROOT is the absolute path of this plugin's root, two folders above this skill's folder, and PATH is ROOT's `agents/impeccable-asset-producer.md`. Give it the spec path and let it produce them all;'''
 
 [[replace]]
 path = 'skills/impeccable/reference/new-work.md'
