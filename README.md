@@ -294,7 +294,8 @@ name, `OUT` with an empty folder outside the repository, and `../dotfiles-privat
 not the sibling folder. The candidate check reports whether this device's pull would stop on the change. It builds each
 plugin, agent role and app folder that the device hasn't installed in this form yet, in a temporary folder, and compares
 it with the lock. It can't see what only an installation meets, such as a program that Codex or Claude Code
-refuses to install, or a version folder beside an installed plugin that no pull wrote.
+refuses to install, or a version folder beside an installed plugin that no pull wrote. The
+[install rehearsal](#rehearse-an-installation) sees those that a computer without changes of its own can meet.
 
 ```sh
 bun packages/cli/src/index.ts lock --public setup --private ../dotfiles-private/setup \
@@ -557,6 +558,23 @@ folder afterwards. `bun test --parallel` needs that start too, so use `bun run t
 
 Use `packages/cli/src/index.ts` for setup commands and the standalone scripts shown above for skill
 checks. The `setup/` trees remain the source of configuration; lower-level modules implement it.
+
+### Rehearse an installation
+
+`bun run install:rehearse` fails when a release can't be installed over the one that devices have now. It installs
+`origin/tested` into an empty home folder with the real Codex and Claude Code, then your last commit twice. The second
+time, nothing may be left to change. CI runs it on Linux for each change that a device installs, so `tested` doesn't move
+to a release that every pull would stop at. It takes about a minute and a half and downloads both programs.
+
+- **The private half** is a small one that the program writes, with skill rows by name and by path. Give the real one
+  with `--private CHECKOUT --profile NAME`. It then names the entries that it leaves out because their source needs a
+  sign-in.
+- **A hook that is new in the release** counts as approved, because a person has to approve it once on each device.
+- **It doesn't see** what a pull does besides the sync, such as home files and services, what only macOS or Windows
+  meets, Codex's workspace runtime, and what depends on a device's own changes.
+
+When it fails, the rows above its last message say what the second installation still wanted to change. To try another
+pair of releases, use `--public-base`, `--public-head`, `--private-base` and `--private-head`, each with a revision.
 
 ## Source rights
 

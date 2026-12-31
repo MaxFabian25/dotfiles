@@ -148,6 +148,9 @@ const [
   visual = "",
 ] = TESTS.filter((name) => name.endsWith("/a.test.ts"));
 
+/** The check that installs the release over the last one. */
+const install = "install-rehearsal";
+
 test("a change to the instructions keeps the tests that read the whole checkout", () => {
   withTempDir("scope-", (root) => {
     const { base, repo } = change(root, "AGENTS.md");
@@ -159,18 +162,23 @@ test("a change to the instructions keeps the tests that read the whole checkout"
 
 test.each<[string, ReadonlyArray<string> | string]>([
   ["docs/adr/0001.md", []],
-  ["packages/core/src/index.ts", [cli, core, devtools, skills]],
-  ["packages/cli/src/index.ts", [cli, core, skills]],
+  ["packages/core/src/index.ts", [cli, core, devtools, skills, install]],
+  ["packages/cli/src/index.ts", [cli, core, skills, install]],
   ["packages/devtools/src/index.ts", [devtools]],
+  ["packages/devtools/src/install-rehearsal.ts", [devtools, install]],
+  ["packages/devtools/src/release-sync.ts", [devtools, install]],
   [
     "packages/platform/testing/helper.ts",
-    [cli, core, devtools, platform, evaluation, prose, skills, visual],
+    [cli, core, devtools, platform, evaluation, prose, skills, visual, install],
   ],
-  ["packages/prose/plugin/a.md", [cli, core, evaluation, prose, skills]],
-  ["packages/visual/plugin/a.md", [cli, core, skills, visual]],
-  ["skills/a/SKILL.md", [cli, core, skills]],
-  ["setup/a.toml", [cli, core, skills]],
-  ["config/a.json", [cli, core, skills]],
+  [
+    "packages/prose/plugin/a.md",
+    [cli, core, evaluation, prose, skills, install],
+  ],
+  ["packages/visual/plugin/a.md", [cli, core, skills, visual, install]],
+  ["skills/a/SKILL.md", [cli, core, skills, install]],
+  ["setup/a.toml", [cli, core, skills, install]],
+  ["config/a.json", [cli, core, skills, install]],
   ["packages/prose/bunfig.toml", "everything"],
   ["unknown.conf", "everything"],
 ])("a change to %s selects its readers", (file, names) => {
@@ -188,6 +196,7 @@ test.each([
     prose,
     skills,
     "hidden-records",
+    install,
   ]);
 });
 
