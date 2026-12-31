@@ -21,7 +21,7 @@ Report how many passing trials reached each case, out of all passing trials. Cou
 
 ## Plant errors
 
-1. List the errors that people make in the source data, in the code that builds the output, and in the finished file when someone edits it in its app. Add every error that a reviewer or the user has found. Plant each one where it arises, because another check often catches it in the output.
+1. List the errors that people make in the source data, in the code that builds the output, and in the finished file when someone edits it in its app. Add every error that a reviewer or the user has found. Plant each one where it arises, because another check often catches it in the output. Check the claimed instance, engine and viewport.
 2. Make each plant one small change, with a label that names the change and the check it is aimed at. It fails when its target is missing, and counts as NOT APPLIED.
 3. Compare the output with a clean build of the same tree. A plant that leaves the output unchanged is a NO CHANGE plant, and it proves nothing.
 4. Run at least one clean copy for each path of the check. All of them must pass. For a check that judges live input, such as a hook that denies, a monitor or a scorer, take the clean side from outside your own work: real history, the repair that its own message recommends, a reviewer's near-misses, or text of the user that must stay as it is. Report the wrong alarms beside the caught count, and repair the check.
@@ -31,7 +31,7 @@ For a new check, plant its error with the check absent first and see it pass. Th
 ## Run
 
 - Give each plant its own copy of the project, with the sources that the checks read in the copy. A linked source that changes during the run changes every copy.
-- Before more than a handful of plants, read the load warning and the estimate that `plant.mjs` prints, and choose the workers and the machine from them. With another tool, time one plant and multiply, and run it with `nice -n 10`. A tool that holds one instance, such as desktop PowerPoint, takes one copy at a time.
+- Before more than a handful of plants, read the load warning and the estimate that `plant.mjs` prints, and choose the workers and the machine from them. With another tool, time one plant and multiply, and on Linux and macOS run it with `nice -n 10`. A tool that holds one instance, such as desktop PowerPoint, takes one copy at a time.
 - While you iterate, rerun only the plants that your edits touch. Start the full run when nothing can still change what it reads.
 - Start a run of more than a few minutes as a job that outlives the agent app: `agent-job start NAME -- COMMAND` where it is installed, or else `tmux` or `systemd-run --user`. Keep the results in a scratch folder that survives a restart, which `/tmp` may not.
 - Give a helper that has to prove its checks the path of this file.
