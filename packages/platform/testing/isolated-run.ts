@@ -21,6 +21,7 @@ export const ALLOWED = new Set([
   "COLORTERM",
   "FORCE_COLOR",
   "GITHUB_ACTIONS",
+  "GITHUB_EVENT_NAME",
   "LANG",
   "LANGUAGE",
   "LOGNAME",
