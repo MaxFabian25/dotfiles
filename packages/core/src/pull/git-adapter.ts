@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { runTree } from "@dotfiles/platform";
-import { DateTime, Effect } from "effect";
+import { Clock, DateTime, Effect } from "effect";
 import { GIT_BASE_ARGS, nativeCliEnvironment } from "../host-state.ts";
 import { osErrorText, utf8 } from "../portable.ts";
 import { isFile } from "../sync-files.ts";
@@ -634,6 +634,9 @@ export const clean = Effect.fn("clean")(function* (
   }
 });
 
+const COPY = "release-";
+const DAY_MS = 86_400_000;
+
 // A developer's git pull or edit can change the original checkouts while the device lock is held.
 export const releaseSources = Effect.fn("releaseSources")(function* (
   options: PullOptions,
@@ -641,21 +644,34 @@ export const releaseSources = Effect.fn("releaseSources")(function* (
   state: string,
   gitOptions: GitOptions,
 ) {
+  const remove = (dir: string) =>
+    Effect.try({
+      try: () => fs.rmSync(dir, { recursive: true, force: true }),
+      catch: osErrorText,
+    }).pipe(
+      Effect.catch((message) =>
+        options.say.err(`Release files left in ${dir}: ${message}`),
+      ),
+    );
   const folder = yield* Effect.acquireRelease(
     Effect.try({
-      try: () => fs.mkdtempSync(path.join(state, "release-")),
+      try: () => fs.mkdtempSync(path.join(state, COPY)),
       catch: (error) => new PullError({ message: osErrorText(error) }),
     }),
-    (dir) =>
-      Effect.try({
-        try: () => fs.rmSync(dir, { recursive: true, force: true }),
-        catch: osErrorText,
-      }).pipe(
-        Effect.catch((message) =>
-          options.say.err(`Release files left in ${dir}: ${message}`),
-        ),
-      ),
+    remove,
   );
+  // A pull that was killed left its copy. Its sync can go on for a while and read it, so only old ones go.
+  const now = yield* Clock.currentTimeMillis;
+  const old = yield* Effect.try({
+    try: () =>
+      fs
+        .readdirSync(state)
+        .filter((name) => name.startsWith(COPY))
+        .map((name) => path.join(state, name))
+        .filter((dir) => now - fs.statSync(dir).mtimeMs > DAY_MS),
+    catch: (error) => new PullError({ message: osErrorText(error) }),
+  });
+  yield* Effect.forEach(old, remove, { concurrency: 1, discard: true });
   const snapshot = Effect.fnUntraced(function* (
     checkout: string,
     commit: string,

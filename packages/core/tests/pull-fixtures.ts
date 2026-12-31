@@ -279,6 +279,9 @@ export class Pair {
   }
 }
 
+/** What a pull needs of a pair. */
+export type Computer = Pick<Pair, "home" | "private" | "public">;
+
 export const bun = process.execPath;
 
 export const runIdOf = Schema.decodeUnknownSync(PullRunId, {
@@ -366,7 +369,10 @@ export interface RunOptions extends Partial<PullOptions> {
 }
 
 /** pull with the pair's checkouts and home, a sync that ends 0, no tool installs, on Linux, unless options say else. */
-export function runPull(pair: Pair, options: RunOptions = {}): Promise<Ending> {
+export function runPull(
+  pair: Computer,
+  options: RunOptions = {},
+): Promise<Ending> {
   const heard = options.heard ?? listener();
   return Effect.runPromise(
     pull({
