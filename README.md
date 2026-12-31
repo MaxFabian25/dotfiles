@@ -577,7 +577,8 @@ to a release that every pull would stop at. It takes about a minute and a half a
   sign-in.
 - **A hook that is new in the release** counts as approved, because a person has to approve it once on each device.
 - **It doesn't see** what a pull does besides the sync, such as home files and services, what only macOS or Windows
-  meets, Codex's workspace runtime, and what depends on a device's own changes.
+  meets, Codex's workspace runtime, and what depends on a device's own changes. It also misses a device without a
+  browser and a wrong path in `chrome.toml`, because it brings an empty browser of its own.
 
 When it fails, the rows above its last message say what the second installation still wanted to change. To try another
 pair of releases, use `--public-base`, `--public-head`, `--private-base` and `--private-head`, each with a revision.

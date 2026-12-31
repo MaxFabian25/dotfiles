@@ -206,7 +206,7 @@ const addStandIns = Effect.fnUntraced(function* (
   yield* attempt(() => {
     const programs = path.join(home, ".local/bin");
     fs.mkdirSync(programs, { recursive: true });
-    // An install stops without a browser that config/agent-browser/chrome.toml names, and CI has none.
+    // An install stops without a browser that config/agent-browser/chrome.toml names. Some CI runners have none.
     fs.writeFileSync(path.join(programs, "ardia-agent"), "");
   });
   const expected = (yield* readToml(profileFile))["expected_unmanaged"];
