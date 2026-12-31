@@ -23,7 +23,9 @@ const CLAIMS_HELP = [
   "  --dir DIR          override claims directory",
   "  --name NAME        claim name (or positional argument)",
   "  --who OWNER        who holds the claim, such as a thread's title or ID;",
-  "                     take and release need it, with the same text in both",
+  "                     take and release need it, with the same text in both.",
+  "                     A helper adds its part, so that no other helper of the",
+  "                     same thread can release its claim",
   "  --hours HOURS      lease duration in hours",
   "  --note TEXT        optional claim note",
   "  --timeout SECONDS  wait timeout in seconds (default: 300)",
@@ -59,7 +61,7 @@ const explainMissingWho = Effect.fnUntraced(function* (
   const active = yield* listActiveClaims(claimsDir);
   const holder = active.find((claim) => claim.name === name)?.record;
   yield* Console.error(
-    `claims ${sub} requires --who, so that nobody uses another agent's claim by mistake. Type the same command again with this at its end: --who 'YOUR THREAD TITLE OR ID'`,
+    `claims ${sub} requires --who, so that nobody uses another agent's claim by mistake. Type the same command again with this at its end: --who 'YOUR THREAD TITLE OR ID; AS A HELPER, YOUR PART TOO'`,
   );
   if (holder !== undefined) {
     yield* Console.error(

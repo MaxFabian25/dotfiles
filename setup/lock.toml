@@ -6,9 +6,9 @@ codex = { version = "1.2.0+upstream.e5136d82418d.codex3.explicit.bc697828bceacdb
 claude = { version = "1.2.0+codex-aligned.aa8185477e01", tree = "sha256:a5c251e61590c9d96b0fb573e1f91a5a27a988f084b6c8abc560b603ce69546a" }
 
 [impeccable]
-intent = "sha256:c634db2657a71e538e240f9b55520620fde48b37a43dfaac0681de18bc50abfd"
+intent = "sha256:cf3f5d0ce8ec76624b607b9df85dcc1ff022098fc9aa4e2fd9dfe5f170da0a96"
 codex = { version = "4.13.22", tree = "sha256:f1318fe451a7cca50b05032f934a6b2991de0e60fd58307c8e810cc6b319c699" }
-claude = { version = "4.13.22+codex-aligned.07ff8d9f9e21", tree = "sha256:1d18386391e4509bac929739bdc30b690c6f658f8a5fd09b58f50bc3971066ea" }
+claude = { version = "4.13.22+codex-aligned.3277008261a9", tree = "sha256:405ea924d8f91ade0d086b0d64e7822e6c4d3122a6aa62362dcc396e60aac8b2" }
 hooks = 3
 
 [mattpocock-skills]

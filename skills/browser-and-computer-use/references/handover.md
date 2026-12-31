@@ -21,7 +21,7 @@ Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so
    - **0 without the `id`, or 7:** the user has closed the window.
    - **28 from WSL:** the same, because a closed Windows port never answers there.
    - **255 from `ssh`:** the machine is asleep or offline, so keep reading.
-5. **Close the session** when the task is done. A delegate reports NAME to its parent instead, which owns the window from then on.
+5. **Close the session** when the task is done. A helper reports NAME to the agent that started it instead, and so on up to the agent that the user talks to, which owns the window from then on.
 
 ## On the Mac
 

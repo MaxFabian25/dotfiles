@@ -301,7 +301,7 @@ describe("runCli", () => {
         const take = claims("take", "demo-claim", ...who);
         expect(take.code).toBe(2);
         expect(take.err).toContain(
-          "Type the same command again with this at its end: --who 'YOUR THREAD TITLE OR ID'\n",
+          "Type the same command again with this at its end: --who 'YOUR THREAD TITLE OR ID; AS A HELPER, YOUR PART TOO'\n",
         );
         expect(take.err).not.toContain("is held by");
         expect(fs.existsSync(file)).toBe(false);
