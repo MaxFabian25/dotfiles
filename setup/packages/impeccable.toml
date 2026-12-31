@@ -89,7 +89,7 @@ replace = '''Never read the agent's file yourself before spawning; the agent rea
 [[replace]]
 path = 'skills/impeccable/reference/critique.md'
 find = '''Where the run cannot spawn agents, write to the repo, or ask the user (subagent, CI, or headless), keep'''
-replace = '''A subagent that can spawn agents runs A and B as the gate above says. From the rest of this paragraph it takes only what stands in for something it can't do, such as asking the user. Where the run cannot spawn agents, write to the repo, or ask the user (such as CI or headless), keep'''
+replace = '''A subagent that was asked for the whole critique and can spawn agents runs A and B as the gate above says. From the rest of this paragraph it takes only what stands in for something it can't do, such as asking the user. Where the run cannot spawn agents, write to the repo, or ask the user (such as CI or headless), keep'''
 
 [[replace]]
 path = 'skills/impeccable/reference/live.md'

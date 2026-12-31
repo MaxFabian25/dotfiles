@@ -4,7 +4,7 @@
     "impeccable:codex:replace:skills/impeccable/reference/animate.md#42cc18efe9b0bba6": {
       "reason": "The motion reviewer must run at the user's level for reviews in Claude Code and follow the first configured seat elsewhere, also across harnesses."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/critique.md#f4acdee0fbd573c6": {
+    "impeccable:codex:replace:skills/impeccable/reference/critique.md#fffe957e1e1d61c3": {
       "reason": "Upstream counts every subagent among the runs that can't start agents, but here one can, and a critique needs two assessments that don't see each other. A note beside that sentence would contradict it."
     },
     "impeccable:codex:replace:skills/impeccable/reference/live.md#8a8ba90562a773ba": {
