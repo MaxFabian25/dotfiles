@@ -30,7 +30,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: read
-    uses: MaxFabian25/effect-config/.github/workflows/effect-verify.yml@e0ec1bb0061048f99ac5590e512425b89968db01
+    uses: MaxFabian25/effect-config/.github/workflows/effect-verify.yml@d27b10a36423eb8a38b5c675fb2488dd29e48b8a
     with:
       runs-on: ${{ matrix.os }}
       main-affected-only: true
@@ -110,7 +110,7 @@ jobs:
       actions: read
       contents: write
       issues: write
-    uses: MaxFabian25/effect-config/.github/workflows/main-status.yml@e0ec1bb0061048f99ac5590e512425b89968db01
+    uses: MaxFabian25/effect-config/.github/workflows/main-status.yml@d27b10a36423eb8a38b5c675fb2488dd29e48b8a
     with:
       results: ${{ toJSON(needs) }}
       chosen-at: ${{ needs.test.outputs.chosen-at }}
