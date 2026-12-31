@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { isPlainRecord, withCodex } from "@dotfiles/core";
 import { runTree } from "@dotfiles/platform";
 import { configUpsert, hooksList } from "@dotfiles/platform/codex";
-import { Console, Effect, Schema } from "effect";
+import { Clock, Console, Effect, Schema } from "effect";
 import { runTool } from "./stream-lines.ts";
 
 /**
@@ -85,7 +85,7 @@ const run = Effect.fnUntraced(function* (
   return child.stdout.toString().trim();
 });
 
-/** A commit of this checkout. CI fetches few commits, so a missing \`tested\` is fetched first. */
+/** A commit of this checkout. CI fetches few commits, so a missing `tested` is fetched first. */
 const commitOf = Effect.fnUntraced(function* (checkout: string, rev: string) {
   const find = run(
     ["git", "rev-parse", "--verify", `${rev}^{commit}`],
@@ -129,26 +129,6 @@ const share = Effect.fnUntraced(function* (checkout: string, target: string) {
   });
 });
 
-const commitAll = (checkout: string) =>
-  run(["git", "add", "--all"], checkout).pipe(
-    Effect.andThen(
-      run(
-        [
-          "git",
-          "-c",
-          "user.name=rehearsal",
-          "-c",
-          "user.email=rehearsal@localhost",
-          "commit",
-          "--quiet",
-          "--allow-empty",
-          "--message=rehearsal",
-        ],
-        checkout,
-      ),
-    ),
-  );
-
 const tomlFiles = Effect.fnUntraced(function* (folder: string) {
   const names = yield* attempt(() =>
     fs.existsSync(folder) ? fs.readdirSync(folder) : [],
@@ -178,20 +158,24 @@ const unreadable = Effect.fnUntraced(function* (
     ["repos", "packages", "skills"],
     Effect.fnUntraced(function* (kind) {
       const files = yield* tomlFiles(path.join(setup, kind));
-      return yield* Effect.forEach(files, (file) =>
-        Effect.map(readToml(file), (text) => {
-          const source = isPlainRecord(text["source"]) ? text["source"] : {};
-          const url = kind === "repos" ? text["url"] : source["repository"];
-          return {
-            kind,
-            file,
-            name: path.basename(file, ".toml"),
-            repo: source["repo"],
-            url: typeof url === "string" ? url : undefined,
-          };
-        }),
+      return yield* Effect.forEach(
+        files,
+        (file) =>
+          Effect.map(readToml(file), (text) => {
+            const source = isPlainRecord(text["source"]) ? text["source"] : {};
+            const url = kind === "repos" ? text["url"] : source["repository"];
+            return {
+              kind,
+              file,
+              name: path.basename(file, ".toml"),
+              repo: source["repo"],
+              url: typeof url === "string" ? url : undefined,
+            };
+          }),
+        { concurrency: 1 },
       );
     }),
+    { concurrency: 1 },
   ).pipe(Effect.map((kinds) => kinds.flat()));
   const closed = new Set<string>();
   for (const url of new Set(entries.flatMap(({ url }) => url ?? []))) {
@@ -366,7 +350,6 @@ const rehearse = Effect.fn("rehearse")(function* (
         fs.writeFileSync(file, text);
       }
     });
-    yield* commitAll(privateRoot);
   } else {
     yield* share(privateSide.checkout, privateRoot);
   }
@@ -410,7 +393,6 @@ const rehearse = Effect.fn("rehearse")(function* (
             .replace(/"codex-runtime",? ?/u, ""),
         );
       });
-      yield* commitAll(privateRoot);
       if (left.length > 0) {
         yield* Console.log(
           `Left out, because their source needs a sign-in: ${left.map(({ kind, name }) => `${kind}/${name}`).join(", ")}`,
@@ -424,7 +406,7 @@ const rehearse = Effect.fn("rehearse")(function* (
     yield* Console.log(`\n== ${what}`);
     const ending = path.join(work, "ending.json");
     yield* attempt(() => fs.rmSync(ending, { force: true }));
-    const started = Date.now();
+    const started = yield* Clock.currentTimeMillis;
     yield* runTree({
       cmd: [
         process.execPath,
@@ -443,15 +425,16 @@ const rehearse = Effect.fn("rehearse")(function* (
       stderr: "inherit",
     }).pipe(Effect.mapError(({ message }) => new RehearsalError({ message })));
     const ended: Ending = fs.existsSync(ending)
-      ? yield* Schema.decodeUnknownEffect(Ending)(
+      ? // oxlint-disable-next-line anti-slop/require-excess-property-error -- a release says more about its sync than the rehearsal reads
+        yield* Schema.decodeEffect(Ending, { onExcessProperty: "ignore" })(
           fs.readFileSync(ending, "utf8"),
-          { onExcessProperty: "ignore" },
         ).pipe(
           Effect.mapError(({ message }) => new RehearsalError({ message })),
         )
       : { status: 3, stop: "the install crashed, as its output above says" };
+    const seconds = ((yield* Clock.currentTimeMillis) - started) / 1000;
     yield* Console.log(
-      `== ${what}: status ${String(ended.status)} after ${String(Math.round((Date.now() - started) / 1000))} s`,
+      `== ${what}: status ${String(ended.status)} after ${String(Math.round(seconds))} s`,
     );
     return ended;
   });
@@ -503,7 +486,7 @@ const rehearse = Effect.fn("rehearse")(function* (
   return yield* install("the new release again");
 });
 
-const OPTIONS = [
+const OPTIONS = new Set([
   "public",
   "private",
   "profile",
@@ -512,14 +495,14 @@ const OPTIONS = [
   "private-base",
   "private-head",
   "programs",
-];
+]);
 
 const parse = Effect.fnUntraced(function* (argv: ReadonlyArray<string>) {
   const values = new Map<string, string>();
   for (let at = 0; at < argv.length; at += 2) {
     const name = argv[at]?.replace(/^--/u, "") ?? "";
     const value = argv[at + 1];
-    if (!OPTIONS.includes(name) || value === undefined) {
+    if (!OPTIONS.has(name) || value === undefined) {
       return yield* new RehearsalError({ message: USAGE });
     }
     values.set(name, value);

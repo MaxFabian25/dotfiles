@@ -5,17 +5,20 @@ import { makeTempDir, removeTempDir } from "@dotfiles/platform/testing";
 
 const PROGRAM = path.join(import.meta.dir, "../src/install-rehearsal.ts");
 
-const rehearse = (...args: ReadonlyArray<string>) => {
-  const ended = Bun.spawnSync([
-    process.execPath,
-    "--no-env-file",
-    PROGRAM,
-    ...args,
+const rehearse = async (...args: ReadonlyArray<string>) => {
+  const ended = Bun.spawn(
+    [process.execPath, "--no-env-file", PROGRAM, ...args],
+    {
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [out, err, code] = await Promise.all([
+    new Response(ended.stdout).text(),
+    new Response(ended.stderr).text(),
+    ended.exited,
   ]);
-  return {
-    code: ended.exitCode,
-    said: `${ended.stdout.toString()}${ended.stderr.toString()}`,
-  };
+  return { code, said: `${out}${err}` };
 };
 
 test.each<[string, ReadonlyArray<string>, string]>([
@@ -27,15 +30,19 @@ test.each<[string, ReadonlyArray<string>, string]>([
     ["--public-base", "HEAD", "--public-head", "0".repeat(40)],
     "Install rehearsal stopped: git fetch",
   ],
-])("%s ends the rehearsal with 2, and never as a pass", (_, args, said) => {
-  const ended = rehearse(...args);
-  expect(ended.said).toContain(said);
-  expect(ended.code).toBe(2);
-});
+])(
+  "%s ends the rehearsal with 2, and never as a pass",
+  async (_, args, said) => {
+    const ended = await rehearse(...args);
+    expect(ended.said).toContain(said);
+    expect(ended.code).toBe(2);
+  },
+);
 
 /**
  * What a made-up release does in place of its sync. `release.json` says which hooks it installs, whether it renews their
- * trust, whether it needs the skill of another program, and with which status its first and second install end.
+ * trust, whether it needs the skill of another program, which private files it has to find, and with which status its
+ * first and second install end.
  */
 const SYNC = `
 import * as fs from "node:fs";
@@ -59,8 +66,12 @@ export class SyncStep extends Context.Service()("made-up/SyncStep") {
     fs.appendFileSync(runs, "x");
     const missing = Object.entries(release.hooks).some(([key, hash]) => read(trusted)[key] !== hash);
     const skill = path.join(home, ".agents/skills/named-on/SKILL.md");
-    const status = missing ? 2 : release.needsSkill && !fs.existsSync(skill) ? 1
-      : release.ends[Math.min(fs.statSync(runs).size, release.ends.length) - 1];
+    const setup = path.join(request.privateRoot, "setup");
+    const found = [...new Bun.Glob("**").scanSync(setup)].map((name) => [name, fs.readFileSync(path.join(setup, name), "utf8")]);
+    const other = release.private && !Bun.deepEquals(Object.fromEntries(found), release.private);
+    if (other) console.log("private files: " + JSON.stringify(found));
+    const status = missing ? 2 : other || (release.needsSkill && !fs.existsSync(skill)) ? 1
+      :release.ends[Math.min(fs.statSync(runs).size, release.ends.length) - 1];
     return { status, report: { summary: "summary of " + release.name } };
   }) }));
 }
@@ -95,6 +106,7 @@ interface Release {
   readonly hooks?: Readonly<Record<string, string>>;
   readonly renews?: boolean;
   readonly needsSkill?: boolean;
+  readonly private?: Readonly<Record<string, string>>;
   readonly crashes?: boolean;
   readonly ends?: ReadonlyArray<number>;
 }
@@ -127,9 +139,27 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
     return ended.stdout.toString().trim();
   };
 
-  const upgrade = (base: Release, head: Release) => {
-    const root = fs.mkdtempSync(path.join(work, "public-"));
+  /** A checkout whose `origin/tested` is the release that computers have. */
+  const checkout = () => {
+    const root = fs.mkdtempSync(path.join(work, "checkout-"));
     git(root, "init", "--quiet");
+    return root;
+  };
+  const commitAll = (root: string) => {
+    git(root, "add", "--force", "--all");
+    git(root, "commit", "--quiet", "--allow-empty", "--message", "release");
+  };
+  const publish = (root: string) => {
+    commitAll(root);
+    git(root, "update-ref", "refs/remotes/origin/tested", "HEAD");
+  };
+
+  const upgrade = (
+    base: Release,
+    head: Release,
+    ...options: ReadonlyArray<string>
+  ) => {
+    const root = checkout();
     const core = path.join(root, "packages/core");
     fs.mkdirSync(path.join(core, "src"), { recursive: true });
     fs.mkdirSync(path.join(core, "node_modules"));
@@ -139,27 +169,17 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
     );
     fs.writeFileSync(path.join(core, "src/index.ts"), SYNC);
     fs.writeFileSync(path.join(root, "package.json"), "{}\n");
-    const commit = (name: string, release: Release) => {
+    const write = (name: string, release: Release) => {
       fs.writeFileSync(
         path.join(root, "release.json"),
         JSON.stringify({ name, hooks: {}, ends: [0], ...release }),
       );
-      git(root, "add", "--force", "--all");
-      git(root, "commit", "--quiet", "--message", name);
-      return git(root, "rev-parse", "HEAD");
     };
-    const from = commit("base", base);
-    const to = commit("head", head);
-    return rehearse(
-      "--public",
-      root,
-      "--public-base",
-      from,
-      "--public-head",
-      to,
-      "--programs",
-      work,
-    );
+    write("base", base);
+    publish(root);
+    write("head", head);
+    commitAll(root);
+    return rehearse("--public", root, "--programs", work, ...options);
   };
 
   test.each<[string, Release, Release]>([
@@ -177,9 +197,73 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
       { hooks: { a: "2" }, renews: true },
     ],
     ["that needs another program's skill", {}, { needsSkill: true }],
-  ])("a release %s passes", (_, base, head) => {
-    const { code, said } = upgrade(base, head);
+  ])("a release %s passes", async (_, base, head) => {
+    const { code, said } = await upgrade(base, head);
     expect(code, said).toBe(0);
+  });
+
+  test("a private half comes without the entries whose source needs a sign-in", async () => {
+    using closed = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response("", {
+          status: 401,
+          headers: { "WWW-Authenticate": 'Basic realm="closed"' },
+        }),
+    });
+    const source = checkout();
+    commitAll(source);
+    const closedUrl = `${closed.url.href}repo.git`;
+    const kept = {
+      "packages/open.toml": `[source]\nrepository = "${source}"\n`,
+      "repos/open-repo.toml": `url = "${source}"\n`,
+      "skills/from-open.toml": '[source]\nrepo = "open-repo"\n',
+      "skills/no-source.toml": 'name = "no-source"\n',
+    };
+    const files = {
+      ...kept,
+      "packages/closed.toml": `[source]\nrepository = "${closedUrl}"\n`,
+      "repos/closed-repo.toml": `url = "${closedUrl}"\n`,
+      "skills/from-closed.toml": '[source]\nrepo = "closed-repo"\n',
+      "profiles/made-up.toml": 'capabilities = ["codex-runtime", "browser"]\n',
+      "lock.toml":
+        '[closed]\nrev = "1"\n\n[open]\nrev = "2"\n\n[from-closed]\nrev = "3"\n',
+    };
+    const root = checkout();
+    for (const [name, text] of Object.entries(files)) {
+      const file = path.join(root, "setup", name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    }
+    publish(root);
+    const { code, said } = await upgrade(
+      {},
+      {
+        private: {
+          ...kept,
+          "profiles/made-up.toml": 'capabilities = ["browser"]\n',
+          "lock.toml": '[open]\nrev = "2"\n\n',
+        },
+      },
+      "--private",
+      root,
+      "--profile",
+      "made-up",
+    );
+    expect(code, said).toBe(0);
+    expect(said).toContain(
+      "needs a sign-in: repos/closed-repo, packages/closed, skills/from-closed\n",
+    );
+  });
+
+  test("a release that pins no Codex ends the rehearsal with 2", async () => {
+    const root = checkout();
+    fs.mkdirSync(path.join(root, "config/mise"), { recursive: true });
+    fs.writeFileSync(path.join(root, "config/mise/config.toml"), "[tools]\n");
+    publish(root);
+    const { code, said } = await rehearse("--public", root);
+    expect(said).toContain("pins no npm:@openai/codex");
+    expect(code).toBe(2);
   });
 
   test.each<[string, Release, Release]>([
@@ -191,9 +275,10 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
       { hooks: { a: "2" } },
     ],
     ["that crashes", {}, { crashes: true }],
-  ])("a release %s fails", (_, base, head) => {
-    const { code, said } = upgrade(base, head);
+  ])("a release %s fails", async (_, base, head) => {
+    const { code, said } = await upgrade(base, head);
     expect(code, said).toBe(1);
+    expect(said).toMatch(/== the new release again: status [123] after/u);
     expect(said).toContain("No computer could finish this release");
   });
 });
