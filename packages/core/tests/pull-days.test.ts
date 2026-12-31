@@ -262,6 +262,9 @@ const play = async (seed: number) => {
     }
     // Afterwards nothing stands in the way, and the next pull brings the newest release.
     takeBack();
+    // The sync of a pull that was killed just now may still read this copy.
+    const young = path.join(p.state, "release-young");
+    fs.mkdirSync(young, { recursive: true });
     if ((await pull()) !== 0)
       wrong("nothing is in the way any more, and the pull doesn't end well");
     for (const side of SIDES)
@@ -270,8 +273,8 @@ const play = async (seed: number) => {
         gitIn(p[side], "status", "--porcelain") !== ""
       )
         wrong(`the ${side} checkout isn't clean`);
-    if (copies().length > 0)
-      wrong("a killed pull left its copy of the release for good");
+    if (copies().join() !== young)
+      wrong(`of the copies of a release, these are left: ${copies().join()}`);
   } finally {
     p.dispose();
   }
