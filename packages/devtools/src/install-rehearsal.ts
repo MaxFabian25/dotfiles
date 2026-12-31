@@ -198,11 +198,17 @@ const HOMES = new Map([
   ["{codex_home}", ".codex"],
 ]);
 
-/** Puts an empty stand-in where another program's skill lies on a real computer. */
-const addLooseSkills = Effect.fnUntraced(function* (
+/** Puts an empty stand-in where another program's skill or the browser lies on a real computer. */
+const addStandIns = Effect.fnUntraced(function* (
   profileFile: string,
   home: string,
 ) {
+  yield* attempt(() => {
+    const programs = path.join(home, ".local/bin");
+    fs.mkdirSync(programs, { recursive: true });
+    // An install stops without a browser that config/agent-browser/chrome.toml names, and CI has none.
+    fs.writeFileSync(path.join(programs, "ardia-agent"), "");
+  });
   const expected = (yield* readToml(profileFile))["expected_unmanaged"];
   const skills = Object.values(isPlainRecord(expected) ? expected : {}).flatMap(
     (host): ReadonlyArray<unknown> => {
@@ -394,7 +400,7 @@ const rehearse = Effect.fn("rehearse")(function* (
         );
       }
     }
-    yield* addLooseSkills(profileFile, home);
+    yield* addStandIns(profileFile, home);
   });
 
   const install = Effect.fnUntraced(function* (what: string) {

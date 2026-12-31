@@ -42,7 +42,7 @@ test.each<[string, ReadonlyArray<string>, string]>([
 
 /**
  * What a made-up release does in place of its sync. `release.json` says which hooks it installs, whether it renews their
- * trust, whether it needs the skill of another program, which private files it has to find, and with which status its
+ * trust, which file of another program it needs, which private files it has to find, and with which status its
  * first and second install end.
  */
 const SYNC = `
@@ -66,12 +66,12 @@ export class SyncStep extends Context.Service()("made-up/SyncStep") {
     const runs = path.join(home, "runs-" + release.name);
     fs.appendFileSync(runs, "x");
     const missing = Object.entries(release.hooks).some(([key, hash]) => read(trusted)[key] !== hash);
-    const skill = path.join(home, ".agents/skills/named-on/SKILL.md");
+    const lacks = release.needs && !fs.existsSync(path.join(home, release.needs));
     const setup = path.join(request.privateRoot, "setup");
     const found = [...new Bun.Glob("**").scanSync(setup)].map((name) => [name, fs.readFileSync(path.join(setup, name), "utf8")]);
     const other = release.private && !Bun.deepEquals(Object.fromEntries(found), release.private);
     if (other) console.log("private files: " + JSON.stringify(found));
-    const status = missing ? 2 : other || (release.needsSkill && !fs.existsSync(skill)) ? 1
+    const status = missing ? 2 : other || lacks ? 1
       :release.ends[Math.min(fs.statSync(runs).size, release.ends.length) - 1];
     return { status, report: { summary: "summary of " + release.name } };
   }) }));
@@ -106,7 +106,7 @@ for await (const line of console) {
 interface Release {
   readonly hooks?: Readonly<Record<string, string>>;
   readonly renews?: boolean;
-  readonly needsSkill?: boolean;
+  readonly needs?: string;
   readonly private?: Readonly<Record<string, string>>;
   readonly crashes?: boolean;
   readonly ends?: ReadonlyArray<number>;
@@ -200,7 +200,12 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
       { hooks: { a: "1" } },
       { hooks: { a: "2" }, renews: true },
     ],
-    ["that needs another program's skill", {}, { needsSkill: true }],
+    [
+      "that needs another program's skill",
+      {},
+      { needs: ".agents/skills/named-on/SKILL.md" },
+    ],
+    ["that needs a browser", {}, { needs: ".local/bin/ardia-agent" }],
   ])("a release %s passes", async (_, base, head) => {
     const { code, said } = await upgrade(base, head);
     expect(code, said).toBe(0);
