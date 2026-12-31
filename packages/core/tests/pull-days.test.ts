@@ -192,7 +192,7 @@ const play = async (seed: number) => {
   const killed = async () => {
     const how: Killed =
       random() < 0.6
-        ? `git ${1 + upTo(30)}`
+        ? `git ${1 + upTo(60)}`
         : pick(["in the sync", "before the tools", "after the sync"]);
     story.push(`a pull that is killed: ${how}`);
     const child = Bun.spawn(
@@ -209,6 +209,12 @@ const play = async (seed: number) => {
     );
     const said = await new Response(child.stderr).text();
     await child.exited;
+    // The Git call goes on without its pull. The week goes on once that call has ended.
+    const ended = path.join(p.home, "git-calls.ended");
+    if (child.signalCode === "SIGKILL" && how.startsWith("git")) {
+      while (!fs.existsSync(ended)) await Bun.sleep(5);
+      fs.rmSync(ended);
+    }
     story.push(
       child.signalCode === "SIGKILL" ? "  it was killed" : "  it ended before",
     );

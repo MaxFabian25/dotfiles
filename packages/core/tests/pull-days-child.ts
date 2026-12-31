@@ -84,7 +84,7 @@ if (import.meta.main) {
           git: [
             "sh",
             "-c",
-            `echo >> "$0"; [ "$(wc -l < "$0")" -ne ${gitCall} ] || kill -9 $PPID; exec git "$@"`,
+            `echo >> "$0"; [ "$(wc -l < "$0")" -ne ${gitCall} ] || { kill -9 $PPID; git "$@"; touch "$0.ended"; exit; }; exec git "$@"`,
             calls,
           ],
         }
