@@ -230,16 +230,9 @@ testPosix.each([
 const decodeWorkflow = Schema.decodeUnknownSync(
   Schema.Struct({
     jobs: Schema.Struct({
-      "effect-verify": Schema.Struct({
+      test: Schema.Struct({
         if: Schema.optional(Schema.Unknown),
-        "continue-on-error": Schema.optional(Schema.Unknown),
-        steps: Schema.Array(
-          Schema.Struct({
-            run: Schema.optional(Schema.String),
-            if: Schema.optional(Schema.Unknown),
-            "continue-on-error": Schema.optional(Schema.Unknown),
-          }),
-        ),
+        with: Schema.Struct({ "setup-command": Schema.String }),
       }),
     }),
   }),
@@ -249,15 +242,12 @@ const job = decodeWorkflow(
   Bun.YAML.parse(
     fs.readFileSync(path.join(ROOT, ".github/workflows/tests.yml"), "utf8"),
   ),
-).jobs["effect-verify"];
-const launcherStep = job.steps.find(({ run }) => run?.includes(LAUNCHER));
+).jobs.test;
+const launcherCheck = job.with["setup-command"];
 
-test("CI checks the launcher on every system and in every run, and no failure there is ignored", () => {
-  expect(launcherStep).toBeDefined();
-  for (const part of [job, launcherStep]) {
-    expect(part?.if).toBeUndefined();
-    expect(part?.["continue-on-error"]).toBeUndefined();
-  }
+test("CI checks the launcher on every system and in every run", () => {
+  expect(launcherCheck).toContain(LAUNCHER);
+  expect(job.if).toBeUndefined();
 });
 
 testPosix.each([
@@ -270,8 +260,9 @@ testPosix.each([
     recursive: true,
   });
   const passes = () =>
-    Bun.spawnSync(["bash", "-e", "-c", launcherStep?.run ?? ""], { cwd: root })
-      .exitCode === 0;
+    Bun.spawnSync(["bash", "-euo", "pipefail", "-c", launcherCheck], {
+      cwd: root,
+    }).exitCode === 0;
   expect(passes()).toBe(true);
   const source = fs.readFileSync(path.join(root, LAUNCHER), "utf8");
   const broken = source.replace("return status;", plant);

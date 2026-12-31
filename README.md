@@ -523,12 +523,17 @@ in a main checkout would stop every pull. Without `--write`, `review` runs on an
 
 ## Verify changes
 
-On the first run for a pull request, CI checks the whole tree for type, lint, formatting and setup errors.
-It uses the merge commit to select affected tests and their dependants. For example, a change to the Prose
-plugin also runs the tests that install it. A missing comparison or an unfamiliar path runs every suite.
+CI merges a pull request into the newest `main`, checks the whole tree for type, lint, formatting and setup errors,
+and runs the tests that the change can affect. `scripts/test-scope.ts` selects them. For example, a change to the Prose
+plugin also runs the tests that install it. A missing comparison or an unfamiliar path runs every test.
 
-CI runs every suite on reruns, pushes to `main` and manual runs. Only a passing push or manual run on `main` can
-advance `tested`, the branch that devices install.
+A test that has already passed on the same system doesn't run again until something changes that it can read. This holds
+for a later push to a pull request and for `main` after the merge. A test that reads a new place needs that place in
+`scripts/test-scope.ts`. Every test runs once a day and in a manual run on `main`, which finds what the selection
+misses. `bunx --no-install effect-config tests --list` names what would run for your change.
+
+`tested`, the branch that devices install, moves to a commit on `main` once its run has passed on all three systems.
+While the newest run on `main` fails, an open issue says so.
 
 Run type checking, linting, formatting checks, Effect Doctor, and tests:
 
