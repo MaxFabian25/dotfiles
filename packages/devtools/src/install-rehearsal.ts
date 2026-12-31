@@ -12,10 +12,11 @@ import { runTool } from "./stream-lines.ts";
  * home folder with the real Codex and Claude Code, then this checkout's HEAD twice. The second time, nothing may be left to
  * change. `sync --candidate` can't see such a fault, because it installs nothing.
  *
- * Without --private, a small private half that is written here stands in for the real one.
+ * Without --private, a small private half that is written here stands in for the real one. --programs names a folder with
+ * `codex` and `claude` to use in place of a download.
  */
 const USAGE =
-  "usage: bun packages/devtools/src/install-rehearsal.ts [--private CHECKOUT --profile NAME] [--public CHECKOUT] [--public-base REV] [--public-head REV] [--private-base REV] [--private-head REV]";
+  "usage: bun packages/devtools/src/install-rehearsal.ts [--private CHECKOUT --profile NAME] [--public CHECKOUT] [--public-base REV] [--public-head REV] [--private-base REV] [--private-head REV] [--programs FOLDER]";
 
 interface Side {
   readonly checkout: string;
@@ -252,7 +253,7 @@ const withDownloads = Effect.sync(() => ({
 }));
 
 /** Codex as the release pins it and the newest Claude Code, because the computers take each new one on its first day. */
-const installPrograms = Effect.fnUntraced(function* (
+const download = Effect.fnUntraced(function* (
   { checkout, head }: Side,
   work: string,
 ) {
@@ -269,10 +270,8 @@ const installPrograms = Effect.fnUntraced(function* (
     });
   }
   const programs = path.join(work, "programs");
-  const bin = path.join(work, "bin");
   yield* attempt(() => {
     fs.mkdirSync(programs);
-    fs.mkdirSync(bin);
     fs.writeFileSync(path.join(programs, "package.json"), "{}\n");
   });
   yield* run(
@@ -288,21 +287,43 @@ const installPrograms = Effect.fnUntraced(function* (
     yield* withDownloads,
   );
   const host = `${process.platform}-${process.arch}`;
-  for (const [name, pattern] of [
-    ["codex", `node_modules/@openai/codex-${host}/vendor/*/**/codex`],
-    ["claude", `node_modules/@anthropic-ai/claude-code-${host}/claude`],
-  ] as const) {
+  const find = Effect.fnUntraced(function* (pattern: string) {
     const [found] = yield* attempt(() => [
       ...new Bun.Glob(pattern).scanSync({ cwd: programs, dot: true }),
     ]);
     if (found === undefined) {
-      return yield* new RehearsalError({ message: `No ${name} for ${host}` });
+      return yield* new RehearsalError({
+        message: `The download has no ${pattern}`,
+      });
     }
-    yield* attempt(() =>
-      fs.symlinkSync(path.join(programs, found), path.join(bin, name)),
-    );
-  }
+    return path.join(programs, found);
+  });
+  return {
+    codex: yield* find(`node_modules/@openai/codex-${host}/vendor/*/**/codex`),
+    claude: yield* find(
+      `node_modules/@anthropic-ai/claude-code-${host}/claude`,
+    ),
+  };
+});
+
+/** The folder that a release finds its programs in. */
+const installPrograms = Effect.fnUntraced(function* (
+  release: Side,
+  work: string,
+  given: string | undefined,
+) {
+  const { claude, codex } =
+    given === undefined
+      ? yield* download(release, work)
+      : {
+          codex: path.resolve(given, "codex"),
+          claude: path.resolve(given, "claude"),
+        };
+  const bin = path.join(work, "bin");
   yield* attempt(() => {
+    fs.mkdirSync(bin);
+    fs.symlinkSync(codex, path.join(bin, "codex"));
+    fs.symlinkSync(claude, path.join(bin, "claude"));
     fs.symlinkSync(process.execPath, path.join(bin, "bun"));
     // The tools that a release pins are not part of the rehearsal.
     fs.writeFileSync(path.join(bin, "mise"), "#!/bin/sh\nexit 0\n", {
@@ -317,6 +338,7 @@ const rehearse = Effect.fn("rehearse")(function* (
   publicSide: Side,
   privateSide: Side | undefined,
   profile: string,
+  programs: string | undefined,
 ) {
   const home = path.join(work, "home");
   const publicRoot = path.join(home, "dotfiles");
@@ -326,7 +348,7 @@ const rehearse = Effect.fn("rehearse")(function* (
   yield* attempt(() =>
     fs.mkdirSync(path.join(home, ".codex"), { recursive: true }),
   );
-  const bin = yield* installPrograms(publicSide, work);
+  const bin = yield* installPrograms(publicSide, work, programs);
   const env = {
     HOME: home,
     PATH: [bin, "/usr/local/bin", "/usr/bin", "/bin"].join(path.delimiter),
@@ -489,6 +511,7 @@ const OPTIONS = [
   "public-head",
   "private-base",
   "private-head",
+  "programs",
 ];
 
 const parse = Effect.fnUntraced(function* (argv: ReadonlyArray<string>) {
@@ -545,6 +568,7 @@ export const runInstallRehearsal = Effect.fn("runInstallRehearsal")(function* (
         publicSide,
         privateSide,
         values.get("profile") ?? "rehearsal",
+        values.get("programs"),
       ),
     (work) =>
       attempt(() => fs.rmSync(work, { recursive: true, force: true })).pipe(
