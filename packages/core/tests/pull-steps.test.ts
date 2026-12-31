@@ -235,8 +235,11 @@ describe("pull steps", () => {
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)}, args.join(" ") + "\\n");
 if (args[1] === "show") {
-  const units = args.slice(args.indexOf("--") + 1);
-  console.log(units.map((_, at) => (at === 0 && fs.existsSync(${JSON.stringify(stale)}) ? "yes" : "no")).join("\\n\\n"));
+  // As systemd answers: only the name of a loaded unit or a pattern that fits one brings up its state.
+  const loaded = ["one.service", "two@a.service"];
+  const old = fs.existsSync(${JSON.stringify(stale)}) ? fs.readFileSync(${JSON.stringify(stale)}, "utf8") : "";
+  const asked = args.slice(args.indexOf("--") + 1).map((pattern) => new Bun.Glob(pattern));
+  console.log(loaded.filter((unit) => asked.some((glob) => glob.match(unit))).map((unit) => (unit === old ? "yes" : "no")).join("\\n\\n"));
 } else if (fs.existsSync(${JSON.stringify(refuse)})) {
   console.error("Failed to reload daemon");
   process.exit(1);
@@ -278,14 +281,14 @@ if (args[1] === "show") {
     release(`${units}/one.service`, "[Service]\nNice=10\n");
     expect((await pullWith({})).calls).toEqual([RELOAD]);
 
-    const ASK =
-      "--user show --property=NeedDaemonReload --value -- one.service three.timer";
+    const ASK = "--user show --property=NeedDaemonReload --value -- *";
     release(".local/bin/tool", "tool\n");
     expect((await pullWith({})).calls).toEqual([ASK]);
 
-    release(`${units}/one.service`, "[Service]\nNice=5\n");
+    // A changed template makes its running copies old, and systemd refuses a question about the template itself.
+    release(`${units}/two@.service`, "[Service]\nNice=5\n");
     fs.writeFileSync(refuse, "");
-    fs.writeFileSync(stale, "");
+    fs.writeFileSync(stale, "two@a.service");
     const failed = await pullWith({});
     expect(failed.calls).toEqual([RELOAD]);
     expect(failed.step).toMatchObject({ outcome: "left" });

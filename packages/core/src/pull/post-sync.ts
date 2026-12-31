@@ -17,7 +17,6 @@ import {
   deliverHomeFiles,
   deliveryLines,
   digestBytes,
-  homeSourceFiles,
 } from "../home-files.ts";
 import type { Delivery, TakenBackFile } from "../home-files.ts";
 import { POLICY_NOT_LOADED } from "../hook-reconciler.ts";
@@ -388,22 +387,10 @@ const takenBackFiles = Effect.fnUntraced(
 const UNIT_FOLDER = ".config/systemd/user/";
 const SYSTEMCTL_TIMEOUT_SECONDS = 30;
 
-/** The unit that a home file belongs to, itself or through its folder of drop-ins. A template has no state of its own. */
-function unitOf(relative: string): string | null {
-  if (!relative.startsWith(UNIT_FOLDER)) return null;
-  const [name = ""] = relative.slice(UNIT_FOLDER.length).split("/");
-  return (
-    /^[^@]+(?:@[^@]+)?\.(?:service|timer|socket|path|target|slice|mount)(?=(?:\.d)?$)/u.exec(
-      name,
-    )?.[0] ?? null
-  );
-}
-
 /** Have the user's systemd read its unit files again when this delivery changed one, or when an earlier pull's reload
  * failed, which systemd itself remembers. It starts, stops and enables nothing. Returns why it failed, or null. */
 const reloadUnits = Effect.fnUntraced(function* (
   options: PullOptions,
-  privateRoot: string,
   delivery: Delivery,
 ) {
   const systemctl =
@@ -443,21 +430,14 @@ const reloadUnits = Effect.fnUntraced(function* (
     (relative) => relative.startsWith(UNIT_FOLDER),
   );
   if (!changed) {
-    const units = yield* Effect.try({
-      try: () =>
-        Object.keys(homeSourceFiles(privateRoot)).flatMap(
-          (relative) => unitOf(relative) ?? [],
-        ),
-      catch: (error) => new PullError({ message: osErrorText(error) }),
-    }).pipe(Effect.orElseSucceed(() => []));
-    if (units.length === 0) return null;
-    // Without an answer there is no manager that could still hold an old unit.
+    // Every loaded unit, because a template or a drop-in for many units has no state of its own to ask for. Without an
+    // answer there is no manager that could still hold an old unit.
     const { out } = yield* ask(
       "show",
       "--property=NeedDaemonReload",
       "--value",
       "--",
-      ...new Set(units),
+      "*",
     );
     if (!out.split("\n").includes("yes")) return null;
   }
@@ -514,7 +494,7 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
       line.startsWith("Home file left") ? options.say.err : options.say.out
     )(line);
   }
-  const reloadFailure = yield* reloadUnits(options, privateRoot, delivery);
+  const reloadFailure = yield* reloadUnits(options, delivery);
   const notReloaded =
     reloadFailure === null
       ? []
