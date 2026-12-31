@@ -281,8 +281,6 @@ function hashFile(file: string): string {
 }
 
 const WRITE_BITS = 0o222;
-// Windows has no such permission on a folder, and no pull installs the runtime there.
-const PROTECTS = process.platform !== "win32";
 
 // Take write permission from everything below root, so that a session that follows a link into the runtime can't
 // change it by mistake. Two things stay writable. Root itself does, because moving a folder to another parent
@@ -290,9 +288,6 @@ const PROTECTS = process.platform !== "win32";
 // packages again on every start when it can't keep the result. Returns whether any permission changed; a rerun
 // changes none.
 function protect(root: string): boolean {
-  if (!PROTECTS) {
-    return false;
-  }
   let changed = false;
   const close = (target: string, info: fs.Stats) => {
     if ((info.mode & WRITE_BITS) !== 0) {
@@ -360,7 +355,8 @@ function survey(
       const relative = prefix + name;
       const info = fs.lstatSync(full, { bigint: true });
       writable ||=
-        PROTECTS &&
+        // Windows has no such permission on a folder, and no pull installs the runtime there.
+        process.platform !== "win32" &&
         !info.isSymbolicLink() &&
         (Number(info.mode) & WRITE_BITS) !== 0;
       if (info.isDirectory()) {

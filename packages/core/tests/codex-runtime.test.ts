@@ -1579,6 +1579,25 @@ describe.skipIf(!hasRuntime)("installCodexRuntime", () => {
     expect(await inspect(home, pin)).toEqual([]);
   });
 
+  test("a closed folder that lacks its bytecode folder gets one and is closed again", async () => {
+    const home = makeHome();
+    const server = new Server();
+    const lib = "dependencies/python/lib/pkg";
+    const pin = server.publish("26.1.1", [
+      ...bundleMembers("26.1.1"),
+      { name: `${ROOT}/${lib}/n.py`, kind: "file", value: "" },
+    ]);
+    await installed_(home, pin, server);
+    const cache = path.join(home.bundle, lib, "__pycache__");
+    unlock(cache);
+    fs.rmdirSync(cache);
+    close(home.bundle);
+    await installed_(home, pin, server);
+    expect(exists(cache)).toBe(true);
+    expect(open(home.bundle)).toEqual([]);
+    expect(await inspect(home, pin)).toEqual([]);
+  });
+
   test("a runtime that an older release left open is reported and closed without a download", async () => {
     const home = makeHome();
     const server = new Server();
