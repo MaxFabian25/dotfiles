@@ -1,7 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { Console, Effect } from "effect";
 
-// These read files across the checkout, including files outside their packages.
+/**
+ * Prints for `effect-config tests` which names of `.effect-tests.json` the change since $BASE_SHA can affect. CI
+ * leaves the others out, on main too, so a test that reads a new place needs that place here.
+ */
+
+/** They read files across the checkout, including files outside their packages. */
 const guards = [
   "packages/core/tests/script-languages.test.ts",
   "packages/platform/tests/fixtures.test.ts",
@@ -9,9 +14,11 @@ const guards = [
   "packages/skills/tests/skill-sizes.test.ts",
 ];
 
-function selection(files: ReadonlyArray<string>) {
-  const tests = new Set(guards);
-  let records = false;
+/** The files and folders with tests that these changes can affect, and other names of `.effect-tests.json`. */
+function affected(
+  files: ReadonlyArray<string>,
+): ReadonlySet<string> | { readonly everything: string } {
+  const names = new Set(guards);
   for (const file of files) {
     if (/^(?:AGENTS\.md|README\.md|docs\/.*\.md)$/u.test(file)) continue;
 
@@ -21,91 +28,79 @@ function selection(files: ReadonlyArray<string>) {
         file,
       )
     )
-      return undefined;
+      return { everything: `every test loads ${file}` };
 
     if (
       /^packages\/(?:core|cli|devtools|platform)\/(?:src|tests|testing)\//u.test(
         file,
       )
     ) {
-      if (!file.startsWith("packages/cli/")) tests.add("packages/devtools");
+      if (!file.startsWith("packages/cli/")) names.add("packages/devtools/");
       if (file.startsWith("packages/devtools/")) continue;
-      if (file.startsWith("packages/platform/")) tests.add("packages/platform");
+      if (file.startsWith("packages/platform/"))
+        names.add("packages/platform/");
     } else if (file.startsWith("packages/prose/")) {
-      tests.add("packages/prose/tests");
-      tests.add("packages/prose/eval/tests");
+      names.add("packages/prose/");
       // The module takes a minute to build, so only a change to its source or to the module itself builds it.
-      records ||=
-        file.startsWith("packages/prose/records/") || file.endsWith(".wasm");
+      if (file.startsWith("packages/prose/records/") || file.endsWith(".wasm"))
+        names.add("hidden-records");
     } else if (file.startsWith("packages/visual/")) {
-      tests.add("packages/visual/tests");
+      names.add("packages/visual/");
     } else if (
       !/^(?:packages\/skills\/|skills\/|setup\/|config\/)/u.test(file)
     ) {
-      return undefined;
+      return { everything: `no rule says what reads ${file}` };
     }
 
     // The setup and plugin checks build the installed files and run the CLI.
-    tests.add("packages/core");
-    tests.add("packages/cli");
-    tests.add("packages/skills");
+    names.add("packages/core/");
+    names.add("packages/cli/");
+    names.add("packages/skills/");
   }
-  for (const guard of guards) {
-    if (tests.has(guard.split("/tests/")[0] ?? "")) tests.delete(guard);
-  }
-  return [
-    "tests=" + [...tests].join(" "),
-    ...(records ? [] : ["records=skip"]),
-  ].join("\n");
+  return names;
 }
 
-function git(...args: ReadonlyArray<string>) {
+function git(...args: ReadonlyArray<string>): ReadonlyArray<string> {
   return execFileSync("git", args, {
     encoding: "utf8",
     timeout: 15_000,
     stdio: ["ignore", "pipe", "pipe"],
-  });
+  })
+    .split("\0")
+    .filter(Boolean);
 }
 
-// With no outputs the workflow runs every test, as it does on main.
-function readScope() {
-  const [, , base, head] = process.argv;
+function select() {
+  const base = process.env["BASE_SHA"];
+  if (!base) return { everything: "BASE_SHA names no commit" };
   if (
-    !base ||
-    !head ||
-    git("show", "-s", "--format=%P", "HEAD").trim() !== base + " " + head
+    git("ls-files", "--stage", "-z").some((entry) => !entry.startsWith("100"))
   )
-    return undefined;
-  if (
-    git("ls-files", "--stage", "-z")
-      .split("\0")
-      .some((entry) => entry && !entry.startsWith("100"))
-  )
-    return undefined;
-  const paths = git(
-    "diff",
-    "--no-renames",
-    "--name-only",
-    "-z",
-    "HEAD^1",
-    "HEAD",
-    "--",
-  );
-  if (!paths.endsWith("\0")) return undefined;
-  return selection(paths.slice(0, -1).split("\0"));
+    return { everything: "a link or a submodule can lead anywhere" };
+  const names = affected([
+    ...git("diff", "--no-renames", "--name-only", "-z", base, "--"),
+    ...git("ls-files", "--others", "--exclude-standard", "-z"),
+  ]);
+  if ("everything" in names) return names;
+  const isAffected = (test: string) =>
+    [...names].some(
+      (name) => name === test || (name.endsWith("/") && test.startsWith(name)),
+    );
+  return [
+    ...git(
+      "ls-files",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "-z",
+    ).filter((file) => file.endsWith(".test.ts") && isAffected(file)),
+    ...(names.has("hidden-records") ? ["hidden-records"] : []),
+  ];
 }
 
+// `effect-config tests` runs everything when this fails.
 await Effect.runPromise(
-  Effect.try({
-    try: readScope,
-    catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-  }).pipe(
-    Effect.matchEffect({
-      onFailure: (error) => Console.warn("Running the full suite:", error),
-      onSuccess: (output) =>
-        output === undefined
-          ? Console.warn("No safe selection. Running the full suite.")
-          : Console.log(output),
-    }),
+  Effect.sync(select).pipe(
+    Effect.flatMap((selection) => Console.log(JSON.stringify(selection))),
   ),
 );

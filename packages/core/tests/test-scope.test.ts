@@ -1,226 +1,214 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join, normalize } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
 import { HANG_MS, withTempDir } from "@dotfiles/platform/testing";
 import { Schema } from "effect";
 import { commit, ENV, gitIn, repository } from "./pull-fixtures.ts";
 
-const script = join(import.meta.dir, "../../../scripts/test-scope.ts");
+const ROOT = join(import.meta.dir, "../../..");
+const script = join(ROOT, "scripts/test-scope.ts");
 const workflow: unknown = Bun.YAML.parse(
-  readFileSync(
-    join(import.meta.dir, "../../../.github/workflows/tests.yml"),
-    "utf8",
-  ),
+  readFileSync(join(ROOT, ".github/workflows/tests.yml"), "utf8"),
 );
 
-test("only a first pull request attempt selects tests, on all three required jobs", () => {
-  const selection: unknown = expect.objectContaining({
-    id: "scope",
-    if: "github.event_name == 'pull_request' && github.run_attempt == 1",
-    "working-directory": ".",
-    env: {
-      BASE: "${{ github.event.pull_request.base.sha }}",
-      HEAD: "${{ github.event.pull_request.head.sha }}",
-    },
-    run: 'bun --no-env-file scripts/test-scope.ts "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"',
-  });
-  const effect: unknown = expect.arrayContaining([
-    selection,
-    expect.objectContaining({ run: "bun audit --audit-level=high" }),
-    expect.objectContaining({ run: "bun run verify:static" }),
-    expect.objectContaining({
-      if: "steps.scope.outputs.tests == ''",
-      run: "bun run test",
-    }),
-    expect.objectContaining({
-      if: "steps.scope.outputs.tests != ''",
-      env: { TESTS: "${{ steps.scope.outputs.tests }}" },
-      run: 'read -r -a paths <<< "$TESTS"\nbun run test:paths "${paths[@]}"\n',
-    }),
-    expect.objectContaining({
-      if: "runner.os == 'Linux' && steps.scope.outputs.records != 'skip'",
-      run: "bun run records:check",
-    }),
-    expect.objectContaining({
-      if: "runner.os == 'Linux'",
-      name: "Public-only headless-linux smoke check",
-    }),
-    expect.objectContaining({
-      if: "runner.os == 'Linux'",
-      name: "Validate workflows with actionlint",
-    }),
-  ]);
+const systems = {
+  matrix: { os: ["macos-latest", "ubuntu-latest", "windows-latest"] },
+};
+
+const cron: unknown = expect.stringMatching(/^\d+ \d+ \* \* \*$/u);
+
+test("each system runs its tests in the shared workflow, and every end on main is reported", () => {
   expect(workflow).toMatchObject({
     on: {
       workflow_dispatch: null,
       pull_request: null,
       push: { branches: ["main"] },
+      // What the selection misses on a push comes out here.
+      schedule: [{ cron }],
     },
     concurrency: {
-      group:
-        "tests-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}",
       "cancel-in-progress":
         "${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}",
     },
     jobs: {
-      "effect-verify": {
-        name: "effect-verify (${{ matrix.os }})",
-        "runs-on": "${{ matrix.os }}",
-        strategy: {
-          matrix: { os: ["macos-latest", "ubuntu-latest", "windows-latest"] },
+      test: {
+        strategy: systems,
+        with: {
+          "runs-on": "${{ matrix.os }}",
+          "main-affected-only": true,
+          report: false,
         },
-        steps: effect,
+      },
+      main: {
+        needs: "test",
+        if: "always()",
+        with: {
+          results: "${{ toJSON(needs) }}",
+          "chosen-at": "${{ needs.test.outputs.chosen-at }}",
+        },
       },
     },
   });
-  expect(
-    typeof workflow === "object" &&
-      workflow !== null &&
-      "jobs" in workflow &&
-      typeof workflow.jobs === "object" &&
-      workflow.jobs !== null
-      ? Object.keys(workflow.jobs)
-      : [],
-  ).toEqual(["effect-verify"]);
 });
 
-function scope(root: string, base: string, head: string) {
-  const result = Bun.spawnSync(
-    [process.execPath, "--no-env-file", script, base, head],
-    {
-      cwd: root,
-      env: ENV,
-      timeout: HANG_MS,
+test("the checks that the rule for main asks for run on every pull request, and fail unless all systems passed", () => {
+  expect(workflow).toMatchObject({
+    jobs: {
+      "effect-verify": {
+        name: "effect-verify (${{ matrix.os }})",
+        needs: "test",
+        // GitHub counts a skipped check as passed.
+        if: "${{ always() && github.event_name == 'pull_request' }}",
+        strategy: systems,
+        steps: [{ run: 'test "${{ needs.test.result }}" = success' }],
+      },
     },
-  );
-  expect(result.exitCode).toBe(0);
-  return {
-    output: result.stdout.toString().trim(),
-    reason: result.stderr.toString(),
-  };
+  });
+});
+
+/** Every kind of name that the selection can hold. */
+const TESTS = [
+  "packages/cli/tests/a.test.ts",
+  "packages/core/tests/a.test.ts",
+  "packages/core/tests/script-languages.test.ts",
+  "packages/devtools/tests/a.test.ts",
+  "packages/platform/tests/a.test.ts",
+  "packages/platform/tests/fixtures.test.ts",
+  "packages/prose/eval/tests/a.test.ts",
+  "packages/prose/tests/a.test.ts",
+  "packages/skills/tests/a.test.ts",
+  "packages/skills/tests/agents-pointers.test.ts",
+  "packages/skills/tests/skill-sizes.test.ts",
+  "packages/visual/tests/a.test.ts",
+];
+
+const decodeSelection = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Union([
+      Schema.Array(Schema.String),
+      Schema.Struct({ everything: Schema.String }),
+    ]),
+  ),
+  { onExcessProperty: "error" },
+);
+
+function run(root: string, base: string) {
+  return Bun.spawnSync([process.execPath, "--no-env-file", script], {
+    cwd: root,
+    env: { ...ENV, BASE_SHA: base },
+    timeout: HANG_MS,
+  });
 }
 
-function merge(root: string, file: string) {
+function select(root: string, base: string) {
+  const result = run(root, base);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return decodeSelection(result.stdout.toString());
+}
+
+/** A repository with one commit after `base`, which changes this file. */
+function change(root: string, file: string) {
   const repo = repository(root, "fixture");
+  for (const name of TESTS) {
+    mkdirSync(join(repo, dirname(name)), { recursive: true });
+    writeFileSync(join(repo, name), "test");
+  }
+  gitIn(repo, "add", "-A");
   const base = commit(repo, "README.md", "notes");
-  gitIn(repo, "switch", "-q", "-c", "change");
-  const head = commit(repo, file, "new");
-  gitIn(repo, "switch", "-q", "main");
-  gitIn(repo, "merge", "--no-ff", "-qm", "test merge", head);
-  return { base, head, repo };
+  commit(repo, file, "new");
+  return { base, repo };
 }
 
-test("a change to the instructions keeps repository guards and skips unrelated suites", () => {
+/** The tests that a change to this file selects, without those that read the whole checkout. */
+function selected(file: string): ReadonlyArray<string> | string {
+  let found: ReadonlyArray<string> | string = [];
   withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(root, "AGENTS.md");
-    const { output } = scope(repo, base, head);
-    expect(output).toContain("packages/skills/tests/agents-pointers.test.ts");
-    expect(output).toContain("packages/core/tests/script-languages.test.ts");
-    expect(output).toContain("packages/platform/tests/fixtures.test.ts");
-    expect(output).toContain("packages/skills/tests/skill-sizes.test.ts");
-    expect(output).not.toContain("packages/devtools");
-    expect(output).not.toContain("packages/prose");
-    expect(scope(repo, head, base).output).toBe("");
-    expect(scope(repo, "", head).output).toBe("");
+    const { base, repo } = change(root, file);
+    const names = select(repo, base);
+    found =
+      "everything" in names
+        ? "everything"
+        : names.filter(
+            (name) => !name.endsWith(".test.ts") || name.endsWith("/a.test.ts"),
+          );
   });
-});
+  return found;
+}
 
-test("the selector includes readers outside the package, and both sides of a move", () => {
+const [cli = "", core = "", , devtools = "", platform = ""] = TESTS;
+const [evaluation = "", prose = "", skills = "", , , visual = ""] =
+  TESTS.slice(6);
+
+test("a change to the instructions keeps the tests that read the whole checkout", () => {
   withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(
-      root,
-      "packages/prose/plugin/example.md",
+    const { base, repo } = change(root, "AGENTS.md");
+    expect(select(repo, base)).toEqual(
+      TESTS.filter((name) => !name.endsWith("/a.test.ts")),
     );
-    const { output } = scope(repo, base, head);
-    expect(output).toContain("packages/prose/tests");
-    expect(output).toContain("packages/prose/eval/tests");
-    expect(output).toContain("packages/skills");
-    expect(output).toContain("packages/core");
-    expect(output).toContain("records=skip");
-    gitIn(repo, "switch", "-q", "-c", "move");
-    gitIn(repo, "mv", "packages/prose/plugin/example.md", "AGENTS.md");
-    gitIn(repo, "commit", "-qm", "move");
-    const moved = gitIn(repo, "rev-parse", "HEAD");
-    gitIn(repo, "switch", "-q", "main");
-    const before = gitIn(repo, "rev-parse", "HEAD");
-    gitIn(repo, "merge", "--no-ff", "-qm", "test move", moved);
-    expect(scope(repo, before, moved).output).toEqual(output);
   });
 });
 
-test("a runtime edit includes its dependants", () => {
-  withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(root, "packages/core/src/index.ts");
-    const { output } = scope(repo, base, head);
-    expect(output).toContain("packages/cli");
-    expect(output).toContain("packages/skills");
-    expect(output).toContain("packages/devtools");
-    expect(output).not.toContain("packages/prose");
-  });
+test.each<[string, ReadonlyArray<string> | string]>([
+  ["docs/adr/0001.md", []],
+  ["packages/core/src/index.ts", [cli, core, devtools, skills]],
+  ["packages/cli/src/index.ts", [cli, core, skills]],
+  ["packages/devtools/src/index.ts", [devtools]],
+  [
+    "packages/platform/testing/helper.ts",
+    [cli, core, devtools, platform, skills],
+  ],
+  ["packages/prose/plugin/a.md", [cli, core, evaluation, prose, skills]],
+  ["packages/visual/plugin/a.md", [cli, core, skills, visual]],
+  ["skills/a/SKILL.md", [cli, core, skills]],
+  ["setup/a.toml", [cli, core, skills]],
+  ["config/a.json", [cli, core, skills]],
+  ["unknown.conf", "everything"],
+])("a change to %s selects its readers", (file, names) => {
+  expect(selected(file)).toEqual(names);
 });
 
 test.each([
   "packages/prose/records/src/png.blood",
   "packages/prose/plugin/skills/prose/scripts/hidden_records.wasm",
 ])("a change to %s builds the hidden-records module again", (file) => {
+  expect(selected(file)).toEqual([
+    cli,
+    core,
+    evaluation,
+    prose,
+    skills,
+    "hidden-records",
+  ]);
+});
+
+test("a move counts at both ends, and a file without a commit counts too", () => {
   withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(root, file);
-    const { output } = scope(repo, base, head);
-    expect(output).toContain("packages/prose/tests");
-    expect(output).not.toContain("records=skip");
+    const { repo } = change(root, "packages/visual/plugin/a.md");
+    const base = gitIn(repo, "rev-parse", "HEAD");
+    gitIn(repo, "mv", "packages/visual/plugin/a.md", "AGENTS.md");
+    gitIn(repo, "commit", "-qm", "move");
+    expect(select(repo, base)).toContain(visual);
+    const moved = gitIn(repo, "rev-parse", "HEAD");
+    expect(select(repo, moved)).not.toContain(visual);
+    gitIn(repo, "mv", "AGENTS.md", "packages/visual/plugin/a.md");
+    expect(select(repo, moved)).toContain(visual);
   });
 });
 
-test("a platform edit selects all the Bun packages that depend on the platform", () => {
+test("a tracked link or a submodule selects everything", () => {
   withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(
-      root,
-      "packages/platform/testing/helper.ts",
-    );
-    const { output } = scope(repo, base, head);
-    expect(output.split("\n")[0]?.split("=")[1]?.split(" ").sort()).toEqual([
-      "packages/cli",
-      "packages/core",
-      "packages/devtools",
-      "packages/platform",
-      "packages/skills",
-    ]);
-  });
-});
-
-test("a CLI change leaves the independent development tools out", () => {
-  withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(root, "packages/cli/src/index.ts");
-    const { output } = scope(repo, base, head);
-    expect(output).toContain("packages/cli");
-    expect(output).not.toContain("packages/devtools");
-  });
-});
-
-test("a tracked link or a submodule requires the full suite", () => {
-  withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(root, "docs/example.md");
-    expect(scope(repo, base, head).output).toContain("tests=");
+    const { base, repo } = change(root, "docs/example.md");
     const blob = gitIn(repo, "rev-parse", "HEAD:README.md");
-    for (const [mode, object] of [
-      ["120000", blob],
-      ["160000", base],
-    ]) {
-      gitIn(
-        repo,
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        `${mode},${object},indirect`,
-      );
-      expect(scope(repo, base, head).output).toBe("");
+    for (const entry of [`120000,${blob}`, `160000,${base}`]) {
+      gitIn(repo, "update-index", "--add", "--cacheinfo", `${entry},indirect`);
+      expect(select(repo, base)).toHaveProperty("everything");
     }
   });
 });
 
-test("what every test file preloads keeps every suite", () => {
+test("what every test file preloads selects everything", () => {
   const bunfig: unknown = Bun.TOML.parse(
-    readFileSync(join(import.meta.dir, "../../../bunfig.toml"), "utf8"),
+    readFileSync(join(ROOT, "bunfig.toml"), "utf8"),
   );
   // oxlint-disable-next-line anti-slop/require-excess-property-error -- bunfig.toml holds other settings that this test doesn't read
   const { preload } = Schema.decodeUnknownSync(
@@ -230,19 +218,18 @@ test("what every test file preloads keeps every suite", () => {
     { onExcessProperty: "ignore" },
   )(bunfig).test;
   for (const file of preload) {
-    withTempDir("scope-", (root) => {
-      const { repo, base, head } = merge(root, normalize(file));
-      expect([file, scope(repo, base, head).output]).toEqual([file, ""]);
-    });
+    expect([file, selected(normalize(file).replaceAll("\\", "/"))]).toEqual([
+      file,
+      "everything",
+    ]);
   }
 });
 
-test("unknown paths and unreadable comparisons keep every suite", () => {
+test("a comparison that Git can't make fails, so that everything runs", () => {
   withTempDir("scope-", (root) => {
-    const { repo, base, head } = merge(root, "unknown.conf");
-    expect(scope(repo, base, head).output).toBe("");
-    const missing = scope(root, base, head);
-    expect(missing.output).toBe("");
-    expect(missing.reason).toMatch(/not a git repository/iu);
+    const { base, repo } = change(root, "AGENTS.md");
+    expect(select(repo, "")).toHaveProperty("everything");
+    expect(run(repo, "f".repeat(40)).exitCode).not.toBe(0);
+    expect(run(root, base).exitCode).not.toBe(0);
   });
 });
