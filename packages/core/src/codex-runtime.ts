@@ -106,7 +106,7 @@ interface Receipt {
 
 type State = Data.TaggedEnum<{
   readonly Absent: {};
-  readonly Verified: { readonly copy: Copy };
+  readonly Verified: { readonly copy: Copy; readonly writable: boolean };
   readonly Unverified: {
     readonly version: string | null;
     readonly reason: string;
@@ -280,17 +280,75 @@ function hashFile(file: string): string {
   return hasher.digest("hex");
 }
 
+const WRITE_BITS = 0o222;
+
+// Take write permission from everything below root, so that a session that follows a link into the runtime can't
+// change it by mistake. Two things stay writable. Root itself does, because moving a folder to another parent
+// writes to it. Each __pycache__ does too, and one is made beside every module, because Python compiles its
+// packages again on every start when it can't keep the result. Returns whether any permission changed; a rerun
+// changes none.
+const protect = (root: string) =>
+  Effect.try({
+    try: () => {
+      let changed = false;
+      const close = (target: string, info: fs.Stats) => {
+        if ((info.mode & WRITE_BITS) !== 0) {
+          fs.chmodSync(target, info.mode & 0o777 & ~WRITE_BITS);
+          changed = true;
+        }
+      };
+      const folders = [root];
+      for (
+        let folder = folders.pop();
+        folder !== undefined;
+        folder = folders.pop()
+      ) {
+        const names = fs.readdirSync(folder);
+        const info = fs.lstatSync(folder);
+        if (
+          !names.includes(SKIPPED) &&
+          names.some((name) => name.endsWith(".py"))
+        ) {
+          // A folder that is closed already gets its write permission back for this one step. Python may make the
+          // same folder at this moment, and `recursive` accepts that.
+          fs.chmodSync(folder, (info.mode & 0o777) | 0o200);
+          fs.mkdirSync(path.join(folder, SKIPPED), { recursive: true });
+          fs.chmodSync(folder, info.mode & 0o777);
+        }
+        for (const name of names) {
+          if (name === SKIPPED) {
+            continue;
+          }
+          const full = path.join(folder, name);
+          const child = fs.lstatSync(full);
+          if (child.isDirectory()) {
+            folders.push(full);
+          } else if (child.isFile()) {
+            close(full, child);
+          }
+        }
+        if (folder !== root) {
+          close(folder, info);
+        }
+      }
+      return changed;
+    },
+    catch: (error) => new CodexRuntimeError({ message: osErrorText(error) }),
+  });
+
 // Walk root with lstat. A file whose path and stamp are known takes the sha256 recorded there unread;
-// any other file is hashed.
+// any other file is hashed. `writable` says whether anything that protect closes is open.
 function survey(
   root: string,
   shas: ReadonlyMap<string, string>,
 ): {
   readonly manifest: Manifest;
   readonly stamps: ReadonlyMap<string, Stamp>;
+  readonly writable: boolean;
 } {
   const manifest = new Map<string, Entry>();
   const stamps = new Map<string, Stamp>();
+  let writable = false;
   const folders: Array<readonly [string, string]> = [[root, ""]];
   for (let next = folders.pop(); next !== undefined; next = folders.pop()) {
     const [folder, prefix] = next;
@@ -301,6 +359,11 @@ function survey(
       const full = path.join(folder, name);
       const relative = prefix + name;
       const info = fs.lstatSync(full, { bigint: true });
+      writable ||=
+        // Windows has no such permission on a folder, and no pull installs the runtime there.
+        process.platform !== "win32" &&
+        !info.isSymbolicLink() &&
+        (Number(info.mode) & WRITE_BITS) !== 0;
       if (info.isDirectory()) {
         folders.push([full, `${relative}/`]);
       } else if (info.isSymbolicLink()) {
@@ -325,7 +388,7 @@ function survey(
       }
     }
   }
-  return { manifest, stamps };
+  return { manifest, stamps, writable };
 }
 
 function stampsEqual(
@@ -549,7 +612,7 @@ function bundleState(
       place,
     });
   }
-  const { manifest, stamps } = survey(
+  const { manifest, stamps, writable } = survey(
     paths.bundle,
     fullAudit ? new Map() : known(copies),
   );
@@ -558,7 +621,10 @@ function bundleState(
     copies.find((copy) => copy.tree === tree)?.version ??
     (tree === pin.tree ? pin.version : null);
   if (version !== null) {
-    return State.Verified({ copy: { version, tree, manifest, stamps } });
+    return State.Verified({
+      copy: { version, tree, manifest, stamps },
+      writable,
+    });
   }
   if (receipt.accepted === null) {
     return State.Unverified({
@@ -637,7 +703,8 @@ function difference(
 // (a device that no pinned target runs on) or when install would change nothing and Codex offers the catalog.
 //   missing     no bundle.
 //   changed     another copy this device installed; one identical to the pin that it has not recorded; an
-//               unfinished install; a bundle at the pin that Codex has not registered.
+//               unfinished install; one that a session can write to; a bundle at the pin that Codex has not
+//               registered.
 //   local-edit  a link on the way; a folder this device did not install that differs from the pin; a bundle
 //               it installed that has since been edited, naming up to five paths.
 //   incomplete  an unreadable receipt or folder, a machine the runtime is not built for, or an unscoped
@@ -714,8 +781,8 @@ export const inspectCodexRuntime = Effect.fn("inspectCodexRuntime")(function* (
         }),
       ),
     ],
-    Verified: ({ copy }) => {
-      const problem = verifiedProblem(pin, paths, receipt, copy);
+    Verified: ({ copy, writable }) => {
+      const problem = verifiedProblem(pin, paths, receipt, copy, writable);
       const inPlace = copy.version === pin.version && problem === "";
       if (inPlace && registered) {
         return [];
@@ -743,6 +810,7 @@ function verifiedProblem(
   paths: BundlePaths,
   receipt: Receipt,
   copy: Copy,
+  writable: boolean,
 ): string {
   if (probe(paths.work, true) !== undefined) {
     return "an unfinished install";
@@ -756,7 +824,10 @@ function verifiedProblem(
     receipt.pending === null &&
     receipt.accepted !== null &&
     copiesEqual(receipt.accepted, copy);
-  return recorded ? "" : "not recorded by this device";
+  if (!recorded) {
+    return "not recorded by this device";
+  }
+  return writable ? "not write-protected" : "";
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -856,7 +927,7 @@ function writeAll(handle: number, bytes: Uint8Array): void {
   }
 }
 
-// _delete: a tree this device adopted may hold read-only folders, so every folder is made writable first.
+// _delete: protect closes the folders of an installed tree, so every folder is made writable first.
 function deleteTree(tree: string): void {
   const root = probe(tree, false);
   if (root === undefined) {
@@ -1070,7 +1141,7 @@ async function fetchArchive(
 }
 
 // Restore a verified displaced copy back to paths.bundle if a previous swap crashed between its two renames.
-function restoreDisplaced(paths: BundlePaths, receipt: Receipt): Copy | null {
+function restoreDisplaced(paths: BundlePaths, receipt: Receipt): State | null {
   const accepted = receipt.accepted;
   if (
     accepted === null ||
@@ -1079,13 +1150,40 @@ function restoreDisplaced(paths: BundlePaths, receipt: Receipt): Copy | null {
   ) {
     return null;
   }
-  const { manifest, stamps } = survey(paths.displaced, known([accepted]));
+  const { manifest, stamps, writable } = survey(
+    paths.displaced,
+    known([accepted]),
+  );
   if (digest(manifest) !== accepted.tree) {
     return null;
   }
   fs.renameSync(paths.displaced, paths.bundle);
-  return { version: accepted.version, tree: accepted.tree, manifest, stamps };
+  return State.Verified({
+    copy: { version: accepted.version, tree: accepted.tree, manifest, stamps },
+    writable,
+  });
 }
+
+// Close a runtime that is installed already, such as one from a release that left it open. A new mode moves a
+// file's stamp, so the files are hashed again and the receipt gets their new stamps.
+const protectInstalled = Effect.fnUntraced(function* (
+  paths: BundlePaths,
+  current: Copy,
+): Effect.fn.Return<Copy, InstallFailure> {
+  if (!(yield* protect(paths.bundle))) {
+    return current;
+  }
+  const { manifest, stamps } = yield* guarded(() =>
+    survey(paths.bundle, new Map()),
+  );
+  if (digest(manifest) !== current.tree) {
+    return yield* new ConcurrentEditError({
+      problem: `${paths.bundle}: changed during the install`,
+      step: STEPS.pullAgain(),
+    });
+  }
+  return { ...current, manifest, stamps };
+});
 
 function removeEmptyDir(dir: string): void {
   if (
@@ -1098,35 +1196,41 @@ function removeEmptyDir(dir: string): void {
 
 // _reuse: the copy an interrupted install left unpacked and verified for this pin, when the work folder still
 // holds it unchanged.
-function reuse(
+const reuse = Effect.fnUntraced(function* (
   paths: BundlePaths,
   pin: RuntimePin,
   receipt: Receipt,
-): Copy | null {
+): Effect.fn.Return<Copy | null, InstallFailure> {
   const pending = receipt.pending;
-  if (
-    pending === null ||
-    pending.tree !== pin.tree ||
-    probe(paths.staged, true)?.isDirectory() !== true ||
-    probe(paths.staged, false)?.isSymbolicLink() === true
-  ) {
+  if (pending === null || pending.tree !== pin.tree) {
     return null;
   }
-  const { manifest, stamps } = survey(paths.staged, known([pending]));
+  const unpacked = yield* guarded(
+    () => probe(paths.staged, false)?.isDirectory() === true,
+  );
+  if (!unpacked) {
+    return null;
+  }
+  // An older release may have left it open.
+  yield* protect(paths.staged);
+  const { manifest, stamps } = yield* guarded(() =>
+    survey(paths.staged, known([pending])),
+  );
   return digest(manifest) === pin.tree
     ? { version: pin.version, tree: pin.tree, manifest, stamps }
     : null;
-}
+});
 
-// _prepare: download, check, unpack and survey the pin's archive into the work folder's staged tree. A failed
-// or interrupted attempt removes its own archive and staged output without discarding any displaced copy.
+// _prepare: download, check and unpack the pin's archive into the work folder's staged tree, which checkStaged then
+// surveys. A failed or interrupted attempt removes its own archive and staged output without discarding any
+// displaced copy.
 async function prepare(
   paths: BundlePaths,
   pin: RuntimePin,
   fetch: CodexRuntimeFetch,
   say: (line: string) => void,
   signal: AbortSignal,
-): Promise<Copy> {
+): Promise<void> {
   const archive = path.join(paths.work, "archive.tar.xz");
   fs.rmSync(archive, { force: true });
   fs.mkdirSync(paths.runtimes, { recursive: true });
@@ -1168,19 +1272,6 @@ async function prepare(
     deleteTree(paths.staged);
     await extract(archive, paths.staged, signal);
     fs.unlinkSync(archive);
-    const { manifest, stamps } = survey(paths.staged, new Map());
-    if (
-      digest(manifest) !== pin.tree ||
-      bundleVersion(paths.staged) !== pin.version
-    ) {
-      throw new CodexRuntimeError({
-        message: withStep(
-          `${pin.url} unpacks to another tree than the pin names`,
-          STEPS.newerRelease(),
-        ),
-      });
-    }
-    return { version: pin.version, tree: pin.tree, manifest, stamps };
   } catch (error) {
     fs.rmSync(archive, { force: true });
     if (touchedStaged) {
@@ -1190,6 +1281,41 @@ async function prepare(
     throw error;
   }
 }
+
+// Close the tree that prepare unpacked, and survey it. When it isn't the pin's, it is removed.
+const checkStaged = Effect.fnUntraced(
+  function* (
+    paths: BundlePaths,
+    pin: RuntimePin,
+  ): Effect.fn.Return<Copy, InstallFailure> {
+    // Before the survey, because a new mode moves a file's stamp.
+    yield* protect(paths.staged);
+    const { manifest, stamps, version } = yield* guarded(() => ({
+      ...survey(paths.staged, new Map()),
+      version: bundleVersion(paths.staged),
+    }));
+    if (digest(manifest) !== pin.tree || version !== pin.version) {
+      return yield* new CodexRuntimeError({
+        message: withStep(
+          `${pin.url} unpacks to another tree than the pin names`,
+          STEPS.newerRelease(),
+        ),
+      });
+    }
+    return { version: pin.version, tree: pin.tree, manifest, stamps };
+  },
+  (check, paths) =>
+    check.pipe(
+      Effect.onError(() =>
+        Effect.ignore(
+          guarded(() => {
+            deleteTree(paths.staged);
+            removeEmptyDir(paths.work);
+          }),
+        ),
+      ),
+    ),
+);
 
 // The failures Python's install raises as RuntimeError, ValueError or OSError, with str(error)'s text. Anything
 // else is a defect.
@@ -1276,13 +1402,16 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
       if (State.$is("Absent")(state)) {
         const restored = yield* guarded(() => restoreDisplaced(paths, receipt));
         if (restored !== null) {
-          state = State.Verified({ copy: restored });
+          state = restored;
         }
       }
       const current = State.$is("Verified")(state) ? state.copy : null;
       if (current !== null && current.tree === pin.tree) {
+        const adopted: Receipt = {
+          accepted: yield* protectInstalled(paths, current),
+          pending: null,
+        };
         yield* guarded(() => {
-          const adopted: Receipt = { accepted: current, pending: null };
           if (!sameReceipt(receipt, adopted)) {
             saveReceipt(paths, adopted);
           }
@@ -1290,7 +1419,7 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
         });
         return catalog;
       }
-      const reused = yield* guarded(() => reuse(paths, pin, receipt));
+      const reused = yield* reuse(paths, pin, receipt);
       if (reused === null && which("xz") === null) {
         return yield* new CodexRuntimeError({
           message: withStep(
@@ -1303,7 +1432,7 @@ export const installCodexRuntime = Effect.fn("installCodexRuntime")(function* (
         reused ??
         (yield* guardedAsync((signal) =>
           prepare(paths, pin, fetch, say, signal),
-        ));
+        ).pipe(Effect.andThen(checkStaged(paths, pin))));
       const swapping: Receipt = { accepted: current, pending: staged };
       const again = yield* guarded(() => {
         syncDisks();
