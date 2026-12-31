@@ -4,4 +4,4 @@ public = true
 local = "skills/imagegen"
 
 [place]
-claude = false
+claude = true
