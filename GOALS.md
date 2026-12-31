@@ -1,6 +1,6 @@
 # Goal
 
-When two ways are both allowed, take the one that brings this goal closer.
+This is the aim of the project. It doesn't decide between two ways. The goals and design principles that the project shares with the maintainer's other tools do that, and the maintainer's agents read them with `agent ops goals`.
 
 **dotfiles becomes the leading open source project for its function:** one pinned setup for coding agents that installs and updates itself safely on several computers.
 

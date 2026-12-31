@@ -30,4 +30,4 @@ Before writing or changing code, tests, hooks or secret filters here, running a 
 
 ## Goal
 
-[GOALS.md](GOALS.md) says what success is for this project. Read it before you choose between two ways or propose new work.
+[GOALS.md](GOALS.md) has the aim of this project. Where you have the command `agent ops goals`, read what it prints before you choose between two ways or propose new work.
