@@ -27,7 +27,8 @@ both as caught.
 `plant.mjs --diff` counts neither as caught. It lists each error that no test caught by file and line.
 A MISSED one can leave the code's meaning as it was, and the tool can't tell, so read each such line.
 Leave its score as printed, and say beside it which MISSED errors mean the same and why. A NOT REACHED
-one is a line that no test runs, so it needs a test, or is dead code.
+one is a line that no test runs, so it needs a test, or is dead code. In Blood, look first whether a test in another
+language runs the line by starting the built program, because the tool doesn't see those tests.
 
 Quote the number "not at an assertion" beside the score too. Those errors only stopped the code, for
 example because the sandbox refused a write, so perhaps no test checks for them. The CAUGHT lines name
