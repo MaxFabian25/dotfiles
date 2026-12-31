@@ -24,7 +24,10 @@ faults go, and each test is a check.
 - For the changed lines of a diff, `plant.mjs --diff A...B` picks the faults: 30 by default, the same
   ones in each run. Three dots take what `B` changed since it left `A`. Two dots also take the lines that
   only `A` changed since, which aren't yours. Commit first, because the files have to be as they are in
-  `B`. It plants in JavaScript and TypeScript only.
+  `B`. It plants in JavaScript, TypeScript and Blood only.
+- In Blood, it turns decisions round and nothing else, and Blood picks the tests. Put the project's `blood` on
+  `PATH` and run `blood pkg fetch` first. An error that only a test in another language gets to, by starting the
+  built program, is `NOT REACHED`.
 - Check the test files that it names on stderr, and name better or faster ones with `--test=FILE`. A test
   that compares a file's text or checksum catches every fault without running the code, so name another one.
 - In a large repository, read the estimate that it prints first and pass `--limit=N` when 30 faults take
