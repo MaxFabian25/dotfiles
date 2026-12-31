@@ -13,7 +13,8 @@ docker-cli = "29.10.2"
 docker-compose = "5.8.1"
 pnpm = "12.31.0"
 "npm:@openai/codex" = "0.181.0-alpha.34"
-"npm:agent-browser" = "0.45.1"
+# A job on each of our machines installs every release minutes after it comes out. mise only installs the first one.
+"npm:agent-browser" = "latest"
 opencode = "2.7.0"
 # bun does not read ~/.npmrc, so config/bun/bunfig.toml gives it the same one-day limit as minimumReleaseAge.
 bun = "1.5.0"

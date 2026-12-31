@@ -35,7 +35,7 @@ alone. A skill that names a tool from this setup, such as `agent-job`, also says
 | [`packages/visual/`](packages/visual/README.md) | The Visual plugin (`show-me`, `visual-pr`) and its tests |
 | `skills/` | Owned portable skills |
 | `packages/skills/` | The TypeScript source and tests of the skills' scripts. `bun run refresh` builds the `.mjs` files in `skills/` from it |
-| `config/mise/config.toml` | Reviewed tool versions, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
+| `config/mise/config.toml` | Reviewed tool versions, except `agent-browser`, which follows the newest release, and the default `BASH_ENV` for non-interactive agent bash shells, without credentials or local environment settings |
 | `config/npm/npmrc.toml` | Reviewed top-level keys for each device's `~/.npmrc`. Other lines, such as registry credentials, stay local |
 | `config/bun/bunfig.toml` | Reviewed keys for each device's global bun config: a one-day minimum release age in seconds, with the `@ui-sdk` packages exempt by name. Each device sets only these keys in `~/.bunfig.toml`, and off Windows in `~/.config/.bunfig.toml` too, which bun reads instead when `XDG_CONFIG_HOME` is set |
 | `config/agent-browser/chrome.toml` | Google Chrome's install paths and, on macOS and Linux, the launcher of Ardia, from which each device sets `executablePath`, and no other key, in `~/.agent-browser/config.json`. A device keeps the one that it names, and one without any of them blocks its pull |
