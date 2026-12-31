@@ -38,6 +38,8 @@ function affected(
       )
     ) {
       if (!file.startsWith("packages/cli/")) names.add("packages/devtools/");
+      if (/\/src\/(?:install-rehearsal|release-sync)\.ts$/u.test(file))
+        names.add("install-rehearsal");
       if (file.startsWith("packages/devtools/")) continue;
       if (file.startsWith("packages/platform/")) {
         names.add("packages/platform/");
@@ -61,6 +63,7 @@ function affected(
     names.add("packages/core/");
     names.add("packages/cli/");
     names.add("packages/skills/");
+    names.add("install-rehearsal");
   }
   return names;
 }
@@ -99,7 +102,9 @@ function select() {
       "--exclude-standard",
       "-z",
     ).filter((file) => file.endsWith(".test.ts") && isAffected(file)),
-    ...(names.has("hidden-records") ? ["hidden-records"] : []),
+    ...["hidden-records", "install-rehearsal"].filter((name) =>
+      names.has(name),
+    ),
   ];
 }
 

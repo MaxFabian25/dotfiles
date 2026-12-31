@@ -3,7 +3,8 @@
   "run": "NO_COLOR=1 bun --no-env-file packages/platform/testing/isolated-run.ts test --parallel=4",
   "select": "bun --no-env-file scripts/test-scope.ts",
   "also": {
-    "hidden-records": "if [ \"$(uname -s)\" = Linux ]; then bun run records:check; fi"
+    "hidden-records": "if [ \"$(uname -s)\" = Linux ]; then bun run records:check; fi",
+    "install-rehearsal": "if [ \"$(uname -s)\" = Linux ]; then bun run install:rehearse; fi"
   },
   "sameMachines": true
 }
