@@ -13,7 +13,7 @@
         "@babel/types": "8.1.8",
         "@effect/vitest": "4.2.2",
         "@types/bun": "1.5.0",
-        "effect-config": "github:MaxFabian25/effect-config#9ad979312ef1062bd6374c42620df065dcf25c17",
+        "effect-config": "github:MaxFabian25/effect-config#c1800b03559ea84d3ae49adf8c064d284260534d",
         "exceljs": "4.4.0",
         "markdown-it": "15.2.1",
         "markdownlint-cli2": "0.25.0",
@@ -333,7 +333,7 @@
 
     "effect": ["effect@4.2.2", "", {}, "sha512-iYBilUlMJY+NaRfUTB9XmljxG4Dm/q7NDTo6CP5qocYvB91+3XzcFtJnVxKHqU09HZ509TxPtQegXad6Uqnrpg=="],
 
-    "effect-config": ["effect-config@github:MaxFabian25/effect-config#9ad9793", { "dependencies": { "@effect/tsgo": "0.79.0", "@oxlint/plugins": "1.98.0", "oxlint": "1.98.0", "oxlint-tsgolint": "7.1.2000", "typescript": "7.1.2" }, "peerDependencies": { "@effect/vitest": "^4.2.2", "effect": "^4.2.2" }, "optionalPeers": ["@effect/vitest"], "hasInstallScript": true, "bin": { "effect-config": "./dist/bin.js", "effect-doctor": "./dist/bin.js", "effect-boundaries": "./dist/module-boundaries-bin.js", "effect-test": "./dist/run-tests.js", "effect-tsgo": "./dist/effect-tsgo.js" } }, "MaxFabian25-effect-config-9ad9793", "sha512-LC0yg8Y1dSzdEySDYI8a7Ff2dK3ymEQ65TAosoTGM7ElR1yhJzyltNAhHoPZnsyqSIzO5ReZsYh0JK/DpMr29Q=="],
+    "effect-config": ["effect-config@github:MaxFabian25/effect-config#c1800b0", { "dependencies": { "@effect/tsgo": "0.79.0", "@oxlint/plugins": "1.98.0", "oxlint": "1.98.0", "oxlint-tsgolint": "7.1.2000", "typescript": "7.1.2" }, "peerDependencies": { "@effect/vitest": "^4.2.2", "effect": "^4.2.2" }, "optionalPeers": ["@effect/vitest"], "hasInstallScript": true, "bin": { "effect-config": "./dist/bin.js", "effect-doctor": "./dist/bin.js", "effect-boundaries": "./dist/module-boundaries-bin.js", "effect-test": "./dist/run-tests.js", "effect-tsgo": "./dist/effect-tsgo.js" } }, "MaxFabian25-effect-config-c1800b0", "sha512-2S6Td3N+SMzkEe/5aiW3GU58dDr5ux3o44OXCspIKQLOU/Qm/gn2RpQos05XivVkZNKnBjQU4ug8plNVJxSxwA=="],
 
     "end-of-stream": ["end-of-stream@1.4.5", "", { "dependencies": { "once": "^1.4.0" } }, "sha512-ooEGc6HP26xXq/N+GCGOT0JKCLDGrq2bQUZrQ7gyrJiZANJ/8YDTxTpQBXGMn+WbIQXNVpyWymm7KYVICQnyOg=="],
 
