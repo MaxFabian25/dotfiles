@@ -368,6 +368,7 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
       const joined = yield* joinSavedIndexScans(
         filtered,
         path.resolve(scanDir),
+        rawText.success,
       );
       plan = buildFeedPlan(joined.scan, joined.indexScans);
     } else {

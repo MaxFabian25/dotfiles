@@ -8,6 +8,7 @@ import {
   COMMIT_PATTERN,
   GIT_BASE_ARGS,
   bytesDigest,
+  canonicalJsonDigest,
   compareCodeUnits,
   isPlainRecord,
   toPosixPath,
@@ -263,92 +264,135 @@ export type SavedIndexScan = typeof SavedIndexScanSchema.Type;
 const decodeSavedIndexScans = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
-      /** The digest of the report and the plan that this scan wrote, see `reportDigest`. */
-      report: Schema.String,
+      /** The digest of all that this scan wrote, see `scanDigest`. */
+      digest: Schema.String,
       subscriptions: Schema.Array(SavedIndexScanSchema),
     }),
   ),
   { onExcessProperty: "error" },
 );
 
-const reportDigest = (scanText: string, planText: string): string =>
-  bytesDigest(`${scanText}\0${planText}`);
+/** Binds the report, the plan and the checksums of one scan together. The checksums hold the digests of the diffs. */
+const scanDigest = (
+  scanText: string,
+  planText: string,
+  subscriptions: ReadonlyArray<SavedIndexScan>,
+): string =>
+  canonicalJsonDigest({ scan: scanText, plan: planText, subscriptions });
 
 const diffNameOf = (feedId: string, subscriptionId: string): string =>
   `${feedId}--${subscriptionId}.diff`;
 
-const readSavedFile = (file: string) =>
+/** The text of a file, or null when there is none. */
+const readIfThere = (file: string) =>
   Effect.try({
-    try: () => fs.readFileSync(file, "utf8"),
+    try: () =>
+      fs.statSync(file, { throwIfNoEntry: false }) === undefined
+        ? null
+        : fs.readFileSync(file, "utf8"),
     catch: (error) =>
       new FeedError({ message: `cannot read ${file}: ${String(error)}` }),
   });
 
-const readSavedIndexScans = Effect.fnUntraced(function* (scanDir: string) {
-  const file = path.join(scanDir, FEED_CHECKSUMS_FILE);
-  return yield* decodeSavedIndexScans(yield* readSavedFile(file)).pipe(
+const readSavedFile = Effect.fnUntraced(function* (file: string) {
+  const text = yield* readIfThere(file);
+  return text ?? (yield* new FeedError({ message: `there is no ${file}` }));
+});
+
+const parseSavedIndexScans = (file: string, text: string) =>
+  decodeSavedIndexScans(text).pipe(
     Effect.mapError(
       (error) =>
         new FeedError({ message: `invalid ${file}: ${String(error)}` }),
     ),
   );
+
+/** Reads each file of a saved scan once, so that what it gives back is what it compared. */
+const readSavedIndexScans = Effect.fnUntraced(function* (
+  scanDir: string,
+  scanText: string,
+) {
+  const file = path.join(scanDir, FEED_CHECKSUMS_FILE);
+  const saved = yield* parseSavedIndexScans(file, yield* readSavedFile(file));
+  const planText = yield* readSavedFile(path.join(scanDir, FEED_PLAN_FILE));
+  if (saved.digest !== scanDigest(scanText, planText, saved.subscriptions)) {
+    return yield* new FeedError({
+      message: `${FEED_SCAN_FILE}, ${FEED_PLAN_FILE} and ${FEED_CHECKSUMS_FILE} in ${scanDir} come from different scans`,
+    });
+  }
+  return saved.subscriptions;
 });
 
 /**
  * Finds the checksums behind each site in a saved report. A site whose checksums are missing or come from another scan,
- * such as one that ran in the same folder at the same time, is an error in the report that comes back.
+ * such as one that ran in the same folder at the same time, is an error in the report that comes back. `scanText` is the
+ * whole report as it was read, also when `scan` holds only some of its subscriptions.
  */
 export const joinSavedIndexScans = Effect.fn("joinSavedIndexScans")(function* (
   scan: FeedScanReport,
   scanDir: string,
+  scanText: string,
 ) {
   const isIndexScan = (sub: FeedSubscriptionScan): boolean =>
     sub.status !== "error" && SHA256_PATTERN.test(sub.reviewedCommit);
   if (!scan.subscriptions.some(isIndexScan)) return { scan, indexScans: [] };
 
-  const read = yield* Effect.result(readSavedIndexScans(scanDir));
+  const read = yield* Effect.result(readSavedIndexScans(scanDir, scanText));
   const indexScans: Array<SavedIndexScan> = [];
-  const subscriptions: Array<FeedSubscriptionScan> = [];
-  for (const sub of scan.subscriptions) {
-    if (!isIndexScan(sub)) {
-      subscriptions.push(sub);
-      continue;
-    }
-    const fail = (error: string) =>
-      subscriptions.push({ ...sub, status: "error", error });
-    if (Result.isFailure(read)) {
-      fail(read.failure.message);
-      continue;
-    }
-    const saved = read.success.subscriptions.find(
+  const joinOne = Effect.fnUntraced(function* (sub: FeedSubscriptionScan) {
+    const saved = (yield* Effect.fromResult(read)).find(
       ({ feedId, subscriptionId }) =>
         feedId === sub.feedId && subscriptionId === sub.subscriptionId,
     );
-    const diffFile = path.join(
-      scanDir,
-      "diffs",
-      diffNameOf(sub.feedId, sub.subscriptionId),
-    );
-    const diff = yield* Effect.result(readSavedFile(diffFile));
-    if (
-      saved === undefined ||
-      saved.headCommit !== sub.headCommit ||
-      saved.headCommit !== revisionOf(checksumsOf(saved.files))
-    ) {
-      fail(
-        `${path.join(scanDir, FEED_CHECKSUMS_FILE)} doesn't hold the checksums that feed-scan.json reports`,
-      );
-    } else if (
-      saved.diff !== null &&
-      (Result.isFailure(diff) || bytesDigest(diff.success) !== saved.diff)
-    ) {
-      fail(`${diffFile} isn't the one that this scan wrote`);
-    } else {
-      subscriptions.push(sub);
-      indexScans.push(saved);
+    if (saved === undefined) {
+      return yield* new FeedError({
+        message: `${scanDir} holds no checksums of ${sub.feedId}/${sub.subscriptionId}`,
+      });
     }
-  }
+    const name = diffNameOf(sub.feedId, sub.subscriptionId);
+    const diffFile = path.join(scanDir, "diffs", name);
+    const diff = yield* readIfThere(diffFile);
+    if ((diff === null ? null : bytesDigest(diff)) !== saved.diff) {
+      return yield* new FeedError({
+        message: `${diffFile} isn't as this scan left it`,
+      });
+    }
+    indexScans.push(saved);
+    return sub;
+  });
+  const subscriptions = yield* Effect.forEach(
+    scan.subscriptions,
+    (sub) =>
+      isIndexScan(sub)
+        ? joinOne(sub).pipe(
+            Effect.catch(({ message }) =>
+              Effect.succeed({
+                ...sub,
+                status: "error" as const,
+                error: message,
+              }),
+            ),
+          )
+        : Effect.succeed(sub),
+    { concurrency: 1 },
+  );
   return { scan: { ...scan, subscriptions }, indexScans };
+});
+
+/** The digest of each diff that an earlier scan of sites wrote. A diff that it didn't write itself counts for nothing. */
+const readPreviousDiffs = Effect.fnUntraced(function* (previousDir: string) {
+  const file = path.join(previousDir, FEED_CHECKSUMS_FILE);
+  const text = yield* readIfThere(file);
+  const saved =
+    text === null
+      ? []
+      : (yield* parseSavedIndexScans(file, text)).subscriptions;
+  return new Map(
+    saved.map(({ feedId, subscriptionId, diff }) => [
+      diffNameOf(feedId, subscriptionId),
+      diff,
+    ]),
+  );
 });
 
 export interface FeedPlanItem {
@@ -1692,6 +1736,10 @@ const scanIndex = Effect.fn("scanIndex")(function* (
   repository: string,
   feeds: ReadonlyArray<IndexFeed>,
   options: FeedScanOptions,
+  previousDiffs: Result.Result<
+    ReadonlyMap<string, string | null> | null,
+    FeedError
+  >,
 ) {
   const atomicFs = yield* AtomicFs;
   // From before the question, so that a slow answer never looks newer than a quick one that was asked for later.
@@ -1748,7 +1796,7 @@ const scanIndex = Effect.fn("scanIndex")(function* (
 
       if (changes.length === 0) {
         if (diffFile !== null) {
-          // An earlier scan's diff in this folder would make the same change look told when it comes back.
+          // The folder may hold an earlier scan's diff, which would contradict the report.
           yield* Effect.try({
             try: () => fs.rmSync(diffFile, { force: true }),
             catch: (error) =>
@@ -1763,19 +1811,21 @@ const scanIndex = Effect.fn("scanIndex")(function* (
           renderIndexChanges(repository, changes),
         );
         diffDigest = bytesDigest(diff);
-        const previous = yield* Effect.result(
-          comparePreviousDiff(options.previousDir, diffName, diff),
-        );
-        if (Result.isFailure(previous)) {
+        if (Result.isFailure(previousDiffs)) {
           scans.push({
             ...unchanged,
             headCommit,
             status: "error",
-            error: previous.failure.message,
+            error: previousDiffs.failure.message,
           });
           continue;
         }
-        // After the comparison, because both folders may be the same.
+        let previous: FeedDiffDelta = null;
+        if (previousDiffs.success !== null) {
+          const earlier = previousDiffs.success.get(diffName) ?? null;
+          previous = earlier === diffDigest ? "same" : "changed";
+          if (earlier === null) previous = "new";
+        }
         if (diffFile !== null) {
           yield* atomicFs.writeAtomicBytes(diffFile, diff).pipe(
             Effect.mapError(
@@ -1800,7 +1850,7 @@ const scanIndex = Effect.fn("scanIndex")(function* (
           })),
           diffFile,
           diffBytes: diff.byteLength,
-          previous: previous.success,
+          previous,
         });
       }
       saved.push({
@@ -1850,6 +1900,12 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
     options.outDir === undefined || indexFeeds.size === 0
       ? null
       : path.join(options.outDir, FEED_CHECKSUMS_FILE);
+  // Before the next step deletes them, because both folders may be the same.
+  const previousDiffs = yield* Effect.result(
+    options.previousDir === undefined || indexFeeds.size === 0
+      ? Effect.succeed(null)
+      : readPreviousDiffs(options.previousDir),
+  );
   if (checksumsFile !== null) {
     // Written last, so a folder whose scan stopped halfway holds no checksums that its report doesn't show.
     yield* Effect.try({
@@ -2266,7 +2322,8 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
 
   const indexScans = yield* Effect.forEach(
     [...indexFeeds],
-    ([repository, feeds]) => scanIndex(repository, feeds, options),
+    ([repository, feeds]) =>
+      scanIndex(repository, feeds, options, previousDiffs),
     { concurrency: REPO_FETCH_CONCURRENCY },
   );
   const savedIndexScans = indexScans.flatMap(({ saved }) => saved);
@@ -2298,10 +2355,10 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
       planText,
     );
     if (checksumsFile !== null) {
-      const report = reportDigest(scanText, planText);
+      const digest = scanDigest(scanText, planText, savedIndexScans);
       yield* atomicFs.writeAtomicText(
         checksumsFile,
-        `${jsonText({ report, subscriptions: savedIndexScans }, 2)}\n`,
+        `${jsonText({ digest, subscriptions: savedIndexScans }, 2)}\n`,
       );
     }
   }
@@ -2427,34 +2484,20 @@ const markGitFeed = Effect.fnUntraced(function* (
   };
 });
 
-/** Reads the whole folder of a saved scan, and fails when its files come from several scans. */
 const readReviewedScan = Effect.fnUntraced(function* (
   scanDir: string,
   feedId: string,
 ) {
-  const scanFile = path.join(scanDir, FEED_SCAN_FILE);
-  const planFile = path.join(scanDir, FEED_PLAN_FILE);
-  const scanText = yield* readSavedFile(scanFile);
-  const planText = yield* readSavedFile(planFile);
+  const scanText = yield* readSavedFile(path.join(scanDir, FEED_SCAN_FILE));
   const report = yield* decodeFeedScanReport(scanText);
-  const joined = yield* joinSavedIndexScans(
-    {
-      ...report,
-      subscriptions: report.subscriptions.filter(
-        (sub) => sub.feedId === feedId,
-      ),
-    },
-    scanDir,
+  const subscriptions = report.subscriptions.filter(
+    (sub) => sub.feedId === feedId,
   );
-  if (joined.indexScans.length > 0) {
-    const saved = yield* readSavedIndexScans(scanDir);
-    if (saved.report !== reportDigest(scanText, planText)) {
-      return yield* new FeedError({
-        message: `${scanFile} and ${planFile} aren't the ones that the scan with these checksums wrote`,
-      });
-    }
-  }
-  return joined;
+  return yield* joinSavedIndexScans(
+    { ...report, subscriptions },
+    scanDir,
+    scanText,
+  );
 });
 
 /** Takes the checksums from a saved scan, and never from the site, because the list may have moved on since somebody looked. */

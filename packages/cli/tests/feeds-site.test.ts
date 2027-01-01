@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -424,7 +424,7 @@ describe("mark-reviewed of a site's feed refuses", () => {
         b.run(...bare, "--commit", sha("a")),
         "needs the saved scan",
       );
-      await refused(b, b.mark("nowhere"), "cannot read");
+      await refused(b, b.mark("nowhere"), "there is no");
       expect(b.asked).toBe(0);
     }),
   );
@@ -500,10 +500,110 @@ describe("mark-reviewed of a site's feed refuses", () => {
         path.join(b.dir("s2"), file),
         path.join(b.dir("s1"), file),
       );
-      await refused(b, b.mark("s1"), file.startsWith("diffs") ? file : "feed-");
+      await refused(
+        b,
+        b.mark("s1"),
+        file.startsWith("diffs") ? file : "different scans",
+      );
       fs.rmSync(path.join(b.dir("s1"), file));
       await refused(b, b.mark("s1"), file);
     })(),
+  );
+
+  test(
+    "a folder whose checksums differ from its report only in the addresses",
+    bench(async (b) => {
+      const at = (url: string) =>
+        b.serveRaw({
+          skills: [{ ...entryOf("one", { "SKILL.md": sha("a") }), url }],
+        });
+      at("https://example.org/first");
+      await b.scan("s1");
+      at("https://example.org/last");
+      await b.scan("s2");
+      expect(b.saved("s2").headCommit).toBe(b.saved("s1").headCommit);
+      const file = "feed-checksums.json";
+      fs.copyFileSync(
+        path.join(b.dir("s2"), file),
+        path.join(b.dir("s1"), file),
+      );
+      await refused(b, b.mark("s1"), "different scans");
+
+      // The other scan finishes while the command reads. What gets marked is what was compared.
+      const whole = path.join(b.dir("s2"), file);
+      const first = b.read("s1", file).replaceAll("/last", "/first");
+      const read = fs.readFileSync;
+      const spy = spyOn(fs, "readFileSync").mockImplementation(
+        new Proxy(read, {
+          apply: (target, self, args: Parameters<typeof read>) => {
+            const text: unknown = Reflect.apply(target, self, args);
+            if (args[0] === whole) fs.writeFileSync(whole, first);
+            return text;
+          },
+        }),
+      );
+      try {
+        expect((await b.mark("s2")).code).toBe(0);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(b.read("s2", file)).toBe(first);
+      expect(fs.readFileSync(b.feed, "utf8")).toContain("/last");
+    }),
+  );
+
+  test(
+    "an unchanged scan beside the diff of another one",
+    bench(async (b) => {
+      await b.scan("s1");
+      b.serve(WITH_CHANGES);
+      await b.scan("s2");
+      const diff = path.join("diffs", "site--all.diff");
+      fs.mkdirSync(path.join(b.dir("s1"), "diffs"), { recursive: true });
+      fs.copyFileSync(
+        path.join(b.dir("s2"), diff),
+        path.join(b.dir("s1"), diff),
+      );
+      await refused(b, b.mark("s1"), diff);
+      const plan = await b.run("plan", "--scan", b.dir("s1"));
+      expect(plan.code).toBe(1);
+      expect(plan.out).toContain("[error] site/all");
+      // The next scan doesn't take that diff for news that was told.
+      await b.scan("s3", "s1");
+      expect(b.saved("s3").previous).toBe("new");
+    }),
+  );
+
+  test(
+    "a report beside the checksums and the diff of a scan from another review",
+    bench(async (b) => {
+      b.serve({ one: { "SKILL.md": sha("a"), "NOTES.md": sha("2") } });
+      b.write(
+        feedText([
+          {
+            id: "all",
+            files: { "one/SKILL.md": sha("1"), "one/NOTES.md": sha("2") },
+          },
+        ]),
+      );
+      await b.scan("s1");
+      b.write(feedText());
+      await b.scan("s2");
+      expect(b.saved("s2").headCommit).toBe(b.saved("s1").headCommit);
+      for (const file of ["feed-checksums.json", "diffs/site--all.diff"]) {
+        fs.copyFileSync(
+          path.join(b.dir("s2"), file),
+          path.join(b.dir("s1"), file),
+        );
+      }
+      for (const only of [[], ["--feed", "site"]]) {
+        const plan = await b.run("plan", "--scan", b.dir("s1"), ...only);
+        expect(plan.code).toBe(1);
+        expect(plan.out).toContain("[error] site/all");
+        expect(plan.out).not.toContain("gone:");
+      }
+      await refused(b, b.mark("s1"), "different scans");
+    }),
   );
 
   test(
@@ -514,7 +614,7 @@ describe("mark-reviewed of a site's feed refuses", () => {
       const file = path.join(b.dir("s1"), "feed-checksums.json");
       const text = fs.readFileSync(file, "utf8");
       fs.writeFileSync(file, text.replaceAll(sha("a"), sha("e")));
-      await refused(b, b.mark("s1"), "doesn't hold the checksums");
+      await refused(b, b.mark("s1"), "different scans");
       const plan = await b.run("plan", "--scan", b.dir("s1"));
       expect(plan.out).toContain("[error] site/all");
       expect(plan.out).not.toContain("changed: one/NOTES.md");
