@@ -15,6 +15,12 @@ import type { Commit } from "./host-state.ts";
 import { isFolder } from "./description.ts";
 import type { Visibility } from "./description.ts";
 import { checkoutGivenAsRoot } from "./description-toml.ts";
+import {
+  SKILL_CHECKSUM_PATTERN,
+  checksumsId,
+  readSkillsIndex,
+} from "./skills-index.ts";
+import type { IndexedSkillFile, SkillChecksums } from "./skills-index.ts";
 
 export const FEEDS_DIR_NAME = "feeds";
 export const FEED_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
@@ -26,6 +32,8 @@ const LS_REMOTE_CONCURRENCY = 6;
 const REPO_FETCH_CONCURRENCY = 4;
 
 export type FeedKind = "target" | "discovery";
+/** A Git repository, or a site's JSON list of its skills with their checksums. */
+export type FeedSource = "git" | "skills-index";
 export type FeedSubscriptionMode = "distill" | "native-adapt" | "discovery";
 export type FeedDiffDelta = "new" | "same" | "changed" | null;
 export type FeedTriageAction =
@@ -46,7 +54,10 @@ export interface FeedSubscription {
   readonly id: string;
   readonly path: string;
   readonly targets: ReadonlyArray<string>;
+  /** The commit looked at last. A site has none, so there it is the ID of `reviewedFiles`. */
   readonly reviewedCommit: Commit;
+  /** For a site, the checksum of each file when it was looked at last. For a Git repository, null. */
+  readonly reviewedFiles: SkillChecksums | null;
   readonly mode: FeedSubscriptionMode;
   readonly exclude: ReadonlyArray<string>;
   readonly notes: string;
@@ -64,6 +75,8 @@ export interface FeedManifest {
   readonly id: string;
   readonly visibility: Visibility;
   readonly filePath: string;
+  readonly source: FeedSource;
+  /** The address of the Git repository or of the site's list. */
   readonly repository: string;
   readonly branch: string | null;
   readonly kind: FeedKind;
@@ -238,6 +251,10 @@ function isFeedKind(value: unknown): value is FeedKind {
   return value === "target" || value === "discovery";
 }
 
+function isFeedSource(value: unknown): value is FeedSource {
+  return value === "git" || value === "skills-index";
+}
+
 function isSubscriptionMode(value: unknown): value is FeedSubscriptionMode {
   return (
     value === "distill" || value === "native-adapt" || value === "discovery"
@@ -325,6 +342,22 @@ function parseCommitHex(raw: unknown): Commit | null {
   return trimmed;
 }
 
+function parseReviewedFiles(raw: unknown): SkillChecksums | null {
+  if (!isPlainRecord(raw)) return null;
+  const files: Record<string, string> = {};
+  for (const [file, checksum] of Object.entries(raw)) {
+    if (
+      normalizeFeedRelativePath(file, false) !== file ||
+      typeof checksum !== "string" ||
+      !SKILL_CHECKSUM_PATTERN.test(checksum)
+    ) {
+      return null;
+    }
+    files[file] = checksum;
+  }
+  return files;
+}
+
 function checkUnknownKeys(
   record: Readonly<Record<string, unknown>>,
   allowed: ReadonlySet<string>,
@@ -340,6 +373,7 @@ function checkUnknownKeys(
 
 const TOP_KEYS = new Set([
   "public",
+  "source",
   "repository",
   "branch",
   "kind",
@@ -355,6 +389,7 @@ const SUBSCRIPTION_KEYS = new Set([
   "path",
   "targets",
   "reviewed_commit",
+  "reviewed_files",
   "mode",
   "exclude",
   "notes",
@@ -424,9 +459,21 @@ export function parseFeedToml(
     errors.push(`${filePath}: missing or invalid repository`);
   }
 
+  const rawSource = parsed["source"] ?? "git";
+  const source: FeedSource = isFeedSource(rawSource) ? rawSource : "git";
+  if (!isFeedSource(rawSource)) {
+    errors.push(`${filePath}: source must be "git" or "skills-index"`);
+  }
+  if (source === "skills-index" && !repository.startsWith("https://")) {
+    errors.push(
+      `${filePath}: repository must be the https address of the site's list`,
+    );
+  }
+
   let branch: string | null = null;
   if (parsed["branch"] !== undefined) {
     if (
+      source === "git" &&
       typeof parsed["branch"] === "string" &&
       isSafeBranch(parsed["branch"].trim())
     ) {
@@ -520,6 +567,10 @@ export function parseFeedToml(
         errors.push(
           `${prefix}.mode: must be "distill", "native-adapt", or "discovery"`,
         );
+      } else if (source === "skills-index" && mode !== "discovery") {
+        errors.push(
+          `${prefix}.mode: must be "discovery" for a site, because a checksum doesn't show what changed`,
+        );
       }
 
       const targets: Array<string> = [];
@@ -548,11 +599,24 @@ export function parseFeedToml(
         );
       }
 
-      const reviewedCommit = parseCommitHex(entry["reviewed_commit"]);
+      const reviewedFiles =
+        source === "skills-index"
+          ? parseReviewedFiles(entry["reviewed_files"])
+          : null;
+      const reviewedCommit =
+        source === "git"
+          ? parseCommitHex(entry["reviewed_commit"])
+          : reviewedFiles && checksumsId(reviewedFiles);
       if (reviewedCommit === null) {
         errors.push(
-          `${prefix}.reviewed_commit: expected 40-char lowercase hex commit SHA`,
+          source === "git"
+            ? `${prefix}.reviewed_commit: expected 40-char lowercase hex commit SHA`
+            : `${prefix}.reviewed_files: expected a table with the SHA-256 checksum of each file, by its path SKILL/FILE`,
         );
+      }
+      const otherKey = source === "git" ? "reviewed_files" : "reviewed_commit";
+      if (entry[otherKey] !== undefined) {
+        errors.push(`${prefix}.${otherKey}: not a key for source ${source}`);
       }
 
       const exclude: Array<string> = [];
@@ -589,12 +653,22 @@ export function parseFeedToml(
           path: normPath,
           targets,
           reviewedCommit,
+          reviewedFiles,
           mode,
           exclude,
           notes,
         });
       }
     }
+  }
+
+  if (
+    source === "skills-index" &&
+    !subscriptions.some((sub) => sub.path === ".")
+  ) {
+    errors.push(
+      `${filePath}: one subscription needs the path ".", or nobody hears of a new skill`,
+    );
   }
 
   const rejections: Array<FeedRejection> = [];
@@ -690,6 +764,7 @@ export function parseFeedToml(
       id: feedId,
       visibility,
       filePath,
+      source,
       repository,
       branch,
       kind,
@@ -1330,6 +1405,144 @@ export function buildFeedPlan(scan: FeedScanReport): FeedPlan {
   };
 }
 
+/** The files of a site's list that one subscription watches. */
+function watchedFiles(
+  sub: FeedSubscription,
+  listed: ReadonlyMap<string, IndexedSkillFile>,
+): ReadonlyMap<string, IndexedSkillFile> {
+  return new Map(
+    [...listed].filter(
+      ([file]) =>
+        (sub.path === "." || file.startsWith(`${sub.path}/`)) &&
+        !isExcludedPath(file, sub.path, sub.exclude),
+    ),
+  );
+}
+
+function checksumsOf(
+  files: ReadonlyMap<string, IndexedSkillFile>,
+): SkillChecksums {
+  return Object.fromEntries(
+    [...files].map(([file, { sha256 }]) => [file, sha256]),
+  );
+}
+
+/** What changed on a site since somebody looked. It names addresses and holds no text of the site. */
+function compareSkillFiles(
+  reviewed: SkillChecksums,
+  current: ReadonlyMap<string, IndexedSkillFile>,
+): {
+  readonly changedFiles: ReadonlyArray<FeedChangedFile>;
+  readonly summary: string;
+} {
+  const changedFiles: Array<FeedChangedFile> = [];
+  const lines: Array<string> = [];
+  const files = [...new Set([...Object.keys(reviewed), ...current.keys()])];
+  for (const file of files.sort(compareCodeUnits)) {
+    const before = reviewed[file];
+    const now = current.get(file);
+    if (before === now?.sha256) continue;
+    const [status, line] =
+      now === undefined
+        ? ["D", `gone: ${file}`]
+        : before === undefined
+          ? ["A", `new: ${file} ${now.url}`]
+          : ["M", `changed: ${file} ${now.url}`];
+    lines.push(line);
+    changedFiles.push({
+      status,
+      path: file,
+      oldMode: before === undefined ? "000000" : "100644",
+      newMode: now === undefined ? "000000" : "100644",
+      modeChanged: false,
+      isBinary: false,
+    });
+  }
+  const summary =
+    lines.length === 0
+      ? ""
+      : `The site's list has only checksums, so read each file at its address.\n${lines.join("\n")}\n`;
+  return { changedFiles, summary };
+}
+
+const scanSkillsSite = Effect.fn("scanSkillsSite")(function* (
+  feed: FeedManifest,
+  options: FeedScanOptions,
+) {
+  const list = yield* Effect.result(readSkillsIndex(feed.repository));
+  return yield* Effect.forEach(
+    feed.subscriptions,
+    Effect.fnUntraced(function* (sub) {
+      const unchanged: FeedSubscriptionScan = {
+        feedId: feed.id,
+        subscriptionId: sub.id,
+        visibility: feed.visibility,
+        repository: feed.repository,
+        branch: null,
+        path: sub.path,
+        targets: sub.targets,
+        mode: sub.mode,
+        reviewedCommit: sub.reviewedCommit,
+        headCommit: sub.reviewedCommit,
+        status: "same",
+        error: null,
+        changedFiles: [],
+        frontmatterChanged: false,
+        diffFile: null,
+        diffBytes: 0,
+        previous: null,
+        discoveredSkills: [],
+        rejections: feed.rejections,
+      };
+      if (Result.isFailure(list)) {
+        return {
+          ...unchanged,
+          headCommit: null,
+          status: "error" as const,
+          error: list.failure.message,
+        };
+      }
+      const current = watchedFiles(sub, list.success);
+      const headCommit = checksumsId(checksumsOf(current));
+      if (headCommit === sub.reviewedCommit) return unchanged;
+      const { changedFiles, summary } = compareSkillFiles(
+        sub.reviewedFiles ?? {},
+        current,
+      );
+      const bytes = new TextEncoder().encode(summary);
+      const name = `${feed.id}--${sub.id}.diff`;
+      return {
+        ...unchanged,
+        headCommit,
+        status: "behind" as const,
+        changedFiles,
+        diffFile: yield* saveDiff(options.outDir, name, bytes),
+        diffBytes: bytes.byteLength,
+        previous: yield* comparePreviousDiff(options.previousDir, name, bytes),
+      };
+    }),
+    { concurrency: 1 },
+  );
+});
+
+const saveDiff = Effect.fn("saveDiff")(function* (
+  outDir: string | undefined,
+  name: string,
+  bytes: Uint8Array,
+) {
+  if (outDir === undefined) return null;
+  const file = path.join(outDir, "diffs", name);
+  yield* (yield* AtomicFs).writeAtomicBytes(file, bytes).pipe(
+    Effect.mapError(
+      (err) =>
+        new FeedError({
+          message: `failed to write diff ${file}: ${err.message}`,
+        }),
+    ),
+  );
+  return file;
+});
+
 export const scanFeeds = Effect.fn("scanFeeds")(function* (
   options: FeedScanOptions,
 ) {
@@ -1355,7 +1568,8 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
     string,
     { readonly repository: string; readonly branch: string | null }
   >();
-  for (const feed of selectedFeeds) {
+  const gitFeeds = selectedFeeds.filter((feed) => feed.source === "git");
+  for (const feed of gitFeeds) {
     uniqueRemotes.set(`${feed.repository}\0${feed.branch ?? ""}`, {
       repository: feed.repository,
       branch: feed.branch,
@@ -1395,9 +1609,14 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
   }
 
   const behindByRepo = new Map<string, Array<BehindWork>>();
-  const results: Array<FeedSubscriptionScan> = [];
+  const sites = yield* Effect.forEach(
+    selectedFeeds.filter((feed) => feed.source === "skills-index"),
+    (feed) => scanSkillsSite(feed, options),
+    { concurrency: REPO_FETCH_CONCURRENCY },
+  );
+  const results: Array<FeedSubscriptionScan> = sites.flat();
 
-  for (const feed of selectedFeeds) {
+  for (const feed of gitFeeds) {
     const resolved = headMap.get(`${feed.repository}\0${feed.branch ?? ""}`);
     for (const sub of feed.subscriptions) {
       if (resolved === undefined || resolved.head === null) {
@@ -1451,9 +1670,6 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
       }
     }
   }
-
-  const diffsDir =
-    options.outDir !== undefined ? path.join(options.outDir, "diffs") : null;
 
   if (behindByRepo.size > 0) {
     const fetchedScans = yield* Effect.acquireUseRelease(
@@ -1701,20 +1917,11 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
                 }
 
                 const ok = subOutcome.success;
-                let savedDiffPath: string | null = null;
-                if (diffsDir !== null) {
-                  savedDiffPath = path.join(diffsDir, ok.relDiffName);
-                  yield* atomicFs
-                    .writeAtomicBytes(savedDiffPath, ok.diffBytesBuf)
-                    .pipe(
-                      Effect.mapError(
-                        (err) =>
-                          new FeedError({
-                            message: `failed to write diff ${savedDiffPath}: ${err.message}`,
-                          }),
-                      ),
-                    );
-                }
+                const savedDiffPath = yield* saveDiff(
+                  options.outDir,
+                  ok.relDiffName,
+                  ok.diffBytesBuf,
+                );
 
                 repoResults.push({
                   feedId: item.feed.id,
@@ -1797,6 +2004,9 @@ export function renderFeedManifest(manifest: FeedManifest): string {
   if (manifest.visibility === "public") {
     lines.push("public = true");
   }
+  if (manifest.source !== "git") {
+    lines.push(`source = ${tomlString(manifest.source)}`);
+  }
   lines.push(`repository = ${tomlString(manifest.repository)}`);
   if (manifest.branch !== null) {
     lines.push(`branch = ${tomlString(manifest.branch)}`);
@@ -1818,13 +2028,21 @@ export function renderFeedManifest(manifest: FeedManifest): string {
     if (sub.targets.length > 0) {
       lines.push(`targets = ${tomlStringArray(sub.targets)}`);
     }
-    lines.push(`reviewed_commit = ${tomlString(sub.reviewedCommit)}`);
+    if (sub.reviewedFiles === null) {
+      lines.push(`reviewed_commit = ${tomlString(sub.reviewedCommit)}`);
+    }
     lines.push(`mode = ${tomlString(sub.mode)}`);
     if (sub.exclude.length > 0) {
       lines.push(`exclude = ${tomlStringArray(sub.exclude)}`);
     }
     if (sub.notes !== "") {
       lines.push(`notes = ${tomlString(sub.notes)}`);
+    }
+    if (sub.reviewedFiles !== null) {
+      lines.push("", "[subscriptions.reviewed_files]");
+      for (const [file, checksum] of Object.entries(sub.reviewedFiles)) {
+        lines.push(`${tomlString(file)} = ${tomlString(checksum)}`);
+      }
     }
   }
 
@@ -1868,19 +2086,34 @@ export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
     });
   }
 
-  let matched = 0;
-  const updatedSubs = feed.subscriptions.map((sub) => {
-    if (input.subscriptionId === undefined || sub.id === input.subscriptionId) {
-      matched += 1;
-      return { ...sub, reviewedCommit: commit };
-    }
-    return sub;
-  });
-  if (matched === 0) {
+  const isMatch = (sub: FeedSubscription) =>
+    input.subscriptionId === undefined || sub.id === input.subscriptionId;
+  if (!feed.subscriptions.some(isMatch)) {
     return yield* new FeedError({
       message: `feed ${feed.id} has no subscription named ${input.subscriptionId ?? ""}`,
     });
   }
+
+  const listed =
+    feed.source === "skills-index"
+      ? yield* readSkillsIndex(feed.repository)
+      : null;
+  const updatedSubs = yield* Effect.forEach(
+    feed.subscriptions,
+    Effect.fnUntraced(function* (sub) {
+      if (!isMatch(sub)) return sub;
+      if (listed === null) return { ...sub, reviewedCommit: commit };
+      const reviewedFiles = checksumsOf(watchedFiles(sub, listed));
+      const head = checksumsId(reviewedFiles);
+      if (head !== commit) {
+        return yield* new FeedError({
+          message: `${feed.id}/${sub.id} is at ${head} on the site, not at ${commit} · scan again, look at what changed, and mark each subscription by its own ID`,
+        });
+      }
+      return { ...sub, reviewedCommit: commit, reviewedFiles };
+    }),
+    { concurrency: 1 },
+  );
 
   const updatedRejections: Array<FeedRejection> = [...feed.rejections];
   if (input.reject !== undefined) {

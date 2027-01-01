@@ -13,10 +13,17 @@ import {
 import type { FeedPlan, FeedScanReport } from "@dotfiles/core";
 import { AtomicFs, CommandRunner } from "@dotfiles/platform";
 import { Console, Effect, Layer, Result } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { jsonText } from "@dotfiles/platform/json";
 import { parseStandardOptions } from "../options.ts";
 import type { OptionSpec } from "../options.ts";
 import { ENGINE_ROOT, resolvePublicOnlyFlag } from "../runtime.ts";
+
+const feedServices = Layer.mergeAll(
+  CommandRunner.layer,
+  AtomicFs.layer,
+  FetchHttpClient.layer,
+);
 
 const FEEDS_HELP = [
   "usage: dotfiles feeds [-h] {audit,scan,plan,mark-reviewed} ...",
@@ -26,9 +33,9 @@ const FEEDS_HELP = [
   "positional arguments:",
   "  {audit,scan,plan,mark-reviewed}",
   "    audit          validate feed manifests and verify local target paths",
-  "    scan           resolve upstream HEADs, save path-filtered diffs and emit feed-plan.json",
+  "    scan           resolve upstream HEADs and sites' checksum lists, save diffs and emit feed-plan.json",
   "    plan           render triage plan from a saved scan directory (or run a fresh scan)",
-  "    mark-reviewed  atomically advance reviewed_commit and optionally record a rejection",
+  "    mark-reviewed  atomically advance reviewed_commit, or a site's reviewed_files, and optionally record a rejection",
   "",
   "options:",
   "  -h, --help      show this help message and exit",
@@ -105,7 +112,7 @@ const FEEDS_MARK_REVIEWED_SPEC: OptionSpec = {
     "  -h, --help               show this help message and exit",
     "  --feed ID                feed id to update",
     "  --subscription SUB       update only one subscription id (default: all in feed)",
-    "  --commit SHA             40-char lowercase hex reviewed commit SHA",
+    "  --commit SHA             40-char lowercase hex reviewed commit SHA, or for a site the headCommit of the scan",
     "  --reject-id ID           optional rejection ledger id to append",
     "  --reject-reason TEXT     reason for the rejection entry",
     "  --reject-path PATH       optional relative path scope for the rejection",
@@ -284,7 +291,7 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
         previousDir:
           previousDir !== undefined ? path.resolve(previousDir) : undefined,
         feedId: values.get("--feed"),
-      }).pipe(Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer))),
+      }).pipe(Effect.provide(feedServices)),
     );
     if (Result.isFailure(outcome)) {
       yield* Console.error(outcome.failure.message);
@@ -367,7 +374,7 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
       );
       const outcome = yield* Effect.result(
         scanFeeds({ ...dirs, feedId: feedFilter }).pipe(
-          Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer)),
+          Effect.provide(feedServices),
         ),
       );
       if (Result.isFailure(outcome)) {
@@ -434,7 +441,7 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
               },
             }
           : {}),
-      }).pipe(Effect.provide(AtomicFs.layer)),
+      }).pipe(Effect.provide(feedServices)),
     );
     if (Result.isFailure(outcome)) {
       yield* Console.error(outcome.failure.message);

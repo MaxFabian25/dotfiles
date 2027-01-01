@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { AtomicFs, CommandRunError, CommandRunner } from "@dotfiles/platform";
 import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
 import type { FeedManifest } from "../src/feeds.ts";
 import {
   auditFeeds,
@@ -82,6 +83,12 @@ function commitChanges(
   return runGitSync(repoDir, ["rev-parse", "HEAD"]);
 }
 
+const services = Layer.mergeAll(
+  CommandRunner.layer,
+  AtomicFs.layer,
+  FetchHttpClient.layer,
+);
+
 const VALID_SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const VALID_SHA_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -137,6 +144,7 @@ describe("feeds parser, validator, and triage helpers", () => {
     const manifest: FeedManifest = {
       id: "example",
       filePath: "/tmp/example.toml",
+      source: "git",
       visibility: "public",
       repository: "https://github.com/example/skills.git",
       branch: null,
@@ -516,9 +524,7 @@ describe("feeds scan, audit, plan, and mark-reviewed end-to-end", () => {
             const firstRun = yield* scanFeeds({
               publicSetup,
               outDir: out1,
-            }).pipe(
-              Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer)),
-            );
+            }).pipe(Effect.provide(services));
 
             const byKey = new Map(
               firstRun.plan.items.map((item) => [
@@ -546,9 +552,7 @@ describe("feeds scan, audit, plan, and mark-reviewed end-to-end", () => {
               publicSetup,
               outDir: out2,
               previousDir: out1,
-            }).pipe(
-              Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer)),
-            );
+            }).pipe(Effect.provide(services));
             const alphaSecond = secondRun.plan.items.find(
               (i) => i.feedId === "sample" && i.subscriptionId === "alpha",
             );
@@ -565,7 +569,7 @@ describe("feeds scan, audit, plan, and mark-reviewed end-to-end", () => {
                 reason: "Global prose rules govern style",
                 recordedAt: "2026-12-14",
               },
-            }).pipe(Effect.provide(AtomicFs.layer));
+            }).pipe(Effect.provide(services));
 
             expect(
               updated.subscriptions.find((s) => s.id === "alpha")
@@ -576,9 +580,7 @@ describe("feeds scan, audit, plan, and mark-reviewed end-to-end", () => {
             const thirdRun = yield* scanFeeds({
               publicSetup,
               feedId: "sample",
-            }).pipe(
-              Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer)),
-            );
+            }).pipe(Effect.provide(services));
             const alphaThird = thirdRun.plan.items.find(
               (i) => i.subscriptionId === "alpha",
             );
@@ -627,7 +629,7 @@ describe("feeds scan, audit, plan, and mark-reviewed end-to-end", () => {
             );
 
             const res = yield* scanFeeds({ publicSetup }).pipe(
-              Effect.provide(Layer.merge(failingRunner, AtomicFs.layer)),
+              Effect.provide(Layer.merge(services, failingRunner)),
             );
             expect(res.plan.counts.error).toBe(1);
             expect(res.plan.items[0]?.action).toBe("error");
@@ -745,7 +747,7 @@ describe("feeds scan, audit, plan, and mark-reviewed end-to-end", () => {
 
             // Sibling isolation + literal [id] pathspec + binary .md triage + scoped discovery exclude
             const scanned = yield* scanFeeds({ publicSetup }).pipe(
-              Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer)),
+              Effect.provide(services),
             );
             const byId = new Map(
               scanned.plan.items.map((item) => [item.subscriptionId, item]),
@@ -769,10 +771,7 @@ describe("feeds scan, audit, plan, and mark-reviewed end-to-end", () => {
             const diskFail = yield* scanFeeds({
               publicSetup,
               outDir: badOut,
-            }).pipe(
-              Effect.provide(Layer.merge(CommandRunner.layer, AtomicFs.layer)),
-              Effect.flip,
-            );
+            }).pipe(Effect.provide(services), Effect.flip);
             expect(diskFail._tag).toBe("FeedError");
             expect(diskFail.message).toContain("failed to write diff");
           }),
