@@ -411,9 +411,9 @@ const ADDED_SKILL_RE = /^skills\/([^/]+)\/SKILL\.md$/u;
 
 /** The skills that only the adaptation has. Upstream's package doesn't bring them, so the build adds their folders. */
 export function skillsAddedBy(
-  adaptation: AdaptationSource,
+  files: ReturnType<typeof adaptationFiles>,
 ): ReadonlyArray<string> {
-  return adaptationFiles(adaptation).flatMap(([relative, base]) => {
+  return files.flatMap(([relative, base]) => {
     const name = base === null ? ADDED_SKILL_RE.exec(relative)?.[1] : undefined;
     return name === undefined ? [] : [name];
   });
@@ -472,14 +472,12 @@ export function adaptationFiles(
             runGitSync(repo, ["show", `${adaptedRef}:${relative}`]),
           );
     if (posixPath.basename(relative) === "SKILL.md") {
-      const name =
-        base === null
-          ? ADDED_SKILL_RE.exec(relative)?.[1]
-          : parseSkillFrontmatter(base).metadata["name"];
+      const added = ADDED_SKILL_RE.exec(relative)?.[1];
       if (
         adapted === null ||
-        name === undefined ||
-        parseSkillFrontmatter(adapted).metadata["name"] !== name
+        (base === null && added === undefined) ||
+        parseSkillFrontmatter(adapted).metadata["name"] !==
+          (base === null ? added : parseSkillFrontmatter(base).metadata["name"])
       ) {
         throw new OverlayError({
           message: `Adaptations may not remove or rename a skill, and a new one goes to skills/NAME/SKILL.md under its own name: ${relative}`,
@@ -980,9 +978,11 @@ export function planOverlays(
         adaptation.identities.includes(identity))
     ) {
       const exported = exportedPolicies(resolvedRoot);
-      for (const [relative, rawBase, rawAdapted] of adaptationFiles(
-        adaptation,
-      )) {
+      const files = adaptationFiles(adaptation);
+      const added = skillsAddedBy(files).map((name) => `skills/${name}/`);
+      for (const [relative, rawBase, rawAdapted] of files) {
+        // The build has copied these folders in, and they can hold files that aren't text.
+        if (added.some((folder) => relative.startsWith(folder))) continue;
         const policy = exported[relative];
         const base =
           policy !== undefined && rawBase !== null ? policy(rawBase) : rawBase;

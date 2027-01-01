@@ -84,6 +84,7 @@ import {
   parseSkillFrontmatter,
   planOverlays,
   readOptionalUtf8,
+  adaptationFiles,
   skillsAddedBy,
   transformPolicyText,
   transformSkillText,
@@ -1553,9 +1554,12 @@ function addSkills(options: {
       }
       const data = readJsonRecord(manifestPath);
       data["version"] = version;
-      const selected = data["skills"];
+      const named = data["skills"];
+      const selected = typeof named === "string" ? [named] : named;
+      // An empty list means the default folder, which holds the new skills too.
       if (
         Array.isArray(selected) &&
+        selected.length > 0 &&
         selected.every((s): s is string => typeof s === "string") &&
         !selected.some((s) => {
           const trimmed = s.replace(/\/+$/u, "");
@@ -2758,24 +2762,37 @@ export class PackageBuilder {
   /** Adds the skills that only the package's adaptation has, before the build sets which skills agents may start. */
   private withAdaptedSkills(pkg: Package, built: BuiltTree): BuiltTree {
     const adaptation = this.adaptation(pkg);
-    const names = adaptation === null ? [] : skillsAddedBy(adaptation);
+    const names =
+      adaptation === null ? [] : skillsAddedBy(adaptationFiles(adaptation));
     if (adaptation === null || names.length === 0) return built;
-    return addSkills({
-      pkg,
-      built,
-      outputRoot: this.directory,
-      roots: this.roots,
-      skills: names.map((name) => {
-        const sourceDir = path.join(adaptation.repository, "skills", name);
-        return {
-          name,
-          sourceDir,
-          receipt: {
-            adaptation: pkg.codex?.adaptation?.repository,
-            files: snapshotContentHashes(sourceDir),
-          },
-        };
-      }),
+    const parent = path.dirname(adaptation.repository);
+    return withStagingDir(parent, ".skills-", (stage) => {
+      // From the commit and not from the checkout's folder, which can hold ignored files, such as macOS's .DS_Store.
+      extractTar(
+        runGit(adaptation.repository, [
+          "archive",
+          adaptation.adaptedRef,
+          ...names.map((name) => `skills/${name}`),
+        ]),
+        stage,
+      );
+      return addSkills({
+        pkg,
+        built,
+        outputRoot: this.directory,
+        roots: this.roots,
+        skills: names.map((name) => {
+          const sourceDir = path.join(stage, "skills", name);
+          return {
+            name,
+            sourceDir,
+            receipt: {
+              adaptation: pkg.codex?.adaptation?.repository,
+              files: snapshotContentHashes(sourceDir),
+            },
+          };
+        }),
+      });
     });
   }
 

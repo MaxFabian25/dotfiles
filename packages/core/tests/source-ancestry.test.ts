@@ -201,25 +201,30 @@ describe("a skill that only the adaptation has", () => {
   /** Builds the package `kit`, which brings the skill `first`, with an adaptation that adds or changes `files`. */
   const build = (
     f: Fixture,
-    files: Readonly<Record<string, string | null>>,
+    files: Readonly<Record<string, string | Uint8Array | null>>,
     modes: Package["modes"],
+    {
+      first = skill("first"),
+      listed = ["./skills/first"],
+    }: { first?: string; listed?: string | ReadonlyArray<string> } = {},
   ) => {
     const source = path.join(f.root, "packages", "kit");
-    const write = (root: string, file: string, text: string) => {
+    const write = (root: string, file: string, text: string | Uint8Array) => {
       fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-      fs.writeFileSync(path.join(root, file), text, "utf8");
+      fs.writeFileSync(path.join(root, file), text);
     };
-    write(source, "skills/first/SKILL.md", skill("first"));
+    write(source, "skills/first/SKILL.md", first);
     write(
       source,
       ".codex-plugin/plugin.json",
       JSON.stringify({
         name: "kit",
         version: "1.0.0",
-        skills: ["./skills/first"],
+        skills: listed,
       }),
     );
-    write(f.upstream, "skills/first/SKILL.md", skill("first"));
+    write(f.upstream, "skills/first/SKILL.md", first);
+    write(f.upstream, ".gitignore", ".DS_Store\n");
     const base = f.commit("The package's own text.\n");
     for (const [file, text] of Object.entries(files)) {
       if (text === null) fs.rmSync(path.join(f.upstream, file));
@@ -249,7 +254,11 @@ describe("a skill that only the adaptation has", () => {
       f.sources,
     );
     const built = builder.codex(pkg, false);
-    return { built, effective: builder.effective(pkg, built) };
+    return {
+      built,
+      effective: builder.effective(pkg, built),
+      again: () => builder.codex(pkg, false),
+    };
   };
   const added = { "skills/second/SKILL.md": skill("second") };
 
@@ -273,9 +282,12 @@ describe("a skill that only the adaptation has", () => {
         version: built.version,
         skills: ["./skills/first", "./skills/second"],
       });
-      expect(json(".dotfiles-composition.json")).toMatchObject({
-        imports: { second: { files: { "SKILL.md": expect.any(String) } } },
-      });
+      expect(json(".dotfiles-composition.json")).toHaveProperty([
+        "imports",
+        "second",
+        "files",
+        "SKILL.md",
+      ]);
     });
   });
 
@@ -288,6 +300,83 @@ describe("a skill that only the adaptation has", () => {
           "utf8",
         ),
       ).toContain("disable-model-invocation: true");
+    });
+  });
+
+  test("is built from the commit, whatever else lies in the checkout", () => {
+    withFixture((f) => {
+      const { built, again } = build(f, added, { first: "on", second: "on" });
+      const checkout = path.join(f.root, "out", "harness-adaptations", "kit");
+      const folder = [
+        checkout,
+        path.join(f.roots.engine, "harness-adaptations", "kit"),
+      ]
+        .map((place) => path.join(place, "skills", "second"))
+        .find((place) => fs.existsSync(place));
+      expect(folder).toBeDefined();
+      fs.writeFileSync(path.join(folder ?? "", ".DS_Store"), "local");
+      const second = again();
+      expect(second.version).toBe(built.version);
+      expect(
+        fs.existsSync(path.join(second.root, "skills", "second", ".DS_Store")),
+      ).toBe(false);
+    });
+  });
+
+  test("keeps a file that isn't text as it is", () => {
+    withFixture((f) => {
+      const image = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00, 0xfe]);
+      const { built, effective } = build(
+        f,
+        { ...added, "skills/second/assets/dot.png": image },
+        { first: "on", second: "on" },
+      );
+      for (const root of [built.root, effective]) {
+        const copy = path.join(root, "skills", "second", "assets", "dot.png");
+        expect(new Uint8Array(fs.readFileSync(copy))).toEqual(image);
+      }
+    });
+  });
+
+  test("leaves edits of a skill that gives no name as they were", () => {
+    withFixture((f) => {
+      const text = "---\ndescription: Says first.\n---\n\n# First\n";
+      const edited = text.replace("# First", "# First, edited");
+      const { effective } = build(
+        f,
+        { "skills/first/SKILL.md": edited },
+        {},
+        { first: text },
+      );
+      expect(
+        fs.readFileSync(
+          path.join(effective, "skills", "first", "SKILL.md"),
+          "utf8",
+        ),
+      ).toBe(edited);
+    });
+  });
+
+  test.each([
+    ["one folder", "./skills/first", ["./skills/first", "./skills/second"]],
+    ["the folder of all skills", "./skills/", "./skills/"],
+    ["nothing", [], []],
+  ])("is found when the manifest names %s", (_, listed, expected) => {
+    withFixture((f) => {
+      const { built } = build(
+        f,
+        added,
+        { first: "on", second: "on" },
+        { listed },
+      );
+      expect(
+        JSON.parse(
+          fs.readFileSync(
+            path.join(built.root, ".codex-plugin", "plugin.json"),
+            "utf8",
+          ),
+        ),
+      ).toMatchObject({ skills: expected });
     });
   });
 
