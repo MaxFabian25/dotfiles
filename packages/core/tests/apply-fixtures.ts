@@ -39,6 +39,7 @@ import type {
   Setup,
 } from "../src/index.ts";
 import type { RuntimeValidator } from "../src/accepted-installations.ts";
+import type { UnreadSources } from "../src/accepted-apply.ts";
 import { OldPlugins } from "../src/codex-host/old-plugins.ts";
 import type { CodexProcess } from "../src/codex-host/old-plugins.ts";
 import type { HeldRetries } from "../src/portable.ts";
@@ -402,7 +403,12 @@ export function observe(f: Fixture): Observation {
         ...fact,
         value: FactValue.PluginValue({
           enabled: pluginSwitch(f, key.subject),
-          pin: Pin.Released({ version: version.split("+")[0] ?? version }),
+          // Only a plugin built from an owned source is expected without the build's suffix.
+          pin: Pin.Released({
+            version: version.includes("+upstream.")
+              ? version
+              : (version.split("+")[0] ?? version),
+          }),
           fileOn: false,
           keptCurrent: false,
         }),
@@ -485,6 +491,7 @@ export function plan(f: Fixture, profile?: HostProfile): Promise<Plan> {
 export interface Applied {
   readonly plan: Plan;
   readonly held: ReadonlyArray<HeldMoveError>;
+  readonly unread: UnreadSources;
   readonly backup: string;
 }
 
@@ -524,6 +531,7 @@ export async function sync(
   return {
     plan: await plan(f),
     held: [...operation.held],
+    unread: operation.unread,
     backup: operation.files.backup,
   };
 }

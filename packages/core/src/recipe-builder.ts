@@ -104,6 +104,25 @@ export class BuildError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+/** Git couldn't fetch a source, so only what comes from it waits. */
+export class SourceUnreadError extends Schema.TaggedError<
+  SourceUnreadError,
+  { readonly brand: unique symbol }
+>()("SourceUnreadError", {
+  message: Schema.String,
+  url: Schema.String,
+}) {}
+
+/** What a build gives, or the source that Git couldn't fetch for it. It throws on every other failure, as the build does. */
+export function unlessUnread<A>(build: () => A): A | SourceUnreadError {
+  try {
+    return build();
+  } catch (error) {
+    if (error instanceof SourceUnreadError) return error;
+    throw error;
+  }
+}
+
 export interface BuiltTree {
   readonly name: string;
   readonly root: string;
@@ -483,10 +502,11 @@ export function resolveChildPath(root: string, relative: string): string {
   return target;
 }
 
-export function runGit(
+/** What Git gives for this command, or why it failed. */
+function git(
   repository: string | null,
   args: ReadonlyArray<string>,
-): Uint8Array {
+): Uint8Array | string {
   const cmd = [
     ...GIT_BASE_ARGS,
     ...(repository !== null ? ["-C", repository] : []),
@@ -499,23 +519,40 @@ export function runGit(
     timeout: 300_000,
   });
   if (proc.signalCode !== null && proc.signalCode !== undefined) {
-    throw new BuildError({
-      message: stopText({
-        problem: `git ${args[0] ?? ""} terminated by signal ${proc.signalCode}`,
-        step: STEPS.pullAgain(),
-      }),
+    return stopText({
+      problem: `git ${args[0] ?? ""} terminated by signal ${proc.signalCode}`,
+      step: STEPS.pullAgain(),
     });
   }
   if (proc.exitCode !== 0) {
-    throw new BuildError({
-      message: saidText({
-        problem: `git ${args[0] ?? ""} failed${repository === null ? "" : ` in ${repository}`}`,
-        said: new TextDecoder("utf-8").decode(proc.stderr),
-        step: STEPS.fixSaid("Git"),
-      }),
+    return saidText({
+      problem: `git ${args[0] ?? ""} failed${repository === null ? "" : ` in ${repository}`}`,
+      said: new TextDecoder("utf-8").decode(proc.stderr),
+      step: STEPS.fixSaid("Git"),
     });
   }
   return proc.stdout;
+}
+
+export function runGit(
+  repository: string | null,
+  args: ReadonlyArray<string>,
+): Uint8Array {
+  const given = git(repository, args);
+  if (typeof given === "string") throw new BuildError({ message: given });
+  return given;
+}
+
+/** Why this fetch of a source failed, or null when it didn't. */
+function fetchFailure(
+  url: string,
+  target: string,
+  args: ReadonlyArray<string>,
+): SourceUnreadError | null {
+  const given = git(target, args);
+  return typeof given === "string"
+    ? new SourceUnreadError({ message: given, url })
+    : null;
 }
 
 function runGitText(
@@ -580,6 +617,8 @@ export function readPluginManifest(root: string): Record<string, unknown> {
 export class SourceCache {
   readonly directory: string;
   readonly seeds: Array<string>;
+  /** The sources that Git couldn't fetch, so that the next package from one doesn't ask for it again. */
+  private readonly unread = new Map<string, SourceUnreadError>();
 
   constructor(directory: string, seeds: ReadonlyArray<string> = []) {
     this.directory = path.resolve(directory);
@@ -648,11 +687,20 @@ export class SourceCache {
       ) {
         options.push("--unshallow");
       }
-      runGit(target, ["fetch", ...options, "origin", commit]);
-      if (!SourceCache.isAvailable(target, commit, history)) {
-        throw new BuildError({
-          message: `Source lacks the required commit history: ${target} at ${commit}`,
-        });
+      const args = ["fetch", ...options, "origin", commit];
+      const unread =
+        this.unread.get(identity) ?? fetchFailure(identity, target, args);
+      if (unread !== null) this.unread.set(identity, unread);
+      if (
+        unread !== null ||
+        !SourceCache.isAvailable(target, commit, history)
+      ) {
+        throw (
+          unread ??
+          new BuildError({
+            message: `Source lacks the required commit history: ${target} at ${commit}`,
+          })
+        );
       }
     }
     return target;

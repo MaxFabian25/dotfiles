@@ -6,7 +6,11 @@ import { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Clock, Effect, Exit, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import { AcceptedApply } from "./accepted-apply.ts";
-import type { HeldMoveError, SyncWarning } from "./accepted-apply.ts";
+import type {
+  HeldMoveError,
+  SyncWarning,
+  UnreadSources,
+} from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
 import type {
   AcceptedInstallationsOptions,
@@ -568,6 +572,8 @@ export interface ApplyResult {
   readonly backup: string | null;
   // The moves Windows refused, which the next sync tries again.
   readonly held: ReadonlyArray<HeldMoveError>;
+  /** What waits for a source that Git couldn't fetch. Its changes stay in the plan. */
+  readonly unread: UnreadSources;
   readonly timings: ApplyTimings;
 }
 
@@ -714,6 +720,7 @@ export const applySync = Effect.fn("applySync")(function* (
       applied: false,
       backup: null,
       held: [],
+      unread: new Map(),
       timings: {
         totalMs: elapsedMs(applyTotalStarted, yield* Clock.currentTimeMillis),
         sweepMs,
@@ -855,6 +862,7 @@ export const applySync = Effect.fn("applySync")(function* (
       applied: true,
       backup: fs.existsSync(backup) ? backup : null,
       held: [...operation.held],
+      unread: operation.unread,
       timings: {
         totalMs: elapsedMs(applyTotalStarted, yield* Clock.currentTimeMillis),
         sweepMs,

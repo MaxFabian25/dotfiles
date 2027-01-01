@@ -8,7 +8,7 @@ import { decodeJson, LockHeldError } from "@dotfiles/platform";
 import type { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { AcceptedApply, ApplyError, HeldMoveError } from "./accepted-apply.ts";
-import type { Prepared, SyncWarning } from "./accepted-apply.ts";
+import type { Prepared, SyncWarning, UnreadSources } from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
 import type { RuntimeValidator } from "./accepted-installations.ts";
 import { inspectNativeMarketplace } from "./claude-host.ts";
@@ -542,7 +542,7 @@ class HostSteps {
     );
   }
 
-  protected plugins(): void {
+  protected plugins(unread: UnreadSources = new Map()): void {
     const wanted = new Map<string, FactValue | null>();
     for (const difference of this.current.changes) {
       if (difference.key !== null && difference.key.surface === "plugin") {
@@ -556,7 +556,7 @@ class HostSteps {
         const pkg: Package | undefined = this.setup.packages[name];
         const placement =
           pkg === undefined ? null : packagePlacement(pkg, host);
-        if (pkg === undefined || placement === null) {
+        if (pkg === undefined || placement === null || unread.has(name)) {
           continue;
         }
         for (const install of placement.installs) {
@@ -783,6 +783,8 @@ export class HostApply extends HostSteps {
   readonly writes: AcceptedApply;
   readonly builder: PackageBuilder;
   readonly held: Array<HeldMoveError> = [];
+  /** What waits for a source that Git couldn't fetch. Nothing of it changes in this run. */
+  unread: UnreadSources = new Map();
   private readonly options: HostApplyOptions;
   private readonly oldPlugins: OldPlugins;
   private prepared: Prepared | null = null;
@@ -851,6 +853,7 @@ export class HostApply extends HostSteps {
         ),
       );
       this.prepared = yield* step(() => this.writes.admit(draft));
+      this.unread = draft.unread;
     });
   }
 
@@ -912,8 +915,12 @@ export class HostApply extends HostSteps {
         );
       }
       yield* step(() => {
-        this.plugins();
-        this.skills();
+        this.plugins(this.unread);
+        this.skills(
+          this.current.changes.filter(
+            ({ entry }) => entry === null || !this.unread.has(entry.name),
+          ),
+        );
         this.hooks();
       });
       // Planned again, because the steps above can replace the accepted ~/.codex copy the homes mirror.

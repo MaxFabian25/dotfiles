@@ -1345,6 +1345,15 @@ export const readSetup = Effect.fn("readSetup")(function* (roots: Roots) {
     if (roots.privateRoot !== null) {
       checkReferences(setup, "private", errors);
     }
+    for (const [id, profile] of Object.entries(setup.profiles ?? {})) {
+      for (const name of profile.skipPackages ?? []) {
+        if (!(name in setup.packages)) {
+          errors.push(
+            `setup/profiles/${id}.toml:skip_packages: the setup has no package ${name}`,
+          );
+        }
+      }
+    }
     for (const found of [pub, priv]) {
       for (const name of Object.keys(found.lock)) {
         if (!(name in found.packages) && !(name in found.loose)) {

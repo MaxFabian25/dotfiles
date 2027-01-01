@@ -451,6 +451,7 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
   options: PullOptions,
   state: string,
   release: ReleaseCommits | null,
+  profile?: HostProfile,
 ) {
   const privateRoot = options.privateRoot;
   if (
@@ -469,6 +470,7 @@ export const deliverHome = Effect.fn("deliverHome")(function* (
         })
       : deliverHomeFiles(privateRoot, options.home, state, {
           apply: options.apply,
+          skip: profile?.skipHomeFiles,
           release:
             commit === null
               ? undefined

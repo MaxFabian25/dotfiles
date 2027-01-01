@@ -31,6 +31,7 @@ import {
   stateFolder,
   stopOf,
   stopText,
+  unreadNotices,
   validateRuntime,
   withStep,
   withTemporaryBuilder,
@@ -222,6 +223,7 @@ export const runSync = Effect.fn("runSync")(function* (
     applied: undefined,
   };
   const backups: Array<string> = [];
+  const unread: Array<string> = [];
   let backupsSaid = 0;
   const sayBackups = Effect.suspend(() => {
     const fresh = backups.slice(backupsSaid);
@@ -423,6 +425,10 @@ export const runSync = Effect.fn("runSync")(function* (
         for (const held of applied.held) {
           yield* Console.error(held.notice);
         }
+        for (const notice of unreadNotices(applied.unread)) {
+          unread.push(notice);
+          yield* Console.error(notice);
+        }
       }
       yield* cache.flush;
       if (fullAudit && !candidate && planExitCode(current) !== 3) {
@@ -507,6 +513,11 @@ export const runSync = Effect.fn("runSync")(function* (
                 new Set(plan.unread.map(({ detail }) => detail)),
                 (detail) => ({ step: "sync", kind: "unread", detail }),
               ),
+              ...unread.map((detail) => ({
+                step: "sync",
+                kind: "unread-source",
+                detail,
+              })),
               ...backups.map((detail) => ({
                 step: "sync",
                 kind: "edited-backup",

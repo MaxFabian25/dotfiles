@@ -438,6 +438,44 @@ if (args[1] === "show") {
     expect(fs.readFileSync(backup, "utf8")).toBe("local edit\n");
   });
 
+  test("a pull leaves the home files that the profile skips as they are, and still delivers the others", async () => {
+    const p = pair();
+    const files = "config/agent-env/home";
+    commitRelease(p.private, `${files}/.cargo/bin/cargo`, "stand-in\n");
+    commitRelease(p.private, `${files}/.local/bin/cargo`, "stand-in\n");
+    for (const [id, skip] of [
+      ["cloud", '[".cargo/bin/cargo"]'],
+      ["plain", "[]"],
+    ]) {
+      commitRelease(
+        p.private,
+        `setup/profiles/${id ?? ""}.toml`,
+        `platform = "linux"\nskip_home_files = ${skip ?? ""}\n`,
+      );
+    }
+    const real = path.join(p.home, ".cargo/bin/cargo");
+    fs.mkdirSync(path.dirname(real), { recursive: true });
+    fs.writeFileSync(real, "the real one\n");
+
+    const cloud = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      profile: "cloud",
+    });
+    expect(cloud.exitCode).toBe(0);
+    expect(fs.readFileSync(real, "utf8")).toBe("the real one\n");
+    expect(fs.readFileSync(path.join(p.home, ".local/bin/cargo"), "utf8")).toBe(
+      "stand-in\n",
+    );
+
+    const plain = await runPull(p, {
+      apply: true,
+      platform: "linux",
+      profile: "plain",
+    });
+    expect(plain.exitCode).toBe(1);
+  });
+
   test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {
     const p = pair();
     commitRelease(

@@ -451,16 +451,30 @@ echo '{"installed":[],"available":[]}'
       path.join(d.engine, "sources"),
       path.join(d.engine, "sources-elsewhere"),
     );
-    const unfetched = d.run(["--candidate"], {
+    const offline = {
       ...hosts,
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: `url.${pathToFileURL(path.join(d.home, "gone")).href}/.insteadOf`,
       GIT_CONFIG_VALUE_0: "https://github.com/",
-    });
+    };
+    const unfetched = d.run(["--candidate"], offline);
     expect(unfetched.code).toBe(3);
     expect(unfetched.stderr).toContain(
       "Sync stopped: git fetch failed in [temporary folder]",
     );
+
+    // An applying sync names the source and puts the rest in, and its status still says that something is missing.
+    const ending = path.join(d.home, "ending.json");
+    const notice = `Source not read: narrow from ${url} waits`;
+    const applied = d.run(["--apply", "--ending", ending], offline);
+    expect(applied.stderr).toContain(notice);
+    expect(
+      fs.readFileSync(path.join(d.home, ".codex", "AGENTS.md"), "utf8"),
+    ).toBe("Shared rules.\n");
+    expect(JSON.parse(fs.readFileSync(ending, "utf8"))).toMatchObject({
+      status: 1,
+      report: { attention: [{ step: "sync", kind: "unread-source" }] },
+    });
   },
 );
 

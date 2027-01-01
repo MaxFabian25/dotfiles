@@ -81,7 +81,11 @@ import {
   parseJson,
   stringifyJson,
 } from "./json-io.ts";
-import { BuildError } from "./recipe-builder.ts";
+import {
+  BuildError,
+  SourceUnreadError,
+  unlessUnread,
+} from "./recipe-builder.ts";
 import type { BuiltTree, PackageBuilder } from "./recipe-builder.ts";
 import {
   ChangedDuringWriteError,
@@ -192,8 +196,20 @@ export class PreparedToken {
   }
 }
 
+/** Why each of these packages, or projections by their identity, waits: Git couldn't fetch what it is built from. */
+export type UnreadSources = ReadonlyMap<string, SourceUnreadError>;
+
+/** The line that a sync prints for each of them. */
+export const unreadNotices = (unread: UnreadSources): ReadonlyArray<string> =>
+  Array.from(
+    unread,
+    ([waiting, { url, message }]) =>
+      `Source not read: ${waiting} from ${url} waits, and the next pull tries again: ${message}`,
+  );
+
 export interface Prepared {
   readonly artifacts: ReadonlyArray<PreparedToken>;
+  readonly unread: UnreadSources;
   readonly built: Readonly<Record<string, BuiltTree>>;
   readonly claude: Readonly<Record<string, BuiltTree>>;
   readonly catalogs: ReadonlyMap<string, Uint8Array | null>;
@@ -214,16 +230,22 @@ const releaseOf = (
     ? built[entry?.name ?? ""]
     : claude[key?.subject ?? ""];
 
-const BUILT_KINDS: ReadonlySet<ArtifactKind> = new Set([
+/** What comes out of one package's build. */
+const RELEASED_KINDS: ReadonlySet<ArtifactKind> = new Set([
   "plugin",
   "directory",
   "role",
+]);
+
+const BUILT_KINDS: ReadonlySet<ArtifactKind> = new Set([
+  ...RELEASED_KINDS,
   "opencode",
   "antigravity",
 ]);
 
 // What prepare has built and checked before the runtime configuration is validated.
 export interface Draft {
+  readonly unread: UnreadSources;
   readonly prepared: ReadonlyArray<PreparedArtifact>;
   readonly built: Readonly<Record<string, BuiltTree>>;
   readonly claude: Readonly<Record<string, BuiltTree>>;
@@ -697,16 +719,13 @@ export class AcceptedApply {
     needed: ReadonlyArray<Artifact>,
     builder: PackageBuilder,
     packages: Iterable<string> = [],
+    /** Gathers the packages whose source can't be fetched. Without it, the first one stops the build. */
+    unread?: Map<string, SourceUnreadError>,
   ): Releases {
     const setup = this.owner.setup;
     const names = new Set(packages);
     for (const artifact of needed) {
-      if (
-        artifact.entry !== null &&
-        (artifact.kind === "plugin" ||
-          artifact.kind === "directory" ||
-          artifact.kind === "role")
-      ) {
+      if (artifact.entry !== null && RELEASED_KINDS.has(artifact.kind)) {
         names.add(artifact.entry.name);
       }
     }
@@ -725,7 +744,12 @@ export class AcceptedApply {
       ) {
         continue;
       }
-      const release = builder.codex(pkg);
+      const build = () => builder.codex(pkg);
+      const release = unread === undefined ? build() : unlessUnread(build);
+      if (release instanceof SourceUnreadError) {
+        unread?.set(name, release);
+        continue;
+      }
       built[name] = release;
       Object.assign(claude, builder.claude(pkg, release));
       if (pkg.codex?.installs.some((install) => install.enabled) === true) {
@@ -765,9 +789,16 @@ export class AcceptedApply {
       const catalog = alignedCatalog(this.roots);
       catalogs.set(catalog, contents(catalog));
     }
-    const releases = this.releases(needed, builder, packages);
+    const unread = new Map<string, SourceUnreadError>();
+    const releases = this.releases(needed, builder, packages, unread);
     const prepared: Array<PreparedArtifact> = [];
     for (const artifact of needed) {
+      if (
+        RELEASED_KINDS.has(artifact.kind) &&
+        unread.has(artifact.entry?.name ?? "")
+      ) {
+        continue;
+      }
       let source: string | null = null;
       let data = artifact.data;
       let pristine: Image | null = null;
@@ -781,8 +812,15 @@ export class AcceptedApply {
         artifact.kind === "opencode" ||
         artifact.kind === "antigravity"
       ) {
-        source = path.join(this.stage(`${artifact.kind}-`), "tree");
-        this.projection(artifact, builder, source);
+        const tree = path.join(this.stage(`${artifact.kind}-`), "tree");
+        const stopped = unlessUnread(() => {
+          this.projection(artifact, builder, tree);
+        });
+        if (stopped instanceof SourceUnreadError) {
+          unread.set(artifact.identity, stopped);
+          continue;
+        }
+        source = tree;
       } else if (artifact.kind === "role") {
         data = this.lockedRole(artifact, builder, releases);
       } else if (artifact.kind === "loose") {
@@ -791,7 +829,7 @@ export class AcceptedApply {
       prepared.push(this.prepareArtifact(artifact, source, data, pristine));
     }
     const { built, claude } = releases;
-    return { prepared, built, claude, catalogs };
+    return { prepared, built, claude, catalogs, unread };
   }
 
   // The rest of prepare, once the runtime configuration validated: the prepared artifacts this owner
@@ -812,6 +850,7 @@ export class AcceptedApply {
       built: draft.built,
       claude: draft.claude,
       catalogs: draft.catalogs,
+      unread: draft.unread,
     };
     this.preflight(result);
     return result;
