@@ -99,6 +99,7 @@ const decodeScan = Schema.decodeUnknownSync(
           subscriptionId: Schema.String,
           status: Schema.String,
           previous: Schema.NullOr(Schema.String),
+          reviewedCommit: Schema.String,
           headCommit: Schema.NullOr(Schema.String),
           error: Schema.NullOr(Schema.String),
           changedFiles: Schema.Array(
@@ -700,7 +701,9 @@ describe("a narrower subscription", () => {
       b.write(feedText([narrow]));
       const said = await b.scan("s1");
       expect(said.out).not.toContain("gone");
-      expect(b.saved("s1").status).toBe("same");
+      const { status, reviewedCommit, headCommit } = b.saved("s1");
+      expect(status).toBe("same");
+      expect(headCommit).toBe(reviewedCommit);
 
       // Marked while it is narrow, it keeps the checksum of what it leaves out.
       b.serve({ ...SITE, one: { "SKILL.md": sha("d"), "NOTES.md": sha("2") } });
@@ -868,6 +871,9 @@ describe("a feed of a Git repository", () => {
       await b.scan("s1");
       const args = ["plan", "--scan", b.dir("s1"), "--feed", "other"];
       const before = await b.run(...args);
+      const all = await b.run("plan", "--scan", b.dir("s1"));
+      expect(all.out).toContain("other/all");
+      expect(all.out).toContain("1 up-to-date");
       fs.writeFileSync(path.join(b.dir("s1"), "feed-checksums.json"), "{");
       expect(await b.run(...args)).toEqual(before);
       expect(before.out).toContain("other/all");
