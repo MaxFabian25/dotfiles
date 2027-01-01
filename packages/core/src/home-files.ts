@@ -334,6 +334,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   const removed: Array<string> = [];
   let allRemoved = true;
   for (const { path: relative, digest: expected } of takenBack ?? []) {
+    if (options.skip?.includes(relative) === true) continue;
     const ours = known[relative] ?? [];
     if (ours.length === 0 && expected === null) continue;
     const destination = path.join(home, ...relative.split("/"));

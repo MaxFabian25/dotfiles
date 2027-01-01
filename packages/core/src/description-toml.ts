@@ -1347,7 +1347,7 @@ export const readSetup = Effect.fn("readSetup")(function* (roots: Roots) {
     }
     for (const [id, profile] of Object.entries(setup.profiles ?? {})) {
       for (const name of profile.skipPackages ?? []) {
-        if (!(name in setup.packages)) {
+        if (!Object.hasOwn(setup.packages, name)) {
           errors.push(
             `setup/profiles/${id}.toml:skip_packages: the setup has no package ${name}`,
           );

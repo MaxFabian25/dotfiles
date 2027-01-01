@@ -201,6 +201,15 @@ describe("HostProfile loading and inheritance", () => {
     expect(Result.isFailure(missing) && missing.failure.message).toContain(
       "base.toml:skip_packages: the setup has no package kit",
     );
+    // A name that every object has is no package either.
+    writeFile(
+      path.join(root, "profiles", "base.toml"),
+      'platform = "linux"\nskip_packages = ["constructor"]\n',
+    );
+    const inherited = await load();
+    expect(Result.isFailure(inherited) && inherited.failure.message).toContain(
+      "the setup has no package constructor",
+    );
   });
 
   test("rejects inheritance cycles, unknown parents, unknown keys, and invalid account_homes", async () => {

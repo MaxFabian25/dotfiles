@@ -476,6 +476,36 @@ if (args[1] === "show") {
     expect(plain.exitCode).toBe(1);
   });
 
+  test("a release that is taken back leaves the home files that the profile skips", async () => {
+    const p = pair();
+    const files = "config/agent-env/home";
+    commitRelease(
+      p.private,
+      "setup/profiles/cloud.toml",
+      'platform = "linux"\nskip_home_files = [".local/bin/own"]\n',
+    );
+    const before = gitIn(p.private, "rev-parse", "HEAD");
+    commitRelease(p.private, `${files}/.local/bin/other`, "tool\n");
+    commitRelease(p.private, `${files}/.local/bin/own`, "tool\n");
+    const bin = path.join(p.home, ".local/bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, "own"), "tool\n");
+    const options = {
+      apply: true,
+      platform: "linux",
+      profile: "cloud",
+    } as const;
+    await runPull(p, options);
+    expect(fs.readdirSync(bin).sort()).toEqual(["other", "own"]);
+
+    for (const root of [p.privateOrigin, p.private]) {
+      gitIn(root, "reset", "-q", "--hard", before);
+    }
+    markReleased(p.private);
+    await runPull(p, options);
+    expect(fs.readdirSync(bin)).toEqual(["own"]);
+  });
+
   test("a failing scripts/deliver-agent.ts leaves the pair unrecorded, reports attention, and still delivers home files", async () => {
     const p = pair();
     commitRelease(

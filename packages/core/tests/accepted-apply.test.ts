@@ -1630,6 +1630,42 @@ describe("a source that Git can't read", () => {
     expect(fs.existsSync(f.loose)).toBe(false);
   });
 
+  test("stops the sync when that has moved an edited copy of the plugin away, and the copy goes back", async () => {
+    const { f, far, comeBack, release } = withUnreadSource();
+    comeBack();
+    await sync(f);
+    const [version = ""] = fs.readdirSync(far);
+    const edited = path.join(far, version, "skills", "two", "SKILL.md");
+    expect(read(edited)).toContain("Go far.");
+    write(edited, "My edit.\n");
+    release();
+    const moved: Array<string> = [];
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        applySync(f.setup, f.device, await plan(f), {
+          backupEdits: (from) => {
+            moved.push(from);
+          },
+          configurations: false,
+          validate: noValidation,
+          approvedHooks: null,
+          validateProposed: noValidation,
+          observe: () => ({ codex: observe(f) }),
+          warn: () => undefined,
+          held: f.held,
+          codexProcesses: () => running(f),
+        }),
+      ).pipe(
+        Effect.provide(Layer.mergeAll(CommandRunner.layer, ProcessLock.layer)),
+      ),
+    );
+    expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
+      "git fetch failed",
+    );
+    expect(read(edited)).toBe("My edit.\n");
+    expect(moved).toEqual([]);
+  });
+
   test("stops a trial run, because a release that nobody can build isn't one", () => {
     const { f } = withUnreadSource();
     expect(trial(f.setup, f.roots, owner(f)).reason).toContain(

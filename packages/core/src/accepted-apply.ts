@@ -745,7 +745,13 @@ export class AcceptedApply {
         continue;
       }
       const build = () => builder.codex(pkg);
-      const release = unread === undefined ? build() : unlessUnread(build);
+      // Nothing would stand in the place of an edited copy that this run has moved away. A stop puts that copy back.
+      const isVacant = needed.some(
+        ({ entry, identity }) =>
+          entry?.name === name && this.moved.has(identity),
+      );
+      const release =
+        unread === undefined || isVacant ? build() : unlessUnread(build);
       if (release instanceof SourceUnreadError) {
         unread?.set(name, release);
         continue;

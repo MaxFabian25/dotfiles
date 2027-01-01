@@ -543,6 +543,17 @@ export function runGit(
   return given;
 }
 
+/** The address without what may sign in there: a name, a password, a query and a fragment. */
+function withoutSignIn(url: string): string {
+  const parsed = url.includes("://") ? URL.parse(url) : null;
+  if (parsed === null) return url;
+  parsed.username = "";
+  parsed.password = "";
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.href;
+}
+
 /** Why this fetch of a source failed, or null when it didn't. */
 function fetchFailure(
   url: string,
@@ -551,7 +562,7 @@ function fetchFailure(
 ): SourceUnreadError | null {
   const given = git(target, args);
   return typeof given === "string"
-    ? new SourceUnreadError({ message: given, url })
+    ? new SourceUnreadError({ message: given, url: withoutSignIn(url) })
     : null;
 }
 
@@ -617,7 +628,7 @@ export function readPluginManifest(root: string): Record<string, unknown> {
 export class SourceCache {
   readonly directory: string;
   readonly seeds: Array<string>;
-  /** The sources that Git couldn't fetch, so that the next package from one doesn't ask for it again. */
+  /** The fetches that failed, each by its address, commit and need of history, so that the next package doesn't try one again. */
   private readonly unread = new Map<string, SourceUnreadError>();
 
   constructor(directory: string, seeds: ReadonlyArray<string> = []) {
@@ -688,9 +699,10 @@ export class SourceCache {
         options.push("--unshallow");
       }
       const args = ["fetch", ...options, "origin", commit];
+      const request = `${commit} ${String(history)} ${identity}`;
       const unread =
-        this.unread.get(identity) ?? fetchFailure(identity, target, args);
-      if (unread !== null) this.unread.set(identity, unread);
+        this.unread.get(request) ?? fetchFailure(identity, target, args);
+      if (unread !== null) this.unread.set(request, unread);
       if (
         unread !== null ||
         !SourceCache.isAvailable(target, commit, history)
