@@ -6,9 +6,9 @@ import {
   buildFeedPlan,
   decodeFeedScanReport,
   isPublicOnlyEnv,
+  joinSavedIndexScans,
   loadFeeds,
   markFeedReviewed,
-  readSavedIndexScans,
   resolveRoots,
   scanFeeds,
 } from "@dotfiles/core";
@@ -33,7 +33,7 @@ const FEEDS_HELP = [
   "    mark-reviewed  atomically advance reviewed_commit and optionally record a rejection",
   "",
   'A feed with source = "skills-index" follows a site by its list of skills. Mark it with the folder of the saved scan',
-  "that you looked at: mark-reviewed --feed ID --scan DIR.",
+  "that you looked at: mark-reviewed --feed ID --scan DIR. A new feed starts with an empty reviewed_files table.",
   "",
   "options:",
   "  -h, --help      show this help message and exit",
@@ -365,14 +365,11 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
               ),
             }
           : parsedScan.success;
-      const indexScans = yield* Effect.result(
-        readSavedIndexScans(path.resolve(scanDir)),
+      const joined = yield* joinSavedIndexScans(
+        filtered,
+        path.resolve(scanDir),
       );
-      if (Result.isFailure(indexScans)) {
-        yield* Console.error(indexScans.failure.message);
-        return 1;
-      }
-      plan = buildFeedPlan(filtered, indexScans.success);
+      plan = buildFeedPlan(joined.scan, joined.indexScans);
     } else {
       const dirs = resolveFeedSetupDirs(
         values.get("--public"),

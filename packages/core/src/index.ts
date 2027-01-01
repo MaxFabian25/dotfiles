@@ -354,7 +354,6 @@ export type {
   Unknown,
 } from "./host-state.ts";
 export {
-  FEED_CHECKSUMS_FILE,
   FEEDS_DIR_NAME,
   FEED_ID_PATTERN,
   FeedError,
@@ -366,6 +365,7 @@ export {
   extractFrontmatterBlock,
   hasSkillFrontmatterChanged,
   isExcludedPath,
+  joinSavedIndexScans,
   loadFeeds,
   markFeedReviewed,
   matchesExcludePattern,
@@ -373,7 +373,6 @@ export {
   parseFeedToml,
   parseGitNumstatBinary,
   parseGitRawDiff,
-  readSavedIndexScans,
   renderFeedManifest,
   scanFeeds,
 } from "./feeds.ts";

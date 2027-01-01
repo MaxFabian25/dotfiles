@@ -25,12 +25,14 @@ export interface IndexedFile {
 
 /** The checksum of each file by its path. */
 export type FileChecksums = Readonly<Record<string, string>>;
+/** The address of each file by its path. */
+export type FileAddresses = Readonly<Record<string, string>>;
 
 export const IndexChangeSchema = Schema.Struct({
   change: Schema.Literals(["changed", "added", "gone"]),
   path: Schema.String,
-  /** Null for a file that the list no longer holds. */
-  url: Schema.NullOr(Schema.String),
+  /** For a file that is gone, the address that it had. */
+  url: Schema.String,
   reviewed: Schema.NullOr(Schema.String),
   now: Schema.NullOr(Schema.String),
 });
@@ -68,6 +70,21 @@ function parseUrl(raw: string): URL | null {
   // The parser drops line breaks and tabs in silence.
   return /^[\x21-\x7e]+$/u.test(raw) ? URL.parse(raw) : null;
 }
+
+/** The address of a file from a site's list, or null when it isn't an https:// one of that site without a sign-in. */
+export function siteAddress(raw: string, indexUrl: string): string | null {
+  const url = parseUrl(raw);
+  return url?.protocol === "https:" &&
+    url.origin === URL.parse(indexUrl)?.origin &&
+    url.username === "" &&
+    url.password === ""
+    ? url.href
+    : null;
+}
+
+/** Where a file stands unless its feed says otherwise. */
+export const usualAddress = (indexUrl: string, path: string): string =>
+  `${URL.parse(indexUrl)?.origin ?? ""}/skills/${path}`;
 
 /** What is wrong with the address of a list in a feed file, or null. */
 export function indexAddressProblem(raw: string): string | null {
@@ -124,7 +141,6 @@ const parseSkillsIndex = Effect.fn("parseSkillsIndex")(function* (
         }),
     ),
   );
-  const origin = new URL(indexUrl).origin;
   const files = new Map<string, IndexedFile>();
   for (const skill of index.skills) {
     for (const { name, url, sha256 } of [
@@ -132,15 +148,16 @@ const parseSkillsIndex = Effect.fn("parseSkillsIndex")(function* (
       ...skill.files,
     ]) {
       const path = `${skill.slug}/${name}`;
-      if (!isIndexedPath(path)) {
+      // A slash in the slug would move the files of a skill to other paths, and the old ones would look gone.
+      if (skill.slug.includes("/") || !isIndexedPath(path)) {
         return yield* new SkillsIndexError({
           message: `${indexUrl} names a file that can't be a path: ${quoted(path)}`,
         });
       }
-      const address = parseUrl(url);
-      if (address?.protocol !== "https:" || address.origin !== origin) {
+      const address = siteAddress(url, indexUrl);
+      if (address === null) {
         return yield* new SkillsIndexError({
-          message: `${indexUrl} gives ${path} an address that isn't an https:// one of the same site: ${quoted(url)}`,
+          message: `${indexUrl} gives ${path} an address that isn't an https:// one of the same site without a sign-in`,
         });
       }
       if (files.has(path)) {
@@ -151,12 +168,18 @@ const parseSkillsIndex = Effect.fn("parseSkillsIndex")(function* (
       files.set(path, {
         path,
         sha256: sha256.toLowerCase(),
-        url: address.href,
+        url: address,
       });
     }
   }
   return [...files.values()].sort((a, b) => compareCodeUnits(a.path, b.path));
 });
+
+/** The cause names what went wrong, such as a host that can't be found, where the message says only that it did. */
+const withCause = (error: Error): string =>
+  error.cause instanceof Error
+    ? `${error.message}: ${error.cause.message}`
+    : error.message;
 
 /** Asks a site for its list. Every answer but a whole list is an error, and so is a redirect. */
 export const fetchSkillsIndex = Effect.fn("fetchSkillsIndex")(
@@ -175,7 +198,7 @@ export const fetchSkillsIndex = Effect.fn("fetchSkillsIndex")(
         Predicate.isTagged(error, "SkillsIndexError")
           ? error
           : new SkillsIndexError({
-              message: `${indexUrl} could not be read: ${oneLine(error.message)}`,
+              message: `${indexUrl} could not be read: ${oneLine(withCause(error))}`,
             }),
       ),
     );
@@ -200,6 +223,7 @@ export const checksumsOf = (files: ReadonlyArray<IndexedFile>): FileChecksums =>
 export function compareWithIndex(
   reviewed: FileChecksums,
   listed: ReadonlyArray<IndexedFile>,
+  reviewedAddress: (path: string) => string,
 ): ReadonlyArray<IndexChange> {
   const now = new Set(listed.map(({ path }) => path));
   const changes: Array<IndexChange> = [];
@@ -219,7 +243,7 @@ export function compareWithIndex(
       changes.push({
         change: "gone",
         path,
-        url: null,
+        url: reviewedAddress(path),
         reviewed: sha256,
         now: null,
       });
@@ -229,7 +253,7 @@ export function compareWithIndex(
 }
 
 export const changeLine = ({ change, path, url }: IndexChange): string =>
-  `${change}: ${path}${url === null ? "" : ` ${url}`}`;
+  `${change}: ${path} ${url}`;
 
 /**
  * What the next scan compares itself with and what the reader of a report gets. It holds the checksums, so that a second

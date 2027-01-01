@@ -141,6 +141,21 @@ class Bench {
   read(...parts: ReadonlyArray<string>): string {
     return fs.readFileSync(path.join(this.folder, ...parts), "utf8");
   }
+  /** A second feed, of a Git repository that isn't there. */
+  addGitFeed(): void {
+    fs.writeFileSync(
+      path.join(path.dirname(this.feed), "other.toml"),
+      [
+        "public = true",
+        `repository = '${this.dir("no-repository")}'`,
+        "[[subscriptions]]",
+        'id = "all"',
+        'path = "."',
+        `reviewed_commit = "${"a".repeat(40)}"`,
+        'mode = "discovery"',
+      ].join("\n"),
+    );
+  }
   effect(...args: ReadonlyArray<string>) {
     return Effect.gen({ self: this }, function* () {
       const out: Array<string> = [];
@@ -243,7 +258,7 @@ describe("a feed of a site's list", () => {
       const news = [
         `changed: one/NOTES.md ${fileUrl("one", "NOTES.md")}`,
         `added: three/SKILL.md ${fileUrl("three", "SKILL.md")}`,
-        "gone: two/SKILL.md",
+        `gone: two/SKILL.md ${fileUrl("two", "SKILL.md")}`,
       ];
       const plan = await b.run("plan", "--scan", b.dir("s1"));
       const diff = b.read("s1", "diffs", "site--all.diff");
@@ -257,6 +272,55 @@ describe("a feed of a site's list", () => {
         "A three/SKILL.md",
         "D two/SKILL.md",
       ]);
+    }),
+  );
+
+  test(
+    "gives a file that is gone the address that it had when it was looked at",
+    bench(async (b) => {
+      const url = "https://example.org/library/three.md";
+      const three = { ...entryOf("three", { "SKILL.md": sha("b") }), url };
+      b.serveRaw({ skills: [...listOf(SITE).skills, three] });
+      await b.scan("s1");
+      expect((await b.mark("s1")).code).toBe(0);
+      const marked = fs.readFileSync(b.feed, "utf8");
+      // Only the address that differs from the usual one is written down.
+      expect(marked).toEndWith(
+        `[subscriptions.reviewed_urls]\n"three/SKILL.md" = "${url}"\n`,
+      );
+      b.serve({ one: SITE["one"] ?? {} });
+      const said = await b.scan("s2");
+      expect(said.out).toContain(`gone: three/SKILL.md ${url}`);
+      expect(said.out).toContain(
+        `gone: two/SKILL.md ${fileUrl("two", "SKILL.md")}`,
+      );
+
+      // Marked while it is left out, it keeps its address. Marked as gone, it loses it.
+      b.write(marked.replace('path = "."', 'path = "one"'));
+      await b.scan("s3");
+      expect((await b.mark("s3")).code).toBe(0);
+      expect(fs.readFileSync(b.feed, "utf8")).toContain(url);
+      expect((await b.mark("s2")).code).toBe(1);
+      b.write(
+        fs.readFileSync(b.feed, "utf8").replace('path = "one"', 'path = "."'),
+      );
+      await b.scan("s4");
+      expect((await b.mark("s4")).code).toBe(0);
+      expect(fs.readFileSync(b.feed, "utf8")).not.toContain("reviewed_urls");
+    }),
+  );
+
+  test(
+    "takes two saved scans one after the other",
+    bench(async (b) => {
+      b.serve(WITH_CHANGES);
+      await b.scan("day1");
+      b.serve({ ...WITH_CHANGES, three: { "SKILL.md": sha("c") } });
+      await b.scan("day2");
+      expect((await b.mark("day1")).code).toBe(0);
+      expect((await b.mark("day2")).code).toBe(0);
+      await b.scan("day3");
+      expect(b.saved("day3").status).toBe("same");
     }),
   );
 
@@ -359,7 +423,7 @@ describe("mark-reviewed of a site's feed refuses", () => {
         b.run(...bare, "--commit", sha("a")),
         "needs the saved scan",
       );
-      await refused(b, b.mark("nowhere"), "holds no checksums");
+      await refused(b, b.mark("nowhere"), "cannot read");
       expect(b.asked).toBe(0);
     }),
   );
@@ -408,20 +472,51 @@ describe("mark-reviewed of a site's feed refuses", () => {
     "a folder that a later scan without this feed used again",
     bench(async (b) => {
       await b.scan("s1");
-      fs.writeFileSync(
-        path.join(path.dirname(b.feed), "other.toml"),
-        [
-          "public = true",
-          `repository = '${b.dir("no-repository")}'`,
-          "[[subscriptions]]",
-          'id = "all"',
-          'path = "."',
-          `reviewed_commit = "${"a".repeat(40)}"`,
-          'mode = "discovery"',
-        ].join("\n"),
-      );
+      const checksums = b.read("s1", "feed-checksums.json");
+      b.addGitFeed();
       await b.run("scan", "--feed", "other", "--out", b.dir("s1"));
       await refused(b, b.mark("s1"), "holds no checksums");
+      // Its own feeds don't need the file, so it stays as it was.
+      expect(b.read("s1", "feed-checksums.json")).toBe(checksums);
+    }),
+  );
+
+  test.each([
+    "feed-scan.json",
+    "feed-plan.json",
+    "feed-checksums.json",
+    "diffs/site--all.diff",
+  ])("a folder whose %s comes from another scan", (file) =>
+    bench(async (b) => {
+      for (const [out, seed] of [
+        ["s1", "a"],
+        ["s2", "b"],
+      ] as const) {
+        b.serve({ ...SITE, two: { "SKILL.md": sha(seed) } });
+        await b.scan(out);
+      }
+      fs.copyFileSync(
+        path.join(b.dir("s2"), file),
+        path.join(b.dir("s1"), file),
+      );
+      await refused(b, b.mark("s1"), file.startsWith("diffs") ? file : "feed-");
+      fs.rmSync(path.join(b.dir("s1"), file));
+      await refused(b, b.mark("s1"), file);
+    })(),
+  );
+
+  test(
+    "a checksum that somebody changed in the saved file",
+    bench(async (b) => {
+      b.serve(WITH_CHANGES);
+      await b.scan("s1");
+      const file = path.join(b.dir("s1"), "feed-checksums.json");
+      const text = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, text.replaceAll(sha("a"), sha("e")));
+      await refused(b, b.mark("s1"), "doesn't hold the checksums");
+      const plan = await b.run("plan", "--scan", b.dir("s1"));
+      expect(plan.out).toContain("[error] site/all");
+      expect(plan.out).not.toContain("changed: one/NOTES.md");
     }),
   );
 
@@ -430,10 +525,10 @@ describe("mark-reviewed of a site's feed refuses", () => {
     bench(async (b) => {
       await b.scan("s1");
       fs.writeFileSync(path.join(b.dir("s1"), "feed-checksums.json"), "{");
-      const said = await b.mark("s1");
-      expect(said.code).toBe(1);
-      expect(said.err).toContain("feed-checksums.json");
-      expect((await b.run("plan", "--scan", b.dir("s1"))).code).toBe(1);
+      await refused(b, b.mark("s1"), "feed-checksums.json");
+      const plan = await b.run("plan", "--scan", b.dir("s1"));
+      expect(plan.out).toContain("[error] site/all");
+      expect(plan.out).toContain("feed-checksums.json");
     }),
   );
 });
@@ -457,6 +552,8 @@ describe("a site's list that can't be trusted is a source that failed", () => {
       Response.json({ skills: [{ ...entry, files: undefined }] }),
     "a short checksum": () =>
       Response.json({ skills: [{ ...entry, sha256: "abc" }] }),
+    "a slash in the slug": () =>
+      Response.json({ skills: [{ ...entry, slug: "one/v2" }] }),
     "a skill twice": () => Response.json({ skills: [entry, entry] }),
     "a further file named SKILL.md": () =>
       Response.json({
@@ -474,6 +571,8 @@ describe("a site's list that can't be trusted is a source that failed", () => {
     "https://example.com/skills/one/SKILL.md",
     "https://example.org:8443/skills/one/SKILL.md",
     "https://example.org@example.com/SKILL.md",
+    "https://somebody@example.org/SKILL.md",
+    "https://:word@example.org/SKILL.md",
     "//example.org/skills/one/SKILL.md",
     "/skills/one/SKILL.md",
     "javascript:alert(1)",
@@ -509,6 +608,7 @@ describe("a site's list that can't be trusted is a source that failed", () => {
     "a\u202eb",
     "a\\b",
     "/a",
+    "a b/c",
     "a//b",
     "-a",
     "a, gone: two",
@@ -527,6 +627,15 @@ describe("a site's list that can't be trusted is a source that failed", () => {
         }),
     });
   }
+
+  test(
+    "names the cause of a lost connection",
+    bench(async (b) => {
+      b.answer = () => Promise.reject(new Error("no route"));
+      await b.scan("s1");
+      expect(b.saved("s1").error).toContain("no route");
+    }),
+  );
 
   test.each(Object.entries(broken))("%s", (_, answer) =>
     bench(async (b) => {
@@ -683,6 +792,21 @@ describe("the file of a site's feed", () => {
       "reviewed_commit",
     ],
     [
+      "an address of a file that has no checksum",
+      `${good}\n[subscriptions.reviewed_urls]\n"x/y.md" = "https://example.org/y"\n`,
+      "has no checksum",
+    ],
+    [
+      "an address on another site",
+      `${good}\n[subscriptions.reviewed_urls]\n"two/SKILL.md" = "https://example.com/y"\n`,
+      "of the same site",
+    ],
+    [
+      "addresses in another form",
+      good.replace('id = "all"', 'id = "all"\nreviewed_urls = "x"'),
+      "table of addresses",
+    ],
+    [
       "a time in another form",
       good.replace('id = "all"', 'id = "all"\nreviewed_at = "yesterday"'),
       "reviewed_at",
@@ -734,6 +858,19 @@ describe("a feed of a Git repository", () => {
       expect(fs.readFileSync(b.feed, "utf8")).toBe(
         gitFeed.replace(COMMIT, next),
       );
+    }),
+  );
+
+  test(
+    "is planned from a folder whose checksums of a site are broken",
+    bench(async (b) => {
+      b.addGitFeed();
+      await b.scan("s1");
+      const args = ["plan", "--scan", b.dir("s1"), "--feed", "other"];
+      const before = await b.run(...args);
+      fs.writeFileSync(path.join(b.dir("s1"), "feed-checksums.json"), "{");
+      expect(await b.run(...args)).toEqual(before);
+      expect(before.out).toContain("other/all");
     }),
   );
 });

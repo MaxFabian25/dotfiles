@@ -303,6 +303,10 @@ mode = "discovery"
 - **What counts as news.** A file that changed, came or went, if `path` and `exclude` cover it. A new skill therefore
   shows only in a subscription whose `path` covers it, such as `"."`, whatever `discover_skills` says. A person decides
   on all of it, because a checksum doesn't show what changed.
+- **Start a new feed** with an empty `[subscriptions.reviewed_files]` table. The first scan then lists every file as
+  added, and marking it fills the table.
+- **Where a file stood that is gone.** The report takes `/skills/SLUG/FILE` on the same site as its address.
+  `mark-reviewed` writes each address that differs from this into `[subscriptions.reviewed_urls]`.
 - **Mark it from the scan that you looked at.** The command asks the site nothing and takes the checksums from
   `feed-checksums.json` in that folder:
 
@@ -311,7 +315,8 @@ mode = "discovery"
   bun packages/cli/src/index.ts feeds mark-reviewed --feed FEED --subscription ID --scan DIR
   ```
 
-  It also writes `reviewed_at`, the time of that scan, and refuses an older scan later on.
+  It also writes `reviewed_at`, the time of that scan, and refuses an older scan later on. It refuses a folder whose
+  files come from several scans, such as two that ran into it at the same time.
 
 ## Deliver a paired release
 
