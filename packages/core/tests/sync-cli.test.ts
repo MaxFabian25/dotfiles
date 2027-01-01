@@ -463,18 +463,21 @@ echo '{"installed":[],"available":[]}'
       "Sync stopped: git fetch failed in [temporary folder]",
     );
 
-    // An applying sync names the source and puts the rest in, and its status still says that something is missing.
-    const ending = path.join(d.home, "ending.json");
-    const notice = `Source not read: narrow from ${url} waits`;
-    const applied = d.run(["--apply", "--ending", ending], offline);
-    expect(applied.stderr).toContain(notice);
+    // A machine whose profile skips the package needs no way to its source.
+    write(
+      path.join(d.publicRoot, "profiles", "away.toml"),
+      `platform = "${process.platform === "darwin" ? "macos" : "linux"}"\nharnesses = ["claude", "codex"]\nskip_packages = ["narrow"]\n`,
+    );
+    const trial = d.run(["--candidate", "--profile", "away"], offline);
+    expect([trial.code, trial.stderr]).toEqual([0, ""]);
+    // The stand-in for Codex adds no marketplace, and that row is all that stays open.
+    const applied = d.run(["--apply", "--profile", "away"], offline);
+    expect(applied.stderr).not.toContain("Sync stopped");
+    expect(applied.stdout).toContain("marketplace skills  missing");
+    expect(applied.stdout).toContain("Managed changes: 1; blocking issues: 0;");
     expect(
       fs.readFileSync(path.join(d.home, ".codex", "AGENTS.md"), "utf8"),
     ).toBe("Shared rules.\n");
-    expect(JSON.parse(fs.readFileSync(ending, "utf8"))).toMatchObject({
-      status: 1,
-      report: { attention: [{ step: "sync", kind: "unread-source" }] },
-    });
   },
 );
 

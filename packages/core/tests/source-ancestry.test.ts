@@ -13,9 +13,7 @@ import {
   Install,
   PackageBuilder,
   SourceCache,
-  SourceUnreadError,
 } from "../src/index.ts";
-import { unlessUnread } from "../src/recipe-builder.ts";
 import type { BuiltTree, Package, Setup } from "../src/index.ts";
 
 function git(cwd: string, ...args: ReadonlyArray<string>): string {
@@ -404,32 +402,6 @@ describe("AdaptationAncestryTest", () => {
       expect(new SourceCache(folder, [seed]).repository(f.url, f.base)).toBe(
         seed,
       );
-    });
-  });
-
-  test("a commit that can't be fetched holds back no other commit of its repository", () => {
-    withFixture((f) => {
-      const missing = unlessUnread(() =>
-        f.sources.repository(f.url, "0".repeat(40)),
-      );
-      expect(missing).toBeInstanceOf(SourceUnreadError);
-      const cache = f.sources.repository(f.url, f.base);
-      expect(git(cache, "cat-file", "-t", f.base)).toBe("commit");
-    });
-  });
-
-  test("a failed fetch names its address without what signs in there", () => {
-    withFixture((f) => {
-      const unread = unlessUnread(() =>
-        f.sources.repository(
-          // Git knows no such way to fetch, so it fails at once and asks no server.
-          "nowhere://me:made-up@far.test/far.git?key=made-up#made-up",
-          f.base,
-        ),
-      );
-      if (!(unread instanceof SourceUnreadError)) throw new Error("fetched");
-      expect(unread.url).toBe("nowhere://far.test/far.git");
-      expect(unread.message).not.toContain("me:made-up");
     });
   });
 

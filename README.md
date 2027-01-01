@@ -245,12 +245,9 @@ started on. When Windows refuses to move the new folder into place, the sync app
 and the next pull tries again. [Inspect a device](#inspect-a-device) says what a sync does with an edited plugin
 copy. Python's `__pycache__` folders and Claude's own lease files don't count as edits.
 
-When Git can't fetch a plugin's source, such as a repository that the machine has no access to, the sync names the source
-on a `Source not read` line, leaves that plugin as it is and applies the rest. It exits 1 while the plugin is missing or
-old, and the next pull tries again. The whole sync still stops when it has moved an edited copy of that plugin away, which
-then goes back, when Git can't fetch the repository of a Codex adaptation, and in a trial run with `--candidate`. When a
-machine doesn't need a package at all, list it in the host profile under `skip_packages`. Home files that the machine's
-own programs hold go under `skip_home_files`, each with its path below the home folder.
+A sync stops when Git can't fetch a plugin's source, such as a repository that the machine has no access to. When a machine
+doesn't need a package, list it in the host profile under `skip_packages`, and no sync there fetches it. Home files that
+the machine's own programs hold go under `skip_home_files`, each with its path below the home folder.
 
 An account home is a separate Codex home that another app keeps. When the device file or the host profile lists one
 under `account_homes`, a sync updates plugins already installed there, and [Account homes](packages/core/README.md#account-homes)

@@ -31,7 +31,6 @@ export {
   ApplyError,
   HeldMoveError,
   PreparedToken,
-  unreadNotices,
 } from "./accepted-apply.ts";
 export type {
   CatalogPoint,
@@ -511,7 +510,6 @@ export {
   BuildError,
   PackageBuilder,
   SourceCache,
-  SourceUnreadError,
   buildClaudeAligned,
   buildClaudeCollection,
   buildRecipe,

@@ -17,7 +17,6 @@ import {
   Install,
   PackageBuilder,
   Pin,
-  Recipe,
   STEPS,
   applySync,
   bytesDigest,
@@ -27,7 +26,6 @@ import {
   projectClaude,
   setupForPlatform,
   stopText,
-  unreadNotices,
   versionFolder,
   withTemporaryBuilder,
 } from "../src/index.ts";
@@ -53,7 +51,6 @@ import {
   fixture,
   installed,
   kitFolder,
-  lockKit,
   noValidation,
   observe,
   owner,
@@ -73,7 +70,6 @@ import {
   write,
 } from "./apply-fixtures.ts";
 import type { Fixture } from "./apply-fixtures.ts";
-import { gitIn, repository } from "./pull-fixtures.ts";
 
 afterEach(cleanUp);
 
@@ -1489,190 +1485,6 @@ async function assertMoveWaits(
   expect(skillText(f)).toBe("A loose skill.\n");
   expect(read(npmrc)).toBe("min-release-age=3\n");
 }
-
-/** A device whose setup also has the plugin `far`, built from a repository that Git can't read now. */
-function withUnreadSource() {
-  const f = fixture();
-  const source = repository(f.dir, "far");
-  write(
-    path.join(source, "plugin.json"),
-    '{"name":"far","version":"1.0.0","description":"Far."}',
-  );
-  write(
-    path.join(source, "skills", "two", "SKILL.md"),
-    "---\nname: two\ndescription: Go far.\n---\nGo.\n",
-  );
-  gitIn(source, "add", "-A");
-  gitIn(source, "commit", "-qm", "far");
-  const { kit } = f.setup.packages;
-  if (kit === undefined) throw new Error("Missing kit fixture");
-  const away = `${source}-away`;
-  const release = () => {
-    lockKit(f, {
-      ...kit,
-      name: "far",
-      source: EntrySource.BuildSource({
-        recipe: Recipe.GenericRecipe({
-          repository: source,
-          commit: gitIn(source, "rev-parse", "HEAD"),
-          subdirectory: null,
-          manifest: "plugin.json",
-          select: ["skills/two"],
-        }),
-        packaging: 1,
-        displayName: "Far",
-        frozen: null,
-        metadata: { url: "https://example.com/far" },
-      }),
-    });
-    // What the lock's build left would answer in place of the repository.
-    fs.rmSync(f.roots.engine, { recursive: true });
-    fs.renameSync(source, away);
-  };
-  release();
-  return {
-    f,
-    source,
-    far: path.join(path.dirname(kitFolder(f)), "far"),
-    release,
-    comeBack: () => {
-      fs.renameSync(away, source);
-    },
-  };
-}
-
-describe("a source that Git can't read", () => {
-  test("is named and waits, the rest of the release applies, and a later sync installs it", async () => {
-    const { f, source, far, comeBack } = withUnreadSource();
-    const applied = await sync(f);
-    expect([...applied.unread.keys()]).toEqual(["far"]);
-    const [notice] = unreadNotices(applied.unread);
-    expect(notice).toStartWith(`Source not read: far from ${source} waits`);
-    expect(notice).toContain("git fetch failed");
-    expect(installed(f)).not.toBeNull();
-    expect(skillText(f)).toBe("A loose skill.\n");
-    expect(fs.existsSync(far)).toBe(false);
-    expect(codexCalls(f).flat()).not.toContain("far@personal");
-    expect(read(path.join(f.roots.codexHome, "config.toml"))).not.toContain(
-      "far@personal",
-    );
-    // So that the computer doesn't count as up to date.
-    expect(planExitCode(applied.plan)).toBe(1);
-    expect(applied.plan.changes.map(({ entry }) => entry?.name)).toContain(
-      "far",
-    );
-    expect(
-      applied.plan.changes.every(({ entry }) => entry?.name === "far"),
-    ).toBe(true);
-
-    comeBack();
-    const later = await sync(f);
-    expect(later.unread.size).toBe(0);
-    expect(planExitCode(later.plan)).toBe(0);
-    expect(fs.existsSync(far)).toBe(true);
-  });
-
-  test("leaves the version that the machine has in place", async () => {
-    const { f, source, far, comeBack, release } = withUnreadSource();
-    comeBack();
-    await sync(f);
-    const before = fs.readdirSync(far);
-    write(path.join(source, "new.txt"), "new\n");
-    gitIn(source, "add", "-A");
-    gitIn(source, "commit", "-qm", "more");
-    release();
-    const applied = await sync(f);
-    expect([...applied.unread.keys()]).toEqual(["far"]);
-    expect(fs.readdirSync(far)).toEqual(before);
-    expect(planExitCode(applied.plan)).toBe(1);
-  });
-
-  test("holds back OpenCode's copy of all skills until the source is back", async () => {
-    const { f, comeBack } = withUnreadSource();
-    const privateRoot = path.join(f.dir, "private", "setup");
-    f.setup = { ...f.setup, roots: { ...f.setup.roots, privateRoot } };
-    f.configurations = true;
-    write(
-      path.join(privateRoot, "..", "config", "opencode", "setup.toml"),
-      'enabled = true\nbaseline = "codex"\n',
-    );
-    const copied = () =>
-      fs
-        .readdirSync(f.roots.home, { recursive: true, encoding: "utf8" })
-        .filter((file) => /opencode.*two.*SKILL\.md$/u.test(file));
-    const applied = await sync(f);
-    expect([...applied.unread.keys()]).toEqual(["far", "opencode:projection"]);
-    expect(copied()).toEqual([]);
-
-    comeBack();
-    expect((await sync(f)).unread.size).toBe(0);
-    expect(copied()).not.toEqual([]);
-  });
-
-  test("is the only build failure that the rest doesn't stop for", async () => {
-    const { f, comeBack } = withUnreadSource();
-    comeBack();
-    const { far: locked } = f.setup.lock;
-    if (locked === undefined) throw new Error("Missing lock of far");
-    f.setup = {
-      ...f.setup,
-      lock: {
-        ...f.setup.lock,
-        far: {
-          ...locked,
-          trees: {
-            codex: { version: "1.0.0", digest: bytesDigest(Buffer.from("x")) },
-          },
-        },
-      },
-    };
-    expect(await stopped(f)).toContain("far: rebuilt tree");
-    expect(fs.existsSync(f.loose)).toBe(false);
-  });
-
-  test("stops the sync when that has moved an edited copy of the plugin away, and the copy goes back", async () => {
-    const { f, far, comeBack, release } = withUnreadSource();
-    comeBack();
-    await sync(f);
-    const [version = ""] = fs.readdirSync(far);
-    const edited = path.join(far, version, "skills", "two", "SKILL.md");
-    expect(read(edited)).toContain("Go far.");
-    write(edited, "My edit.\n");
-    release();
-    const moved: Array<string> = [];
-    const outcome = await Effect.runPromise(
-      Effect.result(
-        applySync(f.setup, f.device, await plan(f), {
-          backupEdits: (from) => {
-            moved.push(from);
-          },
-          configurations: false,
-          validate: noValidation,
-          approvedHooks: null,
-          validateProposed: noValidation,
-          observe: () => ({ codex: observe(f) }),
-          warn: () => undefined,
-          held: f.held,
-          codexProcesses: () => running(f),
-        }),
-      ).pipe(
-        Effect.provide(Layer.mergeAll(CommandRunner.layer, ProcessLock.layer)),
-      ),
-    );
-    expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
-      "git fetch failed",
-    );
-    expect(read(edited)).toBe("My edit.\n");
-    expect(moved).toEqual([]);
-  });
-
-  test("stops a trial run, because a release that nobody can build isn't one", () => {
-    const { f } = withUnreadSource();
-    expect(trial(f.setup, f.roots, owner(f)).reason).toContain(
-      "git fetch failed",
-    );
-  });
-});
 
 describe("a move Windows refuses", () => {
   test("of the old tree aside waits, and the rest of the release applies (test_an_old_tree_windows_refuses_to_move_aside_waits_and_the_rest_of_the_release_applies)", async () => {

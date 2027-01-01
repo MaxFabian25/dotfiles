@@ -8,7 +8,7 @@ import { decodeJson, LockHeldError } from "@dotfiles/platform";
 import type { CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Effect, Schema } from "effect";
 import { AcceptedApply, ApplyError, HeldMoveError } from "./accepted-apply.ts";
-import type { Prepared, SyncWarning, UnreadSources } from "./accepted-apply.ts";
+import type { Prepared, SyncWarning } from "./accepted-apply.ts";
 import { AcceptedInstallations } from "./accepted-installations.ts";
 import type { RuntimeValidator } from "./accepted-installations.ts";
 import { inspectNativeMarketplace } from "./claude-host.ts";
@@ -542,7 +542,7 @@ class HostSteps {
     );
   }
 
-  protected plugins(unread: UnreadSources = new Map()): void {
+  protected plugins(): void {
     const wanted = new Map<string, FactValue | null>();
     for (const difference of this.current.changes) {
       if (difference.key !== null && difference.key.surface === "plugin") {
@@ -556,7 +556,7 @@ class HostSteps {
         const pkg: Package | undefined = this.setup.packages[name];
         const placement =
           pkg === undefined ? null : packagePlacement(pkg, host);
-        if (pkg === undefined || placement === null || unread.has(name)) {
+        if (pkg === undefined || placement === null) {
           continue;
         }
         for (const install of placement.installs) {
@@ -783,8 +783,6 @@ export class HostApply extends HostSteps {
   readonly writes: AcceptedApply;
   readonly builder: PackageBuilder;
   readonly held: Array<HeldMoveError> = [];
-  /** What waits for a source that Git couldn't fetch. This run neither installs it nor switches it on. */
-  unread: UnreadSources = new Map();
   private readonly options: HostApplyOptions;
   private readonly oldPlugins: OldPlugins;
   private prepared: Prepared | null = null;
@@ -853,7 +851,6 @@ export class HostApply extends HostSteps {
         ),
       );
       this.prepared = yield* step(() => this.writes.admit(draft));
-      this.unread = draft.unread;
     });
   }
 
@@ -915,7 +912,7 @@ export class HostApply extends HostSteps {
         );
       }
       yield* step(() => {
-        this.plugins(this.unread);
+        this.plugins();
         this.skills();
         this.hooks();
       });

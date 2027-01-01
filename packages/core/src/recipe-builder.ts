@@ -104,25 +104,6 @@ export class BuildError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-/** Git couldn't fetch a source, so only what comes from it waits. */
-export class SourceUnreadError extends Schema.TaggedError<
-  SourceUnreadError,
-  { readonly brand: unique symbol }
->()("SourceUnreadError", {
-  message: Schema.String,
-  url: Schema.String,
-}) {}
-
-/** What a build gives, or the source that Git couldn't fetch for it. It throws on every other failure, as the build does. */
-export function unlessUnread<A>(build: () => A): A | SourceUnreadError {
-  try {
-    return build();
-  } catch (error) {
-    if (error instanceof SourceUnreadError) return error;
-    throw error;
-  }
-}
-
 export interface BuiltTree {
   readonly name: string;
   readonly root: string;
@@ -502,11 +483,10 @@ export function resolveChildPath(root: string, relative: string): string {
   return target;
 }
 
-/** What Git gives for this command, or why it failed. */
-function git(
+export function runGit(
   repository: string | null,
   args: ReadonlyArray<string>,
-): Uint8Array | string {
+): Uint8Array {
   const cmd = [
     ...GIT_BASE_ARGS,
     ...(repository !== null ? ["-C", repository] : []),
@@ -519,51 +499,23 @@ function git(
     timeout: 300_000,
   });
   if (proc.signalCode !== null && proc.signalCode !== undefined) {
-    return stopText({
-      problem: `git ${args[0] ?? ""} terminated by signal ${proc.signalCode}`,
-      step: STEPS.pullAgain(),
+    throw new BuildError({
+      message: stopText({
+        problem: `git ${args[0] ?? ""} terminated by signal ${proc.signalCode}`,
+        step: STEPS.pullAgain(),
+      }),
     });
   }
   if (proc.exitCode !== 0) {
-    return saidText({
-      problem: `git ${args[0] ?? ""} failed${repository === null ? "" : ` in ${repository}`}`,
-      said: new TextDecoder("utf-8").decode(proc.stderr),
-      step: STEPS.fixSaid("Git"),
+    throw new BuildError({
+      message: saidText({
+        problem: `git ${args[0] ?? ""} failed${repository === null ? "" : ` in ${repository}`}`,
+        said: new TextDecoder("utf-8").decode(proc.stderr),
+        step: STEPS.fixSaid("Git"),
+      }),
     });
   }
   return proc.stdout;
-}
-
-export function runGit(
-  repository: string | null,
-  args: ReadonlyArray<string>,
-): Uint8Array {
-  const given = git(repository, args);
-  if (typeof given === "string") throw new BuildError({ message: given });
-  return given;
-}
-
-/** The address without what may sign in there: a name, a password, a query and a fragment. */
-function withoutSignIn(url: string): string {
-  const parsed = url.includes("://") ? URL.parse(url) : null;
-  if (parsed === null) return url;
-  parsed.username = "";
-  parsed.password = "";
-  parsed.search = "";
-  parsed.hash = "";
-  return parsed.href;
-}
-
-/** Why this fetch of a source failed, or null when it didn't. */
-function fetchFailure(
-  url: string,
-  target: string,
-  args: ReadonlyArray<string>,
-): SourceUnreadError | null {
-  const given = git(target, args);
-  return typeof given === "string"
-    ? new SourceUnreadError({ message: given, url: withoutSignIn(url) })
-    : null;
 }
 
 function runGitText(
@@ -628,8 +580,6 @@ export function readPluginManifest(root: string): Record<string, unknown> {
 export class SourceCache {
   readonly directory: string;
   readonly seeds: Array<string>;
-  /** The fetches that failed, each by its address, commit and need of history, so that the next package doesn't try one again. */
-  private readonly unread = new Map<string, SourceUnreadError>();
 
   constructor(directory: string, seeds: ReadonlyArray<string> = []) {
     this.directory = path.resolve(directory);
@@ -698,21 +648,11 @@ export class SourceCache {
       ) {
         options.push("--unshallow");
       }
-      const args = ["fetch", ...options, "origin", commit];
-      const request = `${commit} ${String(history)} ${identity}`;
-      const unread =
-        this.unread.get(request) ?? fetchFailure(identity, target, args);
-      if (unread !== null) this.unread.set(request, unread);
-      if (
-        unread !== null ||
-        !SourceCache.isAvailable(target, commit, history)
-      ) {
-        throw (
-          unread ??
-          new BuildError({
-            message: `Source lacks the required commit history: ${target} at ${commit}`,
-          })
-        );
+      runGit(target, ["fetch", ...options, "origin", commit]);
+      if (!SourceCache.isAvailable(target, commit, history)) {
+        throw new BuildError({
+          message: `Source lacks the required commit history: ${target} at ${commit}`,
+        });
       }
     }
     return target;
