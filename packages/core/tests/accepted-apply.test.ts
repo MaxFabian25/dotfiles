@@ -1587,6 +1587,49 @@ describe("a source that Git can't read", () => {
     expect(planExitCode(applied.plan)).toBe(1);
   });
 
+  test("holds back OpenCode's copy of all skills until the source is back", async () => {
+    const { f, comeBack } = withUnreadSource();
+    const privateRoot = path.join(f.dir, "private", "setup");
+    f.setup = { ...f.setup, roots: { ...f.setup.roots, privateRoot } };
+    f.configurations = true;
+    write(
+      path.join(privateRoot, "..", "config", "opencode", "setup.toml"),
+      'enabled = true\nbaseline = "codex"\n',
+    );
+    const copied = () =>
+      fs
+        .readdirSync(f.roots.home, { recursive: true, encoding: "utf8" })
+        .filter((file) => /opencode.*two.*SKILL\.md$/u.test(file));
+    const applied = await sync(f);
+    expect([...applied.unread.keys()]).toEqual(["far", "opencode:projection"]);
+    expect(copied()).toEqual([]);
+
+    comeBack();
+    expect((await sync(f)).unread.size).toBe(0);
+    expect(copied()).not.toEqual([]);
+  });
+
+  test("is the only build failure that the rest doesn't stop for", async () => {
+    const { f, comeBack } = withUnreadSource();
+    comeBack();
+    const { far: locked } = f.setup.lock;
+    if (locked === undefined) throw new Error("Missing lock of far");
+    f.setup = {
+      ...f.setup,
+      lock: {
+        ...f.setup.lock,
+        far: {
+          ...locked,
+          trees: {
+            codex: { version: "1.0.0", digest: bytesDigest(Buffer.from("x")) },
+          },
+        },
+      },
+    };
+    expect(await stopped(f)).toContain("far: rebuilt tree");
+    expect(fs.existsSync(f.loose)).toBe(false);
+  });
+
   test("stops a trial run, because a release that nobody can build isn't one", () => {
     const { f } = withUnreadSource();
     expect(trial(f.setup, f.roots, owner(f)).reason).toContain(
