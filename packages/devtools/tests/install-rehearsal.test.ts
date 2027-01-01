@@ -236,6 +236,8 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
       "repos/closed-repo.toml": `url = "${closedUrl}"\n`,
       "skills/from-closed.toml": '[source]\nrepo = "closed-repo"\n',
       "profiles/made-up.toml": 'capabilities = ["codex-runtime", "browser"]\n',
+      "profiles/other.toml":
+        'skip_packages = [\n  "closed",\n  "open",\n]\nvault = "closed"\n',
       "lock.toml":
         '[closed]\nrev = "1"\n\n[open]\nrev = "2"\n\n[from-closed]\nrev = "3"\n',
     };
@@ -252,6 +254,7 @@ describe.skipIf(process.platform === "win32")("made-up releases", () => {
         private: {
           ...kept,
           "profiles/made-up.toml": 'capabilities = ["browser"]\n',
+          "profiles/other.toml": 'skip_packages = ["open"]\nvault = "closed"\n',
           "lock.toml": '[open]\nrev = "2"\n\n',
         },
       },
