@@ -132,9 +132,11 @@ describe("a feed of a site that lists its skills with their checksums", () => {
         ),
       );
       expect(plan.counts).toMatchObject({ "up-to-date": 2, error: 0 });
-      expect(scan.subscriptions.map((sub) => sub.status)).toEqual([
-        "same",
-        "same",
+      expect(
+        scan.subscriptions.map((sub) => [sub.status, sub.diffBytes]),
+      ).toEqual([
+        ["same", 0],
+        ["same", 0],
       ]);
       expect(asked).toEqual([LIST]);
       expect(fs.existsSync(path.join(outDir, "diffs"))).toBe(false);
@@ -152,7 +154,14 @@ describe("a feed of a site that lists its skills with their checksums", () => {
         subscriptionId: "tides",
         action: "decision-required",
         targets: ["skills/ours"],
-        changedFiles: [{ status: "M", path: "tides/MOON.md" }],
+        changedFiles: [
+          {
+            status: "M",
+            path: "tides/MOON.md",
+            modeChanged: false,
+            isBinary: false,
+          },
+        ],
       });
       expect(others).toMatchObject({
         subscriptionId: "others",
@@ -271,6 +280,25 @@ describe("a feed of a site that lists its skills with their checksums", () => {
         expect(fs.readFileSync(feedFile, "utf8")).toBe(before);
       }),
   );
+
+  test("asks a busy site three times before it is an error", () =>
+    inCheckout(async ({ publicSetup }) => {
+      const scanWith = async (busy: number) => {
+        const asked: Array<string> = [];
+        const site: Site = () =>
+          asked.length > busy
+            ? answering(list(REVIEWED))()
+            : new Response("busy", { status: 503 });
+        const { plan } = await Effect.runPromise(
+          scanFeeds({ publicSetup }).pipe(
+            Effect.provide(services(site, asked)),
+          ),
+        );
+        return [asked.length, plan.counts["up-to-date"], plan.counts.error];
+      };
+      expect(await scanWith(2)).toEqual([3, 2, 0]);
+      expect(await scanWith(3)).toEqual([3, 0, 2]);
+    }));
 
   test("marks one subscription as looked at, and then has no news of it", () =>
     inCheckout(async ({ publicSetup, feedFile }) => {
