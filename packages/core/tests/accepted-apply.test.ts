@@ -1553,6 +1553,9 @@ describe("a source that Git can't read", () => {
     expect(skillText(f)).toBe("A loose skill.\n");
     expect(fs.existsSync(far)).toBe(false);
     expect(codexCalls(f).flat()).not.toContain("far@personal");
+    expect(read(path.join(f.roots.codexHome, "config.toml"))).not.toContain(
+      "far@personal",
+    );
     // So that the computer doesn't count as up to date.
     expect(planExitCode(applied.plan)).toBe(1);
     expect(applied.plan.changes.map(({ entry }) => entry?.name)).toContain(

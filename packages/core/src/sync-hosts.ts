@@ -783,7 +783,7 @@ export class HostApply extends HostSteps {
   readonly writes: AcceptedApply;
   readonly builder: PackageBuilder;
   readonly held: Array<HeldMoveError> = [];
-  /** What waits for a source that Git couldn't fetch. Nothing of it changes in this run. */
+  /** What waits for a source that Git couldn't fetch. This run neither installs it nor switches it on. */
   unread: UnreadSources = new Map();
   private readonly options: HostApplyOptions;
   private readonly oldPlugins: OldPlugins;
@@ -916,11 +916,7 @@ export class HostApply extends HostSteps {
       }
       yield* step(() => {
         this.plugins(this.unread);
-        this.skills(
-          this.current.changes.filter(
-            ({ entry }) => entry === null || !this.unread.has(entry.name),
-          ),
-        );
+        this.skills();
         this.hooks();
       });
       // Planned again, because the steps above can replace the accepted ~/.codex copy the homes mirror.
