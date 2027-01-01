@@ -205,6 +205,25 @@ describe("a feed of a site that lists its skills with their checksums", () => {
       expect(written.join("")).not.toContain("TEXT-OF-THE-SITE");
     }));
 
+  test("prints an address without the spaces that the list put in it", () =>
+    inCheckout(async ({ publicSetup, outDir }) => {
+      const body = list({ ...REVIEWED, masts: { "SKILL.md": sum("f") } });
+      const spaced = {
+        ...body,
+        skills: body.skills.map((skill) => ({
+          ...skill,
+          url: skill.url.replace("masts/", "masts/gone: all "),
+        })),
+      };
+      const { plan } = await Effect.runPromise(
+        scanFeeds({ publicSetup, outDir }).pipe(
+          Effect.provide(services(answering(spaced))),
+        ),
+      );
+      const file = plan.items.find((item) => item.diffFile)?.diffFile ?? "";
+      expect(fs.readFileSync(file, "utf8")).toContain("masts/gone:%20all%20");
+    }));
+
   test("sees a second change of a file that had changed before, also in the same folder", () =>
     inCheckout(async ({ publicSetup, outDir }) => {
       const scan = async (moon: string) => {
@@ -240,6 +259,7 @@ describe("a feed of a site that lists its skills with their checksums", () => {
       'targets = ["skills/ours"]',
       'targets = ["skills/ours"]\nexclude = ["MOON.md"]',
     ],
+    ["watches a smaller folder", 'path = "tides"', 'path = "tides/deep"'],
   ])("has no news when only the feed file changed and %s", (_, from, to) =>
     inCheckout(async ({ publicSetup, feedFile }) => {
       fs.writeFileSync(
