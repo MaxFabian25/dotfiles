@@ -33,10 +33,14 @@ export interface ToolNoteRule {
   readonly note: string;
 }
 
-export interface AdaptationSpec {
+/** What an adaptation changes, as the difference between two commits of a local checkout. */
+export interface AdaptationSource {
   readonly repository: string;
   readonly baseRef: string;
   readonly adaptedRef: string;
+}
+
+export interface AdaptationSpec extends AdaptationSource {
   readonly hosts: ReadonlyArray<string>;
   readonly identities?: ReadonlyArray<string> | undefined;
 }
@@ -403,8 +407,20 @@ function runGitSync(
   return proc.stdout;
 }
 
+const ADDED_SKILL_RE = /^skills\/([^/]+)\/SKILL\.md$/u;
+
+/** The skills that only the adaptation has. Upstream's package doesn't bring them, so the build adds their folders. */
+export function skillsAddedBy(
+  files: ReturnType<typeof adaptationFiles>,
+): ReadonlyArray<string> {
+  return files.flatMap(([relative, base]) => {
+    const name = base === null ? ADDED_SKILL_RE.exec(relative)?.[1] : undefined;
+    return name === undefined ? [] : [name];
+  });
+}
+
 export function adaptationFiles(
-  adaptation: AdaptationSpec,
+  adaptation: AdaptationSource,
 ): ReadonlyArray<readonly [string, string | null, string | null]> {
   const repo = adaptation.repository;
   const adaptedRef = new TextDecoder("utf-8")
@@ -455,16 +471,18 @@ export function adaptationFiles(
         : new TextDecoder("utf-8").decode(
             runGitSync(repo, ["show", `${adaptedRef}:${relative}`]),
           );
-    if (
-      posixPath.basename(relative) === "SKILL.md" &&
-      (base === null ||
+    if (posixPath.basename(relative) === "SKILL.md") {
+      const added = ADDED_SKILL_RE.exec(relative)?.[1];
+      if (
         adapted === null ||
-        parseSkillFrontmatter(base).metadata["name"] !==
-          parseSkillFrontmatter(adapted).metadata["name"])
-    ) {
-      throw new OverlayError({
-        message: `Adaptations may not add, remove or rename a skill: ${relative}`,
-      });
+        (base === null && added === undefined) ||
+        parseSkillFrontmatter(adapted).metadata["name"] !==
+          (base === null ? added : parseSkillFrontmatter(base).metadata["name"])
+      ) {
+        throw new OverlayError({
+          message: `Adaptations may not remove or rename a skill, and a new one goes to skills/NAME/SKILL.md under its own name: ${relative}`,
+        });
+      }
     }
     out.push([relative, base, adapted]);
   }
@@ -960,9 +978,11 @@ export function planOverlays(
         adaptation.identities.includes(identity))
     ) {
       const exported = exportedPolicies(resolvedRoot);
-      for (const [relative, rawBase, rawAdapted] of adaptationFiles(
-        adaptation,
-      )) {
+      const files = adaptationFiles(adaptation);
+      const added = skillsAddedBy(files).map((name) => `skills/${name}/`);
+      for (const [relative, rawBase, rawAdapted] of files) {
+        // The build has copied these folders in, and they can hold files that aren't text.
+        if (added.some((folder) => relative.startsWith(folder))) continue;
         const policy = exported[relative];
         const base =
           policy !== undefined && rawBase !== null ? policy(rawBase) : rawBase;

@@ -84,10 +84,13 @@ import {
   parseSkillFrontmatter,
   planOverlays,
   readOptionalUtf8,
+  adaptationFiles,
+  skillsAddedBy,
   transformPolicyText,
   transformSkillText,
 } from "./overlay-engine.ts";
 import type {
+  AdaptationSource,
   OverlayAdaptations,
   OverlayRegistry,
   OverlayWrite,
@@ -1429,10 +1432,8 @@ export function composePackage(options: {
 
   const resolvedImports: Array<{
     readonly name: string;
-    readonly pinned: Digest;
     readonly sourceDir: string;
-    readonly origin: Record<string, unknown>;
-    readonly hashes: Record<string, string>;
+    readonly receipt: Record<string, unknown>;
   }> = [];
 
   for (const [skillName, pinned] of importEntries) {
@@ -1478,18 +1479,39 @@ export function composePackage(options: {
         message: `${pkg.name}: imported skill is missing: ${skillName}`,
       });
     }
-    if (fs.existsSync(path.join(built.root, "skills", skillName))) {
-      throw new BuildError({
-        message: `${pkg.name}: imported skill would replace existing content: ${skillName}`,
-      });
-    }
     resolvedImports.push({
       name: skillName,
-      pinned,
       sourceDir,
-      origin: original,
-      hashes: snapshotContentHashes(sourceDir),
+      receipt: {
+        snapshot: pinned,
+        origin: original,
+        files: snapshotContentHashes(sourceDir),
+      },
     });
+  }
+  return addSkills({ pkg, built, outputRoot, roots, skills: resolvedImports });
+}
+
+/** Adds whole skill folders to a built package, as a new version of it. */
+function addSkills(options: {
+  readonly pkg: Package;
+  readonly built: BuiltTree;
+  readonly outputRoot: string;
+  readonly roots: DeviceRoots;
+  readonly skills: ReadonlyArray<{
+    readonly name: string;
+    readonly sourceDir: string;
+    /** Where the skill comes from, for the receipt in the built package. */
+    readonly receipt: Record<string, unknown>;
+  }>;
+}): BuiltTree {
+  const { pkg, built, outputRoot, roots, skills } = options;
+  for (const { name } of skills) {
+    if (fs.existsSync(path.join(built.root, "skills", name))) {
+      throw new BuildError({
+        message: `${pkg.name}: imported skill would replace existing content: ${name}`,
+      });
+    }
   }
 
   const parent = path.join(outputRoot, "composed", pkg.name);
@@ -1498,15 +1520,11 @@ export function composePackage(options: {
     const staged = path.join(tmp, "tree");
     fs.cpSync(built.root, staged, { recursive: true });
     const importsReceipt: Record<string, unknown> = {};
-    for (const item of resolvedImports) {
+    for (const item of skills) {
       fs.cpSync(item.sourceDir, path.join(staged, "skills", item.name), {
         recursive: true,
       });
-      importsReceipt[item.name] = {
-        snapshot: item.pinned,
-        origin: item.origin,
-        files: item.hashes,
-      };
+      importsReceipt[item.name] = item.receipt;
     }
     const receiptPath = path.join(staged, ".dotfiles-composition.json");
     if (fs.existsSync(receiptPath)) {
@@ -1536,9 +1554,12 @@ export function composePackage(options: {
       }
       const data = readJsonRecord(manifestPath);
       data["version"] = version;
-      const selected = data["skills"];
+      const named = data["skills"];
+      const selected = typeof named === "string" ? [named] : named;
+      // An empty list means the default folder, which holds the new skills too.
       if (
         Array.isArray(selected) &&
+        selected.length > 0 &&
         selected.every((s): s is string => typeof s === "string") &&
         !selected.some((s) => {
           const trimmed = s.replace(/\/+$/u, "");
@@ -1547,7 +1568,7 @@ export function composePackage(options: {
       ) {
         data["skills"] = [
           ...selected,
-          ...resolvedImports.map((item) => `./skills/${item.name}`),
+          ...skills.map((item) => `./skills/${item.name}`),
         ];
       }
       writeJsonPretty(manifestPath, data, { ensureAscii: false });
@@ -2661,6 +2682,7 @@ export class PackageBuilder {
         roots: this.roots,
       });
     }
+    result = this.withAdaptedSkills(pkg, result);
 
     if (
       pkg.codex !== null &&
@@ -2688,6 +2710,90 @@ export class PackageBuilder {
       this.effective(pkg, result);
     }
     return result;
+  }
+
+  /** The adaptation of a package, with its checkout, or null for a package without one. */
+  private adaptation(pkg: Package): AdaptationSource | null {
+    const adaptation = pkg.codex?.adaptation ?? null;
+    if (adaptation === null) return null;
+    const srcRepo = this.sources.repository(
+      adaptation.repository,
+      adaptation.base,
+      true,
+    );
+    const checkoutRepo = this.sources.checkout(
+      adaptation.repository,
+      adaptation.adapted,
+      path.join(this.roots.engine, "harness-adaptations", pkg.name),
+      true,
+    );
+    try {
+      runGit(checkoutRepo, ["cat-file", "-e", `${adaptation.base}^{commit}`]);
+    } catch {
+      runGit(checkoutRepo, ["fetch", srcRepo, adaptation.base]);
+    }
+    const base = runGitText(checkoutRepo, [
+      "rev-parse",
+      "--verify",
+      `${adaptation.base}^{commit}`,
+    ]);
+    let ancestor: string | null = null;
+    try {
+      ancestor = runGitText(checkoutRepo, [
+        "merge-base",
+        adaptation.base,
+        adaptation.adapted,
+      ]);
+    } catch {
+      ancestor = null;
+    }
+    if (ancestor !== base) {
+      throw new BuildError({
+        message: `${pkg.name}: adaptation base must be an ancestor of its adapted commit`,
+      });
+    }
+    return {
+      repository: checkoutRepo,
+      baseRef: adaptation.base,
+      adaptedRef: adaptation.adapted,
+    };
+  }
+
+  /** Adds the skills that only the package's adaptation has, before the build sets which skills agents may start. */
+  private withAdaptedSkills(pkg: Package, built: BuiltTree): BuiltTree {
+    const adaptation = this.adaptation(pkg);
+    const names =
+      adaptation === null ? [] : skillsAddedBy(adaptationFiles(adaptation));
+    if (adaptation === null || names.length === 0) return built;
+    const parent = path.dirname(adaptation.repository);
+    return withStagingDir(parent, ".skills-", (stage) => {
+      // From the commit and not from the checkout's folder, which can hold ignored files, such as macOS's .DS_Store.
+      extractTar(
+        runGit(adaptation.repository, [
+          "archive",
+          adaptation.adaptedRef,
+          ...names.map((name) => `skills/${name}`),
+        ]),
+        stage,
+      );
+      return addSkills({
+        pkg,
+        built,
+        outputRoot: this.directory,
+        roots: this.roots,
+        skills: names.map((name) => {
+          const sourceDir = path.join(stage, "skills", name);
+          return {
+            name,
+            sourceDir,
+            receipt: {
+              adaptation: pkg.codex?.adaptation?.repository,
+              files: snapshotContentHashes(sourceDir),
+            },
+          };
+        }),
+      });
+    });
   }
 
   overlay(
@@ -2759,49 +2865,10 @@ export class PackageBuilder {
         readonly identities: ReadonlyArray<string>;
       }
     > = {};
-    const adaptation =
-      host === "codex" && pkg.codex !== null ? pkg.codex.adaptation : null;
+    const adaptation = host === "codex" ? this.adaptation(pkg) : null;
     if (adaptation !== null) {
-      const srcRepo = this.sources.repository(
-        adaptation.repository,
-        adaptation.base,
-        true,
-      );
-      const checkoutRepo = this.sources.checkout(
-        adaptation.repository,
-        adaptation.adapted,
-        path.join(this.roots.engine, "harness-adaptations", pkg.name),
-        true,
-      );
-      try {
-        runGit(checkoutRepo, ["cat-file", "-e", `${adaptation.base}^{commit}`]);
-      } catch {
-        runGit(checkoutRepo, ["fetch", srcRepo, adaptation.base]);
-      }
-      const base = runGitText(checkoutRepo, [
-        "rev-parse",
-        "--verify",
-        `${adaptation.base}^{commit}`,
-      ]);
-      let ancestor: string | null = null;
-      try {
-        ancestor = runGitText(checkoutRepo, [
-          "merge-base",
-          adaptation.base,
-          adaptation.adapted,
-        ]);
-      } catch {
-        ancestor = null;
-      }
-      if (ancestor !== base) {
-        throw new BuildError({
-          message: `${pkg.name}: adaptation base must be an ancestor of its adapted commit`,
-        });
-      }
       plugins[pkg.name] = {
-        repository: checkoutRepo,
-        baseRef: adaptation.base,
-        adaptedRef: adaptation.adapted,
+        ...adaptation,
         hosts: [label],
         identities: [identity],
       };
