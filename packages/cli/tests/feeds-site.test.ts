@@ -861,9 +861,21 @@ describe("a later scan compared with an earlier one", () => {
       await b.scan("s1");
       b.serve(SITE);
       await b.scan("s1", "s1");
+      expect((await b.mark("s1")).code).toBe(0);
       b.serve(change("a"));
       await b.scan("s1", "s1");
       expect(b.saved("s1").previous).toBe("new");
+    }),
+  );
+
+  test(
+    "tells a change after a scan that couldn't reach the site",
+    bench(async (b) => {
+      b.answer = () => new Response("busy", { status: 503 });
+      await b.scan("s1");
+      b.serve(change("a"));
+      await b.scan("s2", "s1");
+      expect(b.saved("s2").previous).toBe("new");
     }),
   );
 });
