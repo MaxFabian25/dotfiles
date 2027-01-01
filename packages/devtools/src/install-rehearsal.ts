@@ -371,6 +371,28 @@ const rehearse = Effect.fn("rehearse")(function* (
     if (privateSide !== undefined) {
       yield* move(privateSide, privateRoot);
       const left = yield* unreadable(setup, env);
+      for (const file of yield* tomlFiles(path.join(setup, "profiles"))) {
+        const skipped = (yield* readToml(file))["skip_packages"];
+        if (!Array.isArray(skipped)) continue;
+        // A profile that skips a package that the setup lacks stops the sync.
+        const kept = skipped.filter(
+          (skip) =>
+            !left.some(
+              ({ kind, name }) => kind === "packages" && name === skip,
+            ),
+        );
+        yield* attempt(() => {
+          fs.writeFileSync(
+            file,
+            fs
+              .readFileSync(file, "utf8")
+              .replace(
+                /^skip_packages\s*=\s*\[[^\]]*\]/mu,
+                () => `skip_packages = ${JSON.stringify(kept)}`,
+              ),
+          );
+        });
+      }
       yield* attempt(() => {
         const lock = path.join(setup, "lock.toml");
         let locked = fs.readFileSync(lock, "utf8");

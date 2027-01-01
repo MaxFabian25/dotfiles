@@ -451,16 +451,33 @@ echo '{"installed":[],"available":[]}'
       path.join(d.engine, "sources"),
       path.join(d.engine, "sources-elsewhere"),
     );
-    const unfetched = d.run(["--candidate"], {
+    const offline = {
       ...hosts,
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: `url.${pathToFileURL(path.join(d.home, "gone")).href}/.insteadOf`,
       GIT_CONFIG_VALUE_0: "https://github.com/",
-    });
+    };
+    const unfetched = d.run(["--candidate"], offline);
     expect(unfetched.code).toBe(3);
     expect(unfetched.stderr).toContain(
       "Sync stopped: git fetch failed in [temporary folder]",
     );
+
+    // A machine whose profile skips the package needs no way to its source.
+    write(
+      path.join(d.publicRoot, "profiles", "away.toml"),
+      `platform = "${process.platform === "darwin" ? "macos" : "linux"}"\nharnesses = ["claude", "codex"]\nskip_packages = ["narrow"]\n`,
+    );
+    const trial = d.run(["--candidate", "--profile", "away"], offline);
+    expect([trial.code, trial.stderr]).toEqual([0, ""]);
+    // The stand-in for Codex adds no marketplace, and that row is all that stays open.
+    const applied = d.run(["--apply", "--profile", "away"], offline);
+    expect(applied.stderr).not.toContain("Sync stopped");
+    expect(applied.stdout).toContain("marketplace skills  missing");
+    expect(applied.stdout).toContain("Managed changes: 1; blocking issues: 0;");
+    expect(
+      fs.readFileSync(path.join(d.home, ".codex", "AGENTS.md"), "utf8"),
+    ).toBe("Shared rules.\n");
   },
 );
 

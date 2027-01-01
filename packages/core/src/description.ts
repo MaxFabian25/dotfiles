@@ -449,7 +449,10 @@ export function setupForPlatform(
 ): Setup {
   const packages: Record<EntryName, Package> = {};
   for (const [name, pkg] of Object.entries(setup.packages)) {
-    if (pkg.platforms.size === 0 || pkg.platforms.has(platform)) {
+    if (
+      (pkg.platforms.size === 0 || pkg.platforms.has(platform)) &&
+      options?.profile?.skipPackages?.includes(name) !== true
+    ) {
       packages[name] = pkg;
       continue;
     }

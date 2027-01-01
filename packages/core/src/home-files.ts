@@ -194,6 +194,8 @@ export interface DeliverOptions {
   readonly apply: boolean;
   /** Path under home to source file, in place of the private checkout's home files. */
   readonly sources?: Readonly<Record<string, string>> | undefined;
+  /** Paths under home that this machine's profile leaves to the machine. */
+  readonly skip?: ReadonlyArray<string> | undefined;
   readonly release?:
     | {
         readonly commit: string;
@@ -258,6 +260,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   const edited: Array<readonly [string, string | null]> = [];
   const left: Array<readonly [string, string]> = [];
   for (const [relative, source] of Object.entries(sources)) {
+    if (options.skip?.includes(relative) === true) continue;
     const destination = path.join(home, ...relative.split("/"));
     const step = Effect.gen(function* () {
       const data = yield* io(() => new Uint8Array(fs.readFileSync(source)));
@@ -331,6 +334,7 @@ export const deliverHomeFiles = Effect.fn("deliverHomeFiles")(function* (
   const removed: Array<string> = [];
   let allRemoved = true;
   for (const { path: relative, digest: expected } of takenBack ?? []) {
+    if (options.skip?.includes(relative) === true) continue;
     const ours = known[relative] ?? [];
     if (ours.length === 0 && expected === null) continue;
     const destination = path.join(home, ...relative.split("/"));

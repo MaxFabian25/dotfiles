@@ -77,6 +77,10 @@ export const RawHostProfileSchema = Schema.Struct({
   vault: Schema.optional(Schema.NullOr(Schema.String)),
   expected_unmanaged: Schema.optional(ExpectedUnmanagedTableSchema),
   account_homes: Schema.optional(Schema.Array(Schema.String)),
+  /** Packages that the machine doesn't need. */
+  skip_packages: Schema.optional(Schema.Array(Schema.String)),
+  /** Files under config/agent-env/home whose place the machine's own programs hold. */
+  skip_home_files: Schema.optional(Schema.Array(Schema.String)),
 });
 export type RawHostProfile = typeof RawHostProfileSchema.Type;
 
@@ -110,6 +114,8 @@ export interface HostProfile {
   readonly vault: string | null;
   readonly expectedUnmanaged: ReadonlyArray<FactKey>;
   readonly accountHomes: ReadonlyArray<string>;
+  readonly skipPackages?: ReadonlyArray<string> | undefined;
+  readonly skipHomeFiles?: ReadonlyArray<string> | undefined;
 }
 
 export interface ParsedProfileEntry {
@@ -297,6 +303,8 @@ export function resolveProfileDefinitions(
       entry.raw.account_homes !== undefined
         ? entry.accountHomes
         : (parent?.accountHomes ?? []);
+    const skipPackages = entry.raw.skip_packages ?? parent?.skipPackages;
+    const skipHomeFiles = entry.raw.skip_home_files ?? parent?.skipHomeFiles;
 
     const profile: HostProfile = {
       id,
@@ -309,6 +317,8 @@ export function resolveProfileDefinitions(
       vault,
       expectedUnmanaged,
       accountHomes,
+      ...(skipPackages === undefined ? {} : { skipPackages }),
+      ...(skipHomeFiles === undefined ? {} : { skipHomeFiles }),
     };
     if (inferredCapabilities) {
       INFERRED_CAPABILITY_PROFILES.add(profile);

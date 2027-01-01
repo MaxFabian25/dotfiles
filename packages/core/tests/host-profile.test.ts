@@ -161,6 +161,57 @@ describe("HostProfile loading and inheritance", () => {
     });
   });
 
+  test("skip_packages switches a package off on that machine only, and names no package that is missing", async () => {
+    const dir = makeTempDir("dotfiles-profile-skip-");
+    const publicRoot = makeMinimalSetupRoot(path.join(dir, "pub"));
+    const root = path.join(dir, "priv", "setup");
+    writeFile(
+      path.join(root, "packages", "kit.toml"),
+      '[codex]\ninstall = [{ via = "openai-curated", enabled = true }]\n',
+    );
+    writeFile(
+      path.join(root, "profiles", "base.toml"),
+      'platform = "linux"\nskip_packages = ["kit"]\nskip_home_files = [".cargo/bin/cargo"]\n',
+    );
+    writeFile(path.join(root, "profiles", "child.toml"), 'extends = "base"\n');
+    writeFile(
+      path.join(root, "profiles", "other.toml"),
+      'platform = "linux"\n',
+    );
+    const load = () =>
+      Effect.runPromise(
+        Effect.result(loadSetup({ publicRoot, privateRoot: root })),
+      );
+    const loaded = await load();
+    if (Result.isFailure(loaded)) throw loaded.failure;
+    const setup = loaded.success;
+    const enabled = (id: string) =>
+      setupForPlatform(setup, "linux", {
+        profile: setup.profiles?.[id],
+      }).packages["kit"]?.codex?.installs.map((install) => install.enabled);
+    expect(enabled("base")).toEqual([false]);
+    expect(enabled("child")).toEqual([false]);
+    expect(enabled("other")).toEqual([true]);
+    expect(setup.profiles?.["child"]?.skipHomeFiles).toEqual([
+      ".cargo/bin/cargo",
+    ]);
+
+    fs.rmSync(path.join(root, "packages", "kit.toml"));
+    const missing = await load();
+    expect(Result.isFailure(missing) && missing.failure.message).toContain(
+      "base.toml:skip_packages: the setup has no package kit",
+    );
+    // A name that every object has is no package either.
+    writeFile(
+      path.join(root, "profiles", "base.toml"),
+      'platform = "linux"\nskip_packages = ["constructor"]\n',
+    );
+    const inherited = await load();
+    expect(Result.isFailure(inherited) && inherited.failure.message).toContain(
+      "the setup has no package constructor",
+    );
+  });
+
   test("rejects inheritance cycles, unknown parents, unknown keys, and invalid account_homes", async () => {
     const cycleDir = makeTempDir("dotfiles-profile-cycle-");
     const cycleSetup = makeMinimalSetupRoot(cycleDir);
