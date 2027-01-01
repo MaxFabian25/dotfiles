@@ -10,6 +10,7 @@ import {
 import {
   BuildError,
   DeviceRoots,
+  EntrySource,
   Install,
   PackageBuilder,
   SourceCache,
@@ -192,6 +193,103 @@ function withFixture(body: (f: Fixture) => void): void {
     removeTempDir(root);
   }
 }
+
+describe("a skill that only the adaptation has", () => {
+  const skill = (name: string) =>
+    `---\nname: ${name}\ndescription: Says ${name}.\ndisable-model-invocation: true\n---\n\n# ${name}\n`;
+
+  /** Builds the package `kit`, which brings the skill `first`, with an adaptation that adds or changes `files`. */
+  const build = (
+    f: Fixture,
+    files: Readonly<Record<string, string | null>>,
+    modes: Package["modes"],
+  ) => {
+    const source = path.join(f.root, "packages", "kit");
+    const write = (root: string, file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text, "utf8");
+    };
+    write(source, "skills/first/SKILL.md", skill("first"));
+    write(
+      source,
+      ".codex-plugin/plugin.json",
+      JSON.stringify({ name: "kit", version: "1.0.0", skills: "./skills/" }),
+    );
+    write(f.upstream, "skills/first/SKILL.md", skill("first"));
+    const base = f.commit("The package's own text.\n");
+    for (const [file, text] of Object.entries(files)) {
+      if (text === null) fs.rmSync(path.join(f.upstream, file));
+      else write(f.upstream, file, text);
+    }
+    git(f.upstream, "add", "-A");
+    git(f.upstream, "commit", "-m", "adapt");
+    const adapted = git(f.upstream, "rev-parse", "HEAD");
+    const { codex } = f.pkg;
+    if (codex === null || codex.adaptation === null) {
+      throw new Error("expected codex adaptation");
+    }
+    const pkg: Package = {
+      ...f.pkg,
+      modes,
+      source: EntrySource.LocalSource({
+        path: "packages/kit",
+        digest: f.roots.treeDigestSync(source),
+        variants: {},
+      }),
+      codex: { ...codex, adaptation: { ...codex.adaptation, base, adapted } },
+    };
+    const builder = new PackageBuilder(
+      { ...f.setup, packages: { kit: pkg } },
+      f.roots,
+      path.join(f.root, "out"),
+      f.sources,
+    );
+    const built = builder.codex(pkg, false);
+    return { built, effective: builder.effective(pkg, built) };
+  };
+  const added = { "skills/second/SKILL.md": skill("second") };
+
+  test("is built beside the others, and agents can start it when the package says so", () => {
+    withFixture((f) => {
+      const { built, effective } = build(f, added, {
+        first: "explicit",
+        second: "on",
+      });
+      for (const root of [built.root, effective]) {
+        const text = (name: string) =>
+          fs.readFileSync(path.join(root, "skills", name, "SKILL.md"), "utf8");
+        expect(text("second")).toContain("# second");
+        expect(text("second")).not.toContain("disable-model-invocation: true");
+        expect(text("first")).toContain("disable-model-invocation: true");
+      }
+      expect(built.version).toContain("composed.");
+    });
+  });
+
+  test("keeps its own setting when the package doesn't name it, as a skill of upstream does", () => {
+    withFixture((f) => {
+      const { effective } = build(f, added, { first: "on" });
+      expect(
+        fs.readFileSync(
+          path.join(effective, "skills", "second", "SKILL.md"),
+          "utf8",
+        ),
+      ).toContain("disable-model-invocation: true");
+    });
+  });
+
+  test.each([
+    ["under another name", { "skills/second/SKILL.md": skill("other") }],
+    ["outside skills/", { "more/second/SKILL.md": skill("second") }],
+    ["in place of one that upstream has", { "skills/first/SKILL.md": null }],
+  ])("is refused %s", (_, files) => {
+    withFixture((f) => {
+      expect(() => build(f, files, { first: "on", second: "on" })).toThrow(
+        /may not remove or rename a skill/u,
+      );
+    });
+  });
+});
 
 function snapshotFiles(
   root: string,
