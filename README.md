@@ -559,7 +559,8 @@ after 20 minutes, which only ends one that hangs, so no test sets a limit of its
 
 Tests run with an empty home folder and without your session's variables, so they can't change your files or see your
 keys. `packages/platform/testing/isolated-run.ts` starts the run that way, lists the variables that stay, and removes the
-folder afterwards. Outside CI, runs share what Bun translated, in `~/.cache/test-translations`. `bun test --parallel` needs that start too, so use `bun run test:paths` with files or folders.
+folder afterwards. Outside CI, runs share what Bun translated, in `~/.cache/test-translations`. `bun test --parallel`
+needs that start too, so use `bun run test:paths` with files or folders.
 
 Use `packages/cli/src/index.ts` for setup commands and the standalone scripts shown above for skill
 checks. The `setup/` trees remain the source of configuration; lower-level modules implement it.
