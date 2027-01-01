@@ -103,6 +103,46 @@ function remove(dir: string) {
   }
 }
 
+/** Names another folder for what Bun translated. Only the tests of this file set it. */
+const KEPT = "TEST_TRANSLATIONS";
+
+/** A folder that only reads can still help, as long as it holds something. */
+function isUseful(kept: string): boolean {
+  try {
+    fs.mkdirSync(kept, { recursive: true });
+    fs.accessSync(kept, fs.constants.W_OK);
+    return true;
+  } catch {
+    return fs.existsSync(kept) && fs.readdirSync(kept).length > 0;
+  }
+}
+
+/**
+ * Bun keeps translated TypeScript under the home folder, so each run would translate the same 300 files again. This
+ * links that place to one folder for all runs. Bun finds an entry by the file's content and its own settings. The
+ * folder isn't Bun's normal one, because a test could then change what an installed program runs. Without the link a
+ * run is only slower, so an error here stops nothing. CI goes without: nothing empties the folder there.
+ * The maintainer's nightly clean-up removes old entries.
+ */
+function linkTranslations(home: string) {
+  if (process.platform === "win32" || process.env["CI"]) return;
+  try {
+    // plant.mjs starts runs with an empty HOME, and the account still names the real one.
+    const kept =
+      process.env[KEPT] ||
+      path.join(os.userInfo().homedir, ".cache/test-translations/@t@");
+    if (!isUseful(kept)) return;
+    const places = [".bun/install/cache"];
+    if (process.platform === "darwin") places.push("Library/Caches/bun");
+    for (const place of places) {
+      fs.mkdirSync(path.join(home, place), { recursive: true });
+      fs.symlinkSync(kept, path.join(home, place, "@t@"));
+    }
+  } catch {
+    // Bun then translates into the run's own home folder.
+  }
+}
+
 function makeHome(): string {
   const tmp = fs.realpathSync(os.tmpdir());
   sweep(tmp);
@@ -118,6 +158,7 @@ function makeHome(): string {
       { mode: 0o755 },
     );
   }
+  linkTranslations(home);
   return home;
 }
 
