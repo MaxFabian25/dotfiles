@@ -67,7 +67,11 @@ ${body}
 }
 
 /** Starts Bun as a session with a home folder and secrets does. */
-function start(args: ReadonlyArray<string>, cwd = ROOT) {
+function start(
+  args: ReadonlyArray<string>,
+  cwd = ROOT,
+  extra: Readonly<Record<string, string>> = {},
+) {
   return Bun.spawn([process.execPath, ...args], {
     cwd,
     env: {
@@ -77,7 +81,9 @@ function start(args: ReadonlyArray<string>, cwd = ROOT) {
       TMPDIR: tmp,
       TEMP: tmp,
       SystemRoot: process.env["SystemRoot"],
+      TEST_TRANSLATIONS: path.join(root, "kept/@t@"),
       ...SECRETS,
+      ...extra,
     },
     stdin: "ignore",
     stdout: "pipe",
@@ -298,6 +304,80 @@ testPosix(
       expect(run.exitCode).toBe(97);
       expect(run.stderr.toString()).toContain("Give the test a stand-in");
     }
+  },
+);
+
+/** Loads a file that is long enough for Bun to keep, and says where its home folder keeps it. */
+function translating(): string {
+  const long = path.join(root, "long.ts");
+  fs.writeFileSync(
+    long,
+    Array.from(
+      { length: 3000 },
+      (_, at) => `export const n${String(at)}: number = ${String(at)};\n`,
+    ).join(""),
+  );
+  return fixture(
+    "translating",
+    `  expect((await import(${JSON.stringify(long)})).n7).toBe(7);
+  const place = path.join(os.homedir(), ".bun/install/cache/@t@");
+  const isLink = fs.lstatSync(place, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  fs.writeFileSync(import.meta.dir + "/is-link", String(isLink));`,
+  );
+}
+const isLinked = () => fs.readFileSync(path.join(root, "is-link"), "utf8");
+const kept = () => path.join(root, "kept/@t@");
+
+testPosix(
+  "runs share what Bun translated, and the end of a run removes none of it",
+  async () => {
+    const file = translating();
+    expect((await finish(start(["test", file]))).code).toBe(0);
+    const first = fs.readdirSync(kept()).sort();
+    expect(first.length).toBeGreaterThan(0);
+    const dates = () =>
+      first.map((name) => fs.statSync(path.join(kept(), name)).mtimeMs);
+    const before = dates();
+    expect((await finish(start(["test", file]))).code).toBe(0);
+    expect(isLinked()).toBe("true");
+    expect(fs.readdirSync(kept()).sort()).toEqual(first);
+    expect(dates()).toEqual(before);
+    expect(fs.readdirSync(tmp)).toEqual([]);
+  },
+);
+
+testPosix.skipIf(process.getuid?.() === 0)(
+  "a run that can only read the shared translations uses them once there are some",
+  async () => {
+    const file = translating();
+    fs.mkdirSync(kept(), { recursive: true });
+    fs.chmodSync(kept(), 0o555);
+    expect((await finish(start(["test", file]))).code).toBe(0);
+    expect(isLinked()).toBe("false");
+    fs.chmodSync(kept(), 0o755);
+    fs.writeFileSync(path.join(kept(), "0123456789abcdef.pile"), "");
+    fs.chmodSync(kept(), 0o555);
+    expect((await finish(start(["test", file]))).code).toBe(0);
+    expect(isLinked()).toBe("true");
+    fs.chmodSync(kept(), 0o000);
+    expect((await finish(start(["test", file]))).code).toBe(0);
+    expect(isLinked()).toBe("false");
+    fs.chmodSync(kept(), 0o755);
+  },
+);
+
+testPosix(
+  "a run goes on without shared translations in CI and where their folder can't be made",
+  async () => {
+    const file = translating();
+    expect((await finish(start(["test", file], ROOT, { CI: "1" }))).code).toBe(
+      0,
+    );
+    expect(isLinked()).toBe("false");
+    expect(fs.existsSync(kept())).toBe(false);
+    fs.writeFileSync(path.join(root, "kept"), "");
+    expect((await finish(start(["test", file]))).code).toBe(0);
+    expect(isLinked()).toBe("false");
   },
 );
 
