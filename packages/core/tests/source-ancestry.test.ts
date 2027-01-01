@@ -291,6 +291,17 @@ describe("a skill that only the adaptation has", () => {
     });
   });
 
+  test("is refused when the package brings a skill of that name by now", () => {
+    withFixture((f) => {
+      const own = path.join(f.root, "packages", "kit", "skills", "second");
+      fs.mkdirSync(own, { recursive: true });
+      fs.writeFileSync(path.join(own, "SKILL.md"), skill("second"));
+      expect(() => build(f, added, { first: "on", second: "on" })).toThrow(
+        /would replace existing content: second/u,
+      );
+    });
+  });
+
   test.each([
     ["under another name", { "skills/second/SKILL.md": skill("other") }],
     ["outside skills/", { "more/second/SKILL.md": skill("second") }],
