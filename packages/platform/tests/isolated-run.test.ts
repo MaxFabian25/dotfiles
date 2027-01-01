@@ -359,6 +359,9 @@ testPosix.skipIf(process.getuid?.() === 0)(
     fs.chmodSync(kept(), 0o555);
     expect((await finish(start(["test", file]))).code).toBe(0);
     expect(isLinked()).toBe("true");
+    fs.chmodSync(kept(), 0o000);
+    expect((await finish(start(["test", file]))).code).toBe(0);
+    expect(isLinked()).toBe("false");
     fs.chmodSync(kept(), 0o755);
   },
 );
