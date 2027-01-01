@@ -213,7 +213,11 @@ describe("a skill that only the adaptation has", () => {
     write(
       source,
       ".codex-plugin/plugin.json",
-      JSON.stringify({ name: "kit", version: "1.0.0", skills: "./skills/" }),
+      JSON.stringify({
+        name: "kit",
+        version: "1.0.0",
+        skills: ["./skills/first"],
+      }),
     );
     write(f.upstream, "skills/first/SKILL.md", skill("first"));
     const base = f.commit("The package's own text.\n");
@@ -263,6 +267,15 @@ describe("a skill that only the adaptation has", () => {
         expect(text("first")).toContain("disable-model-invocation: true");
       }
       expect(built.version).toContain("composed.");
+      const json = (file: string): unknown =>
+        JSON.parse(fs.readFileSync(path.join(built.root, file), "utf8"));
+      expect(json(".codex-plugin/plugin.json")).toMatchObject({
+        version: built.version,
+        skills: ["./skills/first", "./skills/second"],
+      });
+      expect(json(".dotfiles-composition.json")).toMatchObject({
+        imports: { second: { files: { "SKILL.md": expect.any(String) } } },
+      });
     });
   });
 
