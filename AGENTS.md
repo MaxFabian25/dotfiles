@@ -28,6 +28,6 @@ Single-context, shared with the private repository. Keep private material (hosts
 
 Before writing or changing code, tests, hooks or secret filters here, running a probe, or reviewing a change, read [`docs/agents/coding-standards.md`](docs/agents/coding-standards.md).
 
-## Goal
+## Design principles
 
-[GOALS.md](GOALS.md) has the aim of this project. Where you have the command `agent ops goals`, read what it prints before you choose between two ways or propose new work.
+Where you have the command `agent ops goals`, read the design principles that it prints before you choose between two ways or propose new work.
