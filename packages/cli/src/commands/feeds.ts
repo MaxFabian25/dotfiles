@@ -11,7 +11,7 @@ import {
   scanFeeds,
 } from "@dotfiles/core";
 import type { FeedPlan, FeedScanReport } from "@dotfiles/core";
-import { AtomicFs, CommandRunner } from "@dotfiles/platform";
+import { AtomicFs, CommandRunner, ProcessLock } from "@dotfiles/platform";
 import { Console, Effect, Layer, Result } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { jsonText } from "@dotfiles/platform/json";
@@ -22,6 +22,7 @@ import { ENGINE_ROOT, resolvePublicOnlyFlag } from "../runtime.ts";
 const feedServices = Layer.mergeAll(
   CommandRunner.layer,
   AtomicFs.layer,
+  ProcessLock.layer,
   FetchHttpClient.layer,
 );
 
@@ -67,7 +68,7 @@ const FEEDS_SCAN_SPEC: OptionSpec = {
     "  --public SETUP     public setup directory",
     "  --private SETUP    optional private setup directory",
     "  --public-only      suppress sibling private setup auto-discovery",
-    "  --out DIR          directory to write diffs/, feed-scan.json and feed-plan.json",
+    "  --out DIR          directory to write diffs/ (for a site, the addresses of what changed), feed-scan.json and feed-plan.json",
     "  --previous DIR     earlier scan directory to compare diffs (same/changed/new)",
     "  --feed ID          scan only one feed by id",
     "  --json             emit JSON output",

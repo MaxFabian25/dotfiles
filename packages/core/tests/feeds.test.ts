@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AtomicFs, CommandRunError, CommandRunner } from "@dotfiles/platform";
+import {
+  AtomicFs,
+  CommandRunError,
+  CommandRunner,
+  ProcessLock,
+} from "@dotfiles/platform";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import type { FeedManifest } from "../src/feeds.ts";
@@ -86,6 +91,7 @@ function commitChanges(
 const services = Layer.mergeAll(
   CommandRunner.layer,
   AtomicFs.layer,
+  ProcessLock.layer,
   FetchHttpClient.layer,
 );
 

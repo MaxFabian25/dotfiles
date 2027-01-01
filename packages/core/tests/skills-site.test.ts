@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AtomicFs, CommandRunner } from "@dotfiles/platform";
-import { Effect, Layer } from "effect";
+import { AtomicFs, CommandRunner, ProcessLock } from "@dotfiles/platform";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { markFeedReviewed, parseFeedToml, scanFeeds } from "../src/feeds.ts";
 import { checksumsId } from "../src/skills-index.ts";
@@ -49,6 +49,7 @@ const services = (site: Site, asked: Array<string> = []) =>
   Layer.mergeAll(
     CommandRunner.layer,
     AtomicFs.layer,
+    ProcessLock.layer,
     Layer.succeed(
       HttpClient.HttpClient,
       HttpClient.make((request) => {
@@ -186,13 +187,13 @@ describe("a feed of a site that lists its skills with their checksums", () => {
           .split("\n")
           .slice(1);
       expect(read(tides)).toEqual([
-        `changed: tides/MOON.md ${address("tides/MOON.md")}`,
+        `changed: tides/MOON.md ${address("tides/MOON.md")} (${sum("b")} -> ${sum("e")})`,
         "",
       ]);
       expect(read(others)).toEqual([
-        `new: masts/SKILL.md ${address("masts/SKILL.md")}`,
-        `new: masts/parts/BOOM.md ${address("masts/parts/BOOM.md")}`,
-        "gone: sails/SKILL.md",
+        `new: masts/SKILL.md ${address("masts/SKILL.md")} (${sum("f")})`,
+        `new: masts/parts/BOOM.md ${address("masts/parts/BOOM.md")} (${sum("0")})`,
+        `gone: sails/SKILL.md (was ${sum("d")})`,
         "",
       ]);
       const written = fs
@@ -202,16 +203,155 @@ describe("a feed of a site that lists its skills with their checksums", () => {
         .map((file) => fs.readFileSync(file, "utf8"));
       expect(written).toHaveLength(4);
       expect(written.join("")).not.toContain("TEXT-OF-THE-SITE");
+    }));
 
-      const again = await Effect.runPromise(
-        scanFeeds({ publicSetup, previousDir: outDir }).pipe(
-          Effect.provide(services(answering(list(PLANTED)))),
+  test("sees a second change of a file that had changed before, also in the same folder", () =>
+    inCheckout(async ({ publicSetup, outDir }) => {
+      const scan = async (moon: string) => {
+        const { plan } = await Effect.runPromise(
+          scanFeeds({ publicSetup, outDir, previousDir: outDir }).pipe(
+            Effect.provide(
+              services(
+                answering(
+                  list({
+                    ...REVIEWED,
+                    tides: { "SKILL.md": sum("a"), "MOON.md": moon },
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+        return plan.items.map((item) => item.previous);
+      };
+      expect(await scan(sum("e"))).toEqual([null, "new"]);
+      expect(await scan(sum("e"))).toEqual([null, "same"]);
+      expect(await scan(sum("f"))).toEqual([null, "changed"]);
+    }));
+
+  test.each([
+    [
+      "excludes a skill",
+      'exclude = ["tides/**"]',
+      'exclude = ["tides/**", "sails/**"]',
+    ],
+    [
+      "excludes one from now on in its own folder",
+      'targets = ["skills/ours"]',
+      'targets = ["skills/ours"]\nexclude = ["MOON.md"]',
+    ],
+  ])("has no news when only the feed file changed and %s", (_, from, to) =>
+    inCheckout(async ({ publicSetup, feedFile }) => {
+      fs.writeFileSync(
+        feedFile,
+        feedText().replace(from, () => to),
+      );
+      const { plan } = await Effect.runPromise(
+        scanFeeds({ publicSetup }).pipe(
+          Effect.provide(services(answering(list(REVIEWED)))),
         ),
       );
-      expect(again.plan.items.map((item) => item.previous)).toEqual([
-        "same",
-        "same",
+      expect(plan.counts["up-to-date"]).toBe(2);
+    }),
+  );
+
+  test("keeps both of two reviews at once, and an edit made while the list was read", () =>
+    inCheckout(async ({ publicSetup, feedFile }) => {
+      const mark = (id: string) =>
+        markFeedReviewed({
+          publicSetup,
+          feedId: "example",
+          subscriptionId: "tides",
+          commit: checksumsId({
+            "tides/SKILL.md": sum("a"),
+            "tides/MOON.md": sum("b"),
+          }),
+          reject: { id, reason: "No." },
+        });
+      const gate = Deferred.makeUnsafe<void>();
+      const asked = Deferred.makeUnsafe<void>();
+      const slowSite = Layer.merge(
+        services(answering(list(REVIEWED))),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(asked, undefined);
+              yield* Deferred.await(gate);
+              return HttpClientResponse.fromWeb(
+                request,
+                answering(list(REVIEWED))(),
+              );
+            }),
+          ),
+        ),
+      );
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const slow = yield* mark("slow").pipe(
+            Effect.provide(slowSite),
+            Effect.forkChild,
+          );
+          yield* Deferred.await(asked);
+          yield* mark("fast").pipe(
+            Effect.provide(services(answering(list(REVIEWED)))),
+          );
+          fs.writeFileSync(
+            feedFile,
+            `note = "Written meanwhile."\n${fs.readFileSync(feedFile, "utf8")}`,
+          );
+          yield* Deferred.succeed(gate, undefined);
+          yield* Fiber.join(slow);
+          yield* Effect.all(
+            ["a", "b", "c", "d"].map((id) =>
+              mark(id).pipe(
+                Effect.provide(services(answering(list(REVIEWED)))),
+              ),
+            ),
+            { concurrency: "unbounded" },
+          );
+        }),
+      );
+      const { manifest } = parseFeedToml(
+        feedFile,
+        fs.readFileSync(feedFile, "utf8"),
+        "public",
+      );
+      expect(manifest?.note).toBe("Written meanwhile.");
+      expect(manifest?.rejections.map((entry) => entry.id).toSorted()).toEqual([
+        "a",
+        "b",
+        "c",
+        "d",
+        "fast",
+        "slow",
       ]);
+    }));
+
+  test("saves nothing when the feed got another address while the list was read", () =>
+    inCheckout(async ({ publicSetup, feedFile }) => {
+      const moved = feedText().replace("example.com", "example.org");
+      const error = await Effect.runPromise(
+        markFeedReviewed({
+          publicSetup,
+          feedId: "example",
+          subscriptionId: "tides",
+          commit: checksumsId({
+            "tides/SKILL.md": sum("a"),
+            "tides/MOON.md": sum("b"),
+          }),
+        }).pipe(
+          Effect.provide(
+            services(() => {
+              fs.writeFileSync(feedFile, moved);
+              return answering(list(REVIEWED))();
+            }),
+          ),
+          Effect.flip,
+        ),
+      );
+      expect(error.message).toContain("another source");
+      expect(fs.readFileSync(feedFile, "utf8")).toBe(moved);
     }));
 
   const unreadable: ReadonlyArray<readonly [string, Site, RegExp]> = [
@@ -225,7 +365,7 @@ describe("a feed of a site that lists its skills with their checksums", () => {
     ["is gone", answering({ error: "no" }, 404), /404/u],
     [
       "has a checksum of another kind",
-      answering(list({ tides: { "SKILL.md": "a1b2" } })),
+      answering(list({ tides: { "SKILL.md": "a1\ngone: b2" } })),
       /SHA-256/u,
     ],
     [
@@ -250,6 +390,25 @@ describe("a feed of a site that lists its skills with their checksums", () => {
       }),
       /another site/u,
     ],
+    ...["\n", "\r", "\u2028", "\t"].map(
+      (char) =>
+        [
+          `has ${JSON.stringify(char)} in an address`,
+          answering({
+            skills: list(REVIEWED).skills.map((skill) => ({
+              ...skill,
+              files: [
+                {
+                  name: "X.md",
+                  url: `${skill.url}${char}gone: sails/SKILL.md`,
+                  sha256: sum("a"),
+                },
+              ],
+            })),
+          }),
+          /plain address/u,
+        ] as const,
+    ),
   ];
   test.each(unreadable)(
     "is an error, and no skill counts as gone, when the list %s",
@@ -268,6 +427,7 @@ describe("a feed of a site that lists its skills with their checksums", () => {
           expect(sub).toMatchObject({ headCommit: null, changedFiles: [] });
           expect(sub.error).toContain(LIST);
           expect(sub.error).toMatch(reason);
+          expect(sub.error).not.toMatch(/\s{2}|[\n\r\u2028]/u);
         }
         const refused = await Effect.runPromise(
           markFeedReviewed({
@@ -364,6 +524,7 @@ describe("a feed of a site that lists its skills with their checksums", () => {
   const invalid: ReadonlyArray<readonly [string, string, string, RegExp]> = [
     ["an unknown source", '"skills-index"', '"rss"', /source must be/u],
     ["a list without https", "https://", "http://", /https address/u],
+    ["no address of a list", LIST, "https://", /https address/u],
     ["a branch", 'kind = "target"', 'branch = "main"', /invalid branch/u],
     [
       "an update without a human",

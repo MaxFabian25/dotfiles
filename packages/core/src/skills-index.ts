@@ -62,7 +62,8 @@ export const readSkillsIndex = Effect.fn("readSkillsIndex")(function* (
 ) {
   const failed = (error: { readonly message: string }) =>
     new SkillsIndexError({
-      message: `cannot read the skills list ${address}: ${error.message}`,
+      // On one line, so that a value from the list can't look like a line of the report.
+      message: `cannot read the skills list ${address}: ${error.message.replaceAll(/\s+/gu, " ")}`,
     });
   const client = (yield* HttpClient.HttpClient).pipe(
     HttpClient.filterStatusOk,
@@ -77,6 +78,7 @@ export const readSkillsIndex = Effect.fn("readSkillsIndex")(function* (
     );
 
   const origin = URL.parse(address)?.origin;
+  // The parser drops line breaks, so what counts as checked is the address that it gives back, and not the text of the list.
   const files = new Map<string, IndexedSkillFile>();
   for (const skill of index.skills) {
     for (const file of [{ ...skill, name: "SKILL.md" }, ...skill.files]) {
@@ -84,12 +86,17 @@ export const readSkillsIndex = Effect.fn("readSkillsIndex")(function* (
       if (files.has(name)) {
         return yield* failed({ message: `it lists ${name} twice` });
       }
-      if (URL.parse(file.url)?.origin !== origin) {
+      const url = URL.parse(file.url);
+      if (
+        url === null ||
+        url.origin !== origin ||
+        /[\p{Cc}\p{Zl}\p{Zp}]/u.test(file.url)
+      ) {
         return yield* failed({
-          message: `the address of ${name} is on another site`,
+          message: `the address of ${name} is on another site or isn't a plain address`,
         });
       }
-      files.set(name, { url: file.url, sha256: file.sha256 });
+      files.set(name, { url: url.href, sha256: file.sha256 });
     }
   }
   return files;

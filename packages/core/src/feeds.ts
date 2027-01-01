@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AtomicFs, CommandRunner } from "@dotfiles/platform";
-import { DateTime, Duration, Effect, Result, Schema } from "effect";
+import { AtomicFs, CommandRunner, ProcessLock } from "@dotfiles/platform";
+import { DateTime, Duration, Effect, Result, Schedule, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import {
   COMMIT_PATTERN,
@@ -464,7 +464,10 @@ export function parseFeedToml(
   if (!isFeedSource(rawSource)) {
     errors.push(`${filePath}: source must be "git" or "skills-index"`);
   }
-  if (source === "skills-index" && !repository.startsWith("https://")) {
+  if (
+    source === "skills-index" &&
+    URL.parse(repository)?.protocol !== "https:"
+  ) {
     errors.push(
       `${filePath}: repository must be the https address of the site's list`,
     );
@@ -599,26 +602,6 @@ export function parseFeedToml(
         );
       }
 
-      const reviewedFiles =
-        source === "skills-index"
-          ? parseReviewedFiles(entry["reviewed_files"])
-          : null;
-      const reviewedCommit =
-        source === "git"
-          ? parseCommitHex(entry["reviewed_commit"])
-          : reviewedFiles && checksumsId(reviewedFiles);
-      if (reviewedCommit === null) {
-        errors.push(
-          source === "git"
-            ? `${prefix}.reviewed_commit: expected 40-char lowercase hex commit SHA`
-            : `${prefix}.reviewed_files: expected a table with the SHA-256 checksum of each file, by its path SKILL/FILE`,
-        );
-      }
-      const otherKey = source === "git" ? "reviewed_files" : "reviewed_commit";
-      if (entry[otherKey] !== undefined) {
-        errors.push(`${prefix}.${otherKey}: not a key for source ${source}`);
-      }
-
       const exclude: Array<string> = [];
       if (entry["exclude"] !== undefined) {
         if (!Array.isArray(entry["exclude"])) {
@@ -636,6 +619,34 @@ export function parseFeedToml(
             }
           }
         }
+      }
+
+      // Leaves out what the subscription stopped watching, because a later scan would call those files gone.
+      const savedFiles =
+        source === "skills-index"
+          ? parseReviewedFiles(entry["reviewed_files"])
+          : null;
+      const reviewedFiles =
+        savedFiles &&
+        Object.fromEntries(
+          Object.entries(savedFiles).filter(([file]) =>
+            isWatched(file, normPath ?? ".", exclude),
+          ),
+        );
+      const reviewedCommit =
+        source === "git"
+          ? parseCommitHex(entry["reviewed_commit"])
+          : reviewedFiles && checksumsId(reviewedFiles);
+      if (reviewedCommit === null) {
+        errors.push(
+          source === "git"
+            ? `${prefix}.reviewed_commit: expected 40-char lowercase hex commit SHA`
+            : `${prefix}.reviewed_files: expected a table with the SHA-256 checksum of each file, by its path SKILL/FILE`,
+        );
+      }
+      const otherKey = source === "git" ? "reviewed_files" : "reviewed_commit";
+      if (entry[otherKey] !== undefined) {
+        errors.push(`${prefix}.${otherKey}: not a key for source ${source}`);
       }
 
       let notes = "";
@@ -1405,17 +1416,24 @@ export function buildFeedPlan(scan: FeedScanReport): FeedPlan {
   };
 }
 
-/** The files of a site's list that one subscription watches. */
+/** Whether a subscription to a site watches a file of its list. */
+function isWatched(
+  file: string,
+  subPath: string,
+  excludes: ReadonlyArray<string>,
+): boolean {
+  return (
+    (subPath === "." || file.startsWith(`${subPath}/`)) &&
+    !isExcludedPath(file, subPath, excludes)
+  );
+}
+
 function watchedFiles(
   sub: FeedSubscription,
   listed: ReadonlyMap<string, IndexedSkillFile>,
 ): ReadonlyMap<string, IndexedSkillFile> {
   return new Map(
-    [...listed].filter(
-      ([file]) =>
-        (sub.path === "." || file.startsWith(`${sub.path}/`)) &&
-        !isExcludedPath(file, sub.path, sub.exclude),
-    ),
+    [...listed].filter(([file]) => isWatched(file, sub.path, sub.exclude)),
   );
 }
 
@@ -1427,7 +1445,8 @@ function checksumsOf(
   );
 }
 
-/** What changed on a site since somebody looked. It names addresses and holds no text of the site. */
+/** What changed on a site since somebody looked. It names addresses and holds no text of the site. The checksums are in it
+ * so that the next scan sees a second change of the same file. */
 function compareSkillFiles(
   reviewed: SkillChecksums,
   current: ReadonlyMap<string, IndexedSkillFile>,
@@ -1444,10 +1463,10 @@ function compareSkillFiles(
     if (before === now?.sha256) continue;
     const [status, line] =
       now === undefined
-        ? ["D", `gone: ${file}`]
+        ? ["D", `gone: ${file} (was ${before})`]
         : before === undefined
-          ? ["A", `new: ${file} ${now.url}`]
-          : ["M", `changed: ${file} ${now.url}`];
+          ? ["A", `new: ${file} ${now.url} (${now.sha256})`]
+          : ["M", `changed: ${file} ${now.url} (${before} -> ${now.sha256})`];
     lines.push(line);
     changedFiles.push({
       status,
@@ -1511,6 +1530,12 @@ const scanSkillsSite = Effect.fn("scanSkillsSite")(function* (
       );
       const bytes = new TextEncoder().encode(summary);
       const name = `${feed.id}--${sub.id}.diff`;
+      // Before the file is saved, because both folders can be the same one.
+      const previous = yield* comparePreviousDiff(
+        options.previousDir,
+        name,
+        bytes,
+      );
       return {
         ...unchanged,
         headCommit,
@@ -1518,7 +1543,7 @@ const scanSkillsSite = Effect.fn("scanSkillsSite")(function* (
         changedFiles,
         diffFile: yield* saveDiff(options.outDir, name, bytes),
         diffBytes: bytes.byteLength,
-        previous: yield* comparePreviousDiff(options.previousDir, name, bytes),
+        previous,
       };
     }),
     { concurrency: 1 },
@@ -2061,17 +2086,7 @@ export function renderFeedManifest(manifest: FeedManifest): string {
   return `${lines.join("\n")}\n`;
 }
 
-export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
-  input: MarkReviewedInput,
-) {
-  const atomicFs = yield* AtomicFs;
-  const commit = parseCommitHex(input.commit);
-  if (commit === null) {
-    return yield* new FeedError({
-      message: `invalid commit SHA: ${jsonText(input.commit)} (expected 40-char lowercase hex)`,
-    });
-  }
-
+const findFeed = Effect.fn("findFeed")(function* (input: MarkReviewedInput) {
   const loaded = loadFeeds(input);
   if (loaded.errors.length > 0) {
     return yield* new FeedError({
@@ -2085,6 +2100,54 @@ export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
       message: `unknown feed id: ${input.feedId}`,
     });
   }
+  return feed;
+});
+
+/** Saves what was looked at. A site's list is read before the lock, so that nobody waits for the network. */
+export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
+  input: MarkReviewedInput,
+) {
+  const lock = yield* ProcessLock;
+  const commit = parseCommitHex(input.commit);
+  if (commit === null) {
+    return yield* new FeedError({
+      message: `invalid commit SHA: ${jsonText(input.commit)} (expected 40-char lowercase hex)`,
+    });
+  }
+  const feed = yield* findFeed(input);
+  const listed =
+    feed.source === "skills-index"
+      ? yield* readSkillsIndex(feed.repository)
+      : null;
+  const lockPath = path.join(
+    os.tmpdir(),
+    `dotfiles-feed-${new Bun.CryptoHasher("sha256").update(path.resolve(feed.filePath)).digest("hex").slice(0, 16)}.lock`,
+  );
+  return yield* lock
+    .withLock(lockPath, saveReviewed(input, commit, feed, listed))
+    .pipe(
+      Effect.retry({
+        schedule: Schedule.spaced("50 millis"),
+        times: 200,
+        while: (error) => error._tag === "LockHeldError",
+      }),
+    );
+});
+
+const saveReviewed = Effect.fn("saveReviewed")(function* (
+  input: MarkReviewedInput,
+  commit: Commit,
+  asRead: FeedManifest,
+  listed: ReadonlyMap<string, IndexedSkillFile> | null,
+) {
+  const atomicFs = yield* AtomicFs;
+  // Read again under the lock, because another review or an edit can have been saved meanwhile.
+  const feed = yield* findFeed(input);
+  if (feed.source !== asRead.source || feed.repository !== asRead.repository) {
+    return yield* new FeedError({
+      message: `${feed.filePath} got another source while its list was read · run this again`,
+    });
+  }
 
   const isMatch = (sub: FeedSubscription) =>
     input.subscriptionId === undefined || sub.id === input.subscriptionId;
@@ -2094,10 +2157,6 @@ export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
     });
   }
 
-  const listed =
-    feed.source === "skills-index"
-      ? yield* readSkillsIndex(feed.repository)
-      : null;
   const updatedSubs = yield* Effect.forEach(
     feed.subscriptions,
     Effect.fnUntraced(function* (sub) {
