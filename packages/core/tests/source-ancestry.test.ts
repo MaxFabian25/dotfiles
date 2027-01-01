@@ -394,6 +394,10 @@ describe("a skill that only the adaptation has", () => {
   test.each([
     ["under another name", { "skills/second/SKILL.md": skill("other") }],
     ["outside skills/", { "more/second/SKILL.md": skill("second") }],
+    [
+      "outside skills/ and without a name",
+      { "more/second/SKILL.md": "---\ndescription: Says second.\n---\n" },
+    ],
     ["in place of one that upstream has", { "skills/first/SKILL.md": null }],
   ])("is refused %s", (_, files) => {
     withFixture((f) => {
