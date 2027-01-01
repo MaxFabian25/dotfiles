@@ -2,7 +2,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AtomicFs, CommandRunner, ProcessLock } from "@dotfiles/platform";
-import { DateTime, Duration, Effect, Result, Schedule, Schema } from "effect";
+import {
+  DateTime,
+  Duration,
+  Effect,
+  Predicate,
+  Result,
+  Schedule,
+  Schema,
+} from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import {
   COMMIT_PATTERN,
@@ -2129,7 +2137,7 @@ export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
       Effect.retry({
         schedule: Schedule.spaced("50 millis"),
         times: 200,
-        while: (error) => error._tag === "LockHeldError",
+        while: Predicate.isTagged("LockHeldError"),
       }),
     );
 });

@@ -302,12 +302,12 @@ describe("a feed of a site that lists its skills with their checksums", () => {
           );
           yield* Deferred.succeed(gate, undefined);
           yield* Fiber.join(slow);
-          yield* Effect.all(
-            ["a", "b", "c", "d"].map((id) =>
+          yield* Effect.forEach(
+            ["a", "b", "c", "d"],
+            (id) =>
               mark(id).pipe(
                 Effect.provide(services(answering(list(REVIEWED)))),
               ),
-            ),
             { concurrency: "unbounded" },
           );
         }),
