@@ -15,6 +15,20 @@ import type { Commit } from "./host-state.ts";
 import { isFolder } from "./description.ts";
 import type { Visibility } from "./description.ts";
 import { checkoutGivenAsRoot } from "./description-toml.ts";
+import {
+  IndexChangeSchema,
+  SHA256_PATTERN,
+  SKILLS_INDEX_SOURCE,
+  changeLine,
+  checksumsOf,
+  compareWithIndex,
+  fetchSkillsIndex,
+  indexAddressProblem,
+  isIndexedPath,
+  renderIndexChanges,
+  revisionOf,
+} from "./skills-index.ts";
+import type { FileChecksums } from "./skills-index.ts";
 
 export const FEEDS_DIR_NAME = "feeds";
 export const FEED_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
@@ -52,6 +66,17 @@ export interface FeedSubscription {
   readonly notes: string;
 }
 
+/** In a site's feed, `reviewedCommit` names the state of the files that the subscription watches. */
+export interface IndexSubscription extends FeedSubscription {
+  /**
+   * The checksums that were last looked at, also of files that `path` and `exclude` leave out today. Only the
+   * comparison leaves those out, so that a file doesn't count as new once the subscription watches it again.
+   */
+  readonly reviewedFiles: FileChecksums;
+  /** When the scan that was last looked at asked for the list. */
+  readonly reviewedAt: string | null;
+}
+
 export interface FeedRejection {
   readonly id: string;
   readonly commit: Commit;
@@ -60,7 +85,7 @@ export interface FeedRejection {
   readonly recordedAt: string;
 }
 
-export interface FeedManifest {
+interface FeedBase {
   readonly id: string;
   readonly visibility: Visibility;
   readonly filePath: string;
@@ -70,9 +95,25 @@ export interface FeedManifest {
   readonly license: string | null;
   readonly discoverSkills: boolean;
   readonly note: string;
-  readonly subscriptions: ReadonlyArray<FeedSubscription>;
   readonly rejections: ReadonlyArray<FeedRejection>;
 }
+
+export interface GitFeed extends FeedBase {
+  readonly source?: undefined;
+  readonly subscriptions: ReadonlyArray<FeedSubscription>;
+}
+
+/** Follows a site by the list of its skills, whose address is the `repository`. */
+export interface IndexFeed extends FeedBase {
+  readonly source: typeof SKILLS_INDEX_SOURCE;
+  readonly branch: null;
+  readonly subscriptions: ReadonlyArray<IndexSubscription>;
+}
+
+export type FeedManifest = GitFeed | IndexFeed;
+
+const isIndexFeed = (feed: FeedManifest): feed is IndexFeed =>
+  feed.source !== undefined;
 
 export interface FeedChangedFile {
   readonly status: string;
@@ -184,6 +225,59 @@ export const decodeFeedScanReport = Effect.fn("decodeFeedScanReport")(
   },
 );
 
+/**
+ * What a scan saw of the sites' lists, in a file of its own beside `feed-scan.json`, whose readers refuse a key that
+ * they don't know. `mark-reviewed` takes the checksums from here.
+ */
+export const FEED_CHECKSUMS_FILE = "feed-checksums.json";
+
+const SavedIndexScanSchema = Schema.Struct({
+  feedId: Schema.String,
+  subscriptionId: Schema.String,
+  repository: Schema.String,
+  /** The files that the subscription watched at the time. */
+  path: Schema.String,
+  exclude: Schema.Array(Schema.String),
+  askedAt: Schema.String,
+  headCommit: Schema.String,
+  files: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      sha256: Schema.String,
+      url: Schema.String,
+    }),
+  ),
+  changes: Schema.Array(IndexChangeSchema),
+});
+export type SavedIndexScan = typeof SavedIndexScanSchema.Type;
+
+const decodeSavedIndexScans = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ subscriptions: Schema.Array(SavedIndexScanSchema) }),
+  ),
+  { onExcessProperty: "error" },
+);
+
+/** Reads what a scan saved about the sites' lists. A folder without the file holds none. */
+export const readSavedIndexScans = Effect.fn("readSavedIndexScans")(function* (
+  scanDir: string,
+): Effect.fn.Return<ReadonlyArray<SavedIndexScan>, FeedError> {
+  const file = path.join(scanDir, FEED_CHECKSUMS_FILE);
+  const text = yield* Effect.try({
+    try: () => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null),
+    catch: (error) =>
+      new FeedError({ message: `cannot read ${file}: ${String(error)}` }),
+  });
+  if (text === null) return [];
+  const saved = yield* decodeSavedIndexScans(text).pipe(
+    Effect.mapError(
+      (error) =>
+        new FeedError({ message: `invalid ${file}: ${String(error)}` }),
+    ),
+  );
+  return saved.subscriptions;
+});
+
 export interface FeedPlanItem {
   readonly feedId: string;
   readonly subscriptionId: string;
@@ -225,7 +319,10 @@ export interface FeedScanOptions extends FeedRoots {
 export interface MarkReviewedInput extends FeedRoots {
   readonly feedId: string;
   readonly subscriptionId?: string | undefined;
-  readonly commit: string;
+  /** The commit that was looked at. For a site's feed, the state that the saved scan has to hold. */
+  readonly commit?: string | undefined;
+  /** The folder of the saved scan that was looked at, for a site's feed. */
+  readonly scanDir?: string | undefined;
   readonly reject?: {
     readonly id: string;
     readonly reason: string;
@@ -325,6 +422,9 @@ function parseCommitHex(raw: unknown): Commit | null {
   return trimmed;
 }
 
+const parseIndexRevision = (raw: unknown): string | null =>
+  typeof raw === "string" && SHA256_PATTERN.test(raw) ? raw : null;
+
 function checkUnknownKeys(
   record: Readonly<Record<string, unknown>>,
   allowed: ReadonlySet<string>,
@@ -338,27 +438,78 @@ function checkUnknownKeys(
   }
 }
 
-const TOP_KEYS = new Set([
+const COMMON_TOP_KEYS = [
   "public",
   "repository",
-  "branch",
   "kind",
   "license",
   "discover_skills",
   "note",
   "subscriptions",
   "rejections",
-]);
+];
+const TOP_KEYS = new Set([...COMMON_TOP_KEYS, "branch"]);
+const INDEX_TOP_KEYS = new Set([...COMMON_TOP_KEYS, "source"]);
 
-const SUBSCRIPTION_KEYS = new Set([
+const COMMON_SUBSCRIPTION_KEYS = [
   "id",
   "path",
   "targets",
-  "reviewed_commit",
   "mode",
   "exclude",
   "notes",
+];
+const SUBSCRIPTION_KEYS = new Set([
+  ...COMMON_SUBSCRIPTION_KEYS,
+  "reviewed_commit",
 ]);
+const INDEX_SUBSCRIPTION_KEYS = new Set([
+  ...COMMON_SUBSCRIPTION_KEYS,
+  "reviewed_files",
+  "reviewed_at",
+]);
+/** One form only, so that two times compare as text. */
+const SCAN_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+
+/** Whether a subscription to a site's list covers a file, by its `path` and `exclude`. */
+const watchesFile = (
+  sub: { readonly path: string; readonly exclude: ReadonlyArray<string> },
+  file: string,
+): boolean =>
+  (sub.path === "." || file === sub.path || file.startsWith(`${sub.path}/`)) &&
+  !isExcludedPath(file, sub.path, sub.exclude);
+
+const filterChecksums = (
+  checksums: FileChecksums,
+  keep: (file: string) => boolean,
+): FileChecksums =>
+  Object.fromEntries(Object.entries(checksums).filter(([file]) => keep(file)));
+
+function parseReviewedFiles(
+  raw: unknown,
+  prefix: string,
+  errors: Array<string>,
+): FileChecksums {
+  if (!isPlainRecord(raw)) {
+    errors.push(`${prefix}: expected a table of checksums by file`);
+    return {};
+  }
+  const files: Record<string, string> = {};
+  for (const [file, sha256] of Object.entries(raw)) {
+    if (!isIndexedPath(file)) {
+      errors.push(
+        `${prefix}: ${jsonText(file)} is no path of a skill's file, such as "SKILL/SKILL.md"`,
+      );
+    } else if (typeof sha256 !== "string" || !SHA256_PATTERN.test(sha256)) {
+      errors.push(
+        `${prefix}.${jsonText(file)}: expected a 64-char lowercase hex SHA-256`,
+      );
+    } else {
+      files[file] = sha256;
+    }
+  }
+  return files;
+}
 
 const REJECTION_KEYS = new Set([
   "id",
@@ -402,7 +553,21 @@ export function parseFeedToml(
     };
   }
 
-  checkUnknownKeys(parsed, TOP_KEYS, filePath, errors);
+  const isIndex = parsed["source"] === SKILLS_INDEX_SOURCE;
+  if (parsed["source"] !== undefined && !isIndex) {
+    return {
+      manifest: null,
+      errors: [
+        `${filePath}: source must be ${jsonText(SKILLS_INDEX_SOURCE)}, or left out for a Git repository`,
+      ],
+    };
+  }
+  checkUnknownKeys(
+    parsed,
+    isIndex ? INDEX_TOP_KEYS : TOP_KEYS,
+    filePath,
+    errors,
+  );
 
   const publicFlag = parsed["public"];
   if (visibility === "public") {
@@ -422,6 +587,11 @@ export function parseFeedToml(
       : "";
   if (repository === "") {
     errors.push(`${filePath}: missing or invalid repository`);
+  } else if (isIndex) {
+    const problem = indexAddressProblem(repository);
+    if (problem !== null) {
+      errors.push(`${filePath}: invalid repository: ${problem}`);
+    }
   }
 
   let branch: string | null = null;
@@ -475,6 +645,7 @@ export function parseFeedToml(
   }
 
   const subscriptions: Array<FeedSubscription> = [];
+  const indexSubscriptions: Array<IndexSubscription> = [];
   const rawSubs = parsed["subscriptions"];
   if (!Array.isArray(rawSubs) || rawSubs.length === 0) {
     errors.push(
@@ -489,7 +660,12 @@ export function parseFeedToml(
         errors.push(`${prefix}: expected table`);
         continue;
       }
-      checkUnknownKeys(entry, SUBSCRIPTION_KEYS, prefix, errors);
+      checkUnknownKeys(
+        entry,
+        isIndex ? INDEX_SUBSCRIPTION_KEYS : SUBSCRIPTION_KEYS,
+        prefix,
+        errors,
+      );
 
       const subId =
         typeof entry["id"] === "string" && FEED_ID_PATTERN.test(entry["id"])
@@ -512,13 +688,19 @@ export function parseFeedToml(
       }
 
       const rawMode =
-        entry["mode"] ?? (kind === "discovery" ? "discovery" : "distill");
+        entry["mode"] ??
+        (isIndex || kind === "discovery" ? "discovery" : "distill");
       const mode: FeedSubscriptionMode = isSubscriptionMode(rawMode)
         ? rawMode
         : "distill";
       if (!isSubscriptionMode(rawMode)) {
         errors.push(
           `${prefix}.mode: must be "distill", "native-adapt", or "discovery"`,
+        );
+      } else if (isIndex && mode !== "discovery") {
+        // A plan leaves every change of a discovery subscription to a person.
+        errors.push(
+          `${prefix}.mode: must be "discovery", because a checksum shows that a file changed and not what changed`,
         );
       }
 
@@ -548,8 +730,10 @@ export function parseFeedToml(
         );
       }
 
-      const reviewedCommit = parseCommitHex(entry["reviewed_commit"]);
-      if (reviewedCommit === null) {
+      const reviewedCommit = isIndex
+        ? null
+        : parseCommitHex(entry["reviewed_commit"]);
+      if (!isIndex && reviewedCommit === null) {
         errors.push(
           `${prefix}.reviewed_commit: expected 40-char lowercase hex commit SHA`,
         );
@@ -583,7 +767,39 @@ export function parseFeedToml(
         }
       }
 
-      if (subId !== "" && normPath !== null && reviewedCommit !== null) {
+      if (isIndex) {
+        const reviewedFiles = parseReviewedFiles(
+          entry["reviewed_files"],
+          `${prefix}.reviewed_files`,
+          errors,
+        );
+        const reviewedAt = entry["reviewed_at"] ?? null;
+        if (
+          reviewedAt !== null &&
+          (typeof reviewedAt !== "string" ||
+            !SCAN_TIME_PATTERN.test(reviewedAt))
+        ) {
+          errors.push(
+            `${prefix}.reviewed_at: expected a time such as "2026-01-31T08:30:00.000Z"`,
+          );
+        } else if (subId !== "" && normPath !== null) {
+          const filter = { path: normPath, exclude };
+          indexSubscriptions.push({
+            id: subId,
+            ...filter,
+            targets,
+            reviewedCommit: revisionOf(
+              filterChecksums(reviewedFiles, (file) =>
+                watchesFile(filter, file),
+              ),
+            ),
+            mode,
+            notes,
+            reviewedFiles,
+            reviewedAt,
+          });
+        }
+      } else if (subId !== "" && normPath !== null && reviewedCommit !== null) {
         subscriptions.push({
           id: subId,
           path: normPath,
@@ -625,10 +841,14 @@ export function parseFeedToml(
           seenRejIds.add(rejId);
         }
 
-        const commit = parseCommitHex(entry["commit"]);
+        const commit = isIndex
+          ? parseIndexRevision(entry["commit"])
+          : parseCommitHex(entry["commit"]);
         if (commit === null) {
           errors.push(
-            `${prefix}.commit: expected 40-char lowercase hex commit SHA`,
+            isIndex
+              ? `${prefix}.commit: expected the 64-char lowercase hex state from a scan`
+              : `${prefix}.commit: expected 40-char lowercase hex commit SHA`,
           );
         }
 
@@ -685,20 +905,27 @@ export function parseFeedToml(
     return { manifest: null, errors };
   }
 
+  const base = {
+    id: feedId,
+    visibility,
+    filePath,
+    repository,
+    branch,
+    kind,
+    license,
+    discoverSkills,
+    note,
+  };
   return {
-    manifest: {
-      id: feedId,
-      visibility,
-      filePath,
-      repository,
-      branch,
-      kind,
-      license,
-      discoverSkills,
-      note,
-      subscriptions,
-      rejections,
-    },
+    manifest: isIndex
+      ? {
+          ...base,
+          source: SKILLS_INDEX_SOURCE,
+          branch: null,
+          subscriptions: indexSubscriptions,
+          rejections,
+        }
+      : { ...base, subscriptions, rejections },
     errors: [],
   };
 }
@@ -1225,7 +1452,17 @@ function repoSlug(repository: string): string {
   return cleaned.length > 0 && cleaned.length <= 80 ? cleaned : "repo";
 }
 
-export function buildFeedPlan(scan: FeedScanReport): FeedPlan {
+/** `indexScans` adds the names and addresses of the files that changed on a site. */
+export function buildFeedPlan(
+  scan: FeedScanReport,
+  indexScans: ReadonlyArray<SavedIndexScan> = [],
+): FeedPlan {
+  const changesOf = new Map(
+    indexScans.map((saved) => [
+      `${saved.feedId}/${saved.subscriptionId}`,
+      saved.changes,
+    ]),
+  );
   const counts: Record<FeedTriageAction, number> = {
     "up-to-date": 0,
     "no-op": 0,
@@ -1238,12 +1475,19 @@ export function buildFeedPlan(scan: FeedScanReport): FeedPlan {
   for (const sub of scan.subscriptions) {
     let action: FeedTriageAction;
     const reasons: Array<string> = [];
+    const indexChanges = changesOf.get(`${sub.feedId}/${sub.subscriptionId}`);
 
     if (sub.status === "error") {
       action = "error";
       reasons.push(sub.error ?? "upstream scan failed");
     } else if (sub.status === "same") {
       action = "up-to-date";
+    } else if (indexChanges !== undefined) {
+      action = "decision-required";
+      reasons.push(
+        "a site's feed requires human triage",
+        ...indexChanges.map(changeLine),
+      );
     } else if (
       sub.changedFiles.length === 0 &&
       sub.discoveredSkills.length === 0
@@ -1330,6 +1574,138 @@ export function buildFeedPlan(scan: FeedScanReport): FeedPlan {
   };
 }
 
+const REGULAR_FILE = "100644";
+const NO_FILE = "000000";
+
+/** Compares one site's list with what was looked at, for each subscription of each feed that follows it. */
+const scanIndex = Effect.fn("scanIndex")(function* (
+  repository: string,
+  feeds: ReadonlyArray<IndexFeed>,
+  options: FeedScanOptions,
+) {
+  const atomicFs = yield* AtomicFs;
+  // From before the question, so that a slow answer never looks newer than a quick one that was asked for later.
+  const askedAt = DateTime.formatIso(yield* DateTime.now);
+  const list = yield* Effect.result(fetchSkillsIndex(repository));
+  const scans: Array<FeedSubscriptionScan> = [];
+  const saved: Array<SavedIndexScan> = [];
+
+  for (const feed of feeds) {
+    for (const sub of feed.subscriptions) {
+      const unchanged: FeedSubscriptionScan = {
+        feedId: feed.id,
+        subscriptionId: sub.id,
+        visibility: feed.visibility,
+        repository,
+        branch: null,
+        path: sub.path,
+        targets: sub.targets,
+        mode: sub.mode,
+        reviewedCommit: sub.reviewedCommit,
+        headCommit: null,
+        status: "same",
+        error: null,
+        changedFiles: [],
+        frontmatterChanged: false,
+        diffFile: null,
+        diffBytes: 0,
+        previous: null,
+        discoveredSkills: [],
+        rejections: feed.rejections,
+      };
+      if (Result.isFailure(list)) {
+        scans.push({
+          ...unchanged,
+          status: "error",
+          error: list.failure.message,
+        });
+        continue;
+      }
+
+      const files = list.success.filter((file) => watchesFile(sub, file.path));
+      const headCommit = revisionOf(checksumsOf(files));
+      const changes = compareWithIndex(
+        filterChecksums(sub.reviewedFiles, (file) => watchesFile(sub, file)),
+        files,
+      );
+      const diffName = `${feed.id}--${sub.id}.diff`;
+      const diffFile =
+        options.outDir === undefined
+          ? null
+          : path.join(options.outDir, "diffs", diffName);
+
+      if (changes.length === 0) {
+        if (diffFile !== null) {
+          // An earlier scan's diff in this folder would make the same change look told when it comes back.
+          yield* Effect.try({
+            try: () => fs.rmSync(diffFile, { force: true }),
+            catch: (error) =>
+              new FeedError({
+                message: `cannot delete the old diff ${diffFile}: ${String(error)}`,
+              }),
+          });
+        }
+        scans.push({ ...unchanged, headCommit });
+      } else {
+        const diff = new TextEncoder().encode(
+          renderIndexChanges(repository, changes),
+        );
+        const previous = yield* Effect.result(
+          comparePreviousDiff(options.previousDir, diffName, diff),
+        );
+        if (Result.isFailure(previous)) {
+          scans.push({
+            ...unchanged,
+            headCommit,
+            status: "error",
+            error: previous.failure.message,
+          });
+          continue;
+        }
+        // After the comparison, because both folders may be the same.
+        if (diffFile !== null) {
+          yield* atomicFs.writeAtomicBytes(diffFile, diff).pipe(
+            Effect.mapError(
+              (error) =>
+                new FeedError({
+                  message: `failed to write diff ${diffFile}: ${error.message}`,
+                }),
+            ),
+          );
+        }
+        scans.push({
+          ...unchanged,
+          headCommit,
+          status: "behind",
+          changedFiles: changes.map(({ change, path: file }) => ({
+            status: { changed: "M", added: "A", gone: "D" }[change],
+            path: file,
+            oldMode: change === "added" ? NO_FILE : REGULAR_FILE,
+            newMode: change === "gone" ? NO_FILE : REGULAR_FILE,
+            modeChanged: false,
+            isBinary: false,
+          })),
+          diffFile,
+          diffBytes: diff.byteLength,
+          previous: previous.success,
+        });
+      }
+      saved.push({
+        feedId: feed.id,
+        subscriptionId: sub.id,
+        repository,
+        path: sub.path,
+        exclude: sub.exclude,
+        askedAt,
+        headCommit,
+        files,
+        changes,
+      });
+    }
+  }
+  return { scans, saved };
+});
+
 export const scanFeeds = Effect.fn("scanFeeds")(function* (
   options: FeedScanOptions,
 ) {
@@ -1351,11 +1727,31 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
     });
   }
 
+  const gitFeeds = selectedFeeds.filter((feed) => !isIndexFeed(feed));
+  const indexFeeds = Map.groupBy(
+    selectedFeeds.filter(isIndexFeed),
+    (feed) => feed.repository,
+  );
+  const checksumsFile =
+    options.outDir === undefined
+      ? null
+      : path.join(options.outDir, FEED_CHECKSUMS_FILE);
+  if (checksumsFile !== null) {
+    // Written last, so a folder whose scan stopped halfway holds no checksums that its report doesn't show.
+    yield* Effect.try({
+      try: () => fs.rmSync(checksumsFile, { force: true }),
+      catch: (error) =>
+        new FeedError({
+          message: `cannot delete the old ${checksumsFile}: ${String(error)}`,
+        }),
+    });
+  }
+
   const uniqueRemotes = new Map<
     string,
     { readonly repository: string; readonly branch: string | null }
   >();
-  for (const feed of selectedFeeds) {
+  for (const feed of gitFeeds) {
     uniqueRemotes.set(`${feed.repository}\0${feed.branch ?? ""}`, {
       repository: feed.repository,
       branch: feed.branch,
@@ -1397,7 +1793,7 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
   const behindByRepo = new Map<string, Array<BehindWork>>();
   const results: Array<FeedSubscriptionScan> = [];
 
-  for (const feed of selectedFeeds) {
+  for (const feed of gitFeeds) {
     const resolved = headMap.get(`${feed.repository}\0${feed.branch ?? ""}`);
     for (const sub of feed.subscriptions) {
       if (resolved === undefined || resolved.head === null) {
@@ -1754,6 +2150,14 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
     }
   }
 
+  const indexScans = yield* Effect.forEach(
+    [...indexFeeds],
+    ([repository, feeds]) => scanIndex(repository, feeds, options),
+    { concurrency: REPO_FETCH_CONCURRENCY },
+  );
+  const savedIndexScans = indexScans.flatMap(({ saved }) => saved);
+  results.push(...indexScans.flatMap(({ scans }) => scans));
+
   results.sort((a, b) => {
     const byFeed = compareCodeUnits(a.feedId, b.feedId);
     return byFeed !== 0
@@ -1766,7 +2170,7 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
     feedsCount: selectedFeeds.length,
     subscriptions: results,
   };
-  const plan = buildFeedPlan(scan);
+  const plan = buildFeedPlan(scan, savedIndexScans);
 
   if (options.outDir !== undefined) {
     yield* atomicFs.writeAtomicText(
@@ -1776,6 +2180,12 @@ export const scanFeeds = Effect.fn("scanFeeds")(function* (
     yield* atomicFs.writeAtomicText(
       path.join(options.outDir, "feed-plan.json"),
       `${jsonText(plan, 2)}\n`,
+    );
+  }
+  if (checksumsFile !== null && indexFeeds.size > 0) {
+    yield* atomicFs.writeAtomicText(
+      checksumsFile,
+      `${jsonText({ subscriptions: savedIndexScans }, 2)}\n`,
     );
   }
 
@@ -1796,6 +2206,9 @@ export function renderFeedManifest(manifest: FeedManifest): string {
   const lines: Array<string> = [];
   if (manifest.visibility === "public") {
     lines.push("public = true");
+  }
+  if (isIndexFeed(manifest)) {
+    lines.push(`source = ${tomlString(manifest.source)}`);
   }
   lines.push(`repository = ${tomlString(manifest.repository)}`);
   if (manifest.branch !== null) {
@@ -1818,13 +2231,26 @@ export function renderFeedManifest(manifest: FeedManifest): string {
     if (sub.targets.length > 0) {
       lines.push(`targets = ${tomlStringArray(sub.targets)}`);
     }
-    lines.push(`reviewed_commit = ${tomlString(sub.reviewedCommit)}`);
+    if (!("reviewedFiles" in sub)) {
+      lines.push(`reviewed_commit = ${tomlString(sub.reviewedCommit)}`);
+    }
     lines.push(`mode = ${tomlString(sub.mode)}`);
     if (sub.exclude.length > 0) {
       lines.push(`exclude = ${tomlStringArray(sub.exclude)}`);
     }
     if (sub.notes !== "") {
       lines.push(`notes = ${tomlString(sub.notes)}`);
+    }
+    if ("reviewedFiles" in sub) {
+      if (sub.reviewedAt !== null) {
+        lines.push(`reviewed_at = ${tomlString(sub.reviewedAt)}`);
+      }
+      lines.push("", "[subscriptions.reviewed_files]");
+      for (const [file, sha256] of Object.entries(sub.reviewedFiles).sort(
+        ([a], [b]) => compareCodeUnits(a, b),
+      )) {
+        lines.push(`${tomlString(file)} = ${tomlString(sha256)}`);
+      }
     }
   }
 
@@ -1843,17 +2269,109 @@ export function renderFeedManifest(manifest: FeedManifest): string {
   return `${lines.join("\n")}\n`;
 }
 
+interface MarkedFeed {
+  readonly feed: FeedManifest;
+  /** What a rejection names as turned down. */
+  readonly commit: string;
+}
+
+const markGitFeed = Effect.fnUntraced(function* (
+  feed: GitFeed,
+  input: MarkReviewedInput,
+): Effect.fn.Return<MarkedFeed, FeedError> {
+  if (input.scanDir !== undefined) {
+    return yield* new FeedError({
+      message: `feed ${feed.id} follows a Git repository, so mark it with --commit SHA and without --scan`,
+    });
+  }
+  const commit = parseCommitHex(input.commit);
+  if (commit === null) {
+    return yield* new FeedError({
+      message: `invalid commit SHA: ${jsonText(input.commit ?? "")} (expected 40-char lowercase hex)`,
+    });
+  }
+  return {
+    feed: {
+      ...feed,
+      subscriptions: feed.subscriptions.map((sub) =>
+        input.subscriptionId === undefined || sub.id === input.subscriptionId
+          ? { ...sub, reviewedCommit: commit }
+          : sub,
+      ),
+    },
+    commit,
+  };
+});
+
+/** Takes the checksums from a saved scan, and never from the site, because the list may have moved on since somebody looked. */
+const markIndexFeed = Effect.fnUntraced(function* (
+  feed: IndexFeed,
+  input: MarkReviewedInput,
+): Effect.fn.Return<MarkedFeed, FeedError> {
+  const only =
+    input.subscriptionId === undefined
+      ? ""
+      : ` --subscription ${input.subscriptionId}`;
+  const wayOut = `run "dotfiles feeds scan --feed ${feed.id} --out DIR", look at what it shows, and then run "dotfiles feeds mark-reviewed --feed ${feed.id}${only} --scan DIR"`;
+  if (input.scanDir === undefined) {
+    return yield* new FeedError({
+      message: `feed ${feed.id} follows a site's list, so marking it needs the saved scan that was looked at · ${wayOut}`,
+    });
+  }
+  const saved = (yield* readSavedIndexScans(input.scanDir)).filter(
+    ({ feedId, repository }) =>
+      feedId === feed.id && repository === feed.repository,
+  );
+  const subscriptions: Array<IndexSubscription> = [];
+  const marked: Array<string> = [];
+  for (const sub of feed.subscriptions) {
+    if (input.subscriptionId !== undefined && sub.id !== input.subscriptionId) {
+      subscriptions.push(sub);
+      continue;
+    }
+    const scan = saved.find(({ subscriptionId }) => subscriptionId === sub.id);
+    if (scan === undefined) {
+      return yield* new FeedError({
+        message: `${input.scanDir} holds no checksums of ${feed.id}/${sub.id} from ${feed.repository} · ${wayOut}`,
+      });
+    }
+    if (input.commit !== undefined && input.commit !== scan.headCommit) {
+      return yield* new FeedError({
+        message: `${input.scanDir} holds ${feed.id}/${sub.id} at ${scan.headCommit} and not at ${jsonText(input.commit)} · ${wayOut}`,
+      });
+    }
+    if (sub.reviewedAt !== null && scan.askedAt < sub.reviewedAt) {
+      return yield* new FeedError({
+        message: `${feed.id}/${sub.id} was reviewed with a scan of ${sub.reviewedAt}, and ${input.scanDir} is older, of ${scan.askedAt} · ${wayOut}`,
+      });
+    }
+    subscriptions.push({
+      ...sub,
+      reviewedAt: scan.askedAt,
+      reviewedFiles: {
+        // What the scan left out, nobody looked at, so it keeps its checksum.
+        ...filterChecksums(
+          sub.reviewedFiles,
+          (file) => !watchesFile(scan, file),
+        ),
+        ...checksumsOf(scan.files),
+      },
+    });
+    marked.push(scan.headCommit);
+  }
+  const [commit = "", ...others] = marked;
+  if (input.reject !== undefined && others.length > 0) {
+    return yield* new FeedError({
+      message: `each subscription of ${feed.id} has a state of its own, so a rejection needs --subscription`,
+    });
+  }
+  return { feed: { ...feed, subscriptions }, commit };
+});
+
 export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
   input: MarkReviewedInput,
 ) {
   const atomicFs = yield* AtomicFs;
-  const commit = parseCommitHex(input.commit);
-  if (commit === null) {
-    return yield* new FeedError({
-      message: `invalid commit SHA: ${jsonText(input.commit)} (expected 40-char lowercase hex)`,
-    });
-  }
-
   const loaded = loadFeeds(input);
   if (loaded.errors.length > 0) {
     return yield* new FeedError({
@@ -1868,19 +2386,17 @@ export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
     });
   }
 
-  let matched = 0;
-  const updatedSubs = feed.subscriptions.map((sub) => {
-    if (input.subscriptionId === undefined || sub.id === input.subscriptionId) {
-      matched += 1;
-      return { ...sub, reviewedCommit: commit };
-    }
-    return sub;
-  });
-  if (matched === 0) {
+  if (
+    input.subscriptionId !== undefined &&
+    !feed.subscriptions.some(({ id }) => id === input.subscriptionId)
+  ) {
     return yield* new FeedError({
-      message: `feed ${feed.id} has no subscription named ${input.subscriptionId ?? ""}`,
+      message: `feed ${feed.id} has no subscription named ${input.subscriptionId}`,
     });
   }
+  const { feed: marked, commit } = yield* isIndexFeed(feed)
+    ? markIndexFeed(feed, input)
+    : markGitFeed(feed, input);
 
   const updatedRejections: Array<FeedRejection> = [...feed.rejections];
   if (input.reject !== undefined) {
@@ -1928,8 +2444,7 @@ export const markFeedReviewed = Effect.fn("markFeedReviewed")(function* (
   }
 
   const nextManifest: FeedManifest = {
-    ...feed,
-    subscriptions: updatedSubs,
+    ...marked,
     rejections: updatedRejections,
   };
   const rendered = renderFeedManifest(nextManifest);

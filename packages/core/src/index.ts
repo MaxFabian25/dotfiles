@@ -354,6 +354,7 @@ export type {
   Unknown,
 } from "./host-state.ts";
 export {
+  FEED_CHECKSUMS_FILE,
   FEEDS_DIR_NAME,
   FEED_ID_PATTERN,
   FeedError,
@@ -372,6 +373,7 @@ export {
   parseFeedToml,
   parseGitNumstatBinary,
   parseGitRawDiff,
+  readSavedIndexScans,
   renderFeedManifest,
   scanFeeds,
 } from "./feeds.ts";
@@ -392,6 +394,7 @@ export type {
   FeedSubscriptionScan,
   FeedTriageAction,
   MarkReviewedInput,
+  SavedIndexScan,
 } from "./feeds.ts";
 export { LeakScanError, parsePushUpdates, scanLeaks } from "./leaks.ts";
 export type { LeakScanOptions, PushUpdates } from "./leaks.ts";

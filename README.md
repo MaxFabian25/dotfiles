@@ -278,6 +278,41 @@ on. A package that only a host marketplace installs stays out. The option prints
 so two runs, one before and one after a change to a builder, show whether the change altered what those
 packages build.
 
+### Follow a source in a feed
+
+A file in `setup/feeds/` follows a source and holds what was last looked at. `feeds scan` compares the two, and
+`feeds mark-reviewed` writes down what you looked at. Most feeds follow a Git repository by its commits. One with
+`source = "skills-index"` follows a site that publishes a JSON list of its skills with a SHA-256 for each file:
+
+```toml
+source = "skills-index"
+repository = "https://example.org/.well-known/skills.json"
+
+[[subscriptions]]
+id = "all"
+path = "."
+mode = "discovery"
+
+[subscriptions.reviewed_files]
+"my-skill/SKILL.md" = "<SHA-256>"
+```
+
+- **What the list must hold.** Each entry under `skills` has a `slug`, a `url` and a `sha256` for its `SKILL.md`, and
+  under `files` a `name`, a `url` and a `sha256` for each further file. An outage, a redirect, an empty list or one bad
+  entry makes the whole source fail, and the scan then reports no change.
+- **What counts as news.** A file that changed, came or went, if `path` and `exclude` cover it. A new skill therefore
+  shows only in a subscription whose `path` covers it, such as `"."`, whatever `discover_skills` says. A person decides
+  on all of it, because a checksum doesn't show what changed.
+- **Mark it from the scan that you looked at.** The command asks the site nothing and takes the checksums from
+  `feed-checksums.json` in that folder:
+
+  ```sh
+  bun packages/cli/src/index.ts feeds scan --feed FEED --out DIR
+  bun packages/cli/src/index.ts feeds mark-reviewed --feed FEED --subscription ID --scan DIR
+  ```
+
+  It also writes `reviewed_at`, the time of that scan, and refuses an older scan later on.
+
 ## Deliver a paired release
 
 A change lands as a GitHub pull request, in this repository, in the private one, or in both. Work in a
