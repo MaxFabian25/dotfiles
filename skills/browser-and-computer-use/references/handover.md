@@ -6,7 +6,7 @@ For a browser window with a step that only the user can do, such as a passkey, M
 
 Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so a window there goes unseen. Four cases differ:
 
-- **The user says they are at work.** Use the Windows desktop of the work PC, under its approval rules. Start it as [windows.md](windows.md) says, with `-LaunchArguments '--headed'`, from a native shell or from WSL through `winps -L`. Without that flag, or over SSH, which plain `winps` uses, the browser stays invisible.
+- **The user says they are at work.** Use the Windows desktop of the work PC. [work-pc.md](work-pc.md) says what needs a question there. Start it as [windows.md](windows.md) says, with `-LaunchArguments '--headed'`, from a native shell or from WSL through `winps -L`. Without that flag, or over SSH, which plain `winps` uses, the browser stays invisible.
 - **The step needs a profile that another machine holds.** For the accounts of `account-sign-in`, use its `window`, which shows the laptop's browser on the Mac, and follow that skill's steps instead of the ones below. For any other profile, open the window on the machine that holds it, and tell the user which machine it is and why it can't be the Mac. WSL shows no window, so read [On WSL](#on-wsl) first.
 - **The step belongs to the user's own accounts and Ardia holds them.** Open it in their own browser, as [user-browser.md](user-browser.md) says, and tell them the tab's title.
 - **The Mac doesn't answer over SSH.** Ask the user which machine they are at.

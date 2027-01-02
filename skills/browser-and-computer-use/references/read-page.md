@@ -1,6 +1,6 @@
 # Read a page in the user's own Chrome with `read_page.mjs`
 
-Paywalled news, such as the FT and The New York Times, needs no yes on any computer, the work PC included. Keep DevTools (`agent-browser`, `browser_prepare`) off this profile, so that bot checks don't lock the subscriptions out.
+For paywalled news, such as the FT and The New York Times. Keep DevTools (`agent-browser`, `browser_prepare`) off this profile, so that bot checks don't lock the subscriptions out.
 
 With Chrome running, or at any time on the Omarchy laptop, run `bun --no-env-file --config=/dev/null scripts/read_page.mjs URL...` on macOS, Linux and WSL, or `bun --no-env-file --config=NUL scripts/read_page.mjs URL...` on native Windows. Its `--help` says what it opens, reads and skips. On the Mac, Chrome can be closed now that Ardia takes its place, and you may start it in the background. Pass `--profile` with the profile that holds the subscriptions: `Default`, its default, on macOS. A public page needs no subscription, so take `Default` there without asking. Elsewhere, read the profiles under `profile.info_cache` in Chrome's `Local State`, and ask the user which one when there is more than one. On WSL, pass `--cua cua-driver.exe` to drive Chrome on the Windows desktop, because WSL's own `cua-driver` draws on a hidden display.
 

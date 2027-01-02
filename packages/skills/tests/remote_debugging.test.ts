@@ -505,6 +505,70 @@ describe("switching off", () => {
   });
 });
 
+describe("switching on", () => {
+  const file = () => path.join(root, "Local State");
+  const switchingOn = async (answer: Answer | "missing" = "missing") => {
+    const stdio = recordingStdio();
+    const status = await Effect.runPromise(
+      main(["--profile", root, "on"], {}).pipe(
+        Effect.provide([stdio.layer, CdpClient.layer, answering(answer)]),
+      ),
+    );
+    return { status, out: stdio.text("out"), err: stdio.text("err") };
+  };
+
+  test("in a closed Chrome only the setting changes, off puts the file back, and on twice is fine", async () => {
+    save(false);
+    const before = fs.readFileSync(file(), "utf8");
+    for (let turn = 0; turn < 2; turn += 1) {
+      const done = await switchingOn();
+      expect(done.status).toBe(0);
+      expect(done.out).toContain("which takes it over as it starts");
+      expect(fs.readFileSync(file(), "utf8")).toBe(
+        before.replace('"user-enabled":false', '"user-enabled":true'),
+      );
+    }
+    expect((await switching("missing")).outcome.state).toBe("off");
+    expect(fs.readFileSync(file(), "utf8")).toBe(before);
+  });
+
+  unix(
+    "a running Chrome without an open port is left alone, and the page with the box is named",
+    async () => {
+      running();
+      save(false);
+      const before = fs.readFileSync(file(), "utf8");
+      const done = await switchingOn(table(""));
+      expect([done.status, done.out]).toEqual([1, ""]);
+      expect(done.err).toContain("chrome://inspect/#remote-debugging");
+      expect(fs.readFileSync(file(), "utf8")).toBe(before);
+    },
+  );
+
+  unix("a running Chrome that takes connections is ready", async () => {
+    running();
+    const done = await switchingOn(
+      table(
+        process.platform === "darwin"
+          ? `p${String(process.pid)}\ncchrome\nf7\nn127.0.0.1:${String(PORT)}\nTST=LISTEN\n`
+          : listening(),
+      ),
+    );
+    expect(done.status).toBe(0);
+    expect(done.out).toContain("takes connections already");
+  });
+
+  test("a folder without the setting or without settings is not called on", async () => {
+    const none = await switchingOn();
+    expect([none.status, none.out]).toEqual([1, ""]);
+    expect(none.err).toContain("no Local State was found");
+    fs.writeFileSync(file(), "{}");
+    const unset = await switchingOn();
+    expect([unset.status, unset.out]).toEqual([1, ""]);
+    expect(fs.readFileSync(file(), "utf8")).toBe("{}");
+  });
+});
+
 describe("the Windows Chrome, from WSL", () => {
   const windowsChrome = (windows: string, wsl: string) => {
     save(true);
@@ -542,6 +606,44 @@ describe("the Windows Chrome, from WSL", () => {
       state: "in-use",
       by: ["other task (process 4711)"],
     });
+  });
+
+  test("it is off once Windows lists no listener, although the closed port never answers WSL", async () => {
+    save(true);
+    fs.writeFileSync(path.join(root, "lockfile"), "");
+    fs.writeFileSync(
+      path.join(root, "DevToolsActivePort"),
+      `${String(PORT)}\n/devtools/browser/x`,
+    );
+    let open = true;
+    const hanging = spyOn(net, "createConnection").mockImplementation(
+      () => new net.Socket(),
+    );
+    try {
+      const outcome = await Effect.runPromise(
+        switchOff({
+          profile: { folder: root, where: "windows" },
+          own: ({ pid }) => pid === 42,
+          press: Effect.sync(() => {
+            open = false;
+            save(false);
+            return "pressed";
+          }),
+        }).pipe(
+          Effect.provide(
+            listing(([tool]) =>
+              !open ? "" : tool === "ss" ? MINE : LISTENING,
+            ),
+          ),
+        ),
+      );
+      expect(outcome).toEqual({
+        state: "off",
+        note: "read back as off, and the port refuses connections",
+      });
+    } finally {
+      hanging.mockRestore();
+    }
   });
 
   test("a program that listens on the same port number at another address is not taken for Chrome", async () => {

@@ -1,6 +1,7 @@
 # Attach to the user's running Chrome
 
 - **The user's request is the yes to attach,** on every computer, for the sites that it needs. Say in the same message that you attached. What still needs a question on the work PC stands in [work-pc.md](work-pc.md).
+- **When Chrome is closed,** `bun --no-env-file --config=/dev/null scripts/remote_debugging.mjs on` switches remote debugging on for its next start. Then start it yourself. For the Chrome on Windows, follow [work-pc.md](work-pc.md).
 - **Press Allow only on the prompt that your own connection raised.** For Cancel, see [An older prompt](#an-older-prompt).
 - **Before you start Chrome on the user's own profile on Linux,** run `bun --no-env-file --config=/dev/null scripts/chrome_keyring.mjs check`. On exit 1 give the user its unlock command, because a locked keyring wipes every sign-in. Keep `--use-mock-keychain` and `--password-store=basic` off that profile.
 - **Before you pass a profile folder to `--profile`,** check that the user's Chrome isn't running on it.

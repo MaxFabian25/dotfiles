@@ -24,7 +24,7 @@ Take the first row that fits, read what it names, and start. A CLI or API that g
 - **Session:** name it after the task with a random suffix, pass `--session NAME` every time, and close only yours, also after a failure.
 - **Reading:** on every computer, read what the request needs in a signed-in browser without asking, and say so.
 - **Changing:** sending, posting, changing and new permissions need the user's request.
-- **Work PC:** the request is the yes for the sites that it needs, in the user's Chrome too. Ask before any other site there, an install on Windows or a new right for a program.
+- **Work PC:** open the user's Chrome yourself for the sites that the request needs. Ask before another site there, an install on Windows or a new right for a program.
 - **Bot check or unexpected sign-out on a signed-in site:** stop and tell the user, because the account is at stake.
 - **Before "I can't":** try the next row that fits, and name what you tried.
 - **Going around a rule:** quote its reason in your report, and ask one direct question.
