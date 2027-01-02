@@ -1,5 +1,15 @@
 import * as fs from "node:fs";
-import { Deferred, Duration, Effect, Option, Result, Schema } from "effect";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  FileSystem,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+} from "effect";
+import { isWslMachine } from "@dotfiles/platform";
 import { jsonText } from "@dotfiles/platform/json";
 import { Stdio } from "../../lib/cli.ts";
 import { failStart, findProgram, Processes } from "../../lib/processes.ts";
@@ -20,7 +30,17 @@ import { Variant } from "../lib/dbus-wire.ts";
 const SERVICE = "org.freedesktop.secrets";
 const DEFAULT = "/org/freedesktop/secrets/aliases/default";
 const SCRIPT = import.meta.path;
-export const COMMAND = `bun --no-env-file --config=/dev/null ${SCRIPT} unlock`;
+const invocation = `bun --no-env-file --config=/dev/null ${SCRIPT}`;
+export const COMMAND = `${invocation} unlock`;
+const CHECK_LIMIT = Duration.seconds(30);
+
+const serviceAdvice =
+  "Run `systemctl --user start wsl-keyring-unlock.service`, then " +
+  `run \`${invocation} check\` even if the service failed. Start Chrome only after check exits 0. ` +
+  "If it says that the keyring is still locked, ask the user for its password in a private card. Run " +
+  "`wsl-keyring-unlock store --from-card < FILE` with the card's file, delete the file even when the command failed, " +
+  `and check again. Without such a card, ask the user to run \`${COMMAND}\` in a terminal on this machine and type ` +
+  "the password, then check again. When the check fails for another reason, tell the user what it says.";
 
 export const USAGE = `Refuse to start Chrome on the user's own profile while the keyring that holds its cookie key is locked. Linux only.
 
@@ -41,8 +61,6 @@ and afterwards the profile's cookie file held only the 13 cookies made after tha
 other way to unlock it. It sends the password to gnome-keyring over the session bus, which only the user's own
 processes reach, and never prints or stores it.
 `;
-
-const BUSCTL_LIMIT = Duration.seconds(30);
 
 export class KeyringError extends Schema.TaggedError<
   KeyringError,
@@ -92,7 +110,7 @@ export const askBusctl = Effect.fnUntraced(function* (
     failStart(
       processes.run(
         { cmd: [found, ...command.slice(1)], env: environment, stdin: "" },
-        BUSCTL_LIMIT,
+        CHECK_LIMIT,
       ),
     ),
   );
@@ -113,8 +131,12 @@ export const askBusctl = Effect.fnUntraced(function* (
   } satisfies Asked;
 });
 
-// "" when the default keyring is unlocked, else why Chrome must not start on the user's profile and the fix.
-export const refusal = (asked: Asked) => {
+const manualAdvice =
+  "Ask the user to unlock the keyring by running " +
+  `\`${COMMAND}\` in a terminal on this machine and typing its password, then run this again. Never unlock it ` +
+  "yourself.";
+
+export const refusal = (asked: Asked, advice = "") => {
   let state: string;
   if (asked.kind === "failed") {
     state = `could not ask the keyring whether it is locked (${asked.error})`;
@@ -130,9 +152,8 @@ export const refusal = (asked: Asked) => {
   }
   return (
     `${state}. Chrome started on the user's own profile now would delete every cookie it can't decrypt and ` +
-    "sign the user out of every site, so it was not started. Ask the user to unlock the keyring by running " +
-    `\`${COMMAND}\` in a terminal on this machine and typing its password, then run this again. Never unlock it ` +
-    "yourself."
+    "sign the user out of every site, so it was not started. " +
+    (advice || manualAdvice)
   );
 };
 
@@ -339,17 +360,41 @@ export const unlock = (environment: Environment, password: Password) =>
     return outcome.success;
   });
 
+const recovery = Effect.fnUntraced(function* (
+  environment: Environment,
+  onWsl: Effect.Effect<boolean>,
+) {
+  const home = environment["HOME"];
+  // A shared home can contain the unit on Linux hosts where its WSL condition fails.
+  if (!home || !(yield* onWsl)) return "";
+  const files = yield* FileSystem.FileSystem;
+  const unit = `${home}/.config/systemd/user/wsl-keyring-unlock.service`;
+  return yield* files.stat(unit).pipe(
+    Effect.timeout(CHECK_LIMIT),
+    Effect.match({
+      onSuccess: (info) => (info.type === "File" ? serviceAdvice : ""),
+      onFailure: (error) =>
+        Predicate.isTagged(error, "PlatformError") &&
+        Predicate.isTagged(error.reason, "NotFound")
+          ? ""
+          : `Could not check the unlock service (${error.message}). Check again before starting Chrome.`,
+    }),
+  );
+});
+
 // The program's exit: a status, or a message for stderr that exits 1, as Python's sys.exit(main()) took either.
 export const main = (
   argv: ReadonlyArray<string>,
   environment: Environment,
   password: Password = terminalPassword,
+  onWsl: Effect.Effect<boolean> = isWslMachine,
 ) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
     let result: number | string;
     if (argv.length === 1 && argv[0] === "check") {
-      const reason = refusal(yield* askBusctl(BUSCTL, environment));
+      const asked = yield* askBusctl(BUSCTL, environment);
+      const reason = refusal(asked, yield* recovery(environment, onWsl));
       if (reason === "") {
         yield* stdio.out("the default keyring is unlocked\n");
         result = 0;
@@ -360,7 +405,8 @@ export const main = (
     } else if (argv.length === 1 && argv[0] === "unlock") {
       result = yield* unlock(environment, password);
     } else {
-      result = USAGE;
+      const advice = yield* recovery(environment, onWsl);
+      result = advice ? USAGE + "\nBefore starting Chrome: " + advice : USAGE;
     }
     if (typeof result === "string") {
       yield* stdio.err(`${result}\n`);
