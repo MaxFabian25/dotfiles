@@ -1,5 +1,6 @@
 // Switches off "Allow remote debugging for this browser instance", the setting at chrome://inspect/#remote-debugging
-// that lets programs ask for full control of the user's own Chrome, and reads it back.
+// that lets programs ask for full control of the user's own Chrome, and reads it back. In a closed Chrome it also
+// switches it on.
 //
 // Measured on Chrome 159 (macOS, Windows, and Linux under WSL): Chrome keeps the setting in its profile folder's
 // "Local State" file, as devtools.remote_debugging.user-enabled. A running Chrome reads that file only as it starts,
@@ -469,20 +470,20 @@ export const firstServing = Effect.fnUntraced(function* (
   return undefined;
 });
 
-const SAVED_ON =
-  /("remote_debugging"\s*:\s*\{[^{}]*"user-enabled"\s*:\s*)true/g;
+const SAVED =
+  /("remote_debugging"\s*:\s*\{[^{}]*"user-enabled"\s*:\s*)(?:true|false)/g;
 
 // Changes the saved setting of a Chrome that is closed, and nothing else in the file.
-const editClosed = Effect.fnUntraced(function* (profile: Profile) {
+const editClosed = Effect.fnUntraced(function* (profile: Profile, to: boolean) {
   const file = localState(profile.folder);
   const edited = yield* Effect.try({
     try: () => {
       const text = fs.readFileSync(file, "utf8");
-      if ([...text.matchAll(SAVED_ON)].length !== 1) {
+      if ([...text.matchAll(SAVED)].length !== 1) {
         return false;
       }
       const next = `${file}.${String(process.pid)}.tmp`;
-      fs.writeFileSync(next, text.replace(SAVED_ON, "$1false"), {
+      fs.writeFileSync(next, text.replace(SAVED, `$1${String(to)}`), {
         mode: fs.statSync(file).mode & 0o777,
       });
       if (holder(profile) !== undefined) {
@@ -500,12 +501,33 @@ const editClosed = Effect.fnUntraced(function* (profile: Profile) {
   if (
     !edited ||
     holder(profile) !== undefined ||
-    (yield* stored(profile.folder)) !== false
+    (yield* stored(profile.folder)) !== to
   ) {
     return yield* failed(
       "Chrome's saved setting could not be changed while it was closed, or Chrome started meanwhile; run this again",
     );
   }
+});
+
+// Switches the setting on for the next start of a Chrome that is closed, and says what it found. A running Chrome takes
+// the setting only from the box on its own page, and no connection can press that box before it is ticked.
+export const switchOn = Effect.fnUntraced(function* (profile: Profile) {
+  const seen = yield* look(profile);
+  if (seen.serving) {
+    return "Chrome is running and takes connections already";
+  }
+  if (seen.running) {
+    return yield* failed(
+      `Chrome is running and reads its saved setting only as it starts; tick the box at ${INSPECT_PAGE} as the browser skill says`,
+    );
+  }
+  if (seen.stored === undefined) {
+    return yield* failed("no Local State was found, so nothing was changed");
+  }
+  if (!seen.stored) {
+    yield* editClosed(profile, true);
+  }
+  return "it is saved for the closed Chrome, which takes it over as it starts";
 });
 
 const off = (note: string): Outcome => ({ state: "off", note });
@@ -545,7 +567,7 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
       return off("it was off already");
     }
     if (!seen.running) {
-      yield* editClosed(profile);
+      yield* editClosed(profile, false);
       return off("changed in the settings of the closed Chrome");
     }
     if (!seen.serving) {
@@ -580,7 +602,11 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
       (unpressed ? 0 : Duration.toMillis(READ_BACK_LIMIT));
     for (;;) {
       const now = (yield* stored(profile.folder)) !== false;
-      const open = seen.at !== undefined && (yield* accepts(seen.at.port));
+      // A closed port on Windows never answers WSL, so there only Windows' own socket table tells.
+      const open =
+        profile.where === "windows"
+          ? (yield* look(profile)).serving
+          : seen.at !== undefined && (yield* accepts(seen.at.port));
       if (!now && !open) {
         return off("read back as off, and the port refuses connections");
       }
@@ -600,11 +626,11 @@ export const switchOff = <R = never>(using: SwitchOff<R>) =>
     ),
   );
 
-// Runs body while no other script switches this Chrome's setting off. The system frees the lock when its holder ends,
+// Runs body while no other script changes this Chrome's setting. The system frees the lock when its holder ends,
 // however that happens.
-export const inTurn = <R>(
+export const inTurn = <A, R>(
   profile: Profile,
-  body: Effect.Effect<Outcome, DebuggingError, R>,
+  body: Effect.Effect<A, DebuggingError, R>,
 ) =>
   Effect.gen(function* () {
     if (!fs.existsSync(profile.folder)) {

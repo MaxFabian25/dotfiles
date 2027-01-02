@@ -50,7 +50,7 @@ const LOAD_MS = 30_000;
 const ELEMENT_MS = 10_000;
 const START_MS = parsePositiveMs(process.env.CHROME_BROKER_START_MS, 120_000);
 const PROBE_MS = parsePositiveMs(process.env.CHROME_BROKER_PROBE_MS, 2_000);
-const BROWSER_UNAVAILABLE = 'Browser unavailable: open the approved browser and retry.';
+const BROWSER_UNAVAILABLE = 'Browser unavailable: Chrome is closed or remote debugging is off. Switch both on as references/work-pc.md says, and retry.';
 const HAND_OVER_S = 300;
 const HAND_OVER_MAX_S = 900;
 const USAGE = `usage: bun --no-env-file --config=/dev/null chrome-broker.mjs start | stop | status [PAGE] | COMMAND ... [--who TASK]
@@ -204,7 +204,7 @@ function readPortFile(portFile) {
 		raw = readFileSync(portFile, 'utf8');
 	} catch (error) {
 		if (error?.code === 'ENOENT') {
-			throw new Failure(`no DevToolsActivePort at ${portFile}; turn on remote debugging at chrome://inspect/#remote-debugging`);
+			throw new Failure(`no DevToolsActivePort at ${portFile}; switch remote debugging on as references/work-pc.md says`);
 		}
 		throw error;
 	}

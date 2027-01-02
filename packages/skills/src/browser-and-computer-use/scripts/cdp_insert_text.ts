@@ -19,8 +19,8 @@ import {
 
 export const DESCRIPTION = `Put text from standard input into one field of an open tab in the user's own Chrome, over DevTools.
 
-For a Chrome whose fields take no text through accessibility, such as Chrome on WSLg's display :0. The user first
-switches on remote debugging at chrome://inspect/#remote-debugging; connecting then makes Chrome ask "Allow remote
+For a Chrome whose fields take no text through accessibility, such as Chrome on WSLg's display :0. Remote
+debugging has to be on first, at chrome://inspect/#remote-debugging; connecting then makes Chrome ask "Allow remote
 debugging?", and the script waits up to --wait seconds for that answer. It attaches only to the one page tab whose
 address starts with --url-prefix, finds the one input, textarea or editable element whose placeholder, aria-label,
 name or id matches --field, focuses it, inserts the text, and reads the field back. It prints only whether the field

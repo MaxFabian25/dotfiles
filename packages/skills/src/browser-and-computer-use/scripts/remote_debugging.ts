@@ -23,10 +23,18 @@ import {
   sentence,
   stoppable,
   switchOff,
+  switchOn,
 } from "../lib/remote-debugging.ts";
 import type { Outcome, Profile } from "../lib/remote-debugging.ts";
 
-const DESCRIPTION = `Say whether the user's own Chrome allows remote debugging, or switch that off and read it back.
+const DESCRIPTION = `Say whether the user's own Chrome allows remote debugging, switch that on while Chrome is closed, or switch it off
+and read it back.
+
+Before you attach to a Chrome that is closed, switch it on and then start Chrome, which reads the setting only then:
+
+  bun --no-env-file --config=/dev/null remote_debugging.mjs on
+
+When Chrome runs without it, on changes nothing and exits 1. Every task that used on ends with the setting off.
 
 ab_session.mjs close and chrome-broker.mjs stop switch it off themselves. Run this when one of them says it is
 STILL ON, when an attach failed, or when Chrome is closed:
@@ -35,17 +43,18 @@ STILL ON, when an attach failed, or when Chrome is closed:
   bun --no-env-file --config=/dev/null remote_debugging.mjs off
 
 off changes the saved setting when Chrome is closed. When Chrome runs, off opens a connection of its own, which
-raises one "Allow remote debugging?" prompt, so the user must have said yes to attaching in this task. Press that
-prompt as the browser skill says. It leaves the setting on while another program holds a connection, because
-switching off would cut it, and names that program. While another of the skill's scripts switches the setting off,
-off waits for it, up to 60 seconds.
+raises one "Allow remote debugging?" prompt. The user's request that needed that Chrome is the yes for it too. Press
+that prompt as the browser skill says. It leaves the setting on while another program holds a connection, because
+switching off would cut it, and names that program. While another of the skill's scripts changes the setting, on
+and off wait for it, up to 60 seconds.
 
-Exit status: 0 it is off, 3 it stays on for another connection, 1 it is or may be still on.`;
+Exit status of status and off: 0 it is off, 3 it stays on for another connection, 1 it is or may be still on.
+Exit status of on: 0 Chrome takes connections, or will once it starts, 1 it does not.`;
 
 const USAGE =
-  "usage: remote_debugging.mjs [-h] [--profile FOLDER] [--windows] {status,off}\n";
+  "usage: remote_debugging.mjs [-h] [--profile FOLDER] [--windows] {status,on,off}\n";
 
-const HELP = `${USAGE}\n${DESCRIPTION}\n\npositional arguments:\n  {status,off}\n\noptions:\n  -h, --help        show this help message and exit\n  --profile FOLDER  Chrome's user data folder, the one that holds Local State\n  --windows         from WSL, the Chrome on Windows\n`;
+const HELP = `${USAGE}\n${DESCRIPTION}\n\npositional arguments:\n  {status,on,off}\n\noptions:\n  -h, --help        show this help message and exit\n  --profile FOLDER  Chrome's user data folder, the one that holds Local State\n  --windows         from WSL, the Chrome on Windows\n`;
 
 const OPTIONS = {
   profile: { type: "string" },
@@ -139,7 +148,10 @@ export const main = (
     const { values, positionals } = yield* readArguments(argv, OPTIONS);
     const [command, ...more] = positionals;
     yield* required({ command });
-    if ((command !== "status" && command !== "off") || more.length > 0) {
+    if (
+      (command !== "status" && command !== "on" && command !== "off") ||
+      more.length > 0
+    ) {
       yield* stdio.err(USAGE);
       return 2;
     }
@@ -153,6 +165,13 @@ export const main = (
               environment,
               process.platform,
             );
+    if (command === "on") {
+      const note = yield* inTurn(profile, switchOn(profile));
+      yield* stdio.out(
+        `remote debugging is on in ${profile.folder}: ${note}\n`,
+      );
+      return 0;
+    }
     if (command === "off") {
       const outcome = yield* offAlone(profile);
       yield* stdio.out(`${sentence(outcome, profile.folder)}\n`);
