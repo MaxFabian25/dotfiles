@@ -27,6 +27,7 @@
     "prose:lint": "cd packages/prose && markdownlint-cli2",
     "blood": "cd packages/prose/records && bun scripts/blood.ts",
     "blood:moved": "bun run records:build && bun run refresh -- --public-only",
+    "effect:moved": "bun run refresh -- --public-only",
     "records:build": "bun packages/prose/records/scripts/build.ts",
     "install:rehearse": "bun --no-env-file packages/devtools/src/install-rehearsal.ts",
     "records:check": "bun run records:build --check",
