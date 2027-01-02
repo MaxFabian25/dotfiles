@@ -6,6 +6,7 @@
 !/.oxfmtrc.json
 !/.oxlintrc.json
 !/.effect-docs.json
+!/.effect-limits.json
 !/.effect-ratchet.json
 !/.effect-tests.json
 !/.vscode/
