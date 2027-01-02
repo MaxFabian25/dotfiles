@@ -43,7 +43,7 @@ export type TriggerQuery = typeof TriggerQuerySchema.Type;
 
 export const TriggerQueryListSchema = Schema.Array(TriggerQuerySchema);
 
-/** How a run ended: at a call that names the skill, by itself without one, or at the tool or time limit before one. */
+/** How a run ended: at a call that reads the skill, by itself without one, or at the tool or time limit before one. */
 const CodexTriggerEndSchema = Schema.Literals(["skill", "result", "limit"]);
 export type CodexTriggerEnd = typeof CodexTriggerEndSchema.Type;
 
@@ -105,6 +105,17 @@ export function buildSkillPathPattern(target: string): RegExp {
   );
 }
 
+/**
+ * Match the line of a skill's own header that names it. A command can read the
+ * skill without naming `<target>/SKILL.md`, such as `cat {prose,unslop}/SKILL.md`.
+ */
+function buildSkillHeaderPattern(target: string): RegExp {
+  return new RegExp(
+    `^name:[ \\t]*(["']?)${escapeRegExp(target)}\\1[ \\t]*\\r?$`,
+    "mu",
+  );
+}
+
 const IGNORED_ITEM_TYPES = new Set([
   "agent_message",
   "reasoning",
@@ -125,8 +136,8 @@ const poolCodex = Effect.fnUntraced(function* (home: string, wsl: boolean) {
 
 /**
  * Run `codex exec --ephemeral -s read-only --json` once for a single query and
- * return how it ended: whether a tool call named `<target>/SKILL.md`, or the run
- * finished or reached the tool or time budget without one.
+ * return how it ended: whether a tool call named `<target>/SKILL.md` or printed
+ * that skill's header, or the run finished or reached the tool or time budget without one.
  */
 export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
   entry: TriggerQuery,
@@ -141,6 +152,7 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
   const maxTools = options.maxTools ?? CODEX_TRIGGER_MAX_TOOLS;
   const timeoutMs = options.timeoutMs ?? CODEX_TRIGGER_TIMEOUT_MS;
   const namesSkill = buildSkillPathPattern(entry.target);
+  const showsSkill = buildSkillHeaderPattern(entry.target);
 
   return yield* Effect.gen(function* () {
     const workDir = yield* tempFolder("codex-trigger-");
@@ -185,7 +197,11 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
         ) {
           return Option.none<CodexTriggerEnd>();
         }
-        if (namesSkill.test(JSON.stringify(item))) {
+        const output = item["aggregated_output"];
+        if (
+          namesSkill.test(JSON.stringify(item)) ||
+          (typeof output === "string" && showsSkill.test(output))
+        ) {
           return Option.some<CodexTriggerEnd>("skill");
         }
         // A tool counts at its start and at its end, not at each sign of progress in between.
