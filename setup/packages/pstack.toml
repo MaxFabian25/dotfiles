@@ -360,7 +360,7 @@ Stop here and reply concisely (without ablation ceremony) when zero Tier 3 prose
 Prefer zero-token telemetry over synthetic ablations:
 
 1. Propose archiving or deleting on-demand docs with zero opens across the sampled window (excluding incident-only safety runbooks).
-2. For disputed always-loaded prose, delete it and compare on the records that exist, the same day. Git keeps the old text.
+2. For disputed always-loaded prose, first check that Git holds the exact text, or save a copy and check it. Then delete the prose and compare on the records that exist, the same day.
 3. Run a controlled synthetic experiment per the [Eval playbook](../poteto-mode/playbooks/eval.md) only when telemetry cannot settle a high-risk always-loaded cluster AND the operator approves an explicit token cap:
    - Pilot each task once on the minimal arm; discard or harden any saturated task (>80% baseline pass rate).
    - Compute minimum detectable shift at the token cap before running treatments; prefer a Plackett-Burman or leave-one-out screening design over one coarse all-or-nothing bundle.
