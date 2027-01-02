@@ -130,6 +130,40 @@ describe("check", () => {
   });
 
   unix(
+    "names the unlock service first and the user after it, only on WSL",
+    async () => {
+      const environment = { ...fakeBusctl("b true"), HOME: folder };
+      const check = async (wsl: boolean) => {
+        const done = await run(
+          main(["check"], environment, undefined, Effect.succeed(wsl)),
+        );
+        expect(done.result).toBe(1);
+        return done.err;
+      };
+      const byUser = await check(true);
+      expect(byUser).toContain("Never unlock it yourself");
+
+      const units = path.join(folder, ".config/systemd/user");
+      fs.mkdirSync(units, { recursive: true });
+      fs.writeFileSync(path.join(units, "wsl-keyring-unlock.service"), "");
+      expect(await check(false)).toBe(byUser);
+
+      const byService = await check(true);
+      expect(byService).not.toContain("Never unlock it yourself");
+      const order = [
+        "`systemctl --user start wsl-keyring-unlock.service`",
+        "check` even if the service failed",
+        "still locked",
+        "ask the user for its password in a private card",
+        "`wsl-keyring-unlock store --from-card < FILE`",
+        `${SCRIPT} unlock\` in a terminal`,
+      ].map((part) => byService.indexOf(part));
+      expect(order).not.toContain(-1);
+      expect(order).toEqual(order.toSorted((a, b) => a - b));
+    },
+  );
+
+  unix(
     "the installed check and help offer the unlock service only with its unit",
     () => {
       const env = { ...fakeBusctl("b true"), HOME: folder };

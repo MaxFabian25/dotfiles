@@ -37,9 +37,10 @@ const CHECK_LIMIT = Duration.seconds(30);
 const serviceAdvice =
   "Run `systemctl --user start wsl-keyring-unlock.service`, then " +
   `run \`${invocation} check\` even if the service failed. Start Chrome only after check exits 0. ` +
-  "If the keyring is still locked, request its password in a private card, run " +
-  "`wsl-keyring-unlock store --from-card < FILE` with the card file, delete the file and check again. " +
-  "Without a card, ask the user to run `wsl-keyring-unlock store` in a terminal and check again.";
+  "If it says that the keyring is still locked, ask the user for its password in a private card. Run " +
+  "`wsl-keyring-unlock store --from-card < FILE` with the card's file, delete the file even when the command failed, " +
+  `and check again. Without such a card, ask the user to run \`${COMMAND}\` in a terminal on this machine and type ` +
+  "the password, then check again. When the check fails for another reason, tell the user what it says.";
 
 export const USAGE = `Refuse to start Chrome on the user's own profile while the keyring that holds its cookie key is locked. Linux only.
 
@@ -359,10 +360,13 @@ export const unlock = (environment: Environment, password: Password) =>
     return outcome.success;
   });
 
-const recovery = Effect.fnUntraced(function* (environment: Environment) {
+const recovery = Effect.fnUntraced(function* (
+  environment: Environment,
+  onWsl: Effect.Effect<boolean>,
+) {
   const home = environment["HOME"];
   // A shared home can contain the unit on Linux hosts where its WSL condition fails.
-  if (!home || !(yield* isWslMachine)) return "";
+  if (!home || !(yield* onWsl)) return "";
   const files = yield* FileSystem.FileSystem;
   const unit = `${home}/.config/systemd/user/wsl-keyring-unlock.service`;
   return yield* files.stat(unit).pipe(
@@ -383,13 +387,14 @@ export const main = (
   argv: ReadonlyArray<string>,
   environment: Environment,
   password: Password = terminalPassword,
+  onWsl: Effect.Effect<boolean> = isWslMachine,
 ) =>
   Effect.gen(function* () {
     const stdio = yield* Stdio;
     let result: number | string;
     if (argv.length === 1 && argv[0] === "check") {
       const asked = yield* askBusctl(BUSCTL, environment);
-      const reason = refusal(asked, yield* recovery(environment));
+      const reason = refusal(asked, yield* recovery(environment, onWsl));
       if (reason === "") {
         yield* stdio.out("the default keyring is unlocked\n");
         result = 0;
@@ -400,7 +405,7 @@ export const main = (
     } else if (argv.length === 1 && argv[0] === "unlock") {
       result = yield* unlock(environment, password);
     } else {
-      const advice = yield* recovery(environment);
+      const advice = yield* recovery(environment, onWsl);
       result = advice ? USAGE + "\nBefore starting Chrome: " + advice : USAGE;
     }
     if (typeof result === "string") {
