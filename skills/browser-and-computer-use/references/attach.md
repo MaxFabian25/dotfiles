@@ -1,7 +1,7 @@
 # Attach to the user's running Chrome
 
 - **Attach only after the user said yes in this task,** and press only the prompt that your own connection raised. On the work PC two readers are exempt, as [work-pc.md](work-pc.md) says.
-- **Before you start Chrome on the user's own profile on Linux,** run `bun --no-env-file --config=/dev/null scripts/chrome_keyring.mjs check`. On exit 1 give the user its unlock command, because a locked keyring wipes every sign-in. Keep `--use-mock-keychain` and `--password-store=basic` off that profile.
+- **Before you start Chrome on the user's own profile on Linux,** run `bun --no-env-file --config=/dev/null scripts/chrome_keyring.mjs check`. On exit 1 follow its recovery instructions. Where it names an unlock service, start that service yourself and repeat the check before asking for a password. Start Chrome only on exit 0, because a locked keyring wipes every sign-in. Keep `--use-mock-keychain` and `--password-store=basic` off that profile.
 - **Before you pass a profile folder to `--profile`,** check that the user's Chrome isn't running on it.
 - **To check a sign-in without Chrome,** copy `Default/Cookies` to a scratch folder and look for the session cookie's name, such as LinkedIn's `li_at`.
 

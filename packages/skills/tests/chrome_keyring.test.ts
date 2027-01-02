@@ -129,6 +129,60 @@ describe("check", () => {
     expect(done.err).toStartWith("chrome_keyring: the default keyring");
   });
 
+  unix(
+    "the installed check and help offer the unlock service only with its unit",
+    () => {
+      const env = { ...fakeBusctl("b true"), HOME: folder };
+      const script = path.resolve(
+        import.meta.dir,
+        "../../../skills/browser-and-computer-use/scripts/chrome_keyring.mjs",
+      );
+      const runScript = (arg: string) => {
+        const reply = Bun.spawnSync(
+          [
+            process.execPath,
+            "--no-env-file",
+            "--config=/dev/null",
+            script,
+            arg,
+          ],
+          { env },
+        );
+        expect(reply.exitCode).toBe(1);
+        return reply.stderr.toString();
+      };
+      const start = "systemctl --user start wsl-keyring-unlock.service";
+      expect(runScript("check")).toContain("Never unlock it yourself");
+      expect(runScript("--help")).not.toContain(start);
+      const units = path.join(folder, ".config/systemd/user");
+      fs.mkdirSync(units, { recursive: true });
+      fs.writeFileSync(path.join(units, "wsl-keyring-unlock.service"), "");
+      if (
+        !os.release().toLowerCase().includes("microsoft") ||
+        fs.existsSync("/.dockerenv") ||
+        fs.existsSync("/run/.containerenv")
+      ) {
+        expect(runScript("check")).toContain("Never unlock it yourself");
+        expect(runScript("--help")).not.toContain(start);
+        return;
+      }
+      for (const arg of ["check", "--help"]) {
+        const reason = runScript(arg);
+        expect(reason).toContain(start);
+        expect(reason).toContain("wsl-keyring-unlock store");
+        expect(reason).not.toContain("Never unlock it yourself");
+      }
+      expect(runScript("check")).toContain("chrome_keyring.mjs check");
+      const unit = path.join(units, "wsl-keyring-unlock.service");
+      fs.unlinkSync(unit);
+      fs.symlinkSync(unit, unit);
+      const unreadable = runScript("check");
+      expect(unreadable).toContain("is locked");
+      expect(unreadable).not.toContain(start);
+      expect(unreadable).toContain("Could not check the unlock service");
+    },
+  );
+
   unix("exits 0 while unlocked", async () => {
     const done = await run(main(["check"], fakeBusctl("b false")));
     expect(done.result).toBe(0);
