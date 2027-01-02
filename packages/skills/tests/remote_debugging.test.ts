@@ -507,10 +507,13 @@ describe("switching off", () => {
 
 describe("switching on", () => {
   const file = () => path.join(root, "Local State");
-  const switchingOn = async (answer: Answer | "missing" = "missing") => {
+  const switchingOn = async (
+    answer: Answer | "missing" = "missing",
+    ...more: ReadonlyArray<string>
+  ) => {
     const stdio = recordingStdio();
     const status = await Effect.runPromise(
-      main(["--profile", root, "on"], {}).pipe(
+      main(["--profile", root, "on", ...more], {}).pipe(
         Effect.provide([stdio.layer, CdpClient.layer, answering(answer)]),
       ),
     );
@@ -556,6 +559,14 @@ describe("switching on", () => {
     );
     expect(done.status).toBe(0);
     expect(done.out).toContain("takes connections already");
+  });
+
+  test("a second word after the command is refused, and nothing changes", async () => {
+    save(false);
+    const before = fs.readFileSync(file(), "utf8");
+    const done = await switchingOn("missing", "off");
+    expect([done.status, done.out]).toEqual([2, ""]);
+    expect(fs.readFileSync(file(), "utf8")).toBe(before);
   });
 
   test("a folder without the setting or without settings is not called on", async () => {
