@@ -22,9 +22,9 @@ Take the first row that fits, read what it names, and start. A CLI or API that g
 `agent-browser`: `open URL`, `snapshot -i`, `click @e3`, `wait --text WORDS`, `close`. For a set width or a layout check, read [page-checks.md](references/page-checks.md). For downloads, launch flags or a failing command, read [pages.md](references/pages.md). Script paths start at this skill's folder.
 
 - **Session:** name it after the task with a random suffix, pass `--session NAME` every time, and close only yours, also after a failure.
-- **Reading:** on the Mac and the laptop, read what the request needs in a signed-in browser without asking, and say so.
+- **Reading:** on every computer, read what the request needs in a signed-in browser without asking, and say so.
 - **Changing:** sending, posting, changing and new permissions need the user's request.
-- **Work PC:** ask before you open a window or use a signed-in browser there. Open only the sites the user named.
+- **Work PC:** the request is the yes for the sites that it needs, in the user's Chrome too. Ask before any other site there, an install on Windows or a new right for a program.
 - **Bot check or unexpected sign-out on a signed-in site:** stop and tell the user, because the account is at stake.
 - **Before "I can't":** try the next row that fits, and name what you tried.
 - **Going around a rule:** quote its reason in your report, and ask one direct question.

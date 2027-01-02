@@ -109,11 +109,15 @@ On 24 November 2026 the user said "Just use cua-driver to click allow, no?" and 
 
 ## The user's own Chrome on the Mac and the Omarchy laptop
 
-On 11 December 2026 the user chose fewer prompts for personal browser use. On their personal machines, the Mac and the Omarchy laptop, agents can read the sites the task needs in the user's Chrome and open a visible window without asking. Vendor approvals and new grants still need the user. This reverses, for those machines, the per-task and per-site approval and the 14 November 2026 choice "Allow :99 unasked", which still asked before a window on the user's desktop. The work PC, which the employer manages, keeps its existing approval rules.
+On 11 December 2026 the user chose fewer prompts for personal browser use. On their personal machines, the Mac and the Omarchy laptop, agents can read the sites the task needs in the user's Chrome and open a visible window without asking. Vendor approvals and new grants still need the user. This reverses, for those machines, the per-task and per-site approval and the 14 November 2026 choice "Allow :99 unasked", which still asked before a window on the user's desktop. The work PC, which the employer manages, kept its approval rules until 2 January 2027.
 
-## Standing exception for `e-conomic-ledger-read`
+## The user's own Chrome on the work PC
 
-On 14 November 2026 the user approved opening or attaching to their own Chrome profile for read-only `e-conomic-ledger-read` searches without asking first, provided the agent states that it did so in the same message.
+On 2 January 2027 the user chose that a request that needs a site is the yes for it there too. The agent opens their Chrome, does the work and says so. It still asks before it opens other sites, installs something or gives a program new rights. Until then an agent asked there in each task, and a yes covered only the sites that the user named.
+
+## The earlier exception for `e-conomic-ledger-read`
+
+The choice of 2 January 2027 above covers this one. On 14 November 2026 the user approved opening or attaching to their own Chrome profile for read-only `e-conomic-ledger-read` searches without asking first, provided the agent states that it did so in the same message.
 
 ## The machine for a window the user acts in
 

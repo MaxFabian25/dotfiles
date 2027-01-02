@@ -4,12 +4,15 @@ The employer manages this PC, Windows and WSL alike. Its accounts and its securi
 
 ## What needs a yes
 
-Ask before you open a window or use a signed-in browser there. A yes covers this task and only the sites the user named. Open any other site in a profile of its own, or ask first. Two readers need no yes:
+**The user's request is the yes for the sites that it needs,** also when they only say "do it for me". Open their Chrome there, attach to it and do the work. Say so in the same message, and name the sites that you used in your report. When the request needs mail or chat that only this PC has, read it there in the same way. Say so before you change computer or profile.
 
-- **`e-conomic-ledger-read`:** say in the same message that you opened or attached to the user's profile.
-- **Paywalled news:** see [read-page.md](read-page.md).
+Ask first before you:
 
-When you need mail or chat that only this PC has, offer to read it there, and wait for a yes before you ask the user to paste it. Say so before you change computer or profile.
+- open any other site in their Chrome. In a profile of its own it needs no question.
+- install something on Windows.
+- give a program a new right. Remote debugging for your own connection is part of the yes, because it is off again at the end.
+
+Sending, posting and changing need the user's request, as everywhere. Foreground input while the user sits there keeps its question, as [windows.md](windows.md) says. The employer's accounts keep their own rules, and this yes opens none of them.
 
 ## The user's Chrome on Windows, from WSL
 

@@ -55,8 +55,8 @@ attach stops with exit 3 and agent-browser's error when nobody approved the sess
 tools nothing, because it started without ACCESSIBILITY_ENABLED=1 while the desktop's AT-SPI switch was off, or
 without --force-renderer-accessibility. It attaches to the first of Google Chrome, Chrome Canary, Chromium and Brave
 that has remote debugging on, or to the one whose browser process is PID. That attach raises one prompt, which has
-to be pressed within 5 seconds. Use it only after the user said yes to attaching in this task, or for a read that
-the browser skill exempts from that yes.
+to be pressed within 5 seconds. Use it only when the user's request needs a site in that browser, because the request
+is the yes to attach.
 
 close of an attached session first switches off "Allow remote debugging" in the browser it was attached to, over
 the connection the session holds, reads the setting back and says so on stderr. It leaves the setting on, and names

@@ -35,8 +35,8 @@ STILL ON, when an attach failed, or when Chrome is closed:
   bun --no-env-file --config=/dev/null remote_debugging.mjs off
 
 off changes the saved setting when Chrome is closed. When Chrome runs, off opens a connection of its own, which
-raises one "Allow remote debugging?" prompt, so the user must have said yes to attaching in this task. Press that
-prompt as the browser skill says. It leaves the setting on while another program holds a connection, because
+raises one "Allow remote debugging?" prompt. The user's request that needed that Chrome is the yes for it too. Press
+that prompt as the browser skill says. It leaves the setting on while another program holds a connection, because
 switching off would cut it, and names that program. While another of the skill's scripts switches the setting off,
 off waits for it, up to 60 seconds.
 
