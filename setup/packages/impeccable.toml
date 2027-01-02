@@ -129,12 +129,12 @@ replace = '''then produce the new plates, with the asset producer when subagents
 [[replace]]
 path = 'skills/impeccable/reference/polish.md'
 find = '''When current, fold relevant P0 and P1 findings from `body` into your pass and name the snapshot read. Exit 2 means none exists or the target changed; run an independent pass either way.'''
-replace = '''When current, name the snapshot read and write down every finding from `body` that is in scope, P0 to P3, before your first edit, in your task list or a file outside the target. Any edit to the file closes the snapshot, and a later `latest` no longer returns it, so this list is the only record. Work through all of it, P0 and P1 first. Exit 2 means none exists or the target changed. If the target changed, read the newest snapshot of this target in `.impeccable/critique/` all the same, and put each finding that the code still shows on the list. Run an independent pass either way.'''
+replace = '''When current, name the snapshot read and write down every finding from `body`, P0 to P3, before your first edit, in your task list or a file outside the target. Mark the ones outside the scope of this pass. Any edit to the file closes the snapshot, and a later `latest` no longer returns it, so this list is the only record. Work through all that is in scope, P0 and P1 first. Exit 2 means none exists or the target changed. If the target changed, read the newest snapshot of this target in `.impeccable/critique/` all the same, and put each finding that the code still shows on the list. Run an independent pass either way.'''
 
 [[replace]]
 path = 'skills/impeccable/reference/polish.md'
 find = '''When this pass clears a snapshot's P0 and P1 findings (older ones: Priority Issues), close it:'''
-replace = '''Go through the list that you wrote down before your first edit. Your reply names every finding on it that is still open, P2 and P3 too, with the reason it stays. When each finding is repaired or named there, close the snapshot:'''
+replace = '''Go through the list that you wrote down before your first edit. Your reply names every finding on it that is still open, P2 and P3 and those outside the scope too, with the reason it stays. When each finding is repaired or named there, close the snapshot:'''
 
 [[replace]]
 path = 'skills/impeccable/reference/polish.md'
@@ -149,7 +149,7 @@ replace = '''when a hook is active, add a detector pass only on the rendered pag
 [[replace]]
 path = 'skills/impeccable/reference/craft-floor.md'
 find = '''act on its mechanical findings instead of re-auditing them.'''
-replace = '''act on its mechanical findings instead of re-auditing them. The hook reads a source file such as `.tsx` as text. It skips the rules that need a rendered page, `low-contrast` and `tiny-text` among them, and its message doesn't say so. So before you report a pass, run `scripts/impeccable detect` once on the running page's URL or the built `.html`. If you can't, say in your reply which checks didn't run.'''
+replace = '''act on its mechanical findings instead of re-auditing them. The hook reads a source file such as `.tsx` as text. It skips the rules that need a rendered page, `low-contrast` and `tiny-text` among them, and its message doesn't say so. Before reporting a web pass, run `scripts/impeccable detect` once on the running page’s URL. For a self-contained HTML build, pass its absolute `file://` URL. A plain file path scans static markup and misses styles applied by JavaScript. If you can't, say in your reply which checks didn't run.'''
 
 [[replace]]
 path = 'skills/impeccable/reference/audit.md'
@@ -249,7 +249,7 @@ replace = '''Batch Reads, take `reference/document.md` and the stylesheets first
 [[replace]]
 path = 'agents/impeccable-documenter.md'
 find = '''and one line naming defects or drift not canonized or repaired, and why.'''
-replace = '''one line naming defects or drift not canonized or repaired, and why; and one line naming each file of the artifact that you didn't read.'''
+replace = '''one line for each defect or instance of drift not canonized or repaired, and why; and one line naming each file of the artifact that you didn't read.'''
 
 [[replace]]
 path = 'skills/impeccable/reference/degraded/documenter.md'
@@ -259,4 +259,4 @@ replace = '''Batch Reads, take `reference/document.md` and the stylesheets first
 [[replace]]
 path = 'skills/impeccable/reference/degraded/documenter.md'
 find = '''and one line naming defects or drift not canonized or repaired, and why.'''
-replace = '''one line naming defects or drift not canonized or repaired, and why; and one line naming each file of the artifact that you didn't read.'''
+replace = '''one line for each defect or instance of drift not canonized or repaired, and why; and one line naming each file of the artifact that you didn't read.'''

@@ -37,7 +37,7 @@
     "impeccable:codex:replace:skills/impeccable/scripts/impeccable.cmd#3e155d0e0c67a24f": {
       "reason": "The setup allows no engine download on Windows, and an aligned Claude copy gets no Windows patches, so the guard is in every platform's copy."
     },
-    "impeccable:codex:replace:agents/impeccable-documenter.md#20432f9ca4d39d9a": {
+    "impeccable:codex:replace:agents/impeccable-documenter.md#00f3bcde588ed868": {
       "reason": "The documenter names each defect, because one line for all of them hid some."
     },
     "impeccable:codex:replace:agents/impeccable-documenter.md#abd87495a61c887b": {
@@ -67,10 +67,10 @@
     "impeccable:codex:replace:skills/impeccable/reference/audit.native.md#a626c16197bcd25c": {
       "reason": "An audit names every P3, because a finding that is left out can't be repaired. A note beside the sentence would contradict it."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/craft-floor.md#f1fae6638db9acaf": {
+    "impeccable:codex:replace:skills/impeccable/reference/craft-floor.md#a7a154e853b72cf3": {
       "reason": "The edit hook can't judge contrast and text size from source, so the agent runs the detector on the rendered page for those rules."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/degraded/documenter.md#20432f9ca4d39d9a": {
+    "impeccable:codex:replace:skills/impeccable/reference/degraded/documenter.md#00f3bcde588ed868": {
       "reason": "The documenter names each defect, because one line for all of them hid some."
     },
     "impeccable:codex:replace:skills/impeccable/reference/degraded/documenter.md#abd87495a61c887b": {
@@ -106,14 +106,14 @@
     "impeccable:codex:replace:skills/impeccable/reference/operate.md#ab85cb193ee75d77": {
       "reason": "Two rules about the accent color contradict each other, and this names the one that wins."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/polish.md#57629ac5507f215c": {
-      "reason": "The edit hook skips rules that need a rendered page, such as contrast and tiny text, so one detector pass on the rendered page is still needed."
+    "impeccable:codex:replace:skills/impeccable/reference/polish.md#48bf036d0f105ff3": {
+      "reason": "A polish pass writes the whole finding list down first, P2 and P3 included, so that a small finding isn't lost after the first repair. A note beside the sentence would contradict it."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/polish.md#8511b952c831060a": {
+    "impeccable:codex:replace:skills/impeccable/reference/polish.md#572c3ace6d9f9959": {
       "reason": "A snapshot closes only when every finding is repaired or named as open. Upstream closes it once the P0 and P1 findings are gone."
     },
-    "impeccable:codex:replace:skills/impeccable/reference/polish.md#bd533f9a0f4b6642": {
-      "reason": "A polish pass writes the whole finding list down first, P2 and P3 included, so that a small finding isn't lost after the first repair. A note beside the sentence would contradict it."
+    "impeccable:codex:replace:skills/impeccable/reference/polish.md#57629ac5507f215c": {
+      "reason": "The edit hook skips rules that need a rendered page, such as contrast and tiny text, so one detector pass on the rendered page is still needed."
     },
     "impeccable:codex:replace:skills/impeccable/reference/polish.md#d9269bdbb9932dca": {
       "reason": "The condition for an open snapshot follows the full list and no longer only P0 and P1."
