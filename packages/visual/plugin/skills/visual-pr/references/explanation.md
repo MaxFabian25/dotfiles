@@ -9,7 +9,7 @@ effect-visual pr --pr 123 --repo owner/repo --out-spec /abs/path/page.json
 effect-visual pr --local --base origin/main --cwd /abs/path/repo --out-spec /abs/path/page.json
 ```
 
-It fills in the source and prints how many sections and words this pull request may have. The changed lines of code set that limit, and `compile` enforces it. Leave `source` as it is.
+It fills in the source and prints how many sections and words this pull request may have. The changed lines of code set that limit, and `compile` enforces it. It counts the lead, the sections and the figures. Known limits and evidence are free. Leave `source` as it is.
 
 ## 2. Find the idea
 
@@ -37,7 +37,7 @@ Each figure answers one question, and a section holds at most one. The limit fro
 - **Lead:** somebody who stops there knows what changed for them.
 - **Sections:** the real case, the idea, then the same case before and now. A small change needs one or two.
 - **Caption:** add where the facts come from. Say when a part is expected and hasn't been seen yet, or when somebody stepped in by hand.
-- **Limits:** the points from question 4 that matter most, each with its consequence.
+- **Limits:** every point from question 4 that could change the reader's decision, each with its consequence.
 - **Evidence:** what has been observed so far.
 - **Code names and measured values:** put `backticks` around them, and use few.
 
@@ -52,7 +52,7 @@ effect-visual check /abs/path/page.html --shots /abs/path/shots
 
 `compile` prints how much of the limit the page uses. `check --shots` runs the browser check and saves the page at 390 and 728 px, in light and dark, and as a PDF.
 
-1. When the page is too long, explain fewer things. Splitting sentences or shrinking a figure doesn't help the reader.
+1. When the page is longer than the limit, cut what doesn't change the reader's decision. Never cut a risk, a known limit or a failed check. Splitting sentences or shrinking a figure doesn't help the reader.
 2. Look at all five files after your last change to the words. The checks find clipped and overlapping text. They can't tell whether a figure is right.
 3. Compare every number, time and order on the page with its source once more.
 4. Test the page on a cold reader when you can start another agent. Give it only the pictures, and ask what changed, why, and what could be criticised. Rewrite what it gets wrong.

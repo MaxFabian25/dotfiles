@@ -12,11 +12,11 @@
 ```markdown
 ## Why the change
 
-{Exactly one sentence stating the problem this PR solves and what becomes possible after it lands.}
+{One or two sentences stating the problem this PR solves and what becomes possible after it lands.}
 
 ## Special things to note
 
-- {1 to 3 reviewer warnings: migrations, compatibility constraints, deliberate omissions, or risky invariants. Write "None." when there are none.}
+- {Every warning that a reviewer needs: migrations, compatibility constraints, deliberate omissions, or risky invariants. Write "None." when there are none.}
 
 ## Change outline
 
