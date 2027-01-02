@@ -9,7 +9,7 @@ Create a CLI that future sessions can run by command name from any working direc
 
 ## Scope and setup
 
-Use the user's stated jobs to choose the commands. Identify the source, install name, and expected inputs and outputs. Prefer `~/code/clis/<tool-name>` for a personal tool when the user has not named a repo. Check `command -v <tool-name>` before creating it to avoid replacing an unrelated command. If the name is taken, choose a clearer name or ask the user.
+Use the user's stated jobs to choose the commands. Identify the source, install name, and expected inputs and outputs. Prefer `~/src/<tool-name>` for a personal tool when the user has not named a repo. Check `command -v <tool-name>` before creating it to avoid replacing an unrelated command. If the name is taken, choose a clearer name or ask the user.
 
 Respect the user's choice and existing repo conventions. Explain the command design, runtime choice, and installation path briefly before implementation. If a toolchain is missing, install it where the user's rules allow that. Otherwise ask, or use another installed runtime that meets the same criteria.
 

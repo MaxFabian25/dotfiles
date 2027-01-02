@@ -6,9 +6,8 @@ guidance for writing about people and groups.
 
 ## Names, self-identification, and examples
 
-- Use the form of name and title that each named person uses. When a
-  name, title, or pronoun is unclear and direct consultation is practical and in scope, ask the
-  person. For a name with a prefix, such as *de* or *van*, follow the form the person uses in their
+- Use the form of name, title, and pronoun in each named person's own profile or publications. When
+  you find none, use a neutral form, and ask the user when it matters. For a name with a prefix, such as *de* or *van*, follow the form the person uses in their
   publications or official records; otherwise, apply the [personal-name
   rule](reader-core.md#typography-and-social-wording). Let the selected citation style control
   alphabetisation.

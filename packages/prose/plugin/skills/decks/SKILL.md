@@ -114,10 +114,10 @@ the words on and around it.
 
 ## Looking at pages
 
-Look at the pages as the presenting app draws them, on contact sheets of a dozen pages each, and
-after a change only at the pages whose render changed. Open a page at full size where a check or a
-sheet shows a problem. A full page costs about as much context as a sheet of twelve, so reading
-every page at full size after every change fills the context and forces early compactions.
+Look at the pages as the presenting app draws them. Look at each changed page at full size after the
+last change to it, because a contact sheet hides small text, overlaps, and wrong labels. Look at all
+pages on contact sheets of a dozen pages each, for order and consistency. For a long deck, let a
+helper look at the full pages and name each problem with its page.
 
 As soon as changed pages render, show them to the user in a message as images, with each reading of
 the request you chose, before you go on to planted-error runs and evidence records. Do this also

@@ -1,5 +1,5 @@
 {
-  "title": "Which channel accounts for most retries?",
+  "title": "Retries by order channel",
   "context": {
     "source": "Illustrative batch of 100 order submissions",
     "date": "17 December 2026",

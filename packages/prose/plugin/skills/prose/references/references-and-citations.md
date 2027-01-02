@@ -81,22 +81,24 @@ and end footnote text with a full stop when it is a complete sentence.
 
 ## Rights, permissions, and credit lines
 
-Respect the actual licence, permission, reuse scope, required credit, and notices for copied or
-adapted material. Public availability, repository hosting, and attribution alone do not grant
-permission. Verify the applicable basis when reuse needs it; never invent permission or imply
-endorsement. Use or record a legal assessment only when a qualified authority supplies it for the
-governing jurisdiction, and keep it within that authority and jurisdiction.
+Before you copy something one-to-one, check that its licence allows it, and follow the licence's
+scope, required credit, and notices. Public availability, repository hosting, and attribution alone
+do not grant permission. When the licence doesn't allow the copy, write or draw your own version
+from the facts and ideas, and go on without asking. Ask an owner for permission only when the user
+wants the exact original. Never invent permission or imply endorsement. Use or record a legal
+assessment only when a qualified authority supplies it for the governing jurisdiction, and keep it
+within that authority and jurisdiction.
 
-Credit reused material even when permission is unnecessary. Put a visual or table's credit beside
+Credit what you copy one-to-one, even when permission is unnecessary. In work handed in for a
+course, name the source of every idea, also in your own words. Put a visual or table's credit beside
 it, following the grantor's exact wording and placement. Use the selected citation style's credit wording
 when it has one. Otherwise, use *reprinted* for an unchanged reproduction, *adapted* for a modified
 item, and *data from* for a new display based on source data.
 
 When the task requests rights clearance or a permissions record, read [Rights and permissions
-records](research-and-rights-records.md#rights-and-permissions-records). If requested reuse lacks or
-exceeds a confirmed basis, identify the unresolved scope and obtain clearance from the owner,
-grantor, or applicable legal authority before that reuse. A link or independent paraphrase may meet
-a task that does not need exact reproduction.
+records](research-and-rights-records.md#rights-and-permissions-records). If the user wants the exact
+original and its licence doesn't cover that copy, name what is missing and obtain clearance from the
+owner, grantor, or applicable legal authority before the copy goes in.
 
 Complete the requested reference work when identities, attribution, locators, selected style, and
 actual reuse restrictions are correct. Report any check that the available sources cannot resolve.

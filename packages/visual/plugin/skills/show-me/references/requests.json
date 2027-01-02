@@ -1,5 +1,5 @@
 {
-  "title": "Why did 580 ms of requests finish in 400 ms?",
+  "title": "Overlapping requests: 580 ms of loading in 400 ms",
   "context": {
     "source": "Illustrative load trace. All times start at the same navigation event.",
     "date": "17 December 2026",

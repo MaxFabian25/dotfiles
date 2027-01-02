@@ -1,5 +1,5 @@
 {
-  "title": "Why did the display skip fog?",
+  "title": "A fog report that the display missed",
   "context": {
     "source": "Illustrative weather radio log",
     "date": "16 December 2026",
@@ -29,7 +29,7 @@
           "summary": "North sends Fog. The radio is already listening to South, so the screen stays blank.",
           "code": "South   North: Fog   —",
           "callout": {
-            "title": "What if you switched later?",
+            "title": "A later switch to South",
             "text": "Fog would appear if you were still listening to North."
           }
         },

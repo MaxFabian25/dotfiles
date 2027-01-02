@@ -70,11 +70,11 @@ Write as a colleague who knows both tools and sells neither.
 - **Connect the sentences** with "so", "because", "but" and "by then". A row of very short ones reads like an advert.
 - **Name the real thing before its code name,** and explain a term in the sentence where it first appears.
 - **Give both sides their fair case.** When the other tool can do it by hand, say so.
-- **Stop after the limits,** or after the one recommendation that follows them. The explanation is complete without advice on how to retell it.
+- **Stop after the limits,** or after the recommendations that follow them, one for each open choice. The explanation is complete without advice on how to retell it.
 - **Back each claim** with a run, a source or the word "expected".
 
 ## A page
 
-Order: the answer in one or two sentences under a title that names the subject, the real thing, the figure for what happens, the same figure with the one difference, the rule in a few lines of code when it helps, and one or two limits. Most pages need three or four figures.
+Order: the answer in one or two sentences under a title that names the subject, the real thing, the figure for what happens, the same figure with the one difference, the rule in a few lines of code when it helps, and each limit that could change the reader's decision. Most pages need three or four figures.
 
 For a page you write yourself: running text 17 px on 27 px lines and at most 620 px wide, headings 21 px, the title 28 px, 48 to 64 px between sections, 24 px between text and figure, and at least 32 px of empty room around a drawing.

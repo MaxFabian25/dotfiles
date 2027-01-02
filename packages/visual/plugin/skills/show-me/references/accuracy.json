@@ -1,5 +1,5 @@
 {
-  "title": "Did both depots meet the on-time target?",
+  "title": "On-time deliveries of two depots against an 80% target",
   "context": {
     "source": "Illustrative delivery records for two depots",
     "date": "2026-12-11",
@@ -49,7 +49,7 @@
     },
     {
       "_tag": "Playground",
-      "title": "What would it take for West to meet the target?",
+      "title": "Deliveries that West needs to meet the target",
       "controls": [
         {
           "_tag": "Range",

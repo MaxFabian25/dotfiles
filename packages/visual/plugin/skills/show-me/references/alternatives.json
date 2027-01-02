@@ -1,5 +1,5 @@
 {
-  "title": "Which requests have to finish sooner?",
+  "title": "Two requests against deadlines of 320 and 300 ms",
   "context": {
     "source": "Illustrative page load. The page itself finishes at 60 ms.",
     "date": "18 December 2026",

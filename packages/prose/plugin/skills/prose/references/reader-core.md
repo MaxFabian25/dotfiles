@@ -7,8 +7,8 @@ and specialist references govern their own forms.
 
 1. **Before drafting for another reader:** Settle in one round of questions what the request leaves
    open: the reader and what they already know, whether they want a recommendation or a neutral
-   comparison, the options really available, the criteria and features in scope, a length budget,
-   and how the document will reach them.
+   comparison, the options really available, the criteria and features in scope, and how the
+   document will reach them. Ask about length only when a form or a printed page sets it.
 2. **When the user sets a loose quality bar** (such as text that must not read as machine-written):
    Adopt a published checklist for it at once, name it to the user, and run it on your own drafts
    before each showing.
