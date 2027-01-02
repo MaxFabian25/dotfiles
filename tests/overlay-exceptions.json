@@ -66,6 +66,87 @@
     },
     "pstack:codex:replace:skills/unslop/SKILL.md#11f5253ba39e15a6": {
       "reason": "The command belongs to the user's own machines, so other users of the Pstack adaptation cannot run it. The replacement keeps the sentence that it finds and adds one paragraph before it."
+    },
+    "impeccable:codex:replace:agents/impeccable-documenter.md#20432f9ca4d39d9a": {
+      "reason": "The documenter names each defect, because one line for all of them hid some."
+    },
+    "impeccable:codex:replace:agents/impeccable-documenter.md#abd87495a61c887b": {
+      "reason": "The documenter reads what it documents, and names what it couldn't read."
+    },
+    "impeccable:codex:replace:agents/impeccable-finish-reviewer.md#5e8239c86c0e54d7": {
+      "reason": "A cap of eight hid the remaining findings, and the builder can only repair what is named."
+    },
+    "impeccable:codex:replace:agents/impeccable-finish-reviewer.md#9f847a49611a5a24": {
+      "reason": "The finish reviewer reads every input of its packet, and names what it couldn't read. An unread input that could change the verdict keeps it from saying ship."
+    },
+    "impeccable:codex:replace:agents/impeccable-finish-reviewer.md#a4e5db284b0de7b4": {
+      "reason": "A cap of three hid regressions that the repair itself brought in."
+    },
+    "impeccable:codex:replace:agents/impeccable-motion-reviewer.md#5fb6a051c527ff55": {
+      "reason": "A cap of three hid regressions that the repair itself brought in."
+    },
+    "impeccable:codex:replace:agents/impeccable-motion-reviewer.md#9bbbac36d462896c": {
+      "reason": "The motion reviewer reads every file of the change, and names what it couldn't read."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/android.md#b3db3544610ba22e": {
+      "reason": "A host may have its own device tools, which show the same emulator or Simulator screen."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/audit.md#a626c16197bcd25c": {
+      "reason": "An audit names every P3, because a finding that is left out can't be repaired. A note beside the sentence would contradict it."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/audit.native.md#a626c16197bcd25c": {
+      "reason": "An audit names every P3, because a finding that is left out can't be repaired. A note beside the sentence would contradict it."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/craft-floor.md#f1fae6638db9acaf": {
+      "reason": "The edit hook can't judge contrast and text size from source, so the agent runs the detector on the rendered page for those rules."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/degraded/documenter.md#20432f9ca4d39d9a": {
+      "reason": "The documenter names each defect, because one line for all of them hid some."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/degraded/documenter.md#abd87495a61c887b": {
+      "reason": "The documenter reads what it documents, and names what it couldn't read."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/degraded/finish-reviewer.md#5e8239c86c0e54d7": {
+      "reason": "A cap of eight hid the remaining findings, and the builder can only repair what is named."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/degraded/finish-reviewer.md#9f847a49611a5a24": {
+      "reason": "The finish reviewer reads every input of its packet, and names what it couldn't read. An unread input that could change the verdict keeps it from saying ship."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/degraded/finish-reviewer.md#a4e5db284b0de7b4": {
+      "reason": "A cap of three hid regressions that the repair itself brought in."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/degraded/motion-reviewer.md#5fb6a051c527ff55": {
+      "reason": "A cap of three hid regressions that the repair itself brought in."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/degraded/motion-reviewer.md#9bbbac36d462896c": {
+      "reason": "The motion reviewer reads every file of the change, and names what it couldn't read."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/document.md#78f781f795236a5f": {
+      "reason": "A design document lists only components that exist. Invented ones would be read as the project's own."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/generate.md#47805ac6e6e44864": {
+      "reason": "The agent looks at the accepted variant on the page before it hands it over."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/ios.md#b6ae73cdd2dd8eb8": {
+      "reason": "A host may have its own device tools, which show the same emulator or Simulator screen."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/live.md#2f25c75c6ab74fd2": {
+      "reason": "The agent looks at the accepted variant on the page before it hands it over."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/operate.md#ab85cb193ee75d77": {
+      "reason": "Two rules about the accent color contradict each other, and this names the one that wins."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/polish.md#57629ac5507f215c": {
+      "reason": "The edit hook skips rules that need a rendered page, such as contrast and tiny text, so one detector pass on the rendered page is still needed."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/polish.md#8511b952c831060a": {
+      "reason": "A snapshot closes only when every finding is repaired or named as open. Upstream closes it once the P0 and P1 findings are gone."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/polish.md#bd533f9a0f4b6642": {
+      "reason": "A polish pass writes the whole finding list down first, P2 and P3 included, so that a small finding isn't lost after the first repair. A note beside the sentence would contradict it."
+    },
+    "impeccable:codex:replace:skills/impeccable/reference/polish.md#d9269bdbb9932dca": {
+      "reason": "The condition for an open snapshot follows the full list and no longer only P0 and P1."
     }
   }
 }

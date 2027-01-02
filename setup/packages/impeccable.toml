@@ -125,3 +125,138 @@ replace = '''by the asset producer, launched as the plates step of [new-work-com
 path = 'skills/impeccable/reference/component-review.md'
 find = '''then produce the new plates, with the asset producer when subagents are available.'''
 replace = '''then produce the new plates, with the asset producer when subagents are available, spawned as the plates step of [new-work-comp.md](new-work-comp.md) says.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/polish.md'
+find = '''When current, fold relevant P0 and P1 findings from `body` into your pass and name the snapshot read. Exit 2 means none exists or the target changed; run an independent pass either way.'''
+replace = '''When current, name the snapshot read and write down every finding from `body` that is in scope, P0 to P3, before your first edit, in your task list or a file outside the target. Any edit to the file closes the snapshot, and a later `latest` no longer returns it, so this list is the only record. Work through all of it, P0 and P1 first. Exit 2 means none exists or the target changed. If the target changed, read the newest snapshot of this target in `.impeccable/critique/` all the same, and put each finding that the code still shows on the list. Run an independent pass either way.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/polish.md'
+find = '''When this pass clears a snapshot's P0 and P1 findings (older ones: Priority Issues), close it:'''
+replace = '''Go through the list that you wrote down before your first edit. Your reply names every finding on it that is still open, P2 and P3 too, with the reason it stays. When each finding is repaired or named there, close the snapshot:'''
+
+[[replace]]
+path = 'skills/impeccable/reference/polish.md'
+find = '''or any of them remain.'''
+replace = '''or a finding is neither repaired nor named in your reply.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/polish.md'
+find = '''never add a second detector pass when a hook is active.'''
+replace = '''when a hook is active, add a detector pass only on the rendered page, for the rules that the hook skips ([craft-floor.md](craft-floor.md)).'''
+
+[[replace]]
+path = 'skills/impeccable/reference/craft-floor.md'
+find = '''act on its mechanical findings instead of re-auditing them.'''
+replace = '''act on its mechanical findings instead of re-auditing them. The hook reads a source file such as `.tsx` as text. It skips the rules that need a rendered page, `low-contrast` and `tiny-text` among them, and its message doesn't say so. So before you report a pass, run `scripts/impeccable detect` once on the running page's URL or the built `.html`. If you can't, say in your reply which checks didn't run.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/audit.md'
+find = '''Keep P3s few: a long tail of minor issues buries the ones that matter.'''
+replace = '''List every P3 last, one line each, so that the minor issues don't bury the ones that matter.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/audit.native.md'
+find = '''Keep P3s few: a long tail of minor issues buries the ones that matter.'''
+replace = '''List every P3 last, one line each, so that the minor issues don't bury the ones that matter.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/document.md'
+find = '''If no component library exists yet, synthesize canonical primitives from tokens so the panel renders something on day zero.'''
+replace = '''If the project has no components yet, leave `components` an empty list and say so in your reply.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/live.md'
+find = '''Never screenshot or QA before accept; apply craft-floor by construction.'''
+replace = '''Never screenshot or QA before accept; apply craft-floor by construction. Once a variant is accepted and its cleanup is done, screenshot it on the page, look at it, and repair what broke before you poll again.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/generate.md'
+find = '''(`baked: true` from `--bake` needs no `live-complete`).'''
+replace = '''(`baked: true` from `--bake` needs no `live-complete`). Then screenshot the accepted design on the page, look at it, and repair what broke.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/operate.md'
+find = '''- Accent color used for primary actions, current selection, and state indicators only, not decoration.'''
+replace = '''- Accent color used for primary actions, current selection, and state indicators only, not decoration. Where the project or the chosen world has a look of its own, [mode-operate.md](mode-operate.md) goes first: its palette may color the shell and the data too.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/android.md'
+find = '''- **Screenshots come from the emulator or a connected device, never a browser.**'''
+replace = '''- **Screenshots come from the emulator or a connected device, never a browser.** Where the agent's app has device tools of its own, as T3 Code does, take them through those in place of the `adb` capture below.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/ios.md'
+find = '''- **Screenshots come from the Simulator, never a browser.**'''
+replace = '''- **Screenshots come from the Simulator, never a browser.** Where the agent's app has device tools of its own, as T3 Code does, take them through those in place of the `simctl` capture below.'''
+
+[[replace]]
+path = 'agents/impeccable-finish-reviewer.md'
+find = '''A hard turn ceiling ends the run without warning; a run that ends before its contracted sections are written (five, or the single recapture section) returns nothing. Treat reading as an allowance: read only the provided inputs plus the craft floor, never any other skill reference file, batch several Reads per turn, take the screenshots, the comp, the card, and the contract first, sample the artifact's primary files rather than walking the tree, and by roughly the tenth turn stop reading and write. Name whatever went unread in the line above the sections.'''
+replace = '''Read the provided inputs, every file that the page is built from, and the craft floor, but no other skill reference file. Batch several Reads per turn, and take the screenshots, the comp, the card, and the contract first. Name whatever went unread in the line above the sections. If something unread could change the verdict, put reading it under `material_fixes`, so that the disposition isn't `ship`.'''
+
+[[replace]]
+path = 'agents/impeccable-finish-reviewer.md'
+find = '''each one line tied to a check or contract promise, at most eight)'''
+replace = '''each one line tied to a check or contract promise, none left out)'''
+
+[[replace]]
+path = 'agents/impeccable-finish-reviewer.md'
+find = '''Then name at most three regressions the fix batch itself introduced, judged by the same matrix rules, and nothing else; no new hunt, no new checks.'''
+replace = '''Then name every regression the fix batch itself introduced, worst first, judged by the same matrix rules, and nothing else; no new hunt, no new checks.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/degraded/finish-reviewer.md'
+find = '''A hard turn ceiling ends the run without warning; a run that ends before its contracted sections are written (five, or the single recapture section) returns nothing. Treat reading as an allowance: read only the provided inputs plus the craft floor, never any other skill reference file, batch several Reads per turn, take the screenshots, the comp, the card, and the contract first, sample the artifact's primary files rather than walking the tree, and by roughly the tenth turn stop reading and write. Name whatever went unread in the line above the sections.'''
+replace = '''Read the provided inputs, every file that the page is built from, and the craft floor, but no other skill reference file. Batch several Reads per turn, and take the screenshots, the comp, the card, and the contract first. Name whatever went unread in the line above the sections. If something unread could change the verdict, put reading it under `material_fixes`, so that the disposition isn't `ship`.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/degraded/finish-reviewer.md'
+find = '''each one line tied to a check or contract promise, at most eight)'''
+replace = '''each one line tied to a check or contract promise, none left out)'''
+
+[[replace]]
+path = 'skills/impeccable/reference/degraded/finish-reviewer.md'
+find = '''Then name at most three regressions the fix batch itself introduced, judged by the same matrix rules, and nothing else; no new hunt, no new checks.'''
+replace = '''Then name every regression the fix batch itself introduced, worst first, judged by the same matrix rules, and nothing else; no new hunt, no new checks.'''
+
+[[replace]]
+path = 'agents/impeccable-motion-reviewer.md'
+find = '''Batch reads. Stop reading by roughly the tenth turn and write the complete output contract; name unread or missing inputs without pretending to have checked them.'''
+replace = '''Batch reads. Read all of them, then write the complete output contract; name unread or missing inputs without pretending to have checked them. If something unread could change the verdict, put reading it under `material_fixes`, so that the disposition isn't `ship`.'''
+
+[[replace]]
+path = 'agents/impeccable-motion-reviewer.md'
+find = '''name at most three regressions introduced by the batch.'''
+replace = '''name every regression introduced by the batch, worst first.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/degraded/motion-reviewer.md'
+find = '''Batch reads. Stop reading by roughly the tenth turn and write the complete output contract; name unread or missing inputs without pretending to have checked them.'''
+replace = '''Batch reads. Read all of them, then write the complete output contract; name unread or missing inputs without pretending to have checked them. If something unread could change the verdict, put reading it under `material_fixes`, so that the disposition isn't `ship`.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/degraded/motion-reviewer.md'
+find = '''name at most three regressions introduced by the batch.'''
+replace = '''name every regression introduced by the batch, worst first.'''
+
+[[replace]]
+path = 'agents/impeccable-documenter.md'
+find = '''Complete the check within your turn ceiling. Batch Reads, take `reference/document.md` and the stylesheets first, and sample components rather than walking the tree. When changes are needed, start writing by the midpoint; when the recorded system'''
+replace = '''Batch Reads, take `reference/document.md` and the stylesheets first, and then read every component that the artifact uses. When changes are needed, write once you have read them; when the recorded system'''
+
+[[replace]]
+path = 'agents/impeccable-documenter.md'
+find = '''and one line naming defects or drift not canonized or repaired, and why.'''
+replace = '''one line naming defects or drift not canonized or repaired, and why; and one line naming each file of the artifact that you didn't read.'''
+
+[[replace]]
+path = 'skills/impeccable/reference/degraded/documenter.md'
+find = '''Complete the check within your turn ceiling. Batch Reads, take `reference/document.md` and the stylesheets first, and sample components rather than walking the tree. When changes are needed, start writing by the midpoint; when the recorded system'''
+replace = '''Batch Reads, take `reference/document.md` and the stylesheets first, and then read every component that the artifact uses. When changes are needed, write once you have read them; when the recorded system'''
+
+[[replace]]
+path = 'skills/impeccable/reference/degraded/documenter.md'
+find = '''and one line naming defects or drift not canonized or repaired, and why.'''
+replace = '''one line naming defects or drift not canonized or repaired, and why; and one line naming each file of the artifact that you didn't read.'''
