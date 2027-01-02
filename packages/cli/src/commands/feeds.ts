@@ -6,6 +6,8 @@ import {
   buildFeedPlan,
   decodeFeedScanReport,
   isPublicOnlyEnv,
+  joinSavedIndexScans,
+  loadFeeds,
   markFeedReviewed,
   resolveRoots,
   scanFeeds,
@@ -29,6 +31,9 @@ const FEEDS_HELP = [
   "    scan           resolve upstream HEADs, save path-filtered diffs and emit feed-plan.json",
   "    plan           render triage plan from a saved scan directory (or run a fresh scan)",
   "    mark-reviewed  atomically advance reviewed_commit and optionally record a rejection",
+  "",
+  'A feed with source = "skills-index" follows a site by its list of skills. Mark it with the folder of the saved scan',
+  "that you looked at: mark-reviewed --feed ID --scan DIR. A new feed starts with an empty reviewed_files table.",
   "",
   "options:",
   "  -h, --help      show this help message and exit",
@@ -60,7 +65,8 @@ const FEEDS_SCAN_SPEC: OptionSpec = {
     "  --public SETUP     public setup directory",
     "  --private SETUP    optional private setup directory",
     "  --public-only      suppress sibling private setup auto-discovery",
-    "  --out DIR          directory to write diffs/, feed-scan.json and feed-plan.json",
+    "  --out DIR          directory to write diffs/, feed-scan.json and feed-plan.json, and for the feeds of",
+    "                     sites feed-checksums.json, which mark-reviewed --scan reads",
     "  --previous DIR     earlier scan directory to compare diffs (same/changed/new)",
     "  --feed ID          scan only one feed by id",
     "  --json             emit JSON output",
@@ -91,21 +97,23 @@ const FEEDS_MARK_REVIEWED_SPEC: OptionSpec = {
     "--feed",
     "--subscription",
     "--commit",
+    "--scan",
     "--reject-id",
     "--reject-reason",
     "--reject-path",
     "--reject-date",
   ],
   booleans: ["--public-only", "--json"],
-  required: ["--feed", "--commit"],
   help: [
-    "usage: dotfiles feeds mark-reviewed [-h] --feed ID --commit SHA [--subscription SUB] [--reject-id ID --reject-reason TEXT [--reject-path PATH] [--reject-date YYYY-MM-DD]] [--public SETUP] [--private SETUP | --public-only] [--json]",
+    "usage: dotfiles feeds mark-reviewed [-h] --feed ID (--commit SHA | --scan DIR) [--subscription SUB] [--reject-id ID --reject-reason TEXT [--reject-path PATH] [--reject-date YYYY-MM-DD]] [--public SETUP] [--private SETUP | --public-only] [--json]",
     "",
     "options:",
     "  -h, --help               show this help message and exit",
     "  --feed ID                feed id to update",
     "  --subscription SUB       update only one subscription id (default: all in feed)",
     "  --commit SHA             40-char lowercase hex reviewed commit SHA",
+    "  --scan DIR               for a site's feed: folder of the saved scan that you looked at, whose checksums are",
+    "                           written. With --commit too, the scan has to hold that state",
     "  --reject-id ID           optional rejection ledger id to append",
     "  --reject-reason TEXT     reason for the rejection entry",
     "  --reject-path PATH       optional relative path scope for the rejection",
@@ -357,7 +365,12 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
               ),
             }
           : parsedScan.success;
-      plan = buildFeedPlan(filtered);
+      const joined = yield* joinSavedIndexScans(
+        filtered,
+        path.resolve(scanDir),
+        rawText.success,
+      );
+      plan = buildFeedPlan(joined.scan, joined.indexScans);
     } else {
       const dirs = resolveFeedSetupDirs(
         values.get("--public"),
@@ -418,12 +431,32 @@ export const runFeeds = Effect.fn("runFeeds")(function* (
       publicOnlyRes.publicOnly,
       env,
     );
+    const feedId = values.get("--feed");
+    const commit = values.get("--commit");
+    const scanDir = values.get("--scan");
+    // A site's feed without a scan gets its own answer, which names the command that makes one.
+    const needsCommit =
+      commit === undefined &&
+      scanDir === undefined &&
+      loadFeeds(dirs).feeds.find(({ id }) => id === feedId)?.source ===
+        undefined;
+    if (feedId === undefined || needsCommit) {
+      const missing = [
+        ...(feedId === undefined ? ["--feed"] : []),
+        ...(needsCommit ? ["--commit"] : []),
+      ];
+      yield* Console.error(
+        `dotfiles feeds mark-reviewed: error: the following arguments are required: ${missing.join(", ")}`,
+      );
+      return 2;
+    }
     const outcome = yield* Effect.result(
       markFeedReviewed({
         ...dirs,
-        feedId: values.get("--feed") ?? "",
+        feedId,
         subscriptionId: values.get("--subscription"),
-        commit: values.get("--commit") ?? "",
+        commit,
+        scanDir: scanDir === undefined ? undefined : path.resolve(scanDir),
         ...(rejectId !== undefined && rejectReason !== undefined
           ? {
               reject: {

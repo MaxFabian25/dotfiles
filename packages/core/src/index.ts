@@ -365,6 +365,7 @@ export {
   extractFrontmatterBlock,
   hasSkillFrontmatterChanged,
   isExcludedPath,
+  joinSavedIndexScans,
   loadFeeds,
   markFeedReviewed,
   matchesExcludePattern,
@@ -392,6 +393,7 @@ export type {
   FeedSubscriptionScan,
   FeedTriageAction,
   MarkReviewedInput,
+  SavedIndexScan,
 } from "./feeds.ts";
 export { LeakScanError, parsePushUpdates, scanLeaks } from "./leaks.ts";
 export type { LeakScanOptions, PushUpdates } from "./leaks.ts";
