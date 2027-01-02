@@ -11,7 +11,7 @@ Take the first row that fits, read what it names, and start. A CLI or API that g
 | --- | --- | --- |
 | Mail, chat, Canvas, CBS, LinkedIn, X | that account's script | its own skill |
 | The work PC, or an account of the employer | what the page names | [work-pc.md](references/work-pc.md) |
-| A step that only the user can do, such as a CAPTCHA, a passkey or Submit | a window on the Mac | [handover.md](references/handover.md) |
+| A step that only the user can do, such as a CAPTCHA or a passkey. This includes submitting a filled form unless the site's skill lets you submit it after the user's word. | a window on the Mac | [handover.md](references/handover.md) |
 | Paywalled news | `read_page.mjs` | [read-page.md](references/read-page.md) |
 | A program or system dialog | `cua-driver-defaults` | [computer-use.md](references/computer-use.md) |
 | A Google, Claude or job-portal account, or a login: you sign in yourself | the agents' own browser | [agents-browser.md](references/agents-browser.md) |

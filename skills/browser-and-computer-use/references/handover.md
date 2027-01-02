@@ -1,6 +1,6 @@
 # A window the user finishes
 
-For a browser window with a step that only the user can do, such as a passkey, MitID, a CAPTCHA or a filled form that waits for Submit. A login is such a step only when no password vault that you may read holds it. Otherwise [sign in yourself](agents-browser.md#sign-in-to-a-site-there).
+For a browser window with a step that only the user can do, such as a passkey, MitID or a CAPTCHA. Hand a filled form over to the user to submit. When the site's own skill lets you send the form after the user's word, show it to them instead, wait for that word and send it yourself. A login is such a step only when no password vault that you may read holds it. Otherwise [sign in yourself](agents-browser.md#sign-in-to-a-site-there).
 
 ## Which machine
 
