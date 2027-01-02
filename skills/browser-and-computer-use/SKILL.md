@@ -11,10 +11,10 @@ Take the first row that fits, read what it names, and start. A CLI or API that g
 | --- | --- | --- |
 | Mail, chat, Canvas, CBS, LinkedIn, X | that account's script | its own skill |
 | The work PC, or an account of the employer | what the page names | [work-pc.md](references/work-pc.md) |
-| The user at a login, CAPTCHA or Submit | a window on the Mac | [handover.md](references/handover.md) |
+| A step that only the user can do, such as a CAPTCHA, a passkey or Submit | a window on the Mac | [handover.md](references/handover.md) |
 | Paywalled news | `read_page.mjs` | [read-page.md](references/read-page.md) |
 | A program or system dialog | `cua-driver-defaults` | [computer-use.md](references/computer-use.md) |
-| A Google, Claude or job-portal account, or a new sign-in for agents | the agents' own browser | [agents-browser.md](references/agents-browser.md) |
+| A Google, Claude or job-portal account, or a login: you sign in yourself | the agents' own browser | [agents-browser.md](references/agents-browser.md) |
 | Another site the user is signed in to | `ardia browse` in the user's browser; signed out there: the row above | [user-browser.md](references/user-browser.md) |
 | Any other page | `agent-browser`, on this computer | nothing |
 | That page, after a 403 or bot check | `plain_page.mjs` | [bot-walls.md](references/bot-walls.md) |

@@ -1,6 +1,6 @@
 # The agents' browser on the Mac
 
-All agents on the Mac share one signed-in browser, "Ardia for agents", with an orange robot as its icon. The user signs in to a site there once. It stands apart from the user's own Ardia and Chrome.
+All agents on the Mac share one signed-in browser, "Ardia for agents", with an orange robot as its icon. A sign-in to a site there holds for all of them. It stands apart from the user's own Ardia and Chrome.
 
 `bun --no-env-file --config=/dev/null ~/.claude/skills/account-sign-in/scripts/agent_profiles.mjs list` says which browser holds which site. A site that it lacks may still be signed in here. Some accounts live on another computer: Google, for example, also has a profile on the laptop, which `account_action.mjs` there drives.
 
@@ -26,10 +26,11 @@ ssh -n MAC 'zsh -lc "bun --no-env-file --config=/dev/null ~/.claude/skills/accou
 
 ## Sign in to a site there
 
-Open the site as above, do what you can, and leave the window to the user, as [handover.md](handover.md) says.
+**Sign in yourself** when the task needs the site and a password vault that you may already read holds its login. Use the login and the one-time code from there, as `references/sign-in-yourself.md` in `account-sign-in` says. Its table names the accounts that go another way.
 
-**When a site refuses because a program controls the browser, as Google does:** close your window and run `agent_profiles.mjs sign-in URL`. It opens the page in front of the user in the same profile, without that control.
+**When a site refuses because a program controls the browser, as Google does:** close your window and run `agent_profiles.mjs sign-in URL`. It opens the page in the same profile without that control, in front of the user, and you sign in there.
 
 - **It stops while any page is open there,** and names each one with its session. Wait for another agent's session. A page in no session may hold a form that the user sends themselves, so ask them to finish and close it.
-- **The user's Google account:** sign in yourself, as `references/google-sign-in.md` in `account-sign-in` says.
-- **Any other account:** ask the user to sign in and then to quit "Ardia for agents". `open` stops until they have.
+- **Quit "Ardia for agents" afterwards,** because `open` stops for every agent until then.
+
+**Leave a step to the user only when the vault lacks the login or only they can do it,** such as a CAPTCHA, a passkey or a QR code for their phone. Hand the window over as [handover.md](handover.md) says.

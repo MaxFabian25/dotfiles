@@ -1,6 +1,6 @@
 # A window the user finishes
 
-For a browser window in which the user has to act, such as a login, MitID, a CAPTCHA or a filled form that waits for Submit.
+For a browser window with a step that only the user can do, such as a passkey, MitID, a CAPTCHA or a filled form that waits for Submit. A login is such a step only when no password vault that you may read holds it. Otherwise [sign in yourself](agents-browser.md#sign-in-to-a-site-there).
 
 ## Which machine
 
@@ -15,7 +15,7 @@ Open it on the Mac, where the user sits. They use Omarchy and WSL headlessly, so
 
 1. **Do every step you can yourself**, and stop at the one that needs the user.
 2. **Save text you typed in the task folder**, because a restart or the idle timeout closes the window.
-3. **Tell the user in the thread** on which machine the window is, that other windows may cover it, what to do in it, and when the timeout ends.
+3. **Tell the user in the thread** on which machine the window is, that other windows may cover it, what to do in it, and when the timeout ends. Add `Tried: WHAT, WHERE IT STOPPED, WHY ONLY THEY CAN DO IT`.
 4. **Wait in background mode** without `agent-browser`, which opens an empty page once the user has closed theirs. Run `get cdp-url` once for the port. Then read `curl -fsS --connect-timeout 5 http://127.0.0.1:PORT/json/list` on the window's machine every few seconds, for the work PC from WSL, and find your page by its `id`. Its `url` shows how far the user is. Print only the host and path, because a login address can carry a token. Read the exit code before you filter the output, because a pipe hides it:
    - **0 and the `id` is there:** the window is open.
    - **0 without the `id`, or 7:** the user has closed the window.

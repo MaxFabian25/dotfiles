@@ -36,5 +36,5 @@ Done when `ardia browse session list` no longer shows NAME. For anything else, `
 
 ## When it doesn't work
 
-- **The site shows you signed out.** Look in [the agents' browser](agents-browser.md). Then read the page in the user's Chrome, which still holds some accounts, with [`read_page.mjs`](read-page.md). For more than reading there, see [attach.md](attach.md). Leave the sign-in to the user, and copy no cookies between browsers.
+- **The site shows you signed out.** Look in [the agents' browser](agents-browser.md). Then read the page in the user's Chrome, which still holds some accounts, with [`read_page.mjs`](read-page.md). For more than reading there, see [attach.md](attach.md). If the page only asks which remembered account to use, choose the one that the task needs. When all of them are signed out, [sign in yourself in the agents' browser](agents-browser.md#sign-in-to-a-site-there), and leave the user's own as it is. Copy no cookies between browsers.
 - **"Connection reset by peer" or "Too many programs are connected".** All eight connections are taken, one for each open session. Close yours, then wait for the others.

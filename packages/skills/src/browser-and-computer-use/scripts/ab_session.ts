@@ -66,8 +66,8 @@ While another of the skill's scripts switches the setting off, close waits for i
 
 An attach that fails, or that a signal or Ctrl+C stops, holds no approved connection to switch the setting off with.
 With --approve it switches off over a new one, and without it, or on exit 4, it says that the setting is still on.
-remote_debugging.mjs switches it off then. When the user presses Cancel on the prompt of attach --approve, it exits 6
-and raises and presses no other prompt, so the setting stays on.
+remote_debugging.mjs switches it off then. When the user or another agent presses Cancel on the prompt of attach
+--approve, it exits 6 and raises and presses no other prompt, so the setting stays on.
 
 close ends the session's daemon itself when agent-browser's own close fails, as it did on WSL on 10 November
 2026 after attaches nobody approved, or when that takes more than 20 seconds for an attached session: it reads the
@@ -92,7 +92,7 @@ const AUTO = "--auto-connect";
 const DIRECT = "--direct=";
 const A11Y_FLAG = "--force-renderer-accessibility";
 export const STILL_ON = 5; // exit status when the session closed and remote debugging is or may be still on
-export const REFUSED = 6; // exit status of an attach whose prompt the user cancelled
+export const REFUSED = 6; // exit status of an attach whose prompt the user or another agent cancelled
 const SWITCH_LIMIT = Duration.seconds(30);
 // agent-browser gives up 20 seconds after the first prompt of --auto-connect, and never after the second. While it
 // waits, a close waits too, until the session's process is stopped.
@@ -812,7 +812,7 @@ export const close = (
     yield* stdio.err(`ab_session: ${sentence(outcome, browser.folder)}\n`);
     if (outcome.state === "on") {
       yield* stdio.err(
-        `ab_session: switch it off with \`remote_debugging.mjs --profile '${browser.folder}' off\`, which raises a prompt while the browser runs. If the user pressed Cancel, tell them that it is on instead\n`,
+        `ab_session: switch it off with \`remote_debugging.mjs --profile '${browser.folder}' off\`, which raises a prompt while the browser runs. If the prompt was cancelled, tell the user that it is on instead\n`,
       );
     }
     return status === 0 &&
@@ -974,7 +974,14 @@ const program = (args: ReadonlyArray<string>, machine: Host, using: Closing) =>
             }
             yield* stdio.err(`ab_session: ${name} is not attached: ${error}\n`);
             yield* close(name, flags, file, machine, using, likely, false);
-            return /\b403\b/.test(error) ? REFUSED : 3; // what Chrome answers when the user presses Cancel
+            // Chrome answers a Cancel with 403, whoever pressed it.
+            if (!/\b403\b/.test(error)) {
+              return 3;
+            }
+            yield* stdio.err(
+              "ab_session: the prompt was cancelled, by the user or another agent. Raise no further one, and look for another agent at work in that browser before you say that the user refused\n",
+            );
+            return REFUSED;
           }),
         );
         if (failed !== undefined) {
