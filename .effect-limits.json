@@ -1,0 +1,14 @@
+{
+  "texts": [
+    "skills/**/*.md",
+    "packages/*/plugin/**/*.md",
+    "setup/{packages,skills}/*.toml"
+  ],
+  "ignore": ["**/incidents.md", "**/{fixtures,evals,examples}/**"],
+  "quotes": ["find", "note", "path", "url", "repository"],
+  "tests": ["packages/*/tests/**/*.ts"],
+  "measured": ["AGENTS.md", "SKILL.md"],
+  "deciders": ["the user", "owner", "maintainer"],
+  "answer": "\\[[0-9a-f]{8}\\]",
+  "rule": "Our rule: \"A number in a rule, a page or a skill needs a reason\". This repository is public, so give the day and the name of the answer, and leave out what somebody said and whom the harm met."
+}
