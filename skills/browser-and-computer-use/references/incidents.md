@@ -84,6 +84,9 @@ The same day it was measured with Chrome 159 and agent-browser 0.45.1 on throwaw
 - `Target.getTargets` did not list other programs' connections, so the scripts read the system's socket table.
 - A running Chrome ignored an edit of `Local State` and wrote its own value as it quit. A closed Chrome started with the edited value.
 - A prompt whose program had gone stayed on screen, also after the setting was off, and held no connection.
+- On 2 January 2027 this was tried with two prompts in a throwaway Chrome on Linux. While the older prompt's program waited, the system's socket table named it on Chrome's port. Once it was killed, the prompt stayed and the table named nobody. After a Cancel on that prompt, `attach --approve` attached with its own. It also did with the older prompt still open, and left that one alone. A Cancel on a prompt whose program still waited ended that program's attach. macOS and Windows weren't tried.
+- On 2 January 2027 both ways to switch it on were tried in a throwaway Chrome on Windows, from WSL. A closed Chrome took over the setting that `remote_debugging.mjs on` had saved, and opened its port within about a second of its start. In a running one, `set_value` put the inspect page's address into a new tab in the background, `return` in the foreground opened it, and a background click ticked the box. The broker then connected both times after its own prompt was allowed.
+- The same day `chrome-broker.mjs stop` reported "STILL ON" although the setting was off. A closed port on Windows doesn't refuse a connection from WSL, it never answers, and the read-back took no answer for an open port. It now reads Windows' socket table.
 - On WSL two closes at the same moment each saw the other's connection, and both left the setting on. With one lock per profile folder, held until the script's own connection is gone, the last one switched it off. The system freed the lock when its holder was killed, also on `/mnt/c`, and a child process of the holder did not keep it.
 - After Cancel Chrome answered `403`. With `--auto-connect` agent-browser then raised two more prompts by itself, and `attach --approve` pressed them and attached. With Chrome's exact address as `--cdp` it raised one prompt and failed at once on a Cancel, but waited 5 seconds for the approval, where `--auto-connect` waits 20.
 - On macOS a SIGTERM during a waiting attach ended only agent-browser's launcher. The program behind it kept the prompt open and started the session again, so the script now ends the whole process group.
@@ -108,11 +111,15 @@ On 24 November 2026 the user said "Just use cua-driver to click allow, no?" and 
 
 ## The user's own Chrome on the Mac and the Omarchy laptop
 
-On 11 December 2026 the user chose fewer prompts for personal browser use. On their personal machines, the Mac and the Omarchy laptop, agents can read the sites the task needs in the user's Chrome and open a visible window without asking. Vendor approvals and new grants still need the user. This reverses, for those machines, the per-task and per-site approval and the 14 November 2026 choice "Allow :99 unasked", which still asked before a window on the user's desktop. The work PC, which the employer manages, keeps its existing approval rules.
+On 11 December 2026 the user chose fewer prompts for personal browser use. On their personal machines, the Mac and the Omarchy laptop, agents can read the sites the task needs in the user's Chrome and open a visible window without asking. Vendor approvals and new grants still need the user. This reverses, for those machines, the per-task and per-site approval and the 14 November 2026 choice "Allow :99 unasked", which still asked before a window on the user's desktop. The work PC, which the employer manages, kept its approval rules until 2 January 2027.
 
-## Standing exception for `e-conomic-ledger-read`
+## The user's own Chrome on the work PC
 
-On 14 November 2026 the user approved opening or attaching to their own Chrome profile for read-only `e-conomic-ledger-read` searches without asking first, provided the agent states that it did so in the same message.
+On 2 January 2027 the user chose that a request that needs a site is the yes for it there too. The agent opens their Chrome, does the work and says so. It still asks before it opens other sites, installs something or gives a program new rights. Until then an agent asked there in each task, and a yes covered only the sites that the user named.
+
+## The earlier exception for `e-conomic-ledger-read`
+
+The choice of 2 January 2027 above covers this one. On 14 November 2026 the user approved opening or attaching to their own Chrome profile for read-only `e-conomic-ledger-read` searches without asking first, provided the agent states that it did so in the same message.
 
 ## The machine for a window the user acts in
 

@@ -905,7 +905,7 @@ describe("ClaimTest (chrome-broker)", () => {
 
 describe("ChromeBrokerStartupState (S08)", () => {
   const BROWSER_UNAVAILABLE =
-    "Browser unavailable: open the approved browser and retry.";
+    "Browser unavailable: Chrome is closed or remote debugging is off. Switch both on as references/work-pc.md says, and retry.";
 
   async function allocateClosedPort(): Promise<number> {
     return await Effect.runPromise(

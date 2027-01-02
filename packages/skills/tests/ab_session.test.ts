@@ -647,6 +647,9 @@ describe("a session", () => {
         expect(done.status).toBe(REFUSED);
         expect(chrome.prompts()).toBe(1);
         expect(done.stderr).toContain("STILL ON");
+        expect(done.stderr).toContain(
+          "cancelled, by the user or another agent",
+        );
       } finally {
         await chrome.stop();
       }

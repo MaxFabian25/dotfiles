@@ -26,10 +26,11 @@ another connection. It exits with COMMAND's status. A stop signal or Ctrl+C goes
 
   bun --no-env-file --config=/dev/null approve_attach.mjs --pid CHROME_PID -- bun --no-env-file --config=/dev/null ab_session.mjs attach NAME
 
-\`ab_session.mjs attach --approve NAME\` runs its attach this way. Use it only after the user said yes to attaching in
-this task. CHROME_PID is Chrome's browser process, the one without --type= in its arguments. --max caps the prompts
-it presses, so give it the number that COMMAND raises: 1 for one connection. A prompt left over from a failed attempt
-stays on screen until someone cancels it. For Linux, WSLg's display :0 included.
+\`ab_session.mjs attach --approve NAME\` runs its attach this way. Use it only when the user's request needs a
+site in that Chrome, because the request is the yes to attach. CHROME_PID is Chrome's browser process, the one without
+--type= in its arguments. --max caps the prompts it presses, so give it the number that COMMAND raises: 1 for one
+connection. A prompt left over from a failed attempt stays on screen until someone cancels it. For Linux, WSLg's
+display :0 included.
 
 Chrome joins the accessibility bus only when, as it started, ACCESSIBILITY_ENABLED=1 was in its environment or
 the desktop's AT-SPI switch (org.a11y.Status IsEnabled) was on, and it shows what is in its windows only when
