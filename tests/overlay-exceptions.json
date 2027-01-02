@@ -66,6 +66,9 @@
     },
     "pstack:codex:replace:skills/unslop/SKILL.md#11f5253ba39e15a6": {
       "reason": "The command belongs to the user's own machines, so other users of the Pstack adaptation cannot run it. The replacement keeps the sentence that it finds and adds one paragraph before it."
+    },
+    "pstack:codex:replace:skills/unslop/SKILL.md#a18426da7c7b17df": {
+      "reason": "Rule 13 on dashes holds for interface copy too, and the note already hands quotes and number ranges to better-typography."
     }
   }
 }
