@@ -144,7 +144,7 @@ tool_notes = "exempt"
 
 [codex]
 install = [{ via = "personal", enabled = true }]
-adaptation = { repository = "https://github.com/MaxFabian25/pstack-harness-adaptations.git", base = "49c350cecc6e857c9db450b699fb0d355b8a75de", adapted = "22f50976063214676c44cf4a88d4e3378edbc9cf", harness = "skills/poteto-mode/references/harnesses.md" }
+adaptation = { repository = "https://github.com/MaxFabian25/pstack-harness-adaptations.git", base = "49c350cecc6e857c9db450b699fb0d355b8a75de", adapted = "115183efe08e207abffdcf220fa78312ea8b8f18", harness = "skills/poteto-mode/references/harnesses.md" }
 
 # Text changes that name a skill outside pstack sit here, because other users of the adaptation lack those skills:
 # two of the three ideas the user chose from Matt Pocock's skills on 2026-11-15 (hard bugs built to the owned
@@ -265,6 +265,7 @@ replace = '''If more than one file matches, use the copy whose plugin manifest (
 
 # On 2026-12-09 the user replaced no-prose's default 3-arm synthetic ablation with a telemetry-first,
 # hierarchy-of-controls workflow (referencing planted-error-checks, writing-for-agents, and agent-logs).
+# A deletion is compared on the records that exist already, so no step waits for new ones.
 [[codex.replace]]
 path = 'skills/no-prose/SKILL.md'
 find = '''description: "Audit unstructured agent-facing prose, replace enforceable rules with code, types, lints, and tests, and prune remaining text by blinded ablation. Use for /no-prose."
@@ -359,7 +360,7 @@ Stop here and reply concisely (without ablation ceremony) when zero Tier 3 prose
 Prefer zero-token telemetry over synthetic ablations:
 
 1. Propose archiving or deleting on-demand docs with zero opens across the sampled window (excluding incident-only safety runbooks).
-2. For disputed always-loaded prose clusters, prefer a pre-registered canary deletion plus a 14-day production telemetry watch (tracking real failure detectors and guard hits) before spending synthetic tokens.
+2. For disputed always-loaded prose, delete it and compare on the records that exist, the same day. Git keeps the old text.
 3. Run a controlled synthetic experiment per the [Eval playbook](../poteto-mode/playbooks/eval.md) only when telemetry cannot settle a high-risk always-loaded cluster AND the operator approves an explicit token cap:
    - Pilot each task once on the minimal arm; discard or harden any saturated task (>80% baseline pass rate).
    - Compute minimum detectable shift at the token cap before running treatments; prefer a Plackett-Burman or leave-one-out screening design over one coarse all-or-nothing bundle.
@@ -375,7 +376,7 @@ Report:
 - Mutation kill table (every deleted or converted rule with its direct and bypass planted faults).
 - Hook `dryrun` replay metrics (catch rate, false-alarm rate, p99 latency) and multi-harness parity status.
 - Transcript reachability and failure-taxonomy summary (opened versus merely loaded docs), naming every unchecked claim as "to check".
-- Open preference or risk decisions with recommendations and the 14-day post-merge telemetry checks that will verify no regression occurred.'''
+- Open preference or risk decisions with recommendations.'''
 
 [codex.roles]
 from = "plugin"
