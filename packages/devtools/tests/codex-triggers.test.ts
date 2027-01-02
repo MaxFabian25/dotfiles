@@ -160,6 +160,42 @@ describe("codex-triggers", () => {
     expect(await runStandIn(printsCode([call]))).toBe("result");
   });
 
+  test.each([
+    [
+      "a list in braces",
+      "cat skills/{prose,unslop}/SKILL.md",
+      "---\nname: prose\ndescription: Edit text\n---\n",
+    ],
+    [
+      "a loop",
+      'for s in unslop prose; do cat "$s/SKILL.md"; done',
+      "---\r\nname: prose\r\ndescription: Edit text\r\n",
+    ],
+    ["a quoted name", "cat */SKILL.md", '---\nname: "prose"\n---\n'],
+  ])("a command that prints the skill counts: %s", async (_, command, text) => {
+    const call = eventLine("command_execution", {
+      command,
+      aggregated_output: `# Another page\n${text}`,
+    });
+    expect(await runStandIn(printsCode([call]))).toBe("skill");
+  });
+
+  test.each([
+    "---\nname: prose-review\n---\n",
+    "---\nname: my-prose\n---\n",
+    "name: charts\nname: prose\nname: unslop\n",
+    "- prose: Edit text. Its header says name: prose\n",
+  ])(
+    "a command that prints something else does not count: %j",
+    async (text) => {
+      const call = eventLine("command_execution", {
+        command: "cat skills/{other,unslop}/SKILL.md",
+        aggregated_output: text,
+      });
+      expect(await runStandIn(printsCode([call]))).toBe("result");
+    },
+  );
+
   test("text naming the skill does not count", async () => {
     const message = eventLine("agent_message", {
       text: "I would read prose/SKILL.md",
