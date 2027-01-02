@@ -43,8 +43,8 @@
     "mattpocock-skills:codex:replace:skills/engineering/to-tickets/SKILL.md#3d6bdb4a888902ee": {
       "reason": "D04: upstream to-tickets/SKILL.md lacks delegated-worker guidance to return open test coverage and dependency questions to the parent and keep dependent tickets waiting."
     },
-    "pstack:codex:replace:skills/no-prose/SKILL.md#615dec3e920e795f": {
-      "reason": "S34: extends the owned dotfiles no-prose replacement to require splitting mixed instructions, tracing affected routes, and preserving exceptions and recovery steps when pruning prose."
+    "pstack:codex:replace:skills/no-prose/SKILL.md#851451420058c7a2": {
+      "reason": "S34: extends the owned dotfiles no-prose replacement to require splitting mixed instructions, tracing affected routes, and preserving exceptions and recovery steps when pruning prose. A deletion is compared on the records that exist, the same day."
     },
     "pstack:codex:replace:skills/poteto-help/SKILL.md#9fdbf4baf678aaca": {
       "reason": "The troubleshooting answer tells users setup-pstack loads automatically. Agents can start most workflows in every managed app, so the answer points to the app's own skill list."
