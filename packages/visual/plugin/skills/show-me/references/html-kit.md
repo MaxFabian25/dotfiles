@@ -89,7 +89,7 @@ Put each block in `blocks`. Choose the form by the evidence: dependencies, order
 ```json
 {
   "_tag": "Sequence",
-  "title": "Did the order go through?",
+  "title": "An order that is saved without a confirmation",
   "ariaLabel": "The store saves the order before the confirmation goes missing",
   "actors": [{ "id": "app", "label": "App" }, { "id": "shop", "label": "Store" }, { "id": "db", "label": "Database" }],
   "steps": [
@@ -148,7 +148,7 @@ A chart takes up to six series, each in its own colour. Split a larger compariso
 ```json
 {
   "_tag": "Playground",
-  "title": "How long do three retries add?",
+  "title": "Waiting time that three retries add",
   "subtitle": "With a 200 ms base, the three limits are 200, 400 and 800 ms. Waiting the full time adds 1,400 ms. Drawing uniformly from zero to each limit halves the expected wait to 700 ms.",
   "presets": [{ "label": "Fast", "values": { "base": 100, "jitter": true } }],
   "controls": [
@@ -172,8 +172,8 @@ A chart takes up to six series, each in its own colour. Split a larger compariso
 ### 6. `Compare`, `Stepper` and `Panel`
 
 - **`Compare`** puts values side by side. Use the complete route comparison above, or one row: `{ "_tag": "Compare", "title": "Search time", "beforeLabel": "Before", "afterLabel": "After", "rows": [{ "label": "95th percentile", "before": 320, "after": 165, "unit": "ms", "higherIsBetter": false }] }`
-- **`Stepper`** follows one object in a continuous list. Show the new information at each step: `{ "_tag": "Stepper", "title": "What happened to the order?", "steps": [{ "id": "saved", "label": "Save", "summary": "The store records order 42.", "code": "42  saved" }, { "id": "lost", "label": "Timeout", "summary": "The app missed the reply. The order still exists.", "code": "42  reply lost" }] }`
-- **`Panel`** explains a limit or a next step: `{ "_tag": "Panel", "title": "What can the app conclude?", "paragraphs": ["A timeout tells the app that it missed a reply."], "callout": { "tone": "warn", "text": "The order may already exist." }, "checklist": ["Look up order 42 before retrying."] }`
+- **`Stepper`** follows one object in a continuous list. Show the new information at each step: `{ "_tag": "Stepper", "title": "One order from saving to timeout", "steps": [{ "id": "saved", "label": "Save", "summary": "The store records order 42.", "code": "42  saved" }, { "id": "lost", "label": "Timeout", "summary": "The app missed the reply. The order still exists.", "code": "42  reply lost" }] }`
+- **`Panel`** explains a limit or a next step: `{ "_tag": "Panel", "title": "The limit of what a timeout shows", "paragraphs": ["A timeout tells the app that it missed a reply."], "callout": { "tone": "warn", "text": "The order may already exist." }, "checklist": ["Look up order 42 before retrying."] }`
 
 ## Choose a scene
 

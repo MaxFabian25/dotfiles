@@ -294,6 +294,22 @@ String.prototype.split = function (...args) {
       expect(json.exitCode).toBe(2);
     });
 
+    test("an invalid .prose.toml hides neither an unreadable file nor the files after it", () => {
+      const missing = path.join(folder, "batch", "missing.md");
+      writeFile("batch/bad/.prose.toml", 'lang = "xx"\n');
+      const bad = writeFile("batch/bad/doc.md", "A clean sentence.\n");
+      const finding = writeFile("batch/finding.md", LIST);
+
+      const run = scan([missing, bad, finding]);
+      expect(run.stdout).toContain(`${finding}:1: house/serial-comma`);
+      expect(run.stderr).toContain(`error: ${missing}: No such file`);
+      expect(run.stderr).toContain(".prose.toml");
+      expect(run.stderr).toContain(
+        `1 file checked, 2 not read: ${missing}, ${bad}`,
+      );
+      expect(run.exitCode).toBe(2);
+    });
+
     test("introductory phrase and relative clause are not series", () => {
       const text =
         "However, the team and the boss agreed. We met John, who likes tea and coffee.\n";

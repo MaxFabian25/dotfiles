@@ -34,9 +34,9 @@
 // Exit status:
 //   0  no findings
 //   1  at least one finding, and every file was read
-//   2  a usage error, an invalid `.prose.toml`, a deleted current folder, or an
-//      input file that is unreadable or not valid UTF-8; the other files are
-//      still checked, and the last line names each file that was not read
+//   2  a usage error, a deleted current folder, or an input file that is
+//      unreadable, not valid UTF-8, or under an invalid `.prose.toml`; the other
+//      files are still checked, and the last line names each file not read
 //
 // Runs on Node.js 22 or later and on Bun, with no dependencies.
 
@@ -2208,8 +2208,12 @@ export const main = (argv) => {
         cache,
       );
     } catch (error) {
-      if (error instanceof ConfigError)
-        return finish(2, `error: ${error.message}`);
+      if (error instanceof ConfigError) {
+        if (args.files.length === 1)
+          return finish(2, `error: ${error.message}`);
+        unread.push({ path, reason: error.message });
+        continue;
+      }
       throw error;
     }
     let blocks;

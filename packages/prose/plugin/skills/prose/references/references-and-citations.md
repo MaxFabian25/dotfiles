@@ -83,10 +83,11 @@ and end footnote text with a full stop when it is a complete sentence.
 
 Before you copy something one-to-one, check that its licence allows it, and follow the licence's
 scope, required credit, and notices. Public availability, repository hosting, and attribution alone
-do not grant permission. When the licence doesn't allow the copy, write or draw your own version,
-which needs no permission, and go on. Ask an owner for permission only when the user wants the exact
-original. Never invent permission or imply endorsement. Use or record a legal assessment only when a qualified authority supplies it for the
-governing jurisdiction, and keep it within that authority and jurisdiction.
+do not grant permission. When the licence doesn't allow the copy, write or draw your own version
+from the facts and ideas, and go on without asking. Ask an owner for permission only when the user
+wants the exact original. Never invent permission or imply endorsement. Use or record a legal
+assessment only when a qualified authority supplies it for the governing jurisdiction, and keep it
+within that authority and jurisdiction.
 
 Credit what you copy one-to-one, even when permission is unnecessary. In work handed in for a
 course, name the source of every idea, also in your own words. Put a visual or table's credit beside
