@@ -105,14 +105,17 @@ export function buildSkillPathPattern(target: string): RegExp {
   );
 }
 
+/** The start of a skill's own header. A bare `name:` line can come from a command that only lists the names. */
+const SKILL_HEADER_NAME =
+  /^---[ \t]*\r?\nname:[ \t]*(["']?)(.+?)\1[ \t]*\r?$/gmu;
+
 /**
- * Match the line of a skill's own header that names it. A command can read the
- * skill without naming `<target>/SKILL.md`, such as `cat {prose,unslop}/SKILL.md`.
+ * Whether the text holds the header of this skill. A command can read the skill
+ * without naming `<target>/SKILL.md`, such as `cat {prose,unslop}/SKILL.md`.
  */
-function buildSkillHeaderPattern(target: string): RegExp {
-  return new RegExp(
-    `^name:[ \\t]*(["']?)${escapeRegExp(target)}\\1[ \\t]*\\r?$`,
-    "mu",
+function showsSkillHeader(text: string, target: string): boolean {
+  return [...text.matchAll(SKILL_HEADER_NAME)].some(
+    (match) => match[2] === target,
   );
 }
 
@@ -152,7 +155,6 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
   const maxTools = options.maxTools ?? CODEX_TRIGGER_MAX_TOOLS;
   const timeoutMs = options.timeoutMs ?? CODEX_TRIGGER_TIMEOUT_MS;
   const namesSkill = buildSkillPathPattern(entry.target);
-  const showsSkill = buildSkillHeaderPattern(entry.target);
 
   return yield* Effect.gen(function* () {
     const workDir = yield* tempFolder("codex-trigger-");
@@ -200,7 +202,7 @@ export const runCodexTriggerOnce = Effect.fn("runCodexTriggerOnce")(function* (
         const output = item["aggregated_output"];
         if (
           namesSkill.test(JSON.stringify(item)) ||
-          (typeof output === "string" && showsSkill.test(output))
+          (typeof output === "string" && showsSkillHeader(output, entry.target))
         ) {
           return Option.some<CodexTriggerEnd>("skill");
         }
