@@ -37,36 +37,6 @@
     "impeccable:codex:replace:skills/impeccable/scripts/impeccable.cmd#3e155d0e0c67a24f": {
       "reason": "The setup allows no engine download on Windows, and an aligned Claude copy gets no Windows patches, so the guard is in every platform's copy."
     },
-    "mattpocock-skills:codex:replace:skills/engineering/to-spec/SKILL.md#594267eb6ca8eb4c": {
-      "reason": "D04: upstream to-spec/SKILL.md lacks delegated-worker guidance to carry forward confirmed choices/permissions and return open test coverage and dependency questions to the parent."
-    },
-    "mattpocock-skills:codex:replace:skills/engineering/to-tickets/SKILL.md#3d6bdb4a888902ee": {
-      "reason": "D04: upstream to-tickets/SKILL.md lacks delegated-worker guidance to return open test coverage and dependency questions to the parent and keep dependent tickets waiting."
-    },
-    "pstack:codex:replace:skills/no-prose/SKILL.md#851451420058c7a2": {
-      "reason": "S34: extends the owned dotfiles no-prose replacement to require splitting mixed instructions, tracing affected routes, and preserving exceptions and recovery steps when pruning prose. A deletion is compared on the records that exist, the same day."
-    },
-    "pstack:codex:replace:skills/poteto-help/SKILL.md#9fdbf4baf678aaca": {
-      "reason": "The troubleshooting answer tells users setup-pstack loads automatically. Agents can start most workflows in every managed app, so the answer points to the app's own skill list."
-    },
-    "pstack:codex:replace:skills/poteto-help/SKILL.md#b4a82435605c3717": {
-      "reason": "The delegation guide lists how as a team workflow. A routine walkthrough now runs in the current session, so users can request a trace without launching a team."
-    },
-    "pstack:codex:replace:skills/poteto-help/SKILL.md#d5242042b07b36b0": {
-      "reason": "The setup introduction says ordinary requests can load only setup-pstack. Both managed apps allow other workflows and use the local maintain-dotfiles guide to find their selection policy."
-    },
-    "pstack:codex:replace:skills/teach/SKILL.md#9e7267451ef035d1": {
-      "reason": "Ordinary lessons use How and Why in the current session and route diagrams to the separately installed show-me skill. They allow the one explorer that How starts for a large subsystem. Naming Teach still runs its original lesson. Pictures in a thread follow show-me's thread form, which the user accepted on 2026-12-22."
-    },
-    "pstack:codex:replace:skills/teach/SKILL.md#4ae98c1b60ae376b": {
-      "reason": "A skill's description cannot carry an additive note. With upstream's text, Claude Code answered lessons without Teach on two of three machines, and the user chose automatic Teach."
-    },
-    "pstack:codex:replace:skills/unslop/SKILL.md#ab5af6aaf454c0a4": {
-      "reason": "A skill's description cannot carry an additive note. The user retired the watermarks-remover plugin on 2026-12-24, and a request to remove invisible Unicode characters must still find a skill."
-    },
-    "pstack:codex:replace:skills/unslop/SKILL.md#11f5253ba39e15a6": {
-      "reason": "The command belongs to the user's own machines, so other users of the Pstack adaptation cannot run it. The replacement keeps the sentence that it finds and adds one paragraph before it."
-    },
     "impeccable:codex:replace:agents/impeccable-documenter.md#20432f9ca4d39d9a": {
       "reason": "The documenter names each defect, because one line for all of them hid some."
     },
@@ -147,6 +117,36 @@
     },
     "impeccable:codex:replace:skills/impeccable/reference/polish.md#d9269bdbb9932dca": {
       "reason": "The condition for an open snapshot follows the full list and no longer only P0 and P1."
+    },
+    "mattpocock-skills:codex:replace:skills/engineering/to-spec/SKILL.md#594267eb6ca8eb4c": {
+      "reason": "D04: upstream to-spec/SKILL.md lacks delegated-worker guidance to carry forward confirmed choices/permissions and return open test coverage and dependency questions to the parent."
+    },
+    "mattpocock-skills:codex:replace:skills/engineering/to-tickets/SKILL.md#3d6bdb4a888902ee": {
+      "reason": "D04: upstream to-tickets/SKILL.md lacks delegated-worker guidance to return open test coverage and dependency questions to the parent and keep dependent tickets waiting."
+    },
+    "pstack:codex:replace:skills/no-prose/SKILL.md#851451420058c7a2": {
+      "reason": "S34: extends the owned dotfiles no-prose replacement to require splitting mixed instructions, tracing affected routes, and preserving exceptions and recovery steps when pruning prose. A deletion is compared on the records that exist, the same day."
+    },
+    "pstack:codex:replace:skills/poteto-help/SKILL.md#9fdbf4baf678aaca": {
+      "reason": "The troubleshooting answer tells users setup-pstack loads automatically. Agents can start most workflows in every managed app, so the answer points to the app's own skill list."
+    },
+    "pstack:codex:replace:skills/poteto-help/SKILL.md#b4a82435605c3717": {
+      "reason": "The delegation guide lists how as a team workflow. A routine walkthrough now runs in the current session, so users can request a trace without launching a team."
+    },
+    "pstack:codex:replace:skills/poteto-help/SKILL.md#d5242042b07b36b0": {
+      "reason": "The setup introduction says ordinary requests can load only setup-pstack. Both managed apps allow other workflows and use the local maintain-dotfiles guide to find their selection policy."
+    },
+    "pstack:codex:replace:skills/teach/SKILL.md#9e7267451ef035d1": {
+      "reason": "Ordinary lessons use How and Why in the current session and route diagrams to the separately installed show-me skill. They allow the one explorer that How starts for a large subsystem. Naming Teach still runs its original lesson. Pictures in a thread follow show-me's thread form, which the user accepted on 2026-12-22."
+    },
+    "pstack:codex:replace:skills/teach/SKILL.md#4ae98c1b60ae376b": {
+      "reason": "A skill's description cannot carry an additive note. With upstream's text, Claude Code answered lessons without Teach on two of three machines, and the user chose automatic Teach."
+    },
+    "pstack:codex:replace:skills/unslop/SKILL.md#ab5af6aaf454c0a4": {
+      "reason": "A skill's description cannot carry an additive note. The user retired the watermarks-remover plugin on 2026-12-24, and a request to remove invisible Unicode characters must still find a skill."
+    },
+    "pstack:codex:replace:skills/unslop/SKILL.md#11f5253ba39e15a6": {
+      "reason": "The command belongs to the user's own machines, so other users of the Pstack adaptation cannot run it. The replacement keeps the sentence that it finds and adds one paragraph before it."
     }
   }
 }
