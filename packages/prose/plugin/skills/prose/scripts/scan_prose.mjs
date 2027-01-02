@@ -2216,10 +2216,11 @@ export const main = (argv) => {
     try {
       blocks = readBlocks(path);
     } catch (error) {
-      if (!(error instanceof ReadError)) throw error;
-      process.stderr.write(`error: ${error.message}\n`);
-      unread.push(path);
-      continue;
+      if (error instanceof ReadError) {
+        unread.push({ path, reason: error.message });
+        continue;
+      }
+      throw error;
     }
     for (const finding of scan(blocks, groups, args.passive, serial, {
       lang,
@@ -2236,16 +2237,17 @@ export const main = (argv) => {
       }
     }
   }
-  const count = args.json ? [] : [`${total} finding${total !== 1 ? "s" : ""}`];
+  const lines = unread.map(({ reason }) => `error: ${reason}`);
+  if (!args.json) lines.push(`${total} finding${total !== 1 ? "s" : ""}`);
   if (unread.length) {
     const checked = args.files.length - unread.length;
-    count.push(
+    lines.push(
       `${checked} file${checked !== 1 ? "s" : ""} checked, ` +
-        `${unread.length} not read: ${unread.join(", ")}`,
+        `${unread.length} not read: ${unread.map(({ path }) => path).join(", ")}`,
     );
-    return finish(2, count.join("\n"));
+    return finish(2, lines.join("\n"));
   }
-  return finish(total ? 1 : 0, count.join("\n"));
+  return finish(total ? 1 : 0, lines.join("\n"));
 };
 
 const invokedDirectly = () => {
