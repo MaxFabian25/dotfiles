@@ -2,7 +2,7 @@
 
 The reply carries the words. Each picture carries only a drawing and sits between two paragraphs, at the point where the reader needs it.
 
-1. **Write the answer first**, as short paragraphs of at most four sentences. The first one answers the question in everyday terms. Each later one describes a single picture and comes right before it. The last one gives the limits, the source when the conversation doesn't show it, and at most one recommendation.
+1. **Write the answer first**, as short paragraphs of at most four sentences. The first one answers the question in everyday terms. Each later one describes a single picture and comes right before it. The last one gives the limits, the source when the conversation doesn't show it, and a recommendation for each choice that is open.
 2. **Draw one or two pictures.** A lesson that adds one part at a time may take one per step. Give each picture one difference to show, and draw what stays the same once. Places in the same state share a row with their names on it. Choose the form and the colours with [Look and words](look.md).
 3. **Look at each picture** at 360 and 728 px wide, in dark and light, such as with `html_preview` in T3 Code. Fix what overlaps, wraps badly or needs a squint.
 4. **Send them in reading order.** In T3 Code, send a paragraph with `send_to_user`, then its picture with `html_render`, and so on. The thread shows them in the order they were sent. The last paragraph is your reply. It adds to what you sent and repeats none of it. With no limits, source or recommendation to give, send the last picture before its paragraph and make that paragraph the reply. In a host without `html_render`, use a sketch or a Mermaid diagram between the paragraphs.

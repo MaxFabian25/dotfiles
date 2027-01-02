@@ -36,7 +36,7 @@ belong.
 
 Make the affected changes in one pass across the authorised work, including companion documents.
 Group changes outside that scope for one confirmation. Once the user has said a piece is too long,
-make later fixes replace words rather than add them.
+make later fixes replace words that the reader doesn't need. A correction that needs room gets it.
 
 Treat a passage or claim the user cut as settled: leave it out of later drafts, suggestions, and
 companion documents. When new evidence argues for it, give that evidence in one line and keep the

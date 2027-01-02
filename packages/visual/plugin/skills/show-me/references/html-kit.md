@@ -22,7 +22,7 @@ effect-visual compile --input spec.json --mode t3 --output inline.html --check
 effect-visual check --browser report.html inline.html
 ```
 
-- **T3** is transparent. The compiler warns above 512,000 bytes. Keep the smallest example that still demonstrates the distinction.
+- **T3** is transparent. The compiler warns above 512,000 bytes. When it warns, first remove what repeats, never a case that changes the answer.
 - **Standalone** gives the question more space and puts appearance settings at the end. Use `--style nova` (default), `vega` or `maia` for either destination. Each uses embedded Latin Geist and Geist Mono. Check fallback glyphs for other scripts.
 - **Validation.** Unknown fields fail strict decoding. Run `effect-visual schema` for the available models and blocks. If a name is missing, update the compiler before using the example. For a model, leave out `--title`. The static check regenerates the document from the embedded inputs and compares it with the saved result.
 - **Browser check.** With `agent-browser`, the checker samples the initial render in light and dark at 390 and 728 CSS pixels and tries a change on supported controls. It checks text size, contrast, accessible names, page overflow and chart evidence inside nested viewports. On a clipping or overlap diagnostic, shorten a label without losing its meaning, switch to horizontal bars or split the question. Keep visible text at least 12 px.
@@ -32,11 +32,11 @@ effect-visual check --browser report.html inline.html
 
 ## Give the page its own meaning
 
-Use the title for the question. Supply all four nonblank fields of `context` for a freestanding explanation. Use the date of the evidence, label illustrative data, and say what the model leaves out. The compiler displays the supplied claims. You verify their accuracy.
+Use the title for the subject, as [Look and words](look.md#words) says. Supply all four nonblank fields of `context` for a freestanding explanation. Use the date of the evidence, label illustrative data, and say what the model leaves out. The compiler displays the supplied claims. You verify their accuracy.
 
 ```json
 {
-  "title": "Which route saved the most time?",
+  "title": "Response time of three routes before and after",
   "context": {
     "source": "Fictional load test, 1,000 requests per route",
     "date": "16 December 2026",

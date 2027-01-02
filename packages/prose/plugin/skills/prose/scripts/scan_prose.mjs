@@ -33,8 +33,10 @@
 //
 // Exit status:
 //   0  no findings
-//   1  at least one finding, or an input file is unreadable or not valid UTF-8
-//   2  a usage error, an invalid `.prose.toml`, or a deleted current folder
+//   1  at least one finding, and every file was read
+//   2  a usage error, an invalid `.prose.toml`, a deleted current folder, or an
+//      input file that is unreadable or not valid UTF-8; the other files are
+//      still checked, and the last line names each file that was not read
 //
 // Runs on Node.js 22 or later and on Bun, with no dependencies.
 
@@ -2186,6 +2188,7 @@ export const main = (argv) => {
   const groups = new Set(args.only ? [args.only] : ["house", "unslop"]);
   const cache = new Map();
   const out = [];
+  const unread = [];
   let total = 0;
   const finish = (code, message) => {
     process.stdout.write(out.join(""));
@@ -2213,9 +2216,10 @@ export const main = (argv) => {
     try {
       blocks = readBlocks(path);
     } catch (error) {
-      if (error instanceof ReadError)
-        return finish(1, `error: ${error.message}`);
-      throw error;
+      if (!(error instanceof ReadError)) throw error;
+      process.stderr.write(`error: ${error.message}\n`);
+      unread.push(path);
+      continue;
     }
     for (const finding of scan(blocks, groups, args.passive, serial, {
       lang,
@@ -2232,10 +2236,16 @@ export const main = (argv) => {
       }
     }
   }
-  return finish(
-    total ? 1 : 0,
-    args.json ? "" : `${total} finding${total !== 1 ? "s" : ""}`,
-  );
+  const count = args.json ? [] : [`${total} finding${total !== 1 ? "s" : ""}`];
+  if (unread.length) {
+    const checked = args.files.length - unread.length;
+    count.push(
+      `${checked} file${checked !== 1 ? "s" : ""} checked, ` +
+        `${unread.length} not read: ${unread.join(", ")}`,
+    );
+    return finish(2, count.join("\n"));
+  }
+  return finish(total ? 1 : 0, count.join("\n"));
 };
 
 const invokedDirectly = () => {

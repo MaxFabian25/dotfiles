@@ -28,8 +28,8 @@ export const WIDTHS = [390, 1366];
 export const TOOL = "agent-browser";
 const MISSING =
   `${PROG}: agent-browser is not on PATH, so no page was measured. It loads ` +
-  "each page in Chrome: install it with `npm install -g agent-browser` and " +
-  "`agent-browser install`, then run this again.";
+  "each page in Chrome: install it the way this computer installs its tools, " +
+  "run `agent-browser install`, then run this again.";
 export const MEASURE =
   "JSON.stringify({scroll: document.documentElement.scrollWidth," +
   " viewport: document.documentElement.clientWidth})";

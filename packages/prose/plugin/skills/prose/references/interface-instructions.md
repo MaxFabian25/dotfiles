@@ -15,8 +15,9 @@ product term below.
 - In user materials, describe the task or visible result before naming a control. Name the control
   only when this helps readers locate or distinguish it.
 - Give only the steps, controls, and labels that the supplied material states or the product shows,
-  and keep every supplied step and note. When the task needs a step the material lacks, mark it for
-  the owner to confirm instead of supplying it from memory.
+  and keep every supplied step and note. When the task needs a step that the material lacks,
+  look it up in the product or its documentation. Mark it for the owner to confirm only when you can
+  reach neither.
 - Distinguish a visible label from text the reader must enter. Name the element by its exact label or
   accessible name. Format a visible label in bold unless the host requires another treatment.
   Format entered text as the exact literal.

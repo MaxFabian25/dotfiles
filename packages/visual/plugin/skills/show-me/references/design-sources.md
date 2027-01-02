@@ -2,7 +2,7 @@
 
 Choose a question, study the relevant example and try the check with your own inputs. The suggestions below are ways to apply the work. The bylines credit the linked examples or interviews. Product examples with a team name have team credit.
 
-For an unfamiliar design, pair a reader-facing example with a component or test from the last section. Revisit useful work even if its source has stayed unchanged. Record what you borrowed, which alternative you tried and which observation changed the design. If an example is unavailable, the technique and check still work offline.
+For an unfamiliar design, pair a reader-facing example with a component or test from the last section. Revisit useful work even if its source has stayed unchanged. Record what you borrowed, which alternative you tried and which observation changed the design. If an example is unavailable, the technique and check still work offline. Then say that you didn't open it, and don't name it as your model.
 
 Sources reviewed 16 December 2026. A public example is a reference. Before reusing code or assets, check the license at the exact revision and preserve its notices. For example, [Transition Kit credits](https://github.com/shadcn-labs/transition-kit/blob/c9fb257ef055a1f4ec37114187488b539990020f/README.md#L242-L249) identify the creator separately from the project.
 

@@ -266,10 +266,32 @@ String.prototype.split = function (...args) {
       expect(findingRun.exitCode, findingRun.stderr).toBe(1);
 
       const missingRun = scan([path.join(folder, "codes", "missing.md")]);
-      expect(missingRun.exitCode, missingRun.stderr).toBe(1);
+      expect(missingRun.exitCode, missingRun.stderr).toBe(2);
 
       const usageRun = scan(["--unknown-flag"]);
       expect(usageRun.exitCode, usageRun.stderr).toBe(2);
+    });
+
+    test("an unreadable file is named and the files after it are still checked", () => {
+      const missing = path.join(folder, "mixed", "missing.md");
+      const finding = writeFile("mixed/finding.md", LIST);
+      const clean = writeFile("mixed/clean.md", "A clean sentence.\n");
+
+      const run = scan([missing, finding, clean]);
+      expect(run.stdout).toContain(`${finding}:1: house/serial-comma`);
+      expect(run.stderr).toBe(
+        `error: ${missing}: No such file or directory\n` +
+          `1 finding\n2 files checked, 1 not read: ${missing}\n`,
+      );
+      expect(run.exitCode).toBe(2);
+
+      const json = scan(["--json", missing, finding]);
+      expect(names(json)).toEqual(["serial-comma"]);
+      expect(json.stderr).toBe(
+        `error: ${missing}: No such file or directory\n` +
+          `1 file checked, 1 not read: ${missing}\n`,
+      );
+      expect(json.exitCode).toBe(2);
     });
 
     test("introductory phrase and relative clause are not series", () => {

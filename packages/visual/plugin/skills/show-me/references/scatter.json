@@ -1,5 +1,5 @@
 {
-  "title": "Does a larger batch always finish more jobs per second?",
+  "title": "Jobs finished per second by batch size",
   "context": {
     "source": "Illustrative benchmark. Ten runs of each batch size.",
     "date": "17 December 2026",
