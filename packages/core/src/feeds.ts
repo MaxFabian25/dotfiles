@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AtomicFs, CommandRunner } from "@dotfiles/platform";
-import { DateTime, Duration, Effect, Result, Schema } from "effect";
+import { Console, DateTime, Duration, Effect, Result, Schema } from "effect";
 import { jsonText } from "@dotfiles/platform/json";
 import {
   COMMIT_PATTERN,
@@ -311,9 +311,13 @@ const parseSavedIndexScans = (file: string, text: string) =>
 const readSavedIndexScans = Effect.fnUntraced(function* (
   scanDir: string,
   scanText: string,
+  checksumsText?: string,
 ) {
   const file = path.join(scanDir, FEED_CHECKSUMS_FILE);
-  const saved = yield* parseSavedIndexScans(file, yield* readSavedFile(file));
+  const saved = yield* parseSavedIndexScans(
+    file,
+    checksumsText ?? (yield* readSavedFile(file)),
+  );
   const planText = yield* readSavedFile(path.join(scanDir, FEED_PLAN_FILE));
   if (saved.digest !== scanDigest(scanText, planText, saved.subscriptions)) {
     return yield* new FeedError({
@@ -380,13 +384,17 @@ export const joinSavedIndexScans = Effect.fn("joinSavedIndexScans")(function* (
 });
 
 /** The digest of each diff that an earlier scan of sites wrote. A diff that it didn't write itself counts for nothing. */
-const readPreviousDiffs = Effect.fnUntraced(function* (previousDir: string) {
-  const file = path.join(previousDir, FEED_CHECKSUMS_FILE);
-  const text = yield* readIfThere(file);
-  const saved =
-    text === null
-      ? []
-      : (yield* parseSavedIndexScans(file, text)).subscriptions;
+const readPreviousDiffs = Effect.fnUntraced(function* (dir: string) {
+  const text = yield* readIfThere(path.join(dir, FEED_CHECKSUMS_FILE));
+  if (text === null) return new Map<string, string | null>();
+  const saved = yield* readSavedFile(path.join(dir, FEED_SCAN_FILE)).pipe(
+    Effect.flatMap((scanText) => readSavedIndexScans(dir, scanText, text)),
+    Effect.catch(({ message }) =>
+      Console.error(`${message}; treating site changes as new`).pipe(
+        Effect.as([]),
+      ),
+    ),
+  );
   return new Map(
     saved.map(({ feedId, subscriptionId, diff }) => [
       diffNameOf(feedId, subscriptionId),

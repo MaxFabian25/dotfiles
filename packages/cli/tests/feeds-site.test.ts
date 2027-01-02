@@ -486,7 +486,7 @@ describe("mark-reviewed of a site's feed refuses", () => {
     "feed-scan.json",
     "feed-plan.json",
     "feed-checksums.json",
-    "diffs/site--all.diff",
+    path.join("diffs", "site--all.diff"),
   ])("a folder whose %s comes from another scan", (file) =>
     bench(async (b) => {
       for (const [out, seed] of [
@@ -865,6 +865,24 @@ describe("a later scan compared with an earlier one", () => {
       b.serve(change("a"));
       await b.scan("s1", "s1");
       expect(b.saved("s1").previous).toBe("new");
+    }),
+  );
+
+  test(
+    "reports mixed earlier scans and treats the change as new",
+    bench(async (b) => {
+      await b.scan("unchanged");
+      b.serve(change("a"));
+      await b.scan("changed");
+      const file = "feed-checksums.json";
+      fs.copyFileSync(
+        path.join(b.dir("changed"), file),
+        path.join(b.dir("unchanged"), file),
+      );
+      const said = await b.scan("next", "unchanged");
+      expect(said.code).toBe(0);
+      expect(b.saved("next").previous).toBe("new");
+      expect(said.err).toContain("different scans");
     }),
   );
 
